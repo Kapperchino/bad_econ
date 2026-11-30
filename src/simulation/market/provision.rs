@@ -325,6 +325,8 @@ mod tests {
             0,
             100,
             0,
+            0,
+            0,
         ]);
         let device = crate::simulation::tests::device(64)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
@@ -372,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_members_share_brokerage_capacity_and_access_commission_on_gpu() -> Result<()> {
+    fn remote_members_share_capacity_and_pay_multiple_referrers_on_gpu() -> Result<()> {
         use crate::domain::{
             FirmSeed, HouseholdSeed, Population, Position, Technique, commerce::*,
             enterprise::CommercialNetworks,
@@ -423,6 +425,7 @@ mod tests {
         let scenario = Scenario::new(config)?;
         let seller = scenario.index_of(2).unwrap();
         let broker = scenario.index_of(3).unwrap();
+        let relay = scenario.index_of(5).unwrap();
         let parent = scenario.index_of(7).unwrap();
         let buyers = [scenario.index_of(4).unwrap(), scenario.index_of(6).unwrap()];
         let mut initial = scenario.initial()?;
@@ -441,7 +444,7 @@ mod tests {
             initial.set(Field::InputTicks, buyer, 5);
         }
         initial.set(Field::Tools, seller, 200);
-        for venue in [broker, parent] {
+        for venue in [broker, relay, parent] {
             initial.set(
                 Field::EnterpriseModel,
                 venue,
@@ -456,7 +459,8 @@ mod tests {
         let trade = Good::Tools as u32;
         for (buyer, counterparty, good) in [
             (parent, seller, trade),
-            (broker, parent, trade + Good::COUNT as u32),
+            (relay, parent, trade + Good::COUNT as u32),
+            (broker, relay, trade + Good::COUNT as u32),
             (buyers[0], broker, trade + Good::COUNT as u32),
             (buyers[1], broker, trade + Good::COUNT as u32),
         ] {
@@ -467,6 +471,8 @@ mod tests {
                 counterparty as u32,
                 0,
                 100,
+                0,
+                0,
                 0,
             ]);
             initial.commercial_history[row] = 41;
@@ -486,6 +492,7 @@ mod tests {
             simulation.config.state_stride as usize,
         ));
         device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        simulation.day = 2;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -494,10 +501,12 @@ mod tests {
         )?;
         let state = simulation.download()?;
         let local = state.brokerage(&scenario, broker).unwrap();
+        let middle = state.brokerage(&scenario, relay).unwrap();
         let upstream = state.brokerage(&scenario, parent).unwrap();
         let mut total = 0;
         let mut commission = 0;
         let mut access = 0;
+        let mut forwarded = 0;
         for buyer in buyers {
             let units = state.get(Field::Transit, buyer);
             assert!(units > 0);
@@ -509,11 +518,14 @@ mod tests {
             total += units;
             commission += fee;
             access += fee / 4;
+            forwarded += fee / 4 / 4;
         }
         assert_eq!(total, 20);
         assert_eq!(local.units, total);
         assert_eq!(local.commission, commission - access);
-        assert_eq!(upstream.commission, access);
+        assert_eq!(middle.commission, access - forwarded);
+        assert_eq!(middle.units, 0);
+        assert_eq!(upstream.commission, forwarded);
         assert_eq!(upstream.units, 0);
         assert_eq!(
             state.get(Field::Cash, seller) - initial.get(Field::Cash, seller),

@@ -548,6 +548,61 @@ fn delivered_bid(economy: &EconomyView<'_>, buyer: u32, seller: u32, quote: u32)
 }
 
 #[cube]
+pub(super) fn reference_price(
+    economy: &EconomyView<'_>,
+    buyer: u32,
+    good: u32,
+    incumbent: u32,
+) -> u32 {
+    let config = economy.ledger.config;
+    let base = start(config.actors);
+    let good_index = (good - 1) as usize;
+    let side = comptime!(SIDE as u32);
+    let region = observation::histogram_region(&economy.actors, config, buyer);
+    let x = region % side;
+    let y = region / side;
+    let access = BuyerLocation::new(&economy.actors, config, buyer).access;
+    let mut reference = incumbent;
+    for row in max(y, 1) - 1..min(y + 2, side) {
+        for column in max(x, 1) - 1..min(x + 2, side) {
+            let cell = good_index * comptime!(REGIONS) + (row * side + column) as usize;
+            let listed = config.market_table[base + cell];
+            let live = select(
+                listed > 0,
+                config.market_table[base + comptime!(LIVE_HEADS) + cell],
+                0,
+            );
+            if live > 0 {
+                let seller = config.first_firm + live - 1;
+                let trip = economy.actors.distance(buyer, seller);
+                if seller != buyer
+                    && trip <= config.search_radius
+                    && can_sell(economy, seller, good)
+                {
+                    let directory = RegionDirectory::new(base, config.actors - config.first_firm);
+                    let ask =
+                        config.market_table[directory.listing(config, good_index, seller) + 1];
+                    let route = cartage::TransportQuote::new(
+                        economy,
+                        &railway::DeliveryRequest {
+                            buyer,
+                            seller,
+                            trip,
+                            buyer_access: access,
+                        },
+                    );
+                    reference = min(
+                        reference,
+                        route.buyer_price(ask) + route.route.days * config.delivery_penalty,
+                    );
+                }
+            }
+        }
+    }
+    reference
+}
+
+#[cube]
 fn available_bid(economy: &EconomyView<'_>, seller: u32, good: u32, key: u64, best: u64) -> u64 {
     let mut bid = best;
     if key < best && can_sell(economy, seller, good) {

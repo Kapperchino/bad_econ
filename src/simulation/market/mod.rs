@@ -271,7 +271,7 @@ impl Simulation {
         let submission = round.submit(self)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(self, submission.activity)?;
-        round.finish_commercial(self);
+        round.finish_commercial(self)?;
         if market != Market::Household || matches!(matching, MatchingState::Exhausted) {
             round.record_feedback(self);
         }
@@ -305,7 +305,7 @@ impl Simulation {
         round.parameters.clock = MarketClock::Device;
         round.resources = crate::simulation::settlement::ResourceSelection::RoutedInputs;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
-        round.finish_commercial(self);
+        round.finish_commercial(self)?;
         round.record_feedback(self);
         Ok(MatchingState::DeviceInput { capacity })
     }
@@ -635,13 +635,31 @@ impl<'a> MarketRound<'a> {
         }
     }
 
-    fn finish_commercial(self, simulation: &Simulation) {
-        use crate::simulation::economy::market::search::exchange;
+    fn commercial_metrics(
+        &self,
+        simulation: &Simulation,
+    ) -> crate::simulation::economy::configuration::Feature {
+        use crate::simulation::economy::{configuration::Feature, market::search::exchange};
+        match exchange::applies(simulation.config.commercial_networks, self.market)
+            && simulation.market_profiling("BAD_ECON_PROFILE_COMMERCIAL")
+        {
+            true => Feature::Enabled,
+            false => Feature::Disabled,
+        }
+    }
+
+    fn finish_commercial(self, simulation: &mut Simulation) -> Result<()> {
+        use crate::simulation::economy::{configuration::Feature, market::search::exchange};
         if exchange::applies(simulation.config.commercial_networks, self.market)
             && self.parameters.discovery.indexed()
         {
-            exchange::finish(simulation, &self.parameters);
+            let metrics = self.commercial_metrics(simulation);
+            exchange::finish(simulation, &self.parameters, metrics);
+            if metrics == Feature::Enabled {
+                simulation.readback_bytes += exchange::report(simulation, self.market, self.index)?;
+            }
         }
+        Ok(())
     }
 
     fn record_feedback(self, simulation: &Simulation) {

@@ -104,6 +104,7 @@ impl MarketRound<'_> {
             freight: simulation.freight_execution,
             preparation: Preparation::new(self.market, self.index),
             consumer_reserves: self.consumer_reserves(simulation),
+            commercial_metrics: self.commercial_metrics(simulation),
         }
     }
 

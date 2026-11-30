@@ -346,6 +346,7 @@ pub struct Configuration {
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
     pub price_table: burn_wgpu::CubeTensor,
+    pub commercial_orders: super::market::search::exchange::BrokerOrders,
     pub home_mode: Feature,
     pub tax_brackets: Vec<TaxBracket>,
     pub property_mode: Feature,
@@ -373,6 +374,7 @@ impl Configuration {
             &self.cartage_accounts,
         ]
         .into_iter()
+        .chain(self.commercial_orders.buffers())
         .chain(self.producer_orders.graph_buffers())
         .chain(self.railway.graph_buffers())
     }
@@ -789,6 +791,11 @@ impl Configuration {
             },
             market_opening,
             commercial_networks: config.commercial_networks,
+            commercial_orders: super::market::search::exchange::BrokerOrders::new(
+                device,
+                config.commercial_networks,
+                state.actors.len() - scenario.population_rows(),
+            ),
             wholesale_layout: match std::env::var("BAD_ECON_WAREHOUSE_LAYOUT").as_deref() {
                 Ok("contiguous") => crate::domain::wholesale::WarehouseLayout::Contiguous,
                 _ => crate::domain::wholesale::WarehouseLayout::Linked,

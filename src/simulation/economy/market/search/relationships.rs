@@ -67,17 +67,31 @@ pub(super) fn code(good: u32, #[comptime] kind: Connection) -> u32 {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PortfolioUse {
+    Search,
+    Eviction,
+}
+
 #[derive(CubeType)]
 pub(super) struct Relationship {
     pub(super) peer: u32,
     pub(super) code: u32,
     pub(super) volume: Ticks,
     last_trade: u32,
+    importance: Ticks,
 }
 
 #[cube]
 impl Relationship {
-    pub(super) fn at(config: &EconomyConfig, buyer: u32, day: u32, slot: u32) -> Self {
+    fn load(
+        config: &EconomyConfig,
+        buyer: u32,
+        day: u32,
+        slot: u32,
+        good: u32,
+        #[comptime] purpose: PortfolioUse,
+    ) -> Self {
         let at = portfolio(config, buyer)
             + comptime!(PORTFOLIO_HEADER)
             + slot as usize * comptime!(RELATIONSHIP_WORDS);
@@ -87,8 +101,13 @@ impl Relationship {
             code: 0,
             volume: zero(),
             last_trade: 0,
+            importance: zero(),
         };
-        if key > 0 {
+        let relevant = match comptime!(purpose) {
+            PortfolioUse::Search => key == good || key == code(good, comptime!(Connection::Broker)),
+            PortfolioUse::Eviction => key > 0,
+        };
+        if relevant {
             let peer = config.price_table[at + 1].load();
             let last_trade = config.price_table[at + 2].load();
             let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
@@ -104,15 +123,44 @@ impl Relationship {
                     comptime!(CommercialNetworks::RELATIONSHIP_DAYS),
                 )
                 .value;
-                if !equal(decayed, zero()) {
+                if !equal(volume, zero()) {
                     relationship.peer = peer;
                     relationship.code = key;
                     relationship.volume = decayed;
                     relationship.last_trade = last_trade;
+                    if comptime!(purpose == PortfolioUse::Eviction) {
+                        let weight = ticks(
+                            config.price_table[at + 5].load(),
+                            config.price_table[at + 6].load(),
+                        );
+                        let importance = if equal(weight, zero()) {
+                            let good = (key - 1) % comptime!(Good::COUNT as u32);
+                            times(volume, config.opening_price(good)).value
+                        } else {
+                            weight
+                        };
+                        relationship.importance = ratio_fixed(
+                            importance,
+                            days - age,
+                            comptime!(CommercialNetworks::RELATIONSHIP_DAYS),
+                        )
+                        .value;
+                    }
                 }
             }
         }
         relationship
+    }
+
+    pub(super) fn at(config: &EconomyConfig, buyer: u32, day: u32, slot: u32, good: u32) -> Self {
+        Self::load(
+            config,
+            buyer,
+            day,
+            slot,
+            good,
+            comptime!(PortfolioUse::Search),
+        )
     }
 
     pub(super) fn record(
@@ -122,39 +170,49 @@ impl Relationship {
         key: u32,
         day: u32,
         quantity: Ticks,
+        value: Ticks,
     ) -> bool {
         let mut existing = u32::new(u32::MAX as i64);
         let mut weakest = u32::new(0);
-        let mut weakest_volume = ticks(u32::MAX, u32::MAX);
+        let mut weakest_importance = ticks(u32::MAX, u32::MAX);
         let mut same = u32::new(0);
         let mut weakest_same = u32::new(0);
-        let mut same_volume = ticks(u32::MAX, u32::MAX);
+        let mut same_importance = ticks(u32::MAX, u32::MAX);
         let mut current = zero();
+        let mut previous_value = zero();
         let mut returning = false;
         for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
-            let relation = Self::at(config, buyer, day, slot);
+            let relation = Self::load(
+                config,
+                buyer,
+                day,
+                slot,
+                0,
+                comptime!(PortfolioUse::Eviction),
+            );
             if relation.code == key {
                 same += 1;
                 if relation.peer == peer {
                     existing = slot;
                     current = relation.volume;
+                    previous_value = relation.importance;
                     returning = relation.last_trade < day;
                 }
-                if lt(relation.volume, same_volume) {
+                if lt(relation.importance, same_importance) {
                     weakest_same = slot;
-                    same_volume = relation.volume;
+                    same_importance = relation.importance;
                 }
             }
-            if lt(relation.volume, weakest_volume) {
+            if lt(relation.importance, weakest_importance) {
                 weakest = slot;
-                weakest_volume = relation.volume;
+                weakest_importance = relation.importance;
             }
         }
         let full_good = same >= comptime!(RELATIONSHIPS_PER_GOOD);
         let full = existing != u32::MAX;
         let replace = select(full_good, weakest_same, weakest);
-        let threshold = select(full_good, same_volume, weakest_volume);
-        if full || !lt(quantity, threshold) {
+        let threshold = select(full_good, same_importance, weakest_importance);
+        if full || !lt(value, threshold) {
             let at = portfolio(config, buyer)
                 + comptime!(PORTFOLIO_HEADER)
                 + select(full, existing, replace) as usize * comptime!(RELATIONSHIP_WORDS);
@@ -164,6 +222,14 @@ impl Relationship {
                 added.value,
                 ticks(u32::MAX, u32::MAX),
             );
+            let accumulated = plus(previous_value, value);
+            let importance = select(
+                accumulated.faults.is_empty(),
+                accumulated.value,
+                ticks(u32::MAX, u32::MAX),
+            );
+            config.price_table[at + 5].store(importance.extract(LOW_WORD));
+            config.price_table[at + 6].store(importance.extract(HIGH_WORD));
             config.price_table[at].store(key);
             config.price_table[at + 1].store(peer);
             config.price_table[at + 2].store(day);
@@ -182,6 +248,7 @@ pub(super) fn record_broker(
     good: u32,
     day: u32,
     quantity: Ticks,
+    value: Ticks,
 ) {
     if Relationship::record(
         config,
@@ -190,6 +257,7 @@ pub(super) fn record_broker(
         code(good, comptime!(Connection::Broker)),
         day,
         quantity,
+        value,
     ) {
         config.price_table[portfolio(config, broker) + 3].fetch_add(1);
     }

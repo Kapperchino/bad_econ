@@ -86,8 +86,14 @@ pub(in crate::simulation) enum SearchStage {
     ResetExchangeQuotes,
     BuildExchangeQuotes,
     ShareExchangeListings,
-    AllocateBrokerRequests,
+    ForwardExchangeListings,
+    ExtendExchangeListings,
     RequestBroker,
+    QueueBrokerDiscovery,
+    DiscoverBrokers,
+    CountBrokers,
+    BrokerDirectoryEnds,
+    FillBrokerDirectory,
     ReserveBrokerCapacity,
     CollectStaple,
     SearchIndexed,
@@ -147,6 +153,7 @@ pub(in crate::simulation) struct SearchProgram {
     pub(in crate::simulation) directory: ShopDirectory,
     pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
+    pub(in crate::simulation) commercial_metrics: configuration::Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
     collection: OrderCollection,
     stage: SearchStage,
@@ -185,6 +192,7 @@ impl SearchStage {
             directory: ShopDirectory::Build,
             local_shops: Feature::Disabled,
             quote_source: QuoteSource::FromLedger,
+            commercial_metrics: configuration::Feature::Disabled,
             consumer_reserves: ConsumerReserves::Ledger,
             collection: OrderCollection::Bitmap,
             stage: self,
@@ -315,9 +323,21 @@ impl GpuPass<SearchInput> for Search {
                 }
                 SearchStage::ResetExchangeQuotes => exchange::reset(&input),
                 SearchStage::BuildExchangeQuotes => exchange::list(&mut input),
-                SearchStage::ShareExchangeListings => exchange::share(&mut input),
-                SearchStage::AllocateBrokerRequests => exchange::allocate(&input),
+                SearchStage::ShareExchangeListings => {
+                    exchange::share(&mut input, comptime!(exchange::Propagation::First))
+                }
+                SearchStage::ForwardExchangeListings => {
+                    exchange::share(&mut input, comptime!(exchange::Propagation::Second))
+                }
+                SearchStage::ExtendExchangeListings => {
+                    exchange::share(&mut input, comptime!(exchange::Propagation::Third))
+                }
                 SearchStage::RequestBroker => exchange::request(&mut input),
+                SearchStage::QueueBrokerDiscovery => exchange::enqueue(&mut input),
+                SearchStage::DiscoverBrokers => exchange::discover(&mut input),
+                SearchStage::CountBrokers => exchange::count_directory(&input),
+                SearchStage::BrokerDirectoryEnds => exchange::directory_ends(&input),
+                SearchStage::FillBrokerDirectory => exchange::fill_directory(&input),
                 SearchStage::ReserveBrokerCapacity => exchange::reserve(&mut input),
                 SearchStage::IndexLocalShops => local::index_pickups(&mut input),
                 SearchStage::IndexStapleShops => {

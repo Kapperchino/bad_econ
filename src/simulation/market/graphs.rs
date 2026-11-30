@@ -70,6 +70,7 @@ pub(super) struct MarketKey {
     pub consumer_reserves: ConsumerReserves,
     pub routing: RouteAvailability,
     pub freight: FreightExecution,
+    pub commercial_metrics: crate::simulation::economy::configuration::Feature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +358,8 @@ mod tests {
                     consumer_reserves: ConsumerReserves::Ledger,
                     routing: RouteAvailability::Dormant,
                     freight: FreightExecution::Synchronous,
+                    commercial_metrics:
+                        crate::simulation::economy::configuration::Feature::Disabled,
                 };
                 graphs.bind(&device, key.market, std::iter::once(&counter));
                 assert_eq!(
@@ -401,6 +404,7 @@ mod tests {
             consumer_reserves: ConsumerReserves::Ledger,
             routing: RouteAvailability::Dormant,
             freight: FreightExecution::Synchronous,
+            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
         };
         let fallback = MarketKey {
             routing: RouteAvailability::Available,

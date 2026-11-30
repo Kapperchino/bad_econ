@@ -371,8 +371,16 @@ impl<'a> OrderSearch<'a> {
             .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
         if exchange {
             self.launch(simulation, ShareExchangeListings);
+            self.launch(simulation, ForwardExchangeListings);
+            self.launch(simulation, ExtendExchangeListings);
             self.launch(simulation, RequestBroker);
-            self.launch(simulation, AllocateBrokerRequests);
+            self.allocate_broker_requests(simulation, search::exchange::RequestPass::Established);
+            self.launch(simulation, QueueBrokerDiscovery);
+            self.launch(simulation, CountBrokers);
+            self.launch(simulation, BrokerDirectoryEnds);
+            self.launch(simulation, FillBrokerDirectory);
+            self.launch(simulation, DiscoverBrokers);
+            self.allocate_broker_requests(simulation, search::exchange::RequestPass::Discovery);
         }
         self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
@@ -420,6 +428,22 @@ impl<'a> OrderSearch<'a> {
         self.report_orders(simulation)
     }
 
+    fn allocate_broker_requests(
+        &self,
+        simulation: &Simulation,
+        pass: search::exchange::RequestPass,
+    ) {
+        let window = self.round.profile.start(&simulation.device);
+        simulation.config.commercial_orders.allocate(
+            simulation.gpu(),
+            &self.round.parameters,
+            pass,
+        );
+        self.round
+            .profile
+            .end(&simulation.device, window, "BROKER", pass);
+    }
+
     fn filter_orders(&self, simulation: &Simulation) {
         match (self.round.parameters.empty_orders, self.collection) {
             (EmptyOrderMode::FeedbackOnly, OrderCollection::ConsumerMask) => {
@@ -454,6 +478,7 @@ impl<'a> OrderSearch<'a> {
     fn dispatch(&self, simulation: &Simulation, stage: SearchStage) {
         use SearchStage::*;
         let workgroup = match (stage, &simulation.device.cube) {
+            (BrokerDirectoryEnds, _) => 256,
             (PrepareSelected | SortOrderTiles | RefreshBreadOffers, Device::Metal(_)) => 256,
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
@@ -472,6 +497,7 @@ impl<'a> OrderSearch<'a> {
             .program(&simulation.config)
             .collecting(self.collection);
         program.quote_source = self.quote_source(simulation);
+        program.commercial_metrics = self.round.commercial_metrics(simulation);
         if matches!(stage, Index | EmptySort) {
             program.directory = self.shop_directory(simulation);
         }
@@ -587,21 +613,23 @@ impl<'a> OrderSearch<'a> {
                 orders::dispatch(dispatches, orders::PREPARATION_DISPATCH, groups)
             }
             (ResetExchangeQuotes, _) => device
-                .count(search::exchange::words(
-                    simulation.config.commercial_networks,
-                    count - simulation.config.first_firm as usize,
-                ))
+                .count((count - simulation.config.first_firm as usize).max(256))
                 .into(),
             (
                 BuildExchangeQuotes
                 | ShareExchangeListings
-                | AllocateBrokerRequests
+                | ForwardExchangeListings
+                | ExtendExchangeListings
+                | DiscoverBrokers
+                | CountBrokers
+                | FillBrokerDirectory
                 | ReserveBrokerCapacity,
                 _,
             ) => device
                 .count(count - simulation.config.first_firm as usize)
                 .into(),
-            (RequestBroker, _) => device.count(count).into(),
+            (BrokerDirectoryEnds, _) => CubeCount::Static(1, 1, 1).into(),
+            (RequestBroker | QueueBrokerDiscovery, _) => device.count(count).into(),
             (IndexLocalShops, _) => device.count(search::LOCAL_SIDE.pow(2) as usize).into(),
             (ListInputOffers | IndexStapleShops, _) => device.count(self.members).into(),
             (CollectStaple | CollectLocal, _) => {
