@@ -306,6 +306,8 @@ impl Simulation {
                 }
                 if let Some(market) = producer_orders {
                     self.config.producer_orders = market;
+                    self.config
+                        .relocate_brokers(&self.device, &self.scenario, &self.metadata);
                 }
                 runtimes.commit(self);
                 if let Some(companies) =

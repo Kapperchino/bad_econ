@@ -8,12 +8,6 @@ use burn_wgpu::CubeTensor;
 
 const SMALL_BATCH: u32 = 32;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum RequestPass {
-    Established,
-    Discovery,
-}
-
 pub(in crate::simulation) struct BrokerOrders {
     scratch: CubeTensor,
     prefixes: CubeTensor,
@@ -49,11 +43,30 @@ impl BrokerOrders {
         .into_iter()
     }
 
+    pub(in crate::simulation) fn discovery_dispatch(
+        &self,
+        device: &Device,
+        config: &Configuration,
+    ) -> crate::simulation::system::Dispatch {
+        prepare_discovery::launch(
+            &device.client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(1),
+            config.launch(),
+            self.dispatches.buffer_arg(),
+            device.workgroup,
+        );
+        orders::dispatch(
+            &self.dispatches,
+            0,
+            (config.actors - config.first_firm).div_ceil(device.workgroup) as usize,
+        )
+    }
+
     pub(in crate::simulation) fn allocate(
         &self,
         gpu: DeviceEconomy<'_>,
         parameters: &EconomyParameters,
-        pass: RequestPass,
     ) {
         let device = gpu.device;
         let firms = (gpu.config.actors - gpu.config.first_firm) as usize;
@@ -62,24 +75,22 @@ impl BrokerOrders {
             let dim = CubeDim::new_1d(device.workgroup);
             request_flags::launch(
                 &device.client,
-                groups.clone(),
+                device.count(firms.div_ceil(32)),
                 dim,
                 gpu.config.launch(),
                 self.prefixes.buffer_arg(),
                 parameters.launch(),
-                pass,
             );
-            parallel::scan(device, &self.prefixes, 0, firms);
+            parallel::scan(device, &self.prefixes, 0, firms.div_ceil(32));
             encode_orders::launch(
                 &device.client,
-                groups.clone(),
+                device.count(firms.div_ceil(32)),
                 dim,
                 gpu.config.launch(),
                 self.scratch.buffer_arg(),
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
                 parameters.launch(),
-                pass,
             );
             orders::prepare_dispatch(device, &self.control, &self.dispatches, firms);
             let source = MarketSort::encode_keys(
@@ -105,7 +116,6 @@ impl BrokerOrders {
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
                 source,
-                pass,
             );
             let hierarchy = ScanHierarchy::new(0, firms, device.workgroup, 2);
             for level in &hierarchy.levels {
@@ -139,10 +149,15 @@ impl BrokerOrders {
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
                 source,
-                pass,
             );
         }
     }
+}
+
+#[cube(launch)]
+fn prepare_discovery(config: EconomyConfig, dispatches: &mut [u32], workgroup: u32) {
+    let count = config.price_table[base(&config) + comptime!(DISCOVERY_COUNT)].load();
+    orders::store_dispatch(dispatches, 0, ceildiv(count, workgroup));
 }
 
 #[cube]
@@ -152,42 +167,22 @@ fn rotated_buyer(config: &EconomyConfig, parameters: &EconomyParameters, slot: u
     config.first_firm + (slot + start) % firms
 }
 
-#[cube]
-fn batch_count(config: &EconomyConfig, broker: u32, #[comptime] pass: RequestPass) -> u32 {
-    read(
-        config,
-        broker,
-        comptime!(match pass {
-            RequestPass::Established => Column::RequestCount,
-            RequestPass::Discovery => Column::AlternateCount,
-        }),
-    )
-}
-
 #[cube(launch)]
-fn request_flags(
-    mut config: EconomyConfig,
-    flags: &mut [u32],
-    mut parameters: EconomyParameters,
-    #[comptime] pass: RequestPass,
-) {
+fn request_flags(mut config: EconomyConfig, flags: &mut [u32], mut parameters: EconomyParameters) {
     parameters.refresh(&mut config);
-    let slot = ABSOLUTE_POS as u32;
-    if slot < config.actors - config.first_firm {
-        let buyer = rotated_buyer(&config, &parameters, slot);
-        let broker = venue(&config, buyer, comptime!(pass));
-        let mut radix = 0u32;
-        if broker < config.actors {
-            let requests = batch_count(&config, broker, comptime!(pass));
+    let word = ABSOLUTE_POS as u32;
+    if word < ceildiv(config.actors - config.first_firm, 32) {
+        let at = request_mask(&config) + word as usize;
+        let mut mask = config.price_table[at].load();
+        let mut large = mask;
+        while mask != 0 {
+            let bit = mask.trailing_zeros();
+            mask &= mask - 1;
+            let buyer = rotated_buyer(&config, &parameters, word * 32 + bit);
+            let broker = read(&config, buyer, comptime!(Column::Matched));
+            let requests = broker_value(&config, broker, comptime!(BrokerField::RequestCount));
             if requests <= comptime!(SMALL_BATCH) {
-                let initial = read(
-                    &config,
-                    broker,
-                    comptime!(match pass {
-                        RequestPass::Established => Column::RequestHead,
-                        RequestPass::Discovery => Column::AlternateHead,
-                    }),
-                );
+                let initial = broker_value(&config, broker, comptime!(BrokerField::RequestHead));
                 let priority =
                     (buyer + parameters.count - parameters.settlement_rotation) % parameters.count;
                 let mut prior = 0u64;
@@ -196,21 +191,26 @@ fn request_flags(
                     let other = (peer + parameters.count - parameters.settlement_rotation)
                         % parameters.count;
                     if other < priority {
-                        prior += u64::cast_from(amount(&config, peer, comptime!(pass)));
+                        prior +=
+                            u64::cast_from(read(&config, peer, comptime!(Column::RequestQuantity)));
                     }
                     peer = read(&config, peer, comptime!(Column::RequestNext));
                 }
-                let available = u64::cast_from(remaining(&config, broker, comptime!(pass)));
+                let available = u64::cast_from(broker_value(
+                    &config,
+                    broker,
+                    comptime!(BrokerField::Capacity),
+                ));
                 let accepted = min(
-                    u64::cast_from(amount(&config, buyer, comptime!(pass))),
+                    u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
                     available - min(available, prior),
                 );
-                apply(&config, buyer, broker, accepted as u32, comptime!(pass));
-            } else {
-                radix = 1;
+                apply(&config, buyer, broker, accepted as u32);
+                large &= !(1u32 << bit);
             }
         }
-        flags[slot as usize] = radix;
+        config.price_table[at].store(large);
+        flags[word as usize] = large.count_ones();
     }
 }
 
@@ -221,23 +221,25 @@ fn encode_orders(
     prefix: &[u32],
     control: &[Atomic<u32>],
     mut parameters: EconomyParameters,
-    #[comptime] pass: RequestPass,
 ) {
     parameters.refresh(&mut config);
-    let slot = ABSOLUTE_POS as u32;
+    let word = ABSOLUTE_POS as u32;
     let firms = config.actors - config.first_firm;
-    if slot < firms {
-        let buyer = rotated_buyer(&config, &parameters, slot);
-        let broker = venue(&config, buyer, comptime!(pass));
-        let rank = prefix[slot as usize];
-        if broker < config.actors
-            && batch_count(&config, broker, comptime!(pass)) > comptime!(SMALL_BATCH)
-        {
-            scratch[(rank - 1) as usize] = broker - config.first_firm;
-            scratch[(firms + rank - 1) as usize] = buyer;
+    if word < ceildiv(firms, 32) {
+        let mut mask = config.price_table[request_mask(&config) + word as usize].load();
+        let end = prefix[word as usize];
+        let mut pos = end - mask.count_ones();
+        while mask != 0 {
+            let bit = mask.trailing_zeros();
+            mask &= mask - 1;
+            let buyer = rotated_buyer(&config, &parameters, word * 32 + bit);
+            scratch[pos as usize] =
+                read(&config, buyer, comptime!(Column::Matched)) - config.first_firm;
+            scratch[(firms + pos) as usize] = buyer;
+            pos += 1;
         }
-        if slot + 1 == firms {
-            control[CONSTRUCTED_EVENTS_WORD].store(rank);
+        if word + 1 == ceildiv(firms, 32) {
+            control[CONSTRUCTED_EVENTS_WORD].store(end);
         }
     }
 }
@@ -249,7 +251,6 @@ fn request_amounts(
     sums: &mut [u32],
     control: &[Atomic<u32>],
     source: u32,
-    #[comptime] pass: RequestPass,
 ) {
     let slot = ABSOLUTE_POS as u32;
     let firms = config.actors - config.first_firm;
@@ -257,7 +258,7 @@ fn request_amounts(
         let mut value = 0u32;
         if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
             let buyer = scratch[(source + firms + slot) as usize];
-            value = amount(&config, buyer, comptime!(pass));
+            value = read(&config, buyer, comptime!(Column::RequestQuantity));
         }
         sums[2 * slot as usize] = value;
         sums[2 * slot as usize + 1] = 0;
@@ -316,7 +317,6 @@ fn accept_orders(
     sums: &[u32],
     control: &[Atomic<u32>],
     source: u32,
-    #[comptime] pass: RequestPass,
 ) {
     let slot = ABSOLUTE_POS as u32;
     if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
@@ -340,12 +340,12 @@ fn accept_orders(
                 before -= load_sum(sums, first - 1);
             }
         }
-        let capacity = remaining(&config, broker, comptime!(pass));
+        let capacity = broker_value(&config, broker, comptime!(BrokerField::Capacity));
         let accepted = min(
-            u64::cast_from(amount(&config, buyer, comptime!(pass))),
+            u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
             u64::cast_from(capacity) - min(before, u64::cast_from(capacity)),
         ) as u32;
-        apply(&config, buyer, broker, accepted, comptime!(pass));
+        apply(&config, buyer, broker, accepted);
     }
 }
 
@@ -369,19 +369,24 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         base + HEADER,
         firms * FIRM_WORDS,
     );
-    let mut rows = vec![u32::MAX; firms * FIRM_WORDS];
+    let mut rows = device.read(&region)?;
     let brokers = [0usize, 1];
     let wanted = 4_000_000_000u32;
     let capacities = [wanted + 45, wanted + 47];
     for broker in brokers {
-        let row = &mut rows[broker * FIRM_WORDS..][..FIRM_WORDS];
-        row[Column::Capacity as usize] = capacities[broker];
-        row[Column::Committed as usize] = 0;
-        row[Column::RequestCount as usize] = ((firms - broker) / 2) as u32;
+        let count = config.broker_directory.actors.len();
+        let offset = config.price_table.meta.num_elements() - (count - broker) * BROKER_WORDS;
+        let mut fields = [0; BROKER_HEADER];
+        fields[BrokerField::Capacity as usize] = capacities[broker];
+        fields[BrokerField::RequestCount as usize] = ((firms - broker) / 2) as u32;
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(&config.price_table, offset, BROKER_HEADER),
+            &fields,
+        );
     }
     for buyer in 2..firms {
         let row = &mut rows[buyer * FIRM_WORDS..][..FIRM_WORDS];
-        row[Column::Venue as usize] = (first + buyer % 2) as u32;
+        row[Column::Matched as usize] = config.broker_directory.actors[buyer % 2];
         row[Column::Ask as usize] = 80;
         row[Column::PriceTarget as usize] = wanted;
         row[Column::UnitScore as usize] = 82;
@@ -395,9 +400,22 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         first + firms,
     )?;
     parameters.settlement_rotation = (first + 69) as u32;
+    let mut mask = vec![0; firms.div_ceil(32)];
+    for buyer in 2..firms {
+        let priority = (buyer + firms - 69) % firms;
+        mask[priority / 32] |= 1u32 << (priority % 32);
+    }
+    device.write(
+        &crate::simulation::gpu::tensor::word_slice(
+            &config.price_table,
+            base + HEADER + (FIRM_WORDS + 1) * firms.next_multiple_of(256),
+            mask.len(),
+        ),
+        &mask,
+    );
     config
         .commercial_orders
-        .allocate(simulation.gpu(), &parameters, RequestPass::Established);
+        .allocate(simulation.gpu(), &parameters);
     let allocated = device.read(&region)?;
     let mut remaining = capacities;
     for buyer in (69..firms).chain(2..69) {

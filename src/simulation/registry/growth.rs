@@ -135,6 +135,7 @@ impl Simulation {
             &self.metadata.actors,
             &metadata,
             &rental_changes,
+            &batch.brokers,
         );
         config.set_state_stride(&self.device, stride as u32);
         if std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {

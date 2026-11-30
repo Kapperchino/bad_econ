@@ -10,6 +10,7 @@ mod bread;
 mod candidates;
 mod demand;
 mod matching;
+use matching::record_purchase;
 mod prepare;
 mod queue;
 mod ranking;
@@ -91,9 +92,7 @@ pub(in crate::simulation) enum SearchStage {
     RequestBroker,
     QueueBrokerDiscovery,
     DiscoverBrokers,
-    CountBrokers,
-    BrokerDirectoryEnds,
-    FillBrokerDirectory,
+    PublishBrokerOrders,
     ReserveBrokerCapacity,
     CollectStaple,
     SearchIndexed,
@@ -335,9 +334,7 @@ impl GpuPass<SearchInput> for Search {
                 SearchStage::RequestBroker => exchange::request(&mut input),
                 SearchStage::QueueBrokerDiscovery => exchange::enqueue(&mut input),
                 SearchStage::DiscoverBrokers => exchange::discover(&mut input),
-                SearchStage::CountBrokers => exchange::count_directory(&input),
-                SearchStage::BrokerDirectoryEnds => exchange::directory_ends(&input),
-                SearchStage::FillBrokerDirectory => exchange::fill_directory(&input),
+                SearchStage::PublishBrokerOrders => exchange::publish(&mut input),
                 SearchStage::ReserveBrokerCapacity => exchange::reserve(&mut input),
                 SearchStage::IndexLocalShops => local::index_pickups(&mut input),
                 SearchStage::IndexStapleShops => {

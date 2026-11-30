@@ -374,13 +374,8 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, ForwardExchangeListings);
             self.launch(simulation, ExtendExchangeListings);
             self.launch(simulation, RequestBroker);
-            self.allocate_broker_requests(simulation, search::exchange::RequestPass::Established);
             self.launch(simulation, QueueBrokerDiscovery);
-            self.launch(simulation, CountBrokers);
-            self.launch(simulation, BrokerDirectoryEnds);
-            self.launch(simulation, FillBrokerDirectory);
             self.launch(simulation, DiscoverBrokers);
-            self.allocate_broker_requests(simulation, search::exchange::RequestPass::Discovery);
         }
         self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
@@ -412,6 +407,8 @@ impl<'a> OrderSearch<'a> {
         };
         self.launch(simulation, stage);
         if exchange {
+            self.allocate_broker_requests(simulation);
+            self.launch(simulation, PublishBrokerOrders);
             self.launch(simulation, ReserveBrokerCapacity);
         }
         self.filter_orders(simulation);
@@ -428,20 +425,15 @@ impl<'a> OrderSearch<'a> {
         self.report_orders(simulation)
     }
 
-    fn allocate_broker_requests(
-        &self,
-        simulation: &Simulation,
-        pass: search::exchange::RequestPass,
-    ) {
+    fn allocate_broker_requests(&self, simulation: &Simulation) {
         let window = self.round.profile.start(&simulation.device);
-        simulation.config.commercial_orders.allocate(
-            simulation.gpu(),
-            &self.round.parameters,
-            pass,
-        );
+        simulation
+            .config
+            .commercial_orders
+            .allocate(simulation.gpu(), &self.round.parameters);
         self.round
             .profile
-            .end(&simulation.device, window, "BROKER", pass);
+            .end(&simulation.device, window, "BROKER", "AllocateSelected");
     }
 
     fn filter_orders(&self, simulation: &Simulation) {
@@ -478,7 +470,6 @@ impl<'a> OrderSearch<'a> {
     fn dispatch(&self, simulation: &Simulation, stage: SearchStage) {
         use SearchStage::*;
         let workgroup = match (stage, &simulation.device.cube) {
-            (BrokerDirectoryEnds, _) => 256,
             (PrepareSelected | SortOrderTiles | RefreshBreadOffers, Device::Metal(_)) => 256,
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
@@ -620,16 +611,22 @@ impl<'a> OrderSearch<'a> {
                 | ShareExchangeListings
                 | ForwardExchangeListings
                 | ExtendExchangeListings
-                | DiscoverBrokers
-                | CountBrokers
-                | FillBrokerDirectory
                 | ReserveBrokerCapacity,
                 _,
             ) => device
-                .count(count - simulation.config.first_firm as usize)
+                .count(simulation.config.broker_directory.actors.len())
                 .into(),
-            (BrokerDirectoryEnds, _) => CubeCount::Static(1, 1, 1).into(),
-            (RequestBroker | QueueBrokerDiscovery, _) => device.count(count).into(),
+            (
+                RequestBroker | QueueBrokerDiscovery | DiscoverBrokers | PublishBrokerOrders,
+                Device::Metal(_),
+            ) => CubeCount::Static(groups.clamp(1, 32) as u32, 1, 1).into(),
+            (RequestBroker | QueueBrokerDiscovery | PublishBrokerOrders, _) => {
+                orders::dispatch(dispatches, orders::SEARCH_COMPACT_DISPATCH, groups)
+            }
+            (DiscoverBrokers, _) => simulation
+                .config
+                .commercial_orders
+                .discovery_dispatch(device, &simulation.config),
             (IndexLocalShops, _) => device.count(search::LOCAL_SIDE.pow(2) as usize).into(),
             (ListInputOffers | IndexStapleShops, _) => device.count(self.members).into(),
             (CollectStaple | CollectLocal, _) => {

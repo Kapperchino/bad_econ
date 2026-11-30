@@ -218,14 +218,16 @@ impl Simulation {
             self.config.home_mode,
         ) {
             let parameters = self.parameters(phase, market, 0, self.metadata.actors.len())?;
-            self.config.producer_orders.collect(
-                self.gpu(),
-                &self.spatial,
-                &self.control,
-                &parameters,
-                BidRound::Open,
-                sellers,
-            );
+            crate::simulation::runtime::profiling::commercial_stage(self, "ProducerOrders", || {
+                self.config.producer_orders.collect(
+                    self.gpu(),
+                    &self.spatial,
+                    &self.control,
+                    &parameters,
+                    BidRound::Open,
+                    sellers,
+                );
+            });
         }
         match self.market_execution {
             _ if self.market_has_freight(market) => {
@@ -264,7 +266,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
         let started = Instant::now();
-        let profile = MarketProfile::new(&self.device, self.day + 1);
+        let profile = MarketProfile::new(&self.device, self.day + 1, market);
         let mut round = MarketRound::new(self, market, phase, trace, &profile)?;
         round.initialize(self);
         round.parameters.clock = round.clock(self, self.market_replay);
@@ -293,7 +295,7 @@ impl Simulation {
 
     fn continue_input(&mut self, market: Market, capacity: usize) -> Result<MatchingState> {
         use crate::simulation::economy::market::MarketStart;
-        let profile = MarketProfile::Disabled;
+        let profile = MarketProfile::new(&self.device, self.day + 1, market);
         let mut round = MarketRound::new(
             self,
             market,
@@ -307,6 +309,8 @@ impl Simulation {
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
         round.finish_commercial(self)?;
         round.record_feedback(self);
+        self.readback_bytes +=
+            profile.resolve(market, self.matching_round, &self.config, &self.control)?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 
@@ -654,7 +658,7 @@ impl<'a> MarketRound<'a> {
             && self.parameters.discovery.indexed()
         {
             let metrics = self.commercial_metrics(simulation);
-            exchange::finish(simulation, &self.parameters, metrics);
+            exchange::finish(simulation, &self.parameters, metrics, self.profile);
             if metrics == Feature::Enabled {
                 simulation.readback_bytes += exchange::report(simulation, self.market, self.index)?;
             }

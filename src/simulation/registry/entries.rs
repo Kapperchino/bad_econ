@@ -98,6 +98,7 @@ pub(in crate::simulation) struct EntryBatch {
     pub metadata: State,
     pub readback_bytes: u64,
     pub formations: Vec<enterprise::HouseholdFormation>,
+    pub brokers: Vec<u32>,
     indices: CubeTensor,
     values: CubeTensor,
 }
@@ -243,6 +244,16 @@ impl EntryBatch {
             })
             .collect::<Vec<_>>();
         Ok(Self {
+            brokers: (selected.len()..compact_count)
+                .filter(|&i| {
+                    matches!(
+                        scenario.config().commercial_networks,
+                        crate::domain::enterprise::CommercialNetworks::Enabled
+                    ) && compact.get(Field::EnterpriseModel, i)
+                        == crate::domain::enterprise::EnterpriseModel::Distributor as u64
+                })
+                .map(|i| global_actor(i) as u32)
+                .collect(),
             metadata: grown,
             readback_bytes: gathered.readback_bytes,
             formations,

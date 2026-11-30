@@ -171,9 +171,14 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        economy::market::search::exchange::begin_day(self);
-        self.refresh_freight_quotes();
-        economy::market::search::wholesale::publish(self.gpu());
+        use crate::simulation::runtime::profiling::commercial_stage;
+        commercial_stage(self, "DailyBrokerAccounts", || {
+            economy::market::search::exchange::begin_day(self)
+        });
+        commercial_stage(self, "FreightQuotes", || self.refresh_freight_quotes());
+        commercial_stage(self, "WholesaleQuotes", || {
+            economy::market::search::wholesale::publish(self.gpu())
+        });
         self.freight_activity = match self.freight_activity {
             #[cfg(test)]
             FreightActivity::Unconditional => FreightActivity::Unconditional,
@@ -292,6 +297,17 @@ mod tests {
                 })
                 .collect(),
         });
+        config.distributors = [3]
+            .into_iter()
+            .map(|firm| crate::domain::enterprise::MerchantSite {
+                firm,
+                good: Good::Tools,
+                handling_minutes: 60,
+                units_per_shift: 1,
+                reserve_days: 3,
+                margin_per_mille: 100,
+            })
+            .collect();
         let scenario = Scenario::new(config)?;
         let seller = scenario.index_of(2).unwrap();
         let broker = scenario.index_of(3).unwrap();
@@ -422,6 +438,17 @@ mod tests {
             })
             .collect(),
         });
+        config.distributors = [3, 5, 7]
+            .into_iter()
+            .map(|firm| crate::domain::enterprise::MerchantSite {
+                firm,
+                good: Good::Tools,
+                handling_minutes: 60,
+                units_per_shift: 1,
+                reserve_days: 3,
+                margin_per_mille: 100,
+            })
+            .collect();
         let scenario = Scenario::new(config)?;
         let seller = scenario.index_of(2).unwrap();
         let broker = scenario.index_of(3).unwrap();
@@ -510,7 +537,8 @@ mod tests {
         for buyer in buyers {
             let units = state.get(Field::Transit, buyer);
             assert!(units > 0);
-            let fee = units * 80 * 41 / 1000;
+            let gross = units * 80 * 41 / 1000;
+            let fee = gross - gross / 4;
             assert_eq!(
                 initial.get(Field::Cash, buyer) - state.get(Field::Cash, buyer),
                 units * 80 + fee

@@ -13,7 +13,7 @@ pub(in crate::simulation::economy) fn field(
 }
 
 #[cube]
-fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
+pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
     exchange::portfolio_base(config)
         + (buyer - config.first_firm) as usize * comptime!(PORTFOLIO_WORDS)
 }
@@ -228,6 +228,9 @@ impl Relationship {
                 accumulated.value,
                 ticks(u32::MAX, u32::MAX),
             );
+            if !full {
+                exchange::invalidate_topology(config, buyer);
+            }
             config.price_table[at + 5].store(importance.extract(LOW_WORD));
             config.price_table[at + 6].store(importance.extract(HIGH_WORD));
             config.price_table[at].store(key);

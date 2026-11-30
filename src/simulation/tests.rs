@@ -1183,6 +1183,9 @@ fn sparse_market_scenario() -> Result<Scenario> {
     let generated = Scenario::industrial(67, 42, Experiment::Concentrated)?;
     let initial = generated.initial()?;
     let mut config = generated.config().clone();
+    if let Some(food) = config.food.as_mut() {
+        food.milling = crate::domain::food::MillCalibration::Historical;
+    }
     let households = config.households as usize;
     config.population = Some(Population {
         households: (0..households)
@@ -1217,7 +1220,7 @@ fn sparse_market_scenario() -> Result<Scenario> {
                     cash: initial.get(Field::Cash, firm),
                     inventories: Good::ALL.map(|good| initial.get(Field::inventory(good), firm)),
                     capacity: actor.capacity,
-                    technique: generated.technique(firm),
+                    technique: generated.configured_technique(firm),
                     wage: initial.get(Field::Wage, firm) as u32,
                     price: initial.get(Field::Price, firm) as u32,
                 })

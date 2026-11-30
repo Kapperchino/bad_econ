@@ -12,6 +12,7 @@ use std::{cell::RefCell, fmt::Debug, time::Instant};
 pub(in crate::simulation) enum MarketProfile {
     Disabled,
     Enabled(RefCell<Vec<Measurement>>),
+    Commercial(RefCell<Vec<Measurement>>),
     Freight(RefCell<FreightProfile>),
 }
 
@@ -68,7 +69,7 @@ impl FreightProfile {
 }
 
 impl MarketProfile {
-    pub(in crate::simulation) fn new(device: &Device, day: u64) -> Self {
+    pub(in crate::simulation) fn new(device: &Device, day: u64, market: Market) -> Self {
         match day == profiling_day() {
             true if std::env::var_os("BAD_ECON_PROFILE_FREIGHT").is_some() => {
                 Self::Freight(RefCell::new(FreightProfile {
@@ -77,6 +78,11 @@ impl MarketProfile {
                     dispatches: 0,
                     completed: Vec::new(),
                 }))
+            }
+            true if matches!(market, Market::Input(_))
+                && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some() =>
+            {
+                Self::Commercial(RefCell::default())
             }
             true if std::env::var_os("BAD_ECON_PROFILE_DEVICE").is_some() => {
                 Self::Enabled(RefCell::default())
@@ -132,7 +138,7 @@ impl MarketProfile {
     pub(in crate::simulation) fn start(&self, device: &Device) -> Option<ProfileWindow> {
         match self {
             Self::Disabled | Self::Freight(_) => None,
-            Self::Enabled(_) => Some(
+            Self::Enabled(_) | Self::Commercial(_) => Some(
                 device
                     .client
                     .profile_start()
@@ -148,7 +154,9 @@ impl MarketProfile {
         family: &'static str,
         stage: impl Debug,
     ) {
-        if let (Self::Enabled(measurements), Some(window)) = (self, window) {
+        if let (Self::Enabled(measurements) | Self::Commercial(measurements), Some(window)) =
+            (self, window)
+        {
             measurements.borrow_mut().push(Measurement {
                 family,
                 stage: format!("{stage:?}"),
@@ -175,7 +183,7 @@ impl MarketProfile {
                 Ok(WaveBookings::BYTES as u64)
             }
             Self::Disabled | Self::Freight(_) => Ok(0),
-            Self::Enabled(measurements) => {
+            Self::Enabled(measurements) | Self::Commercial(measurements) => {
                 for measurement in measurements.into_inner() {
                     let method = measurement.duration.timing_method();
                     let elapsed = pollster::block_on(measurement.duration.resolve());
@@ -194,6 +202,38 @@ impl MarketProfile {
                 }
                 Ok(0)
             }
+        }
+    }
+}
+
+pub(in crate::simulation) fn commercial_stage(
+    simulation: &crate::simulation::Simulation,
+    stage: &str,
+    launch: impl FnOnce(),
+) {
+    let device = &simulation.device;
+    let day = simulation.day + 1;
+    let window = (day == profiling_day()
+        && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some())
+    .then(|| {
+        device
+            .client
+            .profile_start()
+            .expect("commercial profile start")
+    });
+    launch();
+    if let Some(window) = window {
+        let duration = device
+            .client
+            .profile_end(window)
+            .expect("commercial profile end");
+        let method = duration.timing_method();
+        match pollster::block_on(duration.resolve()) {
+            Some(ticks) => eprintln!(
+                "GPU COMMERCIAL day={day} {stage} {method} {:.3}",
+                ticks.duration().as_secs_f64() * 1000.0
+            ),
+            None => eprintln!("GPU COMMERCIAL day={day} {stage} unmeasured"),
         }
     }
 }

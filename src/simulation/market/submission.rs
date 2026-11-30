@@ -49,7 +49,7 @@ impl MarketRound<'_> {
             (
                 Trace::Discard,
                 4096..,
-                MarketProfile::Disabled,
+                MarketProfile::Disabled | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
                 MarketSort::Profiled,
                 _,
@@ -57,7 +57,7 @@ impl MarketRound<'_> {
             (
                 Trace::Discard,
                 4096..,
-                MarketProfile::Disabled,
+                MarketProfile::Disabled | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
                 _,
                 cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),
@@ -200,6 +200,7 @@ impl MarketRound<'_> {
                 self.market,
                 simulation.config.home_mode,
             ) {
+                let window = self.profile.start(&simulation.device);
                 simulation.config.producer_orders.collect(
                     simulation.gpu(),
                     &simulation.spatial,
@@ -208,6 +209,8 @@ impl MarketRound<'_> {
                     super::BidRound::Continue,
                     sellers,
                 );
+                self.profile
+                    .end(&simulation.device, window, "COMMERCIAL", "ProducerOrders");
             }
             self.prepare_bounded_input(simulation, capacity, key.routing)
         })
@@ -248,26 +251,31 @@ impl MarketRound<'_> {
         self,
         simulation: &mut Simulation,
         key: MarketKey,
-        encode: impl FnMut(&mut Simulation) -> Result<u32>,
+        mut encode: impl FnMut(&mut Simulation) -> Result<u32>,
     ) -> Result<u32> {
-        let mut graphs = std::mem::take(&mut simulation.market_graphs);
-        let result = graphs.run(simulation, key, encode);
-        if let (Ok(source), GraphScope::FullMarket, RouteAvailability::Dormant, true) = (
-            &result,
-            key.scope,
-            key.routing,
-            simulation.market_has_freight(self.market),
-        ) {
-            graphs.prepare(
-                MarketKey {
-                    routing: RouteAvailability::Available,
-                    ..key
-                },
-                *source,
-            );
+        match self.profile {
+            MarketProfile::Disabled => {
+                let mut graphs = std::mem::take(&mut simulation.market_graphs);
+                let result = graphs.run(simulation, key, encode);
+                if let (Ok(source), GraphScope::FullMarket, RouteAvailability::Dormant, true) = (
+                    &result,
+                    key.scope,
+                    key.routing,
+                    simulation.market_has_freight(self.market),
+                ) {
+                    graphs.prepare(
+                        MarketKey {
+                            routing: RouteAvailability::Available,
+                            ..key
+                        },
+                        *source,
+                    );
+                }
+                simulation.market_graphs = graphs;
+                result
+            }
+            _ => encode(simulation),
         }
-        simulation.market_graphs = graphs;
-        result
     }
 
     fn prepare_and_settle(self, simulation: &mut Simulation) -> Result<u32> {

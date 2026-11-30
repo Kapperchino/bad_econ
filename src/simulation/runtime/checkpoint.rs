@@ -100,7 +100,10 @@ impl Simulation {
         ) {
             match direction {
                 CopyDirection::Save => tensor::copy_contiguous(&self.device, &live, &audited),
-                CopyDirection::Restore => tensor::copy_contiguous(&self.device, &audited, &live),
+                CopyDirection::Restore => {
+                    tensor::copy_contiguous(&self.device, &audited, &live);
+                    crate::simulation::economy::market::search::exchange::restore_topology(self);
+                }
             }
         }
         if profile {
