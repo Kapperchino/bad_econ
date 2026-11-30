@@ -27,6 +27,8 @@ use anyhow::Result;
 use cubecl::{CubeCount, CubeDim, Device};
 use std::time::Instant;
 
+mod frozen;
+
 struct OrderSearch<'a> {
     round: MarketRound<'a>,
     collection: OrderCollection,
@@ -380,9 +382,9 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, ShareExchangeListings);
             self.launch(simulation, ForwardExchangeListings);
             self.launch(simulation, ExtendExchangeListings);
-            self.launch(simulation, RequestBroker);
+            self.search_brokers(simulation, RequestBroker)?;
             self.launch(simulation, QueueBrokerDiscovery);
-            self.launch(simulation, DiscoverBrokers);
+            self.search_brokers(simulation, DiscoverBrokers)?;
         }
         self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
@@ -499,7 +501,12 @@ impl<'a> OrderSearch<'a> {
 
     fn dispatch(&self, simulation: &Simulation, stage: SearchStage) {
         use SearchStage::*;
-        let workgroup = match (stage, &simulation.device.cube) {
+        let dispatch_stage = match stage {
+            ScanBrokerRelationships => RequestBroker,
+            ScanRegionalBrokers => DiscoverBrokers,
+            _ => stage,
+        };
+        let workgroup = match (dispatch_stage, &simulation.device.cube) {
             (PrepareSelected | SortOrderTiles | RefreshBreadOffers, Device::Metal(_)) => 256,
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
@@ -531,7 +538,7 @@ impl<'a> OrderSearch<'a> {
         }
         MarketSearch::launch(
             &simulation.device,
-            self.dispatch_count(simulation, stage, workgroup),
+            self.dispatch_count(simulation, dispatch_stage, workgroup),
             CubeDim::new_1d(workgroup),
             SearchInputLaunch {
                 state: simulation.state.buffer_arg(),
@@ -570,6 +577,7 @@ impl<'a> OrderSearch<'a> {
                     SearchStage::DiscoverRetryBrokers,
                 ),
             },
+            (ScanBrokerRelationships | ScanRegionalBrokers, _) => unreachable!(),
             (RetryBrokerCapacity, _) => CubeCount::Static(
                 (simulation.config.broker_directory.actors.len() as u32)
                     .div_ceil(workgroup)

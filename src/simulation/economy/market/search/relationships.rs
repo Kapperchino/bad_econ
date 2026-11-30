@@ -30,42 +30,69 @@ pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn adjust_rate(
-    ledger: &Ledger<'_>,
-    broker: u32,
-    pressure: u32,
-    units: Ticks,
-    revenue: Ticks,
-) {
+fn take_daily(config: &EconomyConfig, at: usize) -> Ticks {
+    ticks(
+        config.commercial().portfolios[at].exchange(0),
+        config.commercial().portfolios[at + 1].exchange(0),
+    )
+}
+
+#[cube]
+fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
+    let mut low = 5u32;
+    let mut high = 150u32;
+    while low < high {
+        let mid = (low + high) / 2;
+        let gross = (turnover / 1000) * u64::cast_from(mid)
+            + ((turnover % 1000) * u64::cast_from(mid)) / 1000;
+        let factor = u64::cast_from(1000 + markup);
+        let covered = (gross / factor) * 1000 + ((gross % factor) * 1000) / factor;
+        if covered >= cost {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
+}
+
+#[cube]
+pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units: Ticks) {
     let config = ledger.config;
     let row = portfolio(config, broker);
     let previous = config.commercial().portfolios[row + 1].load();
-    let customers = config.commercial().portfolios[row + 2].exchange(0);
+    let orders = config.commercial().portfolios[row + 2].exchange(0);
     let returning = config.commercial().portfolios[row + 3].exchange(0);
+    let turnover = take_daily(config, row + comptime!(TURNOVER));
+    let referrals = take_daily(config, row + comptime!(REFERRAL_EXPENSE));
     let rate = commission_rate(config, broker);
     let mut next = rate;
-    let retained = returning >= ceildiv(previous, 2);
-    if pressure >= 850 && customers >= previous && retained && !equal(revenue, zero()) {
-        next = min(rate + 1, 150);
-    } else if previous > 0 && (pressure <= 250 || customers < previous || !retained) {
-        next = max(rate - 1, 5);
-    }
-    if customers > 1 && !equal(units, zero()) {
-        let wage = max(ledger.number(Field::Wage, broker), 1);
-        let paid_minutes = native(revenue) / u64::cast_from(wage);
-        let minutes = u64::cast_from(ledger.number(Field::BasicLaborMinutes, broker));
-        let output = u64::cast_from(max(ledger.number(Field::BasicOutputTicks, broker), 1));
-        let quantity = min(native(units), u64::cast_from(u32::MAX));
-        let handling = (quantity * minutes + output - 1) / output;
-        let orders = u64::cast_from(customers);
-        let setup = comptime!(DESK_MINUTES);
-        let cost = setup + orders + handling;
-        let saved = min(setup * (orders - 1), paid_minutes - min(paid_minutes, cost));
-        let discount = u32::cast_from(saved * u64::cast_from(next) / max(paid_minutes, 1));
-        next = max(next - discount, 5);
+    if !equal(turnover, zero()) {
+        let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
+        let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
+        let mut faults = KernelFaults::none();
+        let handling = CheckedTicks::ceiling_ratio(units, minutes, output).accumulate(&mut faults);
+        let administration = plus(ticks(orders, 0), ticks(comptime!(DESK_MINUTES as u32), 0)).value;
+        let work = plus(handling, administration).accumulate(&mut faults);
+        let wages = times(work, max(ledger.number(Field::Wage, broker), 1)).accumulate(&mut faults);
+        let cost = plus(wages, referrals).accumulate(&mut faults);
+        let margin = min(ledger.number(Field::RetailMargin, broker), 1000);
+        let retained = returning >= ceildiv(previous, 2) && orders >= previous;
+        let markup = select(
+            pressure >= 850 && retained,
+            margin + margin / 2,
+            select(pressure <= 250 || !retained, margin / 2, margin),
+        );
+        let target = sustainable_rate(
+            native(turnover),
+            select(faults.is_empty(), native(cost), u64::MAX),
+            markup,
+        );
+        let step = ceildiv(max(rate, target) - min(rate, target), 4);
+        next = select(rate < target, rate + step, rate - step);
     }
     config.commercial().portfolios[row].store(next);
-    config.commercial().portfolios[row + 1].store(customers);
+    config.commercial().portfolios[row + 1].store(orders);
 }
 
 #[cube]

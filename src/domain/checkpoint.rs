@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 37;
+const CHECKPOINT_VERSION: u32 = 38;
 const LEGACY_USED_FIELDS: usize = Field::MaintenanceWork as usize;
 const LEGACY_FIELD_GAP: usize = USED_FIELDS - LEGACY_USED_FIELDS;
 
@@ -90,7 +90,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             .get("version")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(23..=36) => (),
+            Some(23..=37) => (),
             Some(version) if version == u64::from(CHECKPOINT_VERSION) => (),
             _ => Err(anyhow!(
                 "unsupported checkpoint format: expected 23 through {CHECKPOINT_VERSION}"
@@ -289,15 +289,18 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             current.version = CHECKPOINT_VERSION;
             current.checksum = Self::checksum(&current.scenario, state)?;
         }
-        if current.version == 36 {
+        if matches!(current.version, 36 | 37) {
+            let stride = match current.version {
+                36 => super::commerce::LEGACY_PORTFOLIO_WORDS,
+                _ => super::commerce::V37_PORTFOLIO_WORDS,
+            };
             let scenario = Scenario::new(current.scenario.clone())?;
             let state = &mut current.state;
             let actors = state.actors.len();
             let firms = actors.saturating_sub(scenario.population_rows());
             let shape = state.commercial_history.is_empty()
                 || (!scenario.config().commercial_networks.is_disabled()
-                    && state.commercial_history.len()
-                        == firms * super::commerce::LEGACY_PORTFOLIO_WORDS);
+                    && state.commercial_history.len() == firms * stride);
             match shape
                 && actors >= scenario.actors()
                 && state.values.len() == scenario.state_len_for(actors)
@@ -307,7 +310,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
                 false => Err(anyhow!("invalid commercial portfolio shape or checksum"))?,
             }
             state.commercial_history =
-                super::commerce::migrate_portfolio(&state.commercial_history);
+                super::commerce::migrate_portfolio(&state.commercial_history, stride);
             current.version = CHECKPOINT_VERSION;
             current.checksum = Self::checksum(&current.scenario, state)?;
         }

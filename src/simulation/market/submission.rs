@@ -49,7 +49,7 @@ impl MarketRound<'_> {
             (
                 Trace::Discard,
                 4096..,
-                MarketProfile::Disabled | MarketProfile::Commercial(_),
+                MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
                 MarketSort::Profiled,
                 _,
@@ -57,7 +57,7 @@ impl MarketRound<'_> {
             (
                 Trace::Discard,
                 4096..,
-                MarketProfile::Disabled | MarketProfile::Commercial(_),
+                MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
                 _,
                 cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),

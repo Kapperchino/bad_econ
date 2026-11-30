@@ -7,7 +7,11 @@ const LEGACY_RELATIONSHIP_WORDS: usize = 5;
 pub(crate) const LEGACY_PORTFOLIO_WORDS: usize =
     PORTFOLIO_HEADER + PORTFOLIO_SLOTS * LEGACY_RELATIONSHIP_WORDS;
 pub(crate) const PORTFOLIO_HEADER: usize = 4;
-pub(crate) const PORTFOLIO_WORDS: usize = PORTFOLIO_HEADER + PORTFOLIO_SLOTS * RELATIONSHIP_WORDS;
+pub(crate) const V37_PORTFOLIO_WORDS: usize =
+    PORTFOLIO_HEADER + PORTFOLIO_SLOTS * RELATIONSHIP_WORDS;
+pub(crate) const TURNOVER: usize = V37_PORTFOLIO_WORDS;
+pub(crate) const REFERRAL_EXPENSE: usize = TURNOVER + 2;
+pub(crate) const PORTFOLIO_WORDS: usize = REFERRAL_EXPENSE + 2;
 
 pub(crate) fn migrate(values: &[u64], actors: usize, first_firm: usize, base: usize) -> Vec<u32> {
     let mut history = vec![0; (actors - first_firm) * PORTFOLIO_WORDS];
@@ -33,14 +37,21 @@ pub(crate) fn migrate(values: &[u64], actors: usize, first_firm: usize, base: us
     history
 }
 
-pub(crate) fn migrate_portfolio(history: &[u32]) -> Vec<u32> {
-    let mut migrated = Vec::with_capacity(history.len() / LEGACY_PORTFOLIO_WORDS * PORTFOLIO_WORDS);
-    for row in history.chunks_exact(LEGACY_PORTFOLIO_WORDS) {
+pub(crate) fn migrate_portfolio(history: &[u32], row_words: usize) -> Vec<u32> {
+    let mut migrated = Vec::with_capacity(history.len() / row_words * PORTFOLIO_WORDS);
+    for row in history.chunks_exact(row_words) {
         migrated.extend_from_slice(&row[..PORTFOLIO_HEADER]);
-        for relationship in row[PORTFOLIO_HEADER..].chunks_exact(LEGACY_RELATIONSHIP_WORDS) {
-            migrated.extend_from_slice(relationship);
-            migrated.extend([0, 0]);
+        match row_words {
+            LEGACY_PORTFOLIO_WORDS => {
+                for relationship in row[PORTFOLIO_HEADER..].chunks_exact(LEGACY_RELATIONSHIP_WORDS)
+                {
+                    migrated.extend_from_slice(relationship);
+                    migrated.extend([0, 0]);
+                }
+            }
+            _ => migrated.extend_from_slice(&row[PORTFOLIO_HEADER..]),
         }
+        migrated.extend([0; PORTFOLIO_WORDS - V37_PORTFOLIO_WORDS]);
     }
     migrated
 }

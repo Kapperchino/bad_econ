@@ -127,6 +127,8 @@ pub(in crate::simulation) enum SearchStage {
     RoadCandidates,
     FinishFiltered,
     Compact,
+    ScanBrokerRelationships,
+    ScanRegionalBrokers,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -344,13 +346,15 @@ impl GpuPass<SearchInput> for Search {
                     exchange::share(&mut input, comptime!(exchange::Propagation::Third))
                 }
                 SearchStage::LocateBrokerCustomers => exchange::locate_customers(&input),
-                SearchStage::RequestBroker => exchange::request(&mut input),
+                SearchStage::RequestBroker | SearchStage::ScanBrokerRelationships => {
+                    exchange::request(&mut input)
+                }
                 SearchStage::QueueBrokerDiscovery => exchange::enqueue(&mut input),
                 SearchStage::QueueBrokerShortfalls => exchange::queue_shortfalls(&input),
                 SearchStage::RetryBrokerCapacity => exchange::retry_capacity(&input),
-                SearchStage::DiscoverBrokers | SearchStage::DiscoverRetryBrokers => {
-                    exchange::discover(&mut input)
-                }
+                SearchStage::DiscoverBrokers
+                | SearchStage::DiscoverRetryBrokers
+                | SearchStage::ScanRegionalBrokers => exchange::discover(&mut input),
                 SearchStage::PublishBrokerOrders => exchange::publish(&mut input),
                 SearchStage::ReserveBrokerCapacity => exchange::reserve(&mut input),
                 SearchStage::IndexLocalShops => local::index_pickups(&mut input),

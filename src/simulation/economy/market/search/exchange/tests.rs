@@ -277,7 +277,7 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
 }
 
 #[test]
-fn brokerage_scale_savings_require_covered_labor_and_survive_a_move_on_gpu() -> anyhow::Result<()> {
+fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Result<()> {
     use crate::domain::RetailAccount;
     use crate::simulation::gpu::tensor::same_buffer;
     let scenario = tools_market()?;
@@ -288,7 +288,9 @@ fn brokerage_scale_savings_require_covered_labor_and_survive_a_move_on_gpu() -> 
     state.commercial_history = vec![0; (count - first) * PORTFOLIO_WORDS];
     for (identity, orders, wage) in [(8, 1, 1), (9, 10, 1), (10, 10, 20)] {
         let broker = scenario.index_of(identity).unwrap();
-        state.commercial_history[(broker - first) * PORTFOLIO_WORDS + 2] = orders;
+        let row = (broker - first) * PORTFOLIO_WORDS;
+        state.commercial_history[row + 2] = orders;
+        state.commercial_history[row + crate::domain::commerce::TURNOVER] = 96000;
         state.set(Field::RetailOpen, broker, 100);
         state.set(Field::Wage, broker, wage);
         state.values[(base + CommercialAccount::BrokerageUnits as usize) * count + broker] = 20;
@@ -313,10 +315,55 @@ fn brokerage_scale_savings_require_covered_labor_and_survive_a_move_on_gpu() -> 
     let history = device.read(&simulation.config.portfolios)?;
     let rates =
         [8, 9, 10].map(|id| history[(scenario.index_of(id).unwrap() - first) * PORTFOLIO_WORDS]);
-    assert_eq!(rates, [25, 24, 25]);
+    assert_eq!(rates, [22, 22, 57]);
     let slot = device.read_range(&directory, broker - first, 1)?[0] as usize;
     let members = device.read_range(&directory, count - first + REGIONS + 1 + slot, 1)?;
     assert_eq!(members, [broker as u32]);
+    Ok(())
+}
+
+#[test]
+fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyhow::Result<()> {
+    use crate::domain::{
+        RetailAccount,
+        commerce::{REFERRAL_EXPENSE, TURNOVER},
+    };
+    use crate::simulation::gpu::tensor::word_slice;
+    let mut config = tools_market()?.config().clone();
+    config.distributors[0].handling_minutes = 3;
+    config.distributors[0].units_per_shift = 2;
+    let scenario = Scenario::new(config)?;
+    let broker = scenario.index_of(8).unwrap();
+    let row = (broker - scenario.population_rows()) * PORTFOLIO_WORDS;
+    let mut state = scenario.initial()?;
+    state.set(Field::Wage, broker, 10);
+    state.set(Field::RetailMargin, broker, 100);
+    state.set(Field::RetailOpen, broker, 100);
+    let field = scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS
+        + CommercialAccount::BrokerageUnits as usize;
+    let device = crate::simulation::tests::device(64)?;
+    let simulation = Simulation::from_state(scenario, state, device.clone())?;
+    let history = &simulation.config.portfolios;
+    let units = word_slice(
+        &simulation.state,
+        2 * (field * simulation.config.state_stride as usize + broker),
+        2,
+    );
+    let mut previous = 25u32;
+    for _ in 0..24 {
+        device.write(&word_slice(history, row + 2, 2), &[10, 10]);
+        device.write(&word_slice(history, row + TURNOVER, 2), &[24000, 0]);
+        device.write(&word_slice(history, row + REFERRAL_EXPENSE, 2), &[30, 0]);
+        device.write(&units, &[60, 0]);
+        begin_day(&simulation);
+        let rate = device.read_range(history, row, 1)?[0];
+        assert!((previous..=55).contains(&rate), "{previous} -> {rate}");
+        previous = rate;
+    }
+    assert_eq!(previous, 55);
+    begin_day(&simulation);
+    assert_eq!(device.read_range(history, row, 1)?, [55]);
+    assert_eq!(device.read_range(history, row + TURNOVER, 4)?, [0; 4]);
     Ok(())
 }
 
@@ -371,7 +418,9 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
     let scenario = tools_market()?;
     let first = scenario.population_rows();
     let broker = scenario.index_of(10).unwrap();
-    let buyers = [11, 12].map(|id| scenario.index_of(id).unwrap());
+    let buyers = [3, 7, 12].map(|id| scenario.index_of(id).unwrap());
+    assert_eq!(buyers[0] % CUSTOMER_SHARDS, buyers[1] % CUSTOMER_SHARDS);
+    assert_ne!(buyers[0] % CUSTOMER_SHARDS, buyers[2] % CUSTOMER_SHARDS);
     let mut initial = scenario.initial()?;
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
     for buyer in buyers {
@@ -386,12 +435,23 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
             0,
         ]);
     }
+    let at = (broker - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+    initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+        Good::Tools as u32 + Good::COUNT as u32,
+        scenario.index_of(8).unwrap() as u32,
+        0,
+        1,
+        0,
+        100,
+        0,
+    ]);
+    initial.set(Field::RetailOpen, broker, 100);
     let device = crate::simulation::tests::device(64)?;
     let simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.config;
-    device.write(&word_slice(&simulation.control, SEARCHES_WORD, 1), &[2]);
-    for heavy in [0, 1] {
-        for order in [buyers, [buyers[1], buyers[0]]] {
+    device.write(&word_slice(&simulation.control, SEARCHES_WORD, 1), &[3]);
+    for heavy in 0..buyers.len() {
+        for order in [buyers, [buyers[2], buyers[1], buyers[0]]] {
             profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
             device.write(&simulation.searches.requests, &order.map(|id| id as u32));
             for (index, id) in buyers.into_iter().enumerate() {
@@ -405,6 +465,7 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
                 );
             }
             profile_stage(&simulation, SearchStage::LocateBrokerCustomers)?;
+            profile_stage(&simulation, SearchStage::ShareExchangeListings)?;
             let zones = device.read_range(
                 &config.broker_table,
                 broker_offset(config, broker as u32) + BROKER_HEADER,
@@ -414,7 +475,7 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
                 .chunks_exact(ZONE_WORDS)
                 .filter(|z| z[2] != NO_ACTOR)
                 .collect();
-            assert_eq!(occupied, [&[1, 1, buyers[heavy] as u32][..]]);
+            assert_eq!(occupied, [&[3, 1, buyers[heavy] as u32][..]]);
         }
     }
     Ok(())
@@ -680,5 +741,65 @@ fn paid_labor_serves_more_units_in_bulk_and_shares_setup_across_rounds_on_gpu() 
     let amounts = device.read(&grants)?;
     assert_eq!(amounts[..100].iter().sum::<u32>(), 42);
     assert_eq!(&amounts[100..], &[84, 0, 1]);
+    Ok(())
+}
+
+#[test]
+fn previous_commercial_checkpoints_restore_relationships_and_open_empty_cost_accounts_on_gpu()
+-> anyhow::Result<()> {
+    use crate::domain::{Checkpoint, commerce::TURNOVER};
+    use sha2::{Digest, Sha256};
+    let scenario = tools_market()?;
+    let device = crate::simulation::tests::device(64)?;
+    let first = scenario.population_rows();
+    let buyer = scenario.index_of(11).unwrap();
+    let seller = scenario.index_of(4).unwrap();
+    let initial = scenario.initial()?;
+    let document = serde_json::to_value(Checkpoint::new(&scenario, &initial)?)?;
+    for (version, stride) in [(36, 5), (37, 7)] {
+        let mut previous = initial.clone();
+        let words = PORTFOLIO_HEADER + PORTFOLIO_SLOTS * stride;
+        previous.commercial_history = vec![0; words * (previous.actors.len() - first)];
+        let row = words * (buyer - first);
+        previous.commercial_history[row] = 37;
+        let slot = row + PORTFOLIO_HEADER + 31 * stride;
+        previous.commercial_history[slot..slot + stride]
+            .copy_from_slice(&[Good::Tools as u32, seller as u32, 0, 23, 0, 500, 1][..stride]);
+        let mut legacy = document.clone();
+        legacy["version"] = version.into();
+        legacy["state"] = serde_json::to_value(&previous)?;
+        assert!(serde_json::from_value::<Checkpoint>(legacy.clone()).is_err());
+        legacy["checksum"] = crate::arithmetic::hex(&Sha256::digest(serde_json::to_vec(&(
+            scenario.config(),
+            &previous,
+        ))?))
+        .into();
+        let mut simulation =
+            Simulation::from_checkpoint(serde_json::from_value(legacy)?, device.clone())?;
+        let restored = simulation.download()?;
+        let row = (buyer - first) * PORTFOLIO_WORDS;
+        assert_eq!(restored.commercial_history[row], 37);
+        let slot = row + PORTFOLIO_HEADER + 31 * RELATIONSHIP_WORDS;
+        let value = match version {
+            36 => [0, 0],
+            _ => [500, 1],
+        };
+        assert_eq!(
+            restored.commercial_history[slot..slot + 7],
+            [
+                Good::Tools as u32,
+                seller as u32,
+                0,
+                23,
+                0,
+                value[0],
+                value[1]
+            ]
+        );
+        assert_eq!(
+            restored.commercial_history[row + TURNOVER..row + PORTFOLIO_WORDS],
+            [0; 4]
+        );
+    }
     Ok(())
 }

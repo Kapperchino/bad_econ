@@ -1,0 +1,229 @@
+use super::*;
+
+const EPOCH_DAYS: u32 = 30;
+
+#[cube]
+pub(super) fn weight(searches: &[u32], actors: u32, buyer: u32) -> u32 {
+    let wanted = BuyerDemand::load(searches, actors, buyer).wanted;
+    select(
+        wanted.extract(HIGH_WORD) > 0,
+        u32::MAX,
+        wanted.extract(LOW_WORD),
+    )
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct Sample {
+    buyer: u32,
+    weight: u32,
+    log: u32,
+}
+
+#[cube]
+fn mix(mut value: u32) -> u32 {
+    value = (value ^ (value >> 16)) * 0x85ebca6bu32;
+    value = (value ^ (value >> 13)) * 0xc2b2ae35u32;
+    value ^ (value >> 16)
+}
+
+#[cube]
+fn salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
+    mix(broker ^ mix(good ^ mix(seed ^ (day / comptime!(EPOCH_DAYS)))))
+}
+
+#[cube]
+impl Sample {
+    fn new(buyer: u32, weight: u32, salt: u32) -> Self {
+        let draw = max(mix(salt ^ buyer), 1);
+        let exponent = draw.leading_zeros();
+        let mut mantissa = (draw << exponent) >> 16;
+        let mut fraction = 0u32;
+        #[unroll]
+        for _ in 0..12u32 {
+            let squared = (mantissa * mantissa) >> 15;
+            let bit = u32::cast_from(squared >= 65536);
+            mantissa = squared >> bit;
+            fraction = (fraction << 1) | bit;
+        }
+        Sample {
+            buyer,
+            weight,
+            log: ((exponent + 1) << 12) - fraction,
+        }
+    }
+
+    fn precedes(&self, other: &Sample) -> bool {
+        let left = times32(self.log, other.weight);
+        let right = times32(other.log, self.weight);
+        lt(left, right) || (equal(left, right) && self.buyer < other.buyer)
+    }
+}
+
+#[cube]
+fn market_salt(input: &SearchInput, broker: u32) -> u32 {
+    salt(
+        broker,
+        input.parameters.traded_good(),
+        input.config.checkout_seed,
+        input.parameters.day,
+    )
+}
+
+#[cube]
+pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, demand: u32) {
+    let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
+    let at = broker_row(&input.config, broker)
+        + comptime!(BROKER_HEADER)
+        + comptime!(ZONE_WORDS) * (zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
+    let customers = &input.config.commercial().brokers;
+    let low = customers[at].fetch_add(demand);
+    if low > u32::MAX - demand {
+        customers[at + 1].fetch_add(1);
+    }
+    let salt = market_salt(input, broker);
+    let candidate = Sample::new(buyer, demand, salt);
+    let mut selecting = true;
+    while selecting {
+        let previous = customers[at + 2].load();
+        selecting = previous == NO_ACTOR;
+        if previous < input.config.actors {
+            selecting = candidate.precedes(&Sample::new(
+                previous,
+                weight(&input.searches, input.config.actors, previous),
+                salt,
+            ));
+        }
+        if selecting {
+            customers[at + 2].compare_exchange_weak(previous, buyer);
+        }
+    }
+}
+
+#[cube]
+pub(super) fn merge(config: &EconomyConfig, searches: &[u32], broker: u32, good: u32, day: u32) {
+    let customers = &config.commercial().brokers;
+    let zones = broker_row(config, broker) + comptime!(BROKER_HEADER);
+    let salt = salt(broker, good, config.checkout_seed, day);
+    for zone in 0..comptime!(CUSTOMER_ZONES) {
+        let at = zones + zone * comptime!(ZONE_WORDS);
+        let mut total = 0u64;
+        let mut best = Sample {
+            buyer: NO_ACTOR,
+            weight: 0,
+            log: 1,
+        };
+        for shard in 0..comptime!(CUSTOMER_SHARDS) {
+            let from = at + shard * comptime!(ZONE_WORDS * CUSTOMER_ZONES);
+            let buyer = customers[from + 2].load();
+            if buyer < config.actors {
+                total += native(ticks(customers[from].load(), customers[from + 1].load()));
+                let candidate = Sample::new(buyer, weight(searches, config.actors, buyer), salt);
+                if candidate.precedes(&best) {
+                    best.buyer = candidate.buyer;
+                    best.log = candidate.log;
+                    best.weight = candidate.weight;
+                }
+            }
+        }
+        customers[at].store(total as u32);
+        customers[at + 1].store((total >> 32) as u32);
+        customers[at + 2].store(best.buyer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cube(launch)]
+    fn sample_pairs(results: &mut [u32], seed: u32, good: u32, day: u32) {
+        let id = ABSOLUTE_POS as u32;
+        let at = id as usize * 4;
+        if at < results.len() {
+            let salt = salt(id % 17, good, seed, day);
+            let weight = select(id % 3 == 0, u32::MAX, id + 1);
+            let left = Sample::new(id, weight, salt);
+            let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
+            let tie = Sample {
+                buyer: right.buyer,
+                log: left.log,
+                weight: left.weight,
+            };
+            results[at] = left.log;
+            results[at + 1] = select(left.precedes(&right), left.buyer, right.buyer);
+            results[at + 2] = select(right.precedes(&left), right.buyer, left.buyer);
+            results[at + 3] = u32::cast_from(left.precedes(&tie) && !tie.precedes(&left));
+        }
+    }
+
+    fn samples(
+        device: &crate::simulation::Device,
+        seed: u32,
+        good: u32,
+        day: u32,
+    ) -> anyhow::Result<Vec<u32>> {
+        let output = device.empty(4096 * 4);
+        sample_pairs::launch(
+            &device.client,
+            device.count(4096),
+            CubeDim::new_1d(device.workgroup),
+            output.buffer_arg(),
+            seed,
+            good,
+            day,
+        );
+        device.read(&output)
+    }
+
+    #[test]
+    fn integer_sampling_respects_market_epochs_and_ties_on_gpu() -> anyhow::Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let reference = samples(&device, 42, 3, 0)?;
+        assert_eq!(reference, samples(&device, 42, 3, 29)?);
+        for (seed, good, day) in [(42, 3, 30), (42, 4, 0), (43, 3, 0)] {
+            let changed = samples(&device, seed, good, day)?;
+            assert!(
+                reference
+                    .chunks_exact(4)
+                    .zip(changed.chunks_exact(4))
+                    .any(|(a, b)| a[1] != b[1])
+            );
+        }
+        for row in reference.chunks_exact(4) {
+            assert!((1..=32 * 4096).contains(&row[0]));
+            assert_eq!(row[1], row[2]);
+            assert_eq!(row[3], 1);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sampling_matches_native_metal_and_wgsl_on_gpu() -> anyhow::Result<()> {
+        use cubecl::wgpu::WgpuDeviceKind;
+        let native = crate::simulation::tests::device(64)?;
+        let adapter = cubecl::Device::metal_msl(WgpuDeviceKind::DefaultDevice)?;
+        let client = adapter.client();
+        assert_eq!(client.name(), "wgpu<wgsl-metal>");
+        let wgsl = crate::simulation::Device {
+            name: client.name().into(),
+            cube: adapter,
+            client,
+            ..native.clone()
+        };
+        for (seed, good, day) in [(0, 1, 0), (42, 3, 29), (42, 3, 30), (u32::MAX, 12, 1000)] {
+            let expected = samples(&native, seed, good, day)?;
+            assert!(
+                expected
+                    .chunks_exact(4)
+                    .all(|row| row[0] > 0 && row[3] == 1)
+            );
+            assert_eq!(expected, samples(&wgsl, seed, good, day)?);
+        }
+        eprintln!(
+            "Verified 16384 weighted pairs on {} and {}",
+            native.name, wgsl.name
+        );
+        Ok(())
+    }
+}

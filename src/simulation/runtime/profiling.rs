@@ -11,6 +11,7 @@ use std::{cell::RefCell, fmt::Debug, time::Instant};
 
 pub(in crate::simulation) enum MarketProfile {
     Disabled,
+    Frozen,
     Enabled(RefCell<Vec<Measurement>>),
     Commercial(RefCell<Vec<Measurement>>),
     Freight(RefCell<FreightProfile>),
@@ -80,6 +81,11 @@ impl MarketProfile {
                 }))
             }
             true if matches!(market, Market::Input(_))
+                && std::env::var_os("BAD_ECON_PROFILE_FROZEN").is_some() =>
+            {
+                Self::Frozen
+            }
+            true if matches!(market, Market::Input(_))
                 && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some() =>
             {
                 Self::Commercial(RefCell::default())
@@ -137,7 +143,7 @@ impl MarketProfile {
 
     pub(in crate::simulation) fn start(&self, device: &Device) -> Option<ProfileWindow> {
         match self {
-            Self::Disabled | Self::Freight(_) => None,
+            Self::Disabled | Self::Frozen | Self::Freight(_) => None,
             Self::Enabled(_) | Self::Commercial(_) => Some(
                 device
                     .client
@@ -182,7 +188,7 @@ impl MarketProfile {
                 profile.report(market, round, bookings);
                 Ok(WaveBookings::BYTES as u64)
             }
-            Self::Disabled | Self::Freight(_) => Ok(0),
+            Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(0),
             Self::Enabled(measurements) | Self::Commercial(measurements) => {
                 for measurement in measurements.into_inner() {
                     let method = measurement.duration.timing_method();

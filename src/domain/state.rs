@@ -7,7 +7,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v39";
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v40";
 pub const USED_FIELDS: usize = Field::MillSteamAccess as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
@@ -378,7 +378,7 @@ impl State {
                     .get(firm * PORTFOLIO_WORDS..(firm + 1) * PORTFOLIO_WORDS)
             })
             .into_iter()
-            .flat_map(|row| row[PORTFOLIO_HEADER..].chunks_exact(RELATIONSHIP_WORDS))
+            .flat_map(|row| row[PORTFOLIO_HEADER..TURNOVER].chunks_exact(RELATIONSHIP_WORDS))
             .filter_map(|slot| {
                 let age = self.day.checked_sub(u64::from(slot[2]))?;
                 let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);

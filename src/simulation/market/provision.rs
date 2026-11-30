@@ -550,6 +550,15 @@ mod tests {
         assert_eq!(total, 20);
         assert_eq!(local.units, total);
         assert_eq!(local.commission, commission - access);
+        let book = (broker - scenario.population_rows()) * PORTFOLIO_WORDS;
+        assert_eq!(
+            u64::from(state.commercial_history[book + TURNOVER]),
+            total * 80
+        );
+        assert_eq!(
+            u64::from(state.commercial_history[book + REFERRAL_EXPENSE]),
+            access
+        );
         assert_eq!(middle.commission, access - forwarded);
         assert_eq!(middle.units, 0);
         assert_eq!(upstream.commission, forwarded);
