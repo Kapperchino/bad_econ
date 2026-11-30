@@ -404,7 +404,9 @@ impl Configuration {
         firms: usize,
     ) -> usize {
         match networks {
-            crate::domain::enterprise::CommercialNetworks::Enabled => {
+            crate::domain::enterprise::CommercialNetworks::Relationships
+            | crate::domain::enterprise::CommercialNetworks::Information
+            | crate::domain::enterprise::CommercialNetworks::Enabled => {
                 firms.next_multiple_of(256) * crate::domain::commerce::PORTFOLIO_WORDS
             }
             crate::domain::enterprise::CommercialNetworks::Disabled => 0,

@@ -15,8 +15,8 @@ impl BrokerDirectory {
         networks: CommercialNetworks,
     ) -> Self {
         let members = match networks {
-            CommercialNetworks::Disabled => Vec::new(),
-            CommercialNetworks::Enabled => state
+            CommercialNetworks::Relationships | CommercialNetworks::Disabled => Vec::new(),
+            CommercialNetworks::Information | CommercialNetworks::Enabled => state
                 .actors
                 .firm_indices()
                 .filter(|&actor| {

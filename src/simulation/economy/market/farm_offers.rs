@@ -449,6 +449,8 @@ impl Ask {
                 if comptime!(matches!(
                     config.commercial_networks,
                     CommercialNetworks::Disabled
+                        | CommercialNetworks::Relationships
+                        | CommercialNetworks::Information
                 )) {
                     radius = search.distance;
                 }

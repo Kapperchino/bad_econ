@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 38;
+const CHECKPOINT_VERSION: u32 = 39;
 const LEGACY_USED_FIELDS: usize = Field::MaintenanceWork as usize;
 const LEGACY_FIELD_GAP: usize = USED_FIELDS - LEGACY_USED_FIELDS;
 
@@ -48,8 +48,7 @@ impl Checkpoint {
             self.state.values.len() == scenario.state_len_for(self.state.actors.len()),
             self.state.actors.len() >= scenario.actors(),
             self.state.commercial_history.is_empty()
-                || (self.scenario.commercial_networks
-                    == super::enterprise::CommercialNetworks::Enabled
+                || (!self.scenario.commercial_networks.is_disabled()
                     && self.state.commercial_history.len()
                         == self
                             .state
@@ -90,7 +89,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             .get("version")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(23..=37) => (),
+            Some(23..=38) => (),
             Some(version) if version == u64::from(CHECKPOINT_VERSION) => (),
             _ => Err(anyhow!(
                 "unsupported checkpoint format: expected 23 through {CHECKPOINT_VERSION}"
@@ -289,10 +288,11 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             current.version = CHECKPOINT_VERSION;
             current.checksum = Self::checksum(&current.scenario, state)?;
         }
-        if matches!(current.version, 36 | 37) {
+        if matches!(current.version, 36..=38) {
             let stride = match current.version {
                 36 => super::commerce::LEGACY_PORTFOLIO_WORDS,
-                _ => super::commerce::V37_PORTFOLIO_WORDS,
+                37 => super::commerce::V37_PORTFOLIO_WORDS,
+                _ => super::commerce::V38_PORTFOLIO_WORDS,
             };
             let scenario = Scenario::new(current.scenario.clone())?;
             let state = &mut current.state;

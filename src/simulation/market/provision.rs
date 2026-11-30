@@ -92,6 +92,19 @@ impl ProvisionMarket {
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
+        if self.provisioning == Provisioning::Standard
+            && matches!(simulation.market_execution, super::MarketExecution::Grouped)
+        {
+            let recovery = economy::market::search::exchange::SellerRecovery::for_market(
+                simulation.config.commercial_networks,
+                market,
+                rounds,
+            );
+            if recovery.prepare(simulation)? > 0 {
+                simulation.matching_round = rounds;
+                simulation.device_market(market, Phase::ProvisionPurchase, trace, evidence)?;
+            }
+        }
         Ok(())
     }
 }

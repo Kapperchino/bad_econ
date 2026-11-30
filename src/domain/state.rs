@@ -7,7 +7,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v40";
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v41";
 pub const USED_FIELDS: usize = Field::MillSteamAccess as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
@@ -378,11 +378,34 @@ impl State {
                     .get(firm * PORTFOLIO_WORDS..(firm + 1) * PORTFOLIO_WORDS)
             })
             .into_iter()
-            .flat_map(|row| row[PORTFOLIO_HEADER..TURNOVER].chunks_exact(RELATIONSHIP_WORDS))
-            .filter_map(|slot| {
+            .flat_map(|row| {
+                row[PORTFOLIO_HEADER..TURNOVER]
+                    .chunks_exact(RELATIONSHIP_WORDS)
+                    .map(move |slot| (row, slot))
+            })
+            .filter_map(|(row, slot)| {
                 let age = self.day.checked_sub(u64::from(slot[2]))?;
                 let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);
                 let supplier = slot[1] as usize;
+                let personal = match (row[FAILED_GOOD] == good as u32, row[FAILED_PEER] == slot[1])
+                {
+                    (true, true) => row[FAILED_DAY],
+                    _ => 0,
+                };
+                let published = supplier
+                    .checked_sub(scenario.population_rows())
+                    .and_then(|firm| {
+                        self.commercial_history
+                            .get(firm * PORTFOLIO_WORDS + SUPPLY_SHORTFALLS + good as usize - 1)
+                    })
+                    .copied()
+                    .unwrap_or(0);
+                let recovery = personal
+                    .max(published)
+                    .checked_sub(1)
+                    .and_then(|date| self.day.checked_sub(u64::from(date)))
+                    .unwrap_or(u64::from(RECOVERY_DAYS))
+                    .min(u64::from(RECOVERY_DAYS));
                 let volume = u64::from(slot[3]) | (u64::from(slot[4]) << 32);
                 (slot[0] == good as u32
                     && supplier < self.actors.len()
@@ -396,7 +419,9 @@ impl State {
                         last_trade: slot[2],
                         trade_volume: ((volume as u128 * u128::from(days - age)) / u128::from(days))
                             as u64,
-                        reliability_per_mille: (1000 * (days - age) / days) as u32,
+                        reliability_per_mille: (1000 * (days - age) * recovery
+                            / (days * u64::from(RECOVERY_DAYS)))
+                            as u32,
                     })
             })
             .collect()

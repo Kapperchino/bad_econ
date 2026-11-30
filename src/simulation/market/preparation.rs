@@ -370,20 +370,32 @@ impl<'a> OrderSearch<'a> {
         let exchange =
             search::exchange::applies(simulation.config.commercial_networks, self.round.market)
                 && self.round.parameters.discovery.indexed();
+        use crate::domain::enterprise::CommercialNetworks;
+        let listings = exchange
+            && matches!(
+                simulation.config.commercial_networks,
+                CommercialNetworks::Information | CommercialNetworks::Enabled
+            );
         if exchange {
             self.launch(simulation, ResetExchangeQuotes);
+        }
+        if listings {
             self.launch(simulation, BuildExchangeQuotes);
         }
         self.launch(simulation, preparation);
         self.round
             .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
-        if exchange {
+        if listings {
             self.launch(simulation, LocateBrokerCustomers);
             self.launch(simulation, ShareExchangeListings);
             self.launch(simulation, ForwardExchangeListings);
             self.launch(simulation, ExtendExchangeListings);
+        }
+        if exchange {
             self.search_brokers(simulation, RequestBroker)?;
             self.launch(simulation, QueueBrokerDiscovery);
+        }
+        if listings {
             self.search_brokers(simulation, DiscoverBrokers)?;
         }
         self.report_input_quotes(simulation)?;
@@ -415,8 +427,8 @@ impl<'a> OrderSearch<'a> {
             _ => Search,
         };
         self.launch(simulation, stage);
-        if exchange {
-            self.allocate_broker_requests(simulation);
+        if exchange && simulation.config.commercial_networks == CommercialNetworks::Enabled {
+            self.allocate_broker_requests(simulation)?;
             self.launch(simulation, QueueBrokerShortfalls);
             self.launch(simulation, RetryBrokerCapacity);
             self.launch(simulation, DiscoverRetryBrokers);
@@ -425,7 +437,7 @@ impl<'a> OrderSearch<'a> {
                 ..*self
             };
             retry.launch(simulation, stage);
-            retry.allocate_broker_requests(simulation);
+            retry.allocate_broker_requests(simulation)?;
             self.launch(simulation, PublishBrokerOrders);
             self.launch(simulation, ReserveBrokerCapacity);
         }
@@ -443,22 +455,31 @@ impl<'a> OrderSearch<'a> {
         self.report_orders(simulation)
     }
 
-    fn allocate_broker_requests(&self, simulation: &Simulation) {
-        let window = self.round.profile.start(&simulation.device);
-        let orders = &simulation.config.commercial_orders;
-        let stage = match self.buyers {
-            SearchBuyers::Prepared => {
-                orders.allocate(simulation.gpu(), &self.round.parameters);
-                "AllocateSelected"
-            }
-            SearchBuyers::BrokerRetries => {
-                orders.allocate_retries(simulation.gpu(), &self.round.parameters);
-                "AllocateRetries"
-            }
-        };
-        self.round
-            .profile
-            .end(&simulation.device, window, "BROKER", stage);
+    fn allocate_broker_requests(&self, simulation: &Simulation) -> Result<()> {
+        if matches!(
+            (self.round.profile, self.buyers),
+            (
+                crate::simulation::runtime::profiling::MarketProfile::Frozen,
+                SearchBuyers::Prepared
+            )
+        ) {
+            self.compare_allocators(simulation)?;
+        } else {
+            let window = self.round.profile.start(&simulation.device);
+            simulation.config.commercial_orders.allocate_grouped(
+                simulation.gpu(),
+                &self.round.parameters,
+                self.buyers,
+            );
+            let stage = match self.buyers {
+                SearchBuyers::Prepared => "AllocateSelected",
+                SearchBuyers::BrokerRetries => "AllocateRetries",
+            };
+            self.round
+                .profile
+                .end(&simulation.device, window, "BROKER", stage);
+        }
+        Ok(())
     }
 
     fn filter_orders(&self, simulation: &Simulation) {
@@ -524,6 +545,12 @@ impl<'a> OrderSearch<'a> {
         let mut program = stage
             .program(&simulation.config)
             .collecting(self.collection);
+        if matches!(
+            self.round.profile,
+            crate::simulation::runtime::profiling::MarketProfile::Frozen
+        ) {
+            program.allocation_reference = Feature::Enabled;
+        }
         program.buyers = self.buyers;
         program.quote_source = self.quote_source(simulation);
         program.commercial_metrics = self.round.parameters.commercial_metrics;

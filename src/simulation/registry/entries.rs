@@ -248,7 +248,8 @@ impl EntryBatch {
                 .filter(|&i| {
                     matches!(
                         scenario.config().commercial_networks,
-                        crate::domain::enterprise::CommercialNetworks::Enabled
+                        crate::domain::enterprise::CommercialNetworks::Information
+                            | crate::domain::enterprise::CommercialNetworks::Enabled
                     ) && compact.get(Field::EnterpriseModel, i)
                         == crate::domain::enterprise::EnterpriseModel::Distributor as u64
                 })

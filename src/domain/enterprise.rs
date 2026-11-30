@@ -367,6 +367,8 @@ impl EnterpriseModel {
 pub enum CommercialNetworks {
     #[default]
     Disabled,
+    Relationships,
+    Information,
     Enabled,
 }
 
@@ -381,7 +383,9 @@ impl CommercialNetworks {
     pub(crate) fn fields(self) -> usize {
         match self {
             Self::Disabled => 0,
-            Self::Enabled => super::CommercialAccount::FIELDS,
+            Self::Relationships | Self::Information | Self::Enabled => {
+                super::CommercialAccount::FIELDS
+            }
         }
     }
 }

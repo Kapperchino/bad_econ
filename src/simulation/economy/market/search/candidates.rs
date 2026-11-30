@@ -346,7 +346,7 @@ pub(in crate::simulation::economy) fn input_counterparty(
     let farm_offer = comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
         && pricing::distributor(&economy.ledger, buyer)
         && !pricing::merchant(&economy.ledger, seller);
-    if farm_offer {
+    let eligible = if farm_offer {
         seller
             == market::farm_offers::sender(
                 economy.ledger.config,
@@ -355,7 +355,8 @@ pub(in crate::simulation::economy) fn input_counterparty(
             )
     } else {
         household_production::counterparty(economy, buyer, seller, good, quote, trip)
-    }
+    };
+    eligible && !exchange::exhausted(economy.ledger.config, parameters, buyer, seller)
 }
 
 #[cube]

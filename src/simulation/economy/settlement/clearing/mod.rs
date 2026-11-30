@@ -87,10 +87,24 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
     let good = parameters.traded_good();
-    let quantity = ticks(
+    let mut quantity = ticks(
         proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
         proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH],
     );
+    if comptime!(posting == Posting::ApplyActor)
+        && market::search::exchange::commercial_input(economy.ledger.config, parameters, actor)
+    {
+        quantity = market::search::exchange::filled_quantity(
+            economy.ledger.config,
+            actor,
+            other,
+            quantity,
+        );
+        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] =
+            quantity.extract(LOW_WORD);
+        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
+            quantity.extract(HIGH_WORD);
+    }
     let terms =
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
     let price = economy.ledger.value_at(terms.price, other);
@@ -583,19 +597,60 @@ impl PeerBalances {
             }
             MarketFlag::Payroll | MarketFlag::Distribution => (),
             _ => {
-                let cost = times(quantity, self.quote).record(control);
-                let freight = match comptime!(parameters.market) {
-                    MarketFlag::Household | MarketFlag::Consumer(_) => zero(),
+                let available = self.available_stock();
+                let funds = positive(self.cash, self.purchase);
+                let seller_rate = match comptime!(parameters.market) {
+                    MarketFlag::Household | MarketFlag::Consumer(_) => u32::new(0),
                     _ => {
-                        let payment = cartage::FreightPayment::new(
+                        cartage::FreightPayment::new(
                             &*economy,
                             actor,
                             peer,
                             economy.actors.distance(actor, peer),
-                        );
-                        times(quantity, payment.seller_rate).record(control)
+                        )
+                        .seller_rate
                     }
                 };
+                let short_rate = seller_rate - min(seller_rate, self.quote);
+                if comptime!(
+                    parameters.commercial_metrics == Feature::Enabled
+                        && config.commercial_networks
+                            == crate::domain::enterprise::CommercialNetworks::Enabled
+                ) && valid
+                {
+                    market::search::exchange::seller_decision(
+                        ledger, actor, peer, self.stock, available, self.sales, quantity, funds,
+                        short_rate,
+                    );
+                }
+                if market::search::exchange::commercial_input(config, parameters, actor) && valid {
+                    let stock_fill = minimum(quantity, available);
+                    let fill = select(
+                        short_rate > 0,
+                        minimum(stock_fill, divide(funds, max(short_rate, 1))),
+                        stock_fill,
+                    );
+                    if lt(fill, quantity) {
+                        let fill = select(
+                            comptime!(
+                                config.commercial_networks
+                                    == crate::domain::enterprise::CommercialNetworks::Enabled
+                            ),
+                            fill,
+                            zero(),
+                        );
+                        market::search::exchange::seller_shortfall(
+                            config,
+                            actor,
+                            peer,
+                            minus(quantity, fill),
+                        );
+                        quantity = fill;
+                        valid = !equal(fill, zero());
+                    }
+                }
+                let cost = times(quantity, self.quote).record(control);
+                let freight = times(quantity, seller_rate).record(control);
                 let charged = plus(self.outbound_freight, freight);
                 faults.insert(charged.faults);
                 next_freight = charged.value;
@@ -603,16 +658,6 @@ impl PeerBalances {
                 let expense = positive(freight, cost);
                 let sales = plus(self.sales, quantity);
                 faults.insert(cash.faults.union(sales.faults));
-                let available = positive(self.stock, self.reserve);
-                let funds = positive(self.cash, self.purchase);
-                if comptime!(parameters.commercial_metrics == Feature::Enabled)
-                    && valid
-                    && faults.is_empty()
-                {
-                    market::search::exchange::seller_decision(
-                        config, actor, peer, available, quantity, funds, expense,
-                    );
-                }
                 valid = valid && !lt(available, quantity) && !lt(funds, expense);
                 next_cash = minus(cash.value, expense);
                 next_stock = minus(self.stock, quantity);

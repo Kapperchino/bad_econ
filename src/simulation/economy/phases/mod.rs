@@ -100,7 +100,7 @@ impl<'a> ActorDay<'a> {
                 enterprises::FirmPolicy::new(id, control).select_method(economy);
             }
             let planned = if pricing::merchant(&economy.ledger, id) {
-                market::distribution::plan_shifts(economy, control, id)
+                market::distribution::plan_shifts(economy, control, id, day)
             } else {
                 self.producer_shifts(economy)
             };

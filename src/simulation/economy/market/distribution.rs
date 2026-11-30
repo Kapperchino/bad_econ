@@ -356,14 +356,21 @@ pub(in crate::simulation::economy) fn plan_shifts(
     economy: &mut EconomyView<'_>,
     control: &[Atomic<u32>],
     firm: u32,
+    day: u32,
 ) -> Ticks {
     let batch_minutes = economy.ledger.number(Field::BasicLaborMinutes, firm);
     let batch_units = economy.ledger.number(Field::BasicOutputTicks, firm);
     let workers = max(economy.actors.capacity(firm), 1);
-    let units = minimum(
-        handling_demand(&*economy, control, firm),
-        daily_handling_capacity(&*economy, firm),
-    );
+    let mut demand = handling_demand(&*economy, control, firm);
+    if comptime!(
+        economy.ledger.config.commercial_networks
+            == crate::domain::enterprise::CommercialNetworks::Enabled
+    ) && pricing::distributor(&economy.ledger, firm)
+    {
+        let service = market::search::relationships::staffing(&economy.ledger, control, firm, day);
+        demand = plus(demand, service).record(control);
+    }
+    let units = minimum(demand, daily_handling_capacity(&*economy, firm));
     let needed = CheckedTicks::ceiling_ratio(units, 1, batch_units).record(control);
     economy
         .ledger

@@ -345,7 +345,7 @@ impl Simulation {
             (Market::Labor | Market::Payroll | Market::Distribution, _)
             | (_, Provisioning::Minimum) => false,
             (Market::Household, _) | (_, Provisioning::Choice) => true,
-            _ => self.matching_round + 1 == self.matching_rounds(market),
+            _ => self.matching_round + 1 >= self.matching_rounds(market),
         }
     }
 
@@ -659,7 +659,21 @@ impl<'a> MarketRound<'a> {
             && self.parameters.discovery.indexed()
         {
             let metrics = self.parameters.commercial_metrics;
-            exchange::finish(simulation, &self.parameters, metrics, self.profile);
+            let recovery = match (self.index, simulation.provisioning) {
+                (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
+                    simulation.config.commercial_networks,
+                    self.market,
+                    simulation.matching_rounds(self.market),
+                ),
+                _ => exchange::SellerRecovery::Scheduled,
+            };
+            exchange::finish(
+                simulation,
+                &self.parameters,
+                metrics,
+                recovery,
+                self.profile,
+            );
             if metrics == Feature::Enabled {
                 simulation.readback_bytes += exchange::report(simulation, self.market, self.index)?;
             }

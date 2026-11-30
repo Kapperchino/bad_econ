@@ -22,11 +22,15 @@ pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
 #[cube]
 pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
     let rate = config.commercial().portfolios[portfolio(config, broker)].load();
-    select(
-        rate > 0,
-        rate,
-        comptime!(CommercialNetworks::COMMISSION_PER_MILLE),
-    )
+    if comptime!(config.commercial_networks == CommercialNetworks::Information) {
+        u32::new(0)
+    } else {
+        select(
+            rate > 0,
+            rate,
+            comptime!(CommercialNetworks::COMMISSION_PER_MILLE),
+        )
+    }
 }
 
 #[cube]
@@ -67,6 +71,8 @@ pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units
     let referrals = take_daily(config, row + comptime!(REFERRAL_EXPENSE));
     let rate = commission_rate(config, broker);
     let mut next = rate;
+    let quiet = config.commercial().portfolios[row + comptime!(QUIET_DAYS)].load();
+    let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
         let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
         let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
@@ -88,11 +94,143 @@ pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units
             select(faults.is_empty(), native(cost), u64::MAX),
             markup,
         );
+        let gross = ratio_fixed(turnover, rate, comptime!(POLICY_SCALE)).value;
+        stalled = rate == 150 && (lt(gross, cost) || !faults.is_empty());
         let step = ceildiv(max(rate, target) - min(rate, target), 4);
         next = select(rate < target, rate + step, rate - step);
     }
+    let experienced = quiet > 0
+        || previous > 0
+        || orders > 0
+        || config.commercial().portfolios[row + comptime!(FORECAST_ORDERS)].load() > 0;
+    let days = select(stalled && experienced, min(quiet, 65534) + 1, 0);
+    if equal(turnover, zero()) && days > 0 && days % 7 == 0 {
+        next = max(rate - max(rate / 10, 1), 5);
+    }
+    config.commercial().portfolios[row + comptime!(QUIET_DAYS)].store(days);
     config.commercial().portfolios[row].store(next);
     config.commercial().portfolios[row + 1].store(orders);
+}
+
+#[cube]
+pub(super) fn open_desk(config: &EconomyConfig, broker: u32, day: u32) -> bool {
+    let quiet =
+        config.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)].load();
+    quiet < 14 || day % 7 == broker % 7
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn staffing(
+    ledger: &Ledger<'_>,
+    control: &[Atomic<u32>],
+    broker: u32,
+    day: u32,
+) -> Ticks {
+    let config = ledger.config;
+    let row = portfolio(config, broker);
+    let requests = take_daily(config, row + comptime!(REQUESTED_ORDERS));
+    let units = take_daily(config, row + comptime!(REQUESTED_UNITS));
+    let fees = take_daily(config, row + comptime!(EXPECTED_FEES));
+    let history = &config.commercial().portfolios;
+    let sold = ledger.value_at(
+        field(config, comptime!(CommercialAccount::BrokerageUnits)),
+        broker,
+    );
+    let orders = history[row + 2].load();
+    let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
+    let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
+    let wage = max(ledger.number(Field::Wage, broker), 1);
+    let observed_units = maximum(units, sold);
+    let observed_orders = maximum(requests, ticks(orders, 0));
+    let handling = CheckedTicks::ceiling_ratio(observed_units, minutes, output).record(control);
+    let work = plus(
+        plus(handling, observed_orders).record(control),
+        ticks(comptime!(DESK_MINUTES as u32), 0),
+    )
+    .record(control);
+    let earned = ledger.value_at(
+        field(config, comptime!(CommercialAccount::Commission)),
+        broker,
+    );
+    let viable = !lt(divide(maximum(earned, fees), wage), work);
+    let mut forecasts = Array::<u32>::new(2usize);
+    for i in 0..2usize {
+        let observed = select(
+            viable,
+            select(i == 0, observed_units, observed_orders),
+            zero(),
+        );
+        let old = history[row + comptime!(FORECAST_UNITS) + i].load();
+        let recent = min(native(observed), u64::cast_from(u32::MAX)) as u32;
+        let forecast = max(
+            recent,
+            ((3 * u64::cast_from(old) + u64::cast_from(recent)) / 4) as u32,
+        );
+        history[row + comptime!(FORECAST_UNITS) + i].store(forecast);
+        forecasts[i] = forecast;
+    }
+    let quiet = history[row + comptime!(QUIET_DAYS)].load();
+    if quiet >= 14 {
+        forecasts[0usize] = max(forecasts[0usize], 1);
+        forecasts[1usize] = max(forecasts[1usize], 1);
+    }
+    let mut service = zero();
+    if open_desk(config, broker, day) && forecasts[1usize] > 0 {
+        let admin = plus(
+            ticks(forecasts[1usize], 0),
+            ticks(comptime!(DESK_MINUTES as u32), 0),
+        )
+        .value;
+        service = plus(
+            ticks(forecasts[0usize], 0),
+            CheckedTicks::ceiling_ratio(admin, output, minutes).record(control),
+        )
+        .record(control);
+    }
+    service
+}
+
+#[cube]
+pub(super) fn fulfillment_age(
+    config: &EconomyConfig,
+    owner: u32,
+    peer: u32,
+    good: u32,
+    day: u32,
+) -> u32 {
+    let book = portfolio(config, owner);
+    let history = &config.commercial().portfolios;
+    let mut last = 0u32;
+    if history[book + comptime!(FAILED_GOOD)].load() == good
+        && history[book + comptime!(FAILED_PEER)].load() == peer
+    {
+        last = history[book + comptime!(FAILED_DAY)].load();
+    }
+    if peer >= config.first_firm {
+        last = max(
+            last,
+            history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1]
+                .load(),
+        );
+    }
+    select(
+        last > 0 && last - 1 <= day,
+        min(day - (last - 1), comptime!(RECOVERY_DAYS)),
+        comptime!(RECOVERY_DAYS),
+    )
+}
+
+#[cube]
+pub(super) fn missed(config: &EconomyConfig, owner: u32, peer: u32, good: u32, day: u32) {
+    let book = portfolio(config, owner);
+    let history = &config.commercial().portfolios;
+    history[book + comptime!(FAILED_GOOD)].store(good);
+    history[book + comptime!(FAILED_PEER)].store(peer);
+    history[book + comptime!(FAILED_DAY)].store(day + 1);
+    if peer >= config.first_firm {
+        history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1]
+            .fetch_max(day + 1);
+    }
 }
 
 #[cube]
@@ -310,7 +448,8 @@ pub(super) fn record_broker(
         day,
         quantity,
         value,
-    ) {
+    ) && comptime!(config.commercial_networks == CommercialNetworks::Enabled)
+    {
         config.commercial().portfolios[portfolio(config, broker) + 3].fetch_add(1);
     }
 }

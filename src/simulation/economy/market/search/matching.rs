@@ -105,6 +105,8 @@ impl SearchInput {
                     if comptime!(matches!(
                         config.commercial_networks,
                         crate::domain::enterprise::CommercialNetworks::Enabled
+                            | crate::domain::enterprise::CommercialNetworks::Relationships
+                            | crate::domain::enterprise::CommercialNetworks::Information
                     )) {
                         selection.score = selection
                             .proposal
@@ -120,6 +122,8 @@ impl SearchInput {
                 matches!(
                     config.commercial_networks,
                     crate::domain::enterprise::CommercialNetworks::Enabled
+                        | crate::domain::enterprise::CommercialNetworks::Relationships
+                        | crate::domain::enterprise::CommercialNetworks::Information
                 ) && matches!(
                     parameters.market,
                     MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
@@ -402,7 +406,22 @@ impl SearchInput {
                     && (selection.proposal.peer == NO_ACTOR
                         || missing_supply
                         || lt(broker_score, selection.score));
-                if deferred || retry {
+                let paid = deferred
+                    && comptime!(
+                        config.commercial_networks
+                            == crate::domain::enterprise::CommercialNetworks::Enabled
+                    );
+                if comptime!(
+                    config.commercial_networks
+                        == crate::domain::enterprise::CommercialNetworks::Information
+                ) && deferred
+                {
+                    let introduced = exchange::introduction(config, &economy.actors, id, broker);
+                    selection.proposal.peer = introduced.peer;
+                    selection.proposal.trip = introduced.trip;
+                    selection.proposal.quantity = introduced.quantity;
+                }
+                if paid || retry {
                     exchange::save_fallback(
                         config,
                         id,
@@ -413,17 +432,19 @@ impl SearchInput {
                         ),
                     );
                 }
-                if deferred {
+                if paid {
                     exchange::mark(
                         config,
                         parameters,
+                        control,
                         id,
                         broker,
                         comptime!(self.program.buyers),
+                        comptime!(self.program.allocation_reference),
                     );
                 }
                 selection.proposal.store(proposals, id);
-                if !retry && !deferred && selection.proposal.peer != NO_ACTOR {
+                if !retry && !paid && selection.proposal.peer != NO_ACTOR {
                     let delivery = railway::DeliveryRequest {
                         buyer: id,
                         seller: selection.proposal.peer,

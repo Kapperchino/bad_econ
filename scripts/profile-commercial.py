@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -21,15 +22,20 @@ def summarize(log, mode, days):
     totals = defaultdict(Counter)
     day = None
     retry_counts = {}
+    seller_retries = set()
     for line in log.read_text().splitlines():
         words = line.split()
         if words[:2] == ["GPU", "COMMERCIAL"] and words[2].startswith("day="):
             day = int(words[2][4:])
         if words[:1] in (["COMMERCIAL"], ["FULFILLMENT"]):
             counts = {key: int(value) for key, value in (w.split("=") for w in words[3:])}
-            maximum = counts.pop("max_retry_group", 0)
-            totals[day]["max_retry_group"] = max(totals[day]["max_retry_group"], maximum)
+            for key in ["max_retry_group", "max_initial_group"]:
+                totals[day][key] = max(totals[day][key], counts.pop(key, 0))
             totals[day].update(counts)
+            if counts.get("seller_retry_buyers", 0):
+                seller_retries.add((day, words[1], int(words[2]) + 1))
+            if "fulfilled" in counts and (day, words[1], int(words[2])) in seller_retries:
+                totals[day]["seller_retry_fills"] += counts["fulfilled"]
             if "retries" in counts:
                 retry_counts[day, words[1], words[2]] = counts["retries"]
         if words[:1] == ["GPU"]:
@@ -50,6 +56,8 @@ def summarize(log, mode, days):
                 else:
                     bucket = "settlement_ms"
                 totals[day][bucket] += duration
+                if stage == "AllocateSelected":
+                    totals[day]["initial_allocation_ms"] += duration
                 if stage == "AllocateRetries":
                     totals[day]["retry_allocation_ms"] += duration
                 if stage == "AllocateRetries" and retry_counts[day, words[2], words[3]] == 0:
@@ -64,6 +72,7 @@ def summarize(log, mode, days):
             return round(n / d, 6) if d else None
         yield dict(
             mode=mode, day=day, constructed=c["constructed"], fulfilled=c["fulfilled"],
+            known_fills=c["known"], discoveries=c["discovery"], listings_evaluated=c["listings"],
             maintenance_ms=round(c["maintenance_ms"], 3), search_ms=round(c["search_ms"], 3),
             settlement_ms=round(c["settlement_ms"], 3),
             input_pipeline_ms=round(search + c["settlement_ms"], 3),
@@ -79,6 +88,12 @@ def summarize(log, mode, days):
             seller_rejection_fraction=ratio(c["seller_rejected_orders"], c["seller_authorized_orders"]),
             seller_authorized_units=c["seller_authorized_units"],
             seller_rejected_units=c["seller_rejected_units"],
+            seller_retry_buyers=c["seller_retry_buyers"], seller_retry_fills=c["seller_retry_fills"],
+            partial_orders=c["seller_partial_orders"], physical_shortfalls=c["physical_shortfalls"],
+            handling_shortfalls=c["handling_shortfalls"], brokerage_displacements=c["brokerage_displacements"],
+            protected_stock_shortfalls=c["protected_stock_shortfalls"], initial_groups=c["initial_groups"],
+            max_initial_group=c["max_initial_group"], initial_groups_gt32=c["initial_groups_gt32"],
+            initial_allocation_ms=round(c["initial_allocation_ms"], 3),
             stock_rejections=c["stock_rejections"], freight_funds_rejections=c["freight_funds_rejections"],
             gross_allocated_units=c["gross_allocated_units"], early_released_units=c["early_released_units"],
             publish_released_units=c["publish_released_units"],
@@ -105,23 +120,37 @@ def frozen(args, day):
     timings = defaultdict(lambda: defaultdict(dict))
     for line in log.read_text().splitlines():
         words = line.split()
-        if words[:1] == ["FROZEN"]:
+        if words[:1] in (["FROZEN"], ["ALLOCATION"]):
             sample = dict(token.split("=") for token in words[1:])
             key = int(sample["day"]), sample["market"], int(sample["round"])
             timings[key][sample["stage"]][int(sample["trial"])] = int(sample["ns"])
     if not timings:
-        raise ValueError("No frozen search rounds. Select the first day after a commercial checkpoint.")
+        raise ValueError("No frozen search rounds. Select the first day after a checkpoint with commercial relationships.")
+    stages_seen = set().union(*(stages.keys() for stages in timings.values()))
+    searches = [("RequestBroker", "ScanBrokerRelationships")]
+    if stages_seen.intersection({"DiscoverBrokers", "ScanRegionalBrokers"}):
+        searches.append(("DiscoverBrokers", "ScanRegionalBrokers"))
     with (args.output / "frozen.csv").open("w", newline="") as summary:
         writer = csv.writer(summary)
         writer.writerow(["day", "market", "round", "search", "pairs", "cached_median_us", "uncached_median_us"])
         for key, stages in timings.items():
-            for indexed, scanned in [("RequestBroker", "ScanBrokerRelationships"), ("DiscoverBrokers", "ScanRegionalBrokers")]:
+            for indexed, scanned in searches:
                 cached, uncached = stages[indexed], stages[scanned]
                 if cached.keys() != uncached.keys() or len(cached) != 4:
                     raise ValueError(f"Incomplete paired timings at {key} for {indexed}")
                 writer.writerow([*key, indexed, len(cached),
                                  statistics.median(cached.values()) / 1000,
                                  statistics.median(uncached.values()) / 1000])
+    with (args.output / "allocation.csv").open("w", newline="") as summary:
+        writer = csv.writer(summary)
+        writer.writerow(["day", "market", "round", "pairs", "grouped_median_us", "radix_median_us"])
+        if stages_seen.intersection({"Grouped", "Radix"}):
+            for key, stages in timings.items():
+                grouped, radix = stages["Grouped"], stages["Radix"]
+                if grouped.keys() != radix.keys() or len(grouped) != 4:
+                    raise ValueError(f"Incomplete allocation timings at {key}")
+                writer.writerow([*key, len(grouped), statistics.median(grouped.values()) / 1000,
+                                 statistics.median(radix.values()) / 1000])
 
 
 def main():
@@ -129,13 +158,16 @@ def main():
     parser.add_argument("--people", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--days", default="10,100,500,1000")
+    parser.add_argument("--latency-days", type=int, default=0, help="Also measure this many unprofiled days after five warm-up days in each mode.")
     parser.add_argument("--binary", type=Path, default=Path("target/release/bad_econ"))
-    parser.add_argument("--frozen-checkpoint", type=Path, help="Replay cached and uncached broker searches on the first day after this checkpoint.")
+    parser.add_argument("--frozen-checkpoint", type=Path, help="Replay the active commercial searches and, for paid brokerage, compare initial allocators on the first day after this checkpoint.")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     days = sorted(set(int(day) for day in args.days.split(",")))
     if not days or min(days) < 1:
         parser.error("profile days must be positive")
+    if args.latency_days < 0:
+        parser.error("--latency-days must be nonnegative")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.frozen_checkpoint is None:
         longitudinal(args, days)
@@ -150,9 +182,10 @@ def longitudinal(args, days):
         args.binary, "scenario", "--people", str(args.people), "--seed", str(args.seed)
     ]))
     env = dict(os.environ, BAD_ECON_PROFILE_DAY=",".join(map(str, days)), BAD_ECON_PROFILE_COMMERCIAL="1")
+    latencies = []
     with tempfile.TemporaryDirectory() as temp, (args.output / "comparison.csv").open("w", newline="") as summary:
         writer = None
-        for mode in ["enabled", "disabled"]:
+        for mode in ["enabled", "relationships", "information", "disabled"]:
             scenario["commercial_networks"] = mode
             config = Path(temp) / "scenario.json"
             config.write_text(json.dumps(scenario))
@@ -169,6 +202,22 @@ def longitudinal(args, days):
                     writer.writeheader()
                 writer.writerow(record)
             summary.flush()
+            if args.latency_days:
+                report = args.output / f"latency-{mode}.json"
+                with (args.output / f"latency-{mode}.log").open("w") as stderr:
+                    subprocess.run([args.binary, "benchmark", "--scenario", config, "--warmup", "5",
+                                    "--days", str(args.latency_days), "--output", report],
+                                   env={k: v for k, v in os.environ.items() if not k.startswith("BAD_ECON_PROFILE_")},
+                                   stderr=stderr, check=True)
+                run, = json.loads(report.read_text())
+                samples = sorted(day["seconds"] * 1000 for day in run["daily"])
+                latencies.append([mode, len(samples), statistics.median(samples),
+                                  samples[math.ceil(0.95 * len(samples)) - 1]])
+    if latencies:
+        with (args.output / "latency.csv").open("w", newline="") as report:
+            writer = csv.writer(report)
+            writer.writerow(["mode", "days", "median_ms", "p95_ms"])
+            writer.writerows(latencies)
 
 
 if __name__ == "__main__":
