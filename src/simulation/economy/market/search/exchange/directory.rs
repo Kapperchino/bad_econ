@@ -73,21 +73,36 @@ impl BrokerDirectory {
         }
     }
 
-    pub(in crate::simulation) fn extra_words(&self) -> usize {
-        self.actors.len() * (1 + BROKER_WORDS) + self.actors.len().div_ceil(32)
+    pub(in crate::simulation) fn buffer(
+        &self,
+        device: &crate::simulation::Device,
+        first: usize,
+        firms: usize,
+    ) -> burn_wgpu::CubeTensor {
+        let length = firms
+            + REGIONS
+            + 1
+            + self.actors.len() * (1 + BROKER_WORDS)
+            + self.actors.len().div_ceil(32);
+        let buffer = device.empty(length);
+        self.write_members(device, &buffer, first, firms);
+        buffer
     }
 
-    pub(in crate::simulation) fn initialize(
+    pub(in crate::simulation) fn write_members(
         &self,
-        words: &mut [u32],
+        device: &crate::simulation::Device,
+        buffer: &burn_wgpu::CubeTensor,
         first: usize,
-        brokers: &mut [u32],
+        firms: usize,
     ) {
-        words[REGION_STARTS..HEADER].copy_from_slice(&self.starts);
-        brokers[..self.actors.len()].copy_from_slice(&self.actors);
+        let directory = firms + REGIONS + 1;
+        let mut words = vec![u32::MAX; directory + self.actors.len()];
+        words[firms..directory].copy_from_slice(&self.starts);
+        words[directory..].copy_from_slice(&self.actors);
         for (slot, &actor) in self.actors.iter().enumerate() {
-            words[HEADER + (actor as usize - first) * FIRM_WORDS + Column::BrokerSlot as usize] =
-                slot as u32;
+            words[actor as usize - first] = slot as u32;
         }
+        device.write(buffer, &words);
     }
 }

@@ -88,6 +88,12 @@ impl HomeProduction {
     }
 }
 #[derive(CubeType, CubeLaunch)]
+pub struct CommercialTables {
+    pub portfolios: Box<[Atomic<u32>]>,
+    pub brokers: Box<[Atomic<u32>]>,
+}
+
+#[derive(CubeType, CubeLaunch)]
 pub struct EconomyConfig {
     pub heating_per_person: u32,
     pub actors: u32,
@@ -157,6 +163,7 @@ pub struct EconomyConfig {
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
     pub price_table: Box<[Atomic<u32>]>,
+    commercial: ComptimeOption<CommercialTables>,
     #[cube(comptime)]
     pub home_mode: Feature,
     pub tax_brackets: Sequence<TaxBracket>,
@@ -195,6 +202,13 @@ impl CartageAccounts {
             accounts: device.tensor(&carriers),
             firms: cartage_firms,
         }
+    }
+}
+
+#[cube]
+impl EconomyConfig {
+    pub fn commercial(&self) -> &CommercialTables {
+        self.commercial.as_ref().unwrap()
     }
 }
 
@@ -347,6 +361,8 @@ pub struct Configuration {
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
     pub price_table: burn_wgpu::CubeTensor,
+    pub portfolios: burn_wgpu::CubeTensor,
+    pub broker_table: burn_wgpu::CubeTensor,
     pub(in crate::simulation) broker_directory: BrokerDirectory,
     pub commercial_orders: super::market::search::exchange::BrokerOrders,
     pub home_mode: Feature,
@@ -370,6 +386,8 @@ impl Configuration {
             self.market_opening.buffer(),
             &self.market_table,
             &self.price_table,
+            &self.portfolios,
+            &self.broker_table,
             &self.property_regions,
             &self.grain_farms,
             &self.rental_accounts,
@@ -381,23 +399,15 @@ impl Configuration {
         .chain(self.railway.graph_buffers())
     }
 
-    fn portfolio_offsets(
-        radius: u32,
+    fn portfolio_size(
         networks: crate::domain::enterprise::CommercialNetworks,
         firms: usize,
-    ) -> (usize, usize) {
-        use crate::domain::{commerce, wholesale};
-        let exchange = super::market::search::exchange::words(networks, firms);
-        let start = wholesale::TRIP_FARES
-            + wholesale::fare_words(radius)
-            + wholesale::quote_words(firms)
-            + exchange;
+    ) -> usize {
         match networks {
-            crate::domain::enterprise::CommercialNetworks::Disabled => (start, 0),
-            crate::domain::enterprise::CommercialNetworks::Enabled => (
-                start.next_multiple_of(super::market::search::exchange::PORTFOLIO_ALIGNMENT_WORDS),
-                firms.next_multiple_of(256) * commerce::PORTFOLIO_WORDS,
-            ),
+            crate::domain::enterprise::CommercialNetworks::Enabled => {
+                firms.next_multiple_of(256) * crate::domain::commerce::PORTFOLIO_WORDS
+            }
+            crate::domain::enterprise::CommercialNetworks::Disabled => 0,
         }
     }
 
@@ -406,107 +416,68 @@ impl Configuration {
         direction: crate::simulation::CopyDirection,
     ) -> Option<burn_wgpu::CubeTensor> {
         let firms = (self.actors - self.first_firm) as usize;
-        let (start, size) =
-            Self::portfolio_offsets(self.search_radius, self.commercial_networks, firms);
+        let size = Self::portfolio_size(self.commercial_networks, firms);
         (size > 0).then(|| {
             tensor::word_slice(
-                &self.price_table,
-                start
-                    + match direction {
-                        crate::simulation::CopyDirection::Save => 0,
-                        crate::simulation::CopyDirection::Restore => size,
-                    },
+                &self.portfolios,
+                match direction {
+                    crate::simulation::CopyDirection::Save => 0,
+                    crate::simulation::CopyDirection::Restore => size,
+                },
                 firms * crate::domain::commerce::PORTFOLIO_WORDS,
             )
         })
     }
 
-    fn price_buffer(
-        device: &Device,
-        scenario: &Scenario,
-        state: &State,
-        directory: &BrokerDirectory,
-    ) -> burn_wgpu::CubeTensor {
-        let config = scenario.config();
-        let prices = crate::domain::wholesale::price_table(config);
-        let firms = state.actors.len() - scenario.population_rows();
-        let (start, size) =
-            Self::portfolio_offsets(config.search_radius, config.commercial_networks, firms);
-        let table = device.empty(start + 2 * size + directory.extra_words());
-        device.write(&table, &prices);
-        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
-        if exchange > 0 {
-            let mut rows = vec![u32::MAX; exchange];
-            let mut brokers = vec![u32::MAX; directory.extra_words()];
-            directory.initialize(&mut rows, scenario.population_rows(), &mut brokers);
-            device.write(
-                &tensor::word_slice(
-                    &table,
-                    prices.len() + crate::domain::wholesale::quote_words(firms),
-                    exchange,
-                ),
-                &rows,
-            );
-            if !brokers.is_empty() {
-                device.write(
-                    &tensor::word_slice(&table, start + 2 * size, brokers.len()),
-                    &brokers,
-                );
-            }
+    fn create_portfolios(device: &Device, size: usize, state: &State) -> burn_wgpu::CubeTensor {
+        let mut words = vec![0; (2 * size).max(1)];
+        let count = state.commercial_history.len().min(size);
+        for offset in [0, size] {
+            words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
         }
-        if size > 0 {
-            let mut rows = vec![0; size];
-            let count = state.commercial_history.len().min(size);
-            rows[..count].copy_from_slice(&state.commercial_history[..count]);
-            for offset in [start, start + size] {
-                device.write(&tensor::word_slice(&table, offset, size), &rows);
-            }
-        }
-        table
+        device.tensor(&words)
     }
 
-    fn updated_prices(
+    fn grown_portfolios(
         &self,
-        directory: &BrokerDirectory,
         device: &Device,
-        scenario: &Scenario,
+        size: usize,
         state: &State,
     ) -> burn_wgpu::CubeTensor {
-        let config = scenario.config();
-        let firms = state.actors.len() - scenario.population_rows();
-        let old_firms = (self.actors - self.first_firm) as usize;
-        let same_rates = self.map_size == config.map_size
-            && self.search_radius == config.search_radius
-            && self.shipment_speed == config.shipment_speed
-            && self.starting_wage == config.wage;
-        let (start, size) =
-            Self::portfolio_offsets(config.search_radius, config.commercial_networks, firms);
-        let (old_start, old_size) =
-            Self::portfolio_offsets(self.search_radius, self.commercial_networks, old_firms);
-        match (
-            same_rates && directory == &self.broker_directory,
-            start == old_start && size == old_size,
-        ) {
-            (true, true) => self.price_table.clone(),
-            _ => {
-                let grown = Self::price_buffer(device, scenario, state, directory);
-                let words = old_size.min(size);
-                if words > 0 {
+        let old = self.portfolios.meta.num_elements() / 2;
+        match size == old {
+            true => self.portfolios.clone(),
+            false => {
+                let grown = Self::create_portfolios(device, size, state);
+                let count = old.min(size);
+                if count > 0 {
                     for version in 0..2 {
                         tensor::copy_contiguous(
                             device,
-                            &tensor::word_slice(
-                                &self.price_table,
-                                old_start + version * old_size,
-                                words,
-                            ),
-                            &tensor::word_slice(&grown, start + version * size, words),
+                            &tensor::word_slice(&self.portfolios, version * old, count),
+                            &tensor::word_slice(&grown, version * size, count),
                         );
                     }
                 }
                 grown
             }
         }
+    }
+
+    fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> burn_wgpu::CubeTensor {
+        let config = scenario.config();
+        let prices = crate::domain::wholesale::price_table(config);
+        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
+        let start = prices.len() + crate::domain::wholesale::quote_words(firms);
+        let table = device.empty(start + exchange);
+        device.write(&table, &prices);
+        if exchange > 0 {
+            device.write(
+                &tensor::word_slice(&table, start, exchange),
+                &vec![u32::MAX; exchange],
+            );
+        }
+        table
     }
 
     pub fn new(device: &Device, scenario: &Scenario, state: &State) -> Self {
@@ -517,6 +488,7 @@ impl Configuration {
             scenario.config().map_size,
             scenario.config().commercial_networks,
         );
+        let firms = state.actors.len() - scenario.population_rows();
         Self::with_rentals(
             device,
             scenario,
@@ -525,7 +497,13 @@ impl Configuration {
             railway,
             CartageAccounts::new(device, state),
             MarketOpening::new(device, scenario),
-            Self::price_buffer(device, scenario, state, &directory),
+            Self::price_buffer(device, scenario, firms),
+            Self::create_portfolios(
+                device,
+                Self::portfolio_size(scenario.config().commercial_networks, firms),
+                state,
+            ),
+            directory.buffer(device, scenario.population_rows(), firms),
             directory,
         )
     }
@@ -652,6 +630,14 @@ impl Configuration {
             );
         }
         let started = std::time::Instant::now();
+        let firms = state.actors.len() - scenario.population_rows();
+        let old_firms = (self.actors - self.first_firm) as usize;
+        let config = scenario.config();
+        let same_prices = self.map_size == config.map_size
+            && self.search_radius == config.search_radius
+            && self.shipment_speed == config.shipment_speed
+            && self.starting_wage == config.wage
+            && self.commercial_networks == config.commercial_networks;
         let updated = Self::with_rentals(
             device,
             scenario,
@@ -660,7 +646,19 @@ impl Configuration {
             railway,
             cartage,
             self.market_opening.clone(),
-            self.updated_prices(&directory, device, scenario, state),
+            match same_prices && firms.next_multiple_of(256) == old_firms.next_multiple_of(256) {
+                true => self.price_table.clone(),
+                false => Self::price_buffer(device, scenario, firms),
+            },
+            self.grown_portfolios(
+                device,
+                Self::portfolio_size(config.commercial_networks, firms),
+                state,
+            ),
+            match firms == old_firms && directory == self.broker_directory {
+                true => self.broker_table.clone(),
+                false => directory.buffer(device, scenario.population_rows(), firms),
+            },
             directory,
         );
         if profile {
@@ -682,7 +680,12 @@ impl Configuration {
             .broker_directory
             .updated(&state.actors, self.map_size, &[]);
         if directory != self.broker_directory {
-            self.price_table = self.updated_prices(&directory, device, scenario, state);
+            directory.write_members(
+                device,
+                &self.broker_table,
+                scenario.population_rows(),
+                state.actors.len() - scenario.population_rows(),
+            );
             self.broker_directory = directory;
         }
     }
@@ -721,6 +724,8 @@ impl Configuration {
         cartage: CartageAccounts,
         market_opening: MarketOpening,
         price_table: burn_wgpu::CubeTensor,
+        portfolios: burn_wgpu::CubeTensor,
+        broker_table: burn_wgpu::CubeTensor,
         broker_directory: BrokerDirectory,
     ) -> Self {
         let config = scenario.config();
@@ -918,8 +923,21 @@ impl Configuration {
                 })
                 .unwrap_or_default(),
             price_table,
+            portfolios,
+            broker_table,
         }
     }
+    pub fn commercial_launch(&self) -> EconomyConfigLaunch {
+        EconomyConfigLaunch {
+            commercial: Some(CommercialTablesLaunch {
+                portfolios: self.portfolios.buffer_arg(),
+                brokers: self.broker_table.buffer_arg(),
+            })
+            .into(),
+            ..self.launch()
+        }
+    }
+
     pub fn launch(&self) -> EconomyConfigLaunch {
         EconomyConfigLaunch {
             heating_per_person: self.heating_per_person,
@@ -986,6 +1004,7 @@ impl Configuration {
             rest_minutes: self.rest_minutes,
             bargaining: self.bargaining.launch(),
             price_table: self.price_table.buffer_arg(),
+            commercial: None.into(),
             home_mode: self.home_mode,
             tax_brackets: self
                 .tax_brackets

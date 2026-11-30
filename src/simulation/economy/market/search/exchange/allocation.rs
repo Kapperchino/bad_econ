@@ -13,6 +13,7 @@ pub(in crate::simulation) struct BrokerOrders {
     prefixes: CubeTensor,
     control: CubeTensor,
     dispatches: CubeTensor,
+    amount_dispatches: CubeTensor,
 }
 
 impl BrokerOrders {
@@ -29,6 +30,12 @@ impl BrokerOrders {
             scratch: device.empty(orders::scratch_words(count)),
             prefixes: device.empty(ScanHierarchy::new(0, count, device.workgroup, 2).end),
             control: device.tensor(&[0; CONTROL_WORDS + 12]),
+            amount_dispatches: device.empty(
+                3 * ScanHierarchy::new(0, count, device.workgroup, 2)
+                    .levels
+                    .len()
+                    .max(1),
+            ),
             dispatches: orders::SearchBuffers::dispatch_buffer(device),
         }
     }
@@ -39,6 +46,7 @@ impl BrokerOrders {
             &self.prefixes,
             &self.control,
             &self.dispatches,
+            &self.amount_dispatches,
         ]
         .into_iter()
     }
@@ -47,19 +55,20 @@ impl BrokerOrders {
         &self,
         device: &Device,
         config: &Configuration,
+        stage: SearchStage,
     ) -> crate::simulation::system::Dispatch {
         prepare_discovery::launch(
             &device.client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(1),
-            config.launch(),
+            config.commercial_launch(),
             self.dispatches.buffer_arg(),
-            device.workgroup,
+            stage,
         );
         orders::dispatch(
             &self.dispatches,
             0,
-            (config.actors - config.first_firm).div_ceil(device.workgroup) as usize,
+            (config.actors - config.first_firm) as usize,
         )
     }
 
@@ -71,13 +80,14 @@ impl BrokerOrders {
         let device = gpu.device;
         let firms = (gpu.config.actors - gpu.config.first_firm) as usize;
         if firms > 0 {
-            let groups = device.count(firms);
+            let hierarchy = ScanHierarchy::new(0, firms, device.workgroup, 2);
+            let levels = hierarchy.levels.len().max(1);
             let dim = CubeDim::new_1d(device.workgroup);
             request_flags::launch(
                 &device.client,
                 device.count(firms.div_ceil(32)),
                 dim,
-                gpu.config.launch(),
+                gpu.config.commercial_launch(),
                 self.prefixes.buffer_arg(),
                 parameters.launch(),
             );
@@ -86,7 +96,7 @@ impl BrokerOrders {
                 &device.client,
                 device.count(firms.div_ceil(32)),
                 dim,
-                gpu.config.launch(),
+                gpu.config.commercial_launch(),
                 self.scratch.buffer_arg(),
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
@@ -107,44 +117,76 @@ impl BrokerOrders {
                 },
                 SortKeys::Actors,
             );
+            if !matches!(device.cube, cubecl::Device::Metal(_)) {
+                amount_dispatches::launch(
+                    &device.client,
+                    CubeCount::Static(1, 1, 1),
+                    CubeDim::new_1d(1),
+                    self.control.buffer_arg(),
+                    self.amount_dispatches.buffer_arg(),
+                    device.workgroup,
+                    levels as u32,
+                );
+            }
+            let dispatch = |level: usize| match device.cube {
+                cubecl::Device::Metal(_) => CubeCount::Static(
+                    hierarchy
+                        .levels
+                        .get(level)
+                        .map_or(1, |l| l.blocks.clamp(1, 32)) as u32,
+                    1,
+                    1,
+                ),
+                _ => {
+                    let handle = self.amount_dispatches.handle.clone();
+                    let size = handle.size_in_used();
+                    CubeCount::Dynamic(
+                        handle
+                            .offset_start((level * 12) as u64)
+                            .offset_end(size - ((level + 1) * 12) as u64)
+                            .binding(),
+                    )
+                }
+            };
             request_amounts::launch(
                 &device.client,
-                groups.clone(),
+                dispatch(0),
                 dim,
-                gpu.config.launch(),
+                gpu.config.commercial_launch(),
                 self.scratch.buffer_arg(),
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
                 source,
             );
-            let hierarchy = ScanHierarchy::new(0, firms, device.workgroup, 2);
-            for level in &hierarchy.levels {
+            for (index, level) in hierarchy.levels.iter().enumerate() {
                 scan_amounts::launch(
                     &device.client,
-                    device.count(level.count),
+                    dispatch(index),
                     dim,
                     self.prefixes.buffer_arg(),
                     self.control.buffer_arg(),
                     level.offset as u32,
                     level.count as u32,
+                    device.workgroup.pow(index as u32),
                 );
             }
-            for level in hierarchy.offset_levels().iter().rev() {
+            for (index, level) in hierarchy.offset_levels().iter().enumerate().rev() {
                 add_amount_offsets::launch(
                     &device.client,
-                    device.count(level.count),
+                    dispatch(index),
                     dim,
                     self.prefixes.buffer_arg(),
                     self.control.buffer_arg(),
                     level.offset as u32,
                     level.count as u32,
+                    device.workgroup.pow(index as u32),
                 );
             }
             accept_orders::launch(
                 &device.client,
-                groups,
+                dispatch(0),
                 dim,
-                gpu.config.launch(),
+                gpu.config.commercial_launch(),
                 self.scratch.buffer_arg(),
                 self.prefixes.buffer_arg(),
                 self.control.buffer_arg(),
@@ -155,9 +197,27 @@ impl BrokerOrders {
 }
 
 #[cube(launch)]
-fn prepare_discovery(config: EconomyConfig, dispatches: &mut [u32], workgroup: u32) {
-    let count = config.price_table[base(&config) + comptime!(DISCOVERY_COUNT)].load();
-    orders::store_dispatch(dispatches, 0, ceildiv(count, workgroup));
+fn amount_dispatches(control: &[Atomic<u32>], dispatches: &mut [u32], width: u32, levels: u32) {
+    let mut count = control[CONSTRUCTED_EVENTS_WORD].load();
+    for level in 0..levels {
+        count = ceildiv(count, width);
+        orders::store_dispatch(dispatches, (level * 3) as usize, count);
+    }
+}
+
+#[cube(launch)]
+fn prepare_discovery(
+    config: EconomyConfig,
+    dispatches: &mut [u32],
+    #[comptime] stage: SearchStage,
+) {
+    let count = config.price_table[base(&config)
+        + comptime!(match stage {
+            SearchStage::DiscoverRetryBrokers => RETRY_COUNT,
+            _ => DISCOVERY_COUNT,
+        })]
+    .load();
+    orders::store_dispatch(dispatches, 0, count);
 }
 
 #[cube]
@@ -252,16 +312,17 @@ fn request_amounts(
     control: &[Atomic<u32>],
     source: u32,
 ) {
-    let slot = ABSOLUTE_POS as u32;
+    let mut slot = ABSOLUTE_POS as u32;
     let firms = config.actors - config.first_firm;
-    if slot < firms && control[CONSTRUCTED_EVENTS_WORD].load() > 0 {
-        let mut value = 0u32;
-        if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
-            let buyer = scratch[(source + firms + slot) as usize];
-            value = read(&config, buyer, comptime!(Column::RequestQuantity));
-        }
-        sums[2 * slot as usize] = value;
-        sums[2 * slot as usize + 1] = 0;
+    let count = control[CONSTRUCTED_EVENTS_WORD].load();
+    while slot < count {
+        let buyer = scratch[(source + firms + slot) as usize];
+        store_sum(
+            sums,
+            slot,
+            u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
+        );
+        slot += CUBE_COUNT as u32 * CUBE_DIM;
     }
 }
 
@@ -279,34 +340,44 @@ fn store_sum(sums: &mut [u32], index: u32, value: u64) {
 }
 
 #[cube(launch)]
-fn scan_amounts(sums: &mut [u32], control: &[Atomic<u32>], offset: u32, count: u32) {
-    if control[CONSTRUCTED_EVENTS_WORD].load() > 0 {
-        let slot = ABSOLUTE_POS as u32;
+fn scan_amounts(sums: &mut [u32], control: &[Atomic<u32>], offset: u32, bound: u32, divisor: u32) {
+    let count = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), divisor);
+    let mut block = CUBE_POS as u32;
+    while count > 1 && block < ceildiv(count, CUBE_DIM) {
+        let slot = block * CUBE_DIM + UNIT_POS;
+        let start = offset / 2;
         let mut value = 0u64;
         if slot < count {
-            value = load_sum(&*sums, offset / 2 + slot);
+            value = load_sum(&*sums, start + slot);
         }
         let prefix = parallel::prefix_sum::<u64>(value);
         if slot < count {
-            store_sum(sums, offset / 2 + slot, prefix.inclusive);
+            store_sum(sums, start + slot, prefix.inclusive);
         }
-        if UNIT_POS == 0 && CUBE_POS < ceildiv(count, CUBE_DIM) as usize {
-            store_sum(sums, offset / 2 + count + CUBE_POS as u32, prefix.total);
+        if UNIT_POS == 0 {
+            store_sum(sums, start + bound + block, prefix.total);
         }
+        sync_cube();
+        block += CUBE_COUNT as u32;
     }
 }
 
 #[cube(launch)]
-fn add_amount_offsets(sums: &mut [u32], control: &[Atomic<u32>], offset: u32, count: u32) {
-    if control[CONSTRUCTED_EVENTS_WORD].load() > 0 {
-        let slot = ABSOLUTE_POS as u32;
-        let block = slot / CUBE_DIM;
-        if slot < count && block > 0 {
-            let start = offset / 2;
-            let value =
-                load_sum(&*sums, start + slot) + load_sum(&*sums, start + count + block - 1);
-            store_sum(sums, start + slot, value);
-        }
+fn add_amount_offsets(
+    sums: &mut [u32],
+    control: &[Atomic<u32>],
+    offset: u32,
+    bound: u32,
+    divisor: u32,
+) {
+    let count = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), divisor);
+    let mut slot = ABSOLUTE_POS as u32 + CUBE_DIM;
+    while slot < count {
+        let start = offset / 2;
+        let value =
+            load_sum(&*sums, start + slot) + load_sum(&*sums, start + bound + slot / CUBE_DIM - 1);
+        store_sum(sums, start + slot, value);
+        slot += CUBE_COUNT as u32 * CUBE_DIM;
     }
 }
 
@@ -318,8 +389,8 @@ fn accept_orders(
     control: &[Atomic<u32>],
     source: u32,
 ) {
-    let slot = ABSOLUTE_POS as u32;
-    if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
+    let mut slot = ABSOLUTE_POS as u32;
+    while slot < control[CONSTRUCTED_EVENTS_WORD].load() {
         let key = scratch[(source + slot) as usize];
         let buyer = scratch[(source + config.actors - config.first_firm + slot) as usize];
         let broker = config.first_firm + key;
@@ -346,6 +417,7 @@ fn accept_orders(
             u64::cast_from(capacity) - min(before, u64::cast_from(capacity)),
         ) as u32;
         apply(&config, buyer, broker, accepted);
+        slot += CUBE_COUNT as u32 * CUBE_DIM;
     }
 }
 
@@ -373,17 +445,6 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let brokers = [0usize, 1];
     let wanted = 4_000_000_000u32;
     let capacities = [wanted + 45, wanted + 47];
-    for broker in brokers {
-        let count = config.broker_directory.actors.len();
-        let offset = config.price_table.meta.num_elements() - (count - broker) * BROKER_WORDS;
-        let mut fields = [0; BROKER_HEADER];
-        fields[BrokerField::Capacity as usize] = capacities[broker];
-        fields[BrokerField::RequestCount as usize] = ((firms - broker) / 2) as u32;
-        device.write(
-            &crate::simulation::gpu::tensor::word_slice(&config.price_table, offset, BROKER_HEADER),
-            &fields,
-        );
-    }
     for buyer in 2..firms {
         let row = &mut rows[buyer * FIRM_WORDS..][..FIRM_WORDS];
         row[Column::Matched as usize] = config.broker_directory.actors[buyer % 2];
@@ -400,33 +461,59 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         first + firms,
     )?;
     parameters.settlement_rotation = (first + 69) as u32;
-    let mut mask = vec![0; firms.div_ceil(32)];
-    for buyer in 2..firms {
-        let priority = (buyer + firms - 69) % firms;
-        mask[priority / 32] |= 1u32 << (priority % 32);
-    }
-    device.write(
-        &crate::simulation::gpu::tensor::word_slice(
-            &config.price_table,
-            base + HEADER + (FIRM_WORDS + 1) * firms.next_multiple_of(256),
-            mask.len(),
-        ),
-        &mask,
+    let padding = crate::simulation::gpu::tensor::word_slice(
+        &config.commercial_orders.prefixes,
+        2 * firms - 2,
+        1,
     );
-    config
-        .commercial_orders
-        .allocate(simulation.gpu(), &parameters);
-    let allocated = device.read(&region)?;
-    let mut remaining = capacities;
-    for buyer in (69..firms).chain(2..69) {
-        let amount = wanted.min(remaining[buyer % 2]);
-        assert_eq!(
-            allocated[buyer * FIRM_WORDS + Column::QuantityLow as usize],
-            amount,
-            "buyer {buyer}"
+    for active_end in [firms, 82] {
+        for broker in brokers {
+            let count = config.broker_directory.actors.len();
+            let offset = config.broker_table.meta.num_elements() - (count - broker) * BROKER_WORDS;
+            let mut fields = [0; BROKER_HEADER];
+            fields[BrokerField::Capacity as usize] = capacities[broker];
+            fields[BrokerField::RequestCount as usize] = ((active_end - 1 - broker) / 2) as u32;
+            device.write(
+                &crate::simulation::gpu::tensor::word_slice(
+                    &config.broker_table,
+                    offset,
+                    BROKER_HEADER,
+                ),
+                &fields,
+            );
+        }
+        device.write(&padding, &[12345]);
+        let mut mask = vec![0; firms.div_ceil(32)];
+        for buyer in 2..active_end {
+            let priority = (buyer + firms - 69) % firms;
+            mask[priority / 32] |= 1u32 << (priority % 32);
+        }
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(
+                &config.price_table,
+                base + HEADER + (FIRM_WORDS + 1) * firms.next_multiple_of(256),
+                mask.len(),
+            ),
+            &mask,
         );
-        remaining[buyer % 2] -= amount;
+        config
+            .commercial_orders
+            .allocate(simulation.gpu(), &parameters);
+        let allocated = device.read(&region)?;
+        let mut remaining = capacities;
+        for buyer in (69..active_end).chain(2..69) {
+            let amount = wanted.min(remaining[buyer % 2]);
+            assert_eq!(
+                allocated[buyer * FIRM_WORDS + Column::QuantityLow as usize],
+                amount,
+                "buyer {buyer}"
+            );
+            remaining[buyer % 2] -= amount;
+        }
+        assert_eq!(remaining, [0; 2]);
+        if active_end < firms {
+            assert_eq!(device.read(&padding)?, [12345]);
+        }
     }
-    assert_eq!(remaining, [0; 2]);
     Ok(())
 }

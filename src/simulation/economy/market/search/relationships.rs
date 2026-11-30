@@ -14,13 +14,12 @@ pub(in crate::simulation::economy) fn field(
 
 #[cube]
 pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
-    exchange::portfolio_base(config)
-        + (buyer - config.first_firm) as usize * comptime!(PORTFOLIO_WORDS)
+    (buyer - config.first_firm) as usize * comptime!(PORTFOLIO_WORDS)
 }
 
 #[cube]
 pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
-    let rate = config.price_table[portfolio(config, broker)].load();
+    let rate = config.commercial().portfolios[portfolio(config, broker)].load();
     select(
         rate > 0,
         rate,
@@ -29,11 +28,18 @@ pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn adjust_rate(config: &EconomyConfig, broker: u32, pressure: u32, revenue: Ticks) {
+pub(super) fn adjust_rate(
+    ledger: &Ledger<'_>,
+    broker: u32,
+    pressure: u32,
+    units: Ticks,
+    revenue: Ticks,
+) {
+    let config = ledger.config;
     let row = portfolio(config, broker);
-    let previous = config.price_table[row + 1].load();
-    let customers = config.price_table[row + 2].exchange(0);
-    let returning = config.price_table[row + 3].exchange(0);
+    let previous = config.commercial().portfolios[row + 1].load();
+    let customers = config.commercial().portfolios[row + 2].exchange(0);
+    let returning = config.commercial().portfolios[row + 3].exchange(0);
     let rate = commission_rate(config, broker);
     let mut next = rate;
     let retained = returning >= ceildiv(previous, 2);
@@ -42,14 +48,28 @@ pub(super) fn adjust_rate(config: &EconomyConfig, broker: u32, pressure: u32, re
     } else if previous > 0 && (pressure <= 250 || customers < previous || !retained) {
         next = max(rate - 1, 5);
     }
-    config.price_table[row].store(next);
-    config.price_table[row + 1].store(customers);
+    if customers > 1 && !equal(units, zero()) {
+        let wage = max(ledger.number(Field::Wage, broker), 1);
+        let paid_minutes = native(revenue) / u64::cast_from(wage);
+        let minutes = u64::cast_from(ledger.number(Field::BasicLaborMinutes, broker));
+        let output = u64::cast_from(max(ledger.number(Field::BasicOutputTicks, broker), 1));
+        let quantity = min(native(units), u64::cast_from(u32::MAX));
+        let handling = (quantity * minutes + output - 1) / output;
+        let orders = u64::cast_from(customers);
+        let setup = 15u64;
+        let cost = setup + orders + handling;
+        let saved = min(setup * (orders - 1), paid_minutes - min(paid_minutes, cost));
+        let discount = u32::cast_from(saved * u64::cast_from(next) / max(paid_minutes, 1));
+        next = max(next - discount, 5);
+    }
+    config.commercial().portfolios[row].store(next);
+    config.commercial().portfolios[row + 1].store(customers);
 }
 
 #[cube]
 pub(super) fn count_customers(config: &EconomyConfig, broker: u32, customers: u32) {
     if customers > 0 {
-        config.price_table[portfolio(config, broker) + 2].fetch_add(customers);
+        config.commercial().portfolios[portfolio(config, broker) + 2].fetch_add(customers);
     }
 }
 
@@ -95,7 +115,7 @@ impl Relationship {
         let at = portfolio(config, buyer)
             + comptime!(PORTFOLIO_HEADER)
             + slot as usize * comptime!(RELATIONSHIP_WORDS);
-        let key = config.price_table[at].load();
+        let key = config.commercial().portfolios[at].load();
         let mut relationship = Relationship {
             peer: NO_ACTOR,
             code: 0,
@@ -108,14 +128,14 @@ impl Relationship {
             PortfolioUse::Eviction => key > 0,
         };
         if relevant {
-            let peer = config.price_table[at + 1].load();
-            let last_trade = config.price_table[at + 2].load();
+            let peer = config.commercial().portfolios[at + 1].load();
+            let last_trade = config.commercial().portfolios[at + 2].load();
             let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
             let age = day - min(day, last_trade);
             if peer < config.actors && peer != buyer && last_trade <= day && age < days {
                 let volume = ticks(
-                    config.price_table[at + 3].load(),
-                    config.price_table[at + 4].load(),
+                    config.commercial().portfolios[at + 3].load(),
+                    config.commercial().portfolios[at + 4].load(),
                 );
                 let decayed = ratio_fixed(
                     volume,
@@ -130,8 +150,8 @@ impl Relationship {
                     relationship.last_trade = last_trade;
                     if comptime!(purpose == PortfolioUse::Eviction) {
                         let weight = ticks(
-                            config.price_table[at + 5].load(),
-                            config.price_table[at + 6].load(),
+                            config.commercial().portfolios[at + 5].load(),
+                            config.commercial().portfolios[at + 6].load(),
                         );
                         let importance = if equal(weight, zero()) {
                             let good = (key - 1) % comptime!(Good::COUNT as u32);
@@ -231,13 +251,13 @@ impl Relationship {
             if !full {
                 exchange::invalidate_topology(config, buyer);
             }
-            config.price_table[at + 5].store(importance.extract(LOW_WORD));
-            config.price_table[at + 6].store(importance.extract(HIGH_WORD));
-            config.price_table[at].store(key);
-            config.price_table[at + 1].store(peer);
-            config.price_table[at + 2].store(day);
-            config.price_table[at + 3].store(volume.extract(LOW_WORD));
-            config.price_table[at + 4].store(volume.extract(HIGH_WORD));
+            config.commercial().portfolios[at + 5].store(importance.extract(LOW_WORD));
+            config.commercial().portfolios[at + 6].store(importance.extract(HIGH_WORD));
+            config.commercial().portfolios[at].store(key);
+            config.commercial().portfolios[at + 1].store(peer);
+            config.commercial().portfolios[at + 2].store(day);
+            config.commercial().portfolios[at + 3].store(volume.extract(LOW_WORD));
+            config.commercial().portfolios[at + 4].store(volume.extract(HIGH_WORD));
         }
         returning
     }
@@ -262,6 +282,6 @@ pub(super) fn record_broker(
         quantity,
         value,
     ) {
-        config.price_table[portfolio(config, broker) + 3].fetch_add(1);
+        config.commercial().portfolios[portfolio(config, broker) + 3].fetch_add(1);
     }
 }

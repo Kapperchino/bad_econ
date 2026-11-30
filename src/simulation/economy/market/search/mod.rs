@@ -86,12 +86,16 @@ pub(in crate::simulation) enum SearchStage {
     IndexLocalShops,
     ResetExchangeQuotes,
     BuildExchangeQuotes,
+    LocateBrokerCustomers,
     ShareExchangeListings,
     ForwardExchangeListings,
     ExtendExchangeListings,
     RequestBroker,
     QueueBrokerDiscovery,
     DiscoverBrokers,
+    QueueBrokerShortfalls,
+    RetryBrokerCapacity,
+    DiscoverRetryBrokers,
     PublishBrokerOrders,
     ReserveBrokerCapacity,
     CollectStaple,
@@ -148,7 +152,14 @@ pub(in crate::simulation) enum ShopDirectory {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum SearchBuyers {
+    Prepared,
+    BrokerRetries,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) struct SearchProgram {
+    pub(in crate::simulation) buyers: SearchBuyers,
     pub(in crate::simulation) directory: ShopDirectory,
     pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
@@ -188,6 +199,7 @@ impl SearchStage {
             _ => SupplierSearch::Inactive,
         };
         SearchProgram {
+            buyers: SearchBuyers::Prepared,
             directory: ShopDirectory::Build,
             local_shops: Feature::Disabled,
             quote_source: QuoteSource::FromLedger,
@@ -331,9 +343,14 @@ impl GpuPass<SearchInput> for Search {
                 SearchStage::ExtendExchangeListings => {
                     exchange::share(&mut input, comptime!(exchange::Propagation::Third))
                 }
+                SearchStage::LocateBrokerCustomers => exchange::locate_customers(&input),
                 SearchStage::RequestBroker => exchange::request(&mut input),
                 SearchStage::QueueBrokerDiscovery => exchange::enqueue(&mut input),
-                SearchStage::DiscoverBrokers => exchange::discover(&mut input),
+                SearchStage::QueueBrokerShortfalls => exchange::queue_shortfalls(&input),
+                SearchStage::RetryBrokerCapacity => exchange::retry_capacity(&input),
+                SearchStage::DiscoverBrokers | SearchStage::DiscoverRetryBrokers => {
+                    exchange::discover(&mut input)
+                }
                 SearchStage::PublishBrokerOrders => exchange::publish(&mut input),
                 SearchStage::ReserveBrokerCapacity => exchange::reserve(&mut input),
                 SearchStage::IndexLocalShops => local::index_pickups(&mut input),

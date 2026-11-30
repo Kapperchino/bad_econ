@@ -22,20 +22,29 @@ impl SearchInput {
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
-        let jobs = orders::job_count(
-            control,
-            comptime!(match self.program.stage {
-                SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => UNMATCHED_WORD,
-                _ => SEARCHES_WORD,
-            }),
-        );
+        let retry = comptime!(self.program.buyers == SearchBuyers::BrokerRetries);
+        let jobs = if retry {
+            exchange::retries(config)
+        } else {
+            orders::job_count(
+                control,
+                comptime!(match self.program.stage {
+                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => UNMATCHED_WORD,
+                    _ => SEARCHES_WORD,
+                }),
+            )
+        };
         let mut job = CUBE_POS as u32;
         while job < jobs {
-            let id = match comptime!(self.program.stage) {
-                SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
-                    searches[(comptime!(UNMATCHED_FIELD) * config.actors + job) as usize]
+            let id = if retry {
+                exchange::queued(config, job)
+            } else {
+                match comptime!(self.program.stage) {
+                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
+                        searches[(comptime!(UNMATCHED_FIELD) * config.actors + job) as usize]
+                    }
+                    _ => searches[job as usize],
                 }
-                _ => searches[job as usize],
             };
             let demand = BuyerDemand::load(&*searches, config.actors, id);
             let wanted = demand.wanted;
@@ -81,13 +90,26 @@ impl SearchInput {
                     proposals[slot + ProposalLayout::QUANTITY_LOW],
                     proposals[slot + ProposalLayout::QUANTITY_HIGH],
                 );
-                if economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                if retry {
+                    selection.score = exchange::fallback_score(config, id);
+                    if equal(selection.score, ticks(u32::MAX, u32::MAX)) {
+                        selection.proposal.peer = NO_ACTOR;
+                    }
+                } else if economy.actors.kind(id).is(comptime!(ActorKind::Household))
                     || pricing::distributor(&economy.ledger, id)
                 {
                     selection.score = selection
                         .proposal
                         .input_score(&*economy, parameters, id, wanted);
                 } else {
+                    if comptime!(matches!(
+                        config.commercial_networks,
+                        crate::domain::enterprise::CommercialNetworks::Enabled
+                    )) {
+                        selection.score = selection
+                            .proposal
+                            .input_score(&*economy, parameters, id, wanted);
+                    }
                     y = side;
                 }
             }
@@ -145,6 +167,7 @@ impl SearchInput {
                 selection.proposal.peer = trade.seller;
                 selection.proposal.quantity = trade.quantity;
                 selection.proposal.trip = trade.trip;
+                selection.score = trade.score;
                 y = side;
             }
             if comptime!(
@@ -379,11 +402,22 @@ impl SearchInput {
                     && (selection.proposal.peer == NO_ACTOR
                         || missing_supply
                         || lt(broker_score, selection.score));
+                if deferred || retry {
+                    exchange::save_fallback(
+                        config,
+                        id,
+                        select(
+                            missing_supply || selection.proposal.peer == NO_ACTOR,
+                            ticks(u32::MAX, u32::MAX),
+                            selection.score,
+                        ),
+                    );
+                }
                 if deferred {
                     exchange::mark(config, parameters, id, broker);
                 }
                 selection.proposal.store(proposals, id);
-                if !deferred && selection.proposal.peer != NO_ACTOR {
+                if !retry && !deferred && selection.proposal.peer != NO_ACTOR {
                     let delivery = railway::DeliveryRequest {
                         buyer: id,
                         seller: selection.proposal.peer,

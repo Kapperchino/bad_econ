@@ -454,7 +454,7 @@ impl SearchProbe {
                 SearchInputLaunch {
                     state: simulation.state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    config: simulation.config.commercial_launch(),
                     spatial: simulation.spatial.buffer_arg(),
                     proposals: simulation.work.proposals.buffer_arg(),
                     searches: simulation.searches.requests.buffer_arg(),

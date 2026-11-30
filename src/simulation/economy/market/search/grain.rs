@@ -80,6 +80,7 @@ pub(super) struct Trade {
     pub seller: u32,
     pub quantity: Ticks,
     pub trip: u32,
+    pub score: Ticks,
 }
 
 #[cube]
@@ -196,6 +197,7 @@ pub(super) fn search(
         seller: u32::MAX,
         quantity: zero(),
         trip: 0,
+        score: ticks(u32::MAX, u32::MAX),
     };
     if rank != u32::MAX {
         let member = u32::cast_from(
@@ -219,6 +221,9 @@ pub(super) fn search(
         trade.seller = seller;
         trade.quantity = offer.quantity;
         trade.trip = trip;
+        if offer.eligible {
+            trade.score = offer.score;
+        }
     }
     trade
 }

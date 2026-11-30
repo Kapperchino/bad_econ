@@ -537,8 +537,7 @@ mod tests {
         for buyer in buyers {
             let units = state.get(Field::Transit, buyer);
             assert!(units > 0);
-            let gross = units * 80 * 41 / 1000;
-            let fee = gross - gross / 4;
+            let fee = units * 80 * 41 / 1000;
             assert_eq!(
                 initial.get(Field::Cash, buyer) - state.get(Field::Cash, buyer),
                 units * 80 + fee
