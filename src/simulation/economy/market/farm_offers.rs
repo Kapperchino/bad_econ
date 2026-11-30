@@ -282,7 +282,7 @@ struct DistributorSearch {
     distance: u32,
     priority: u32,
     buyer: u32,
-    revenue: Ticks,
+    sold: Ticks,
 }
 
 #[cube]
@@ -315,30 +315,48 @@ impl DistributorSearch {
             config.commercial_networks,
             CommercialNetworks::Enabled
         )) {
-            if distance <= radius && bid.buyer != offer.seller && offer.price > 0 {
-                let request =
-                    railway::DeliveryRequest::new(economy, bid.buyer, offer.seller, distance);
-                let shipment = cartage::TransportQuote::new(economy, &request);
-                let price = shipment.buyer_price(offer.price);
-                let cash_price = shipment.budget_price(offer.price);
-                let funded = divide(bid.purchasing_power, max(cash_price, 1));
-                let sold = minimum(minimum(funded, bid.quantity), offer.stock);
-                let seller_rate = shipment.payment.seller_rate;
-                let net = offer.price - min(offer.price, seller_rate);
-                let proceeds = times(sold, net);
-                let revenue = select(
-                    proceeds.faults.is_empty(),
-                    proceeds.value,
-                    ticks(u32::MAX, u32::MAX),
-                );
-                if price <= bid.unit_price
-                    && !equal(revenue, zero())
-                    && (lt(self.revenue, revenue) || (equal(self.revenue, revenue) && nearer))
+            let offered = minimum(bid.quantity, offer.stock);
+            let improves = lt(self.sold, offered) || (equal(self.sold, offered) && nearer);
+            if improves
+                && distance <= radius
+                && bid.buyer != offer.seller
+                && offer.price > 0
+                && offer.price <= bid.unit_price
+            {
+                let freight = config.price_table
+                    [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize]
+                    .load();
+                let road_price = offer.price + freight;
+                let cost = times(offered, road_price);
+                let mut sold = offered;
+                if !cost.faults.is_empty() || lt(bid.purchasing_power, cost.value) {
+                    sold = minimum(sold, divide(bid.purchasing_power, max(road_price, 1)));
+                }
+                if !equal(sold, zero())
+                    && (lt(self.sold, sold) || (equal(self.sold, sold) && nearer))
                 {
-                    self.buyer = bid.buyer;
-                    self.distance = distance;
-                    self.priority = priority;
-                    self.revenue = revenue;
+                    let mut price = road_price;
+                    if price > bid.unit_price && config.railway.has_routes() {
+                        let route = railway::DeliveryRequest::new(
+                            economy,
+                            bid.buyer,
+                            offer.seller,
+                            distance,
+                        )
+                        .quote(config);
+                        price = offer.price
+                            + select(
+                                route.carrier < config.railway.company_count,
+                                route.fee,
+                                freight,
+                            );
+                    }
+                    if price <= bid.unit_price {
+                        self.buyer = bid.buyer;
+                        self.distance = distance;
+                        self.priority = priority;
+                        self.sold = sold;
+                    }
                 }
             }
         } else if nearer {
@@ -399,7 +417,7 @@ impl Ask {
             distance: config.search_radius,
             priority: u32::MAX,
             buyer: NO_ACTOR,
-            revenue: zero(),
+            sold: zero(),
         };
         if count <= 16 {
             for slot in 0..count {

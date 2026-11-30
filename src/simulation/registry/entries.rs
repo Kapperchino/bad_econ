@@ -137,6 +137,7 @@ impl EntryBatch {
             values: gathered.values,
             ownership: Vec::new(),
             companies: Vec::new(),
+            commercial_history: Vec::new(),
             next_identity,
             initial_cash: metadata.initial_cash,
             initial_goods: metadata.initial_goods,
@@ -196,6 +197,7 @@ impl EntryBatch {
             initial_population: metadata.initial_population,
             ownership: metadata.ownership.clone(),
             companies: metadata.companies.clone(),
+            commercial_history: Vec::new(),
         };
         grown
             .actors

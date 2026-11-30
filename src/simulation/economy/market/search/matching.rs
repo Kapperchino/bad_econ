@@ -93,6 +93,7 @@ impl SearchInput {
             }
             let mut broker = u32::new(comptime!(i64::from(u32::MAX)));
             let mut broker_score = zero();
+            let mut compare_market = false;
             if comptime!(
                 matches!(
                     config.commercial_networks,
@@ -102,10 +103,10 @@ impl SearchInput {
                     MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
                 )
             ) {
-                let commercial =
-                    exchange::consider(&*economy, control, parameters, &buyer, &mut selection);
+                let commercial = exchange::consider(&*economy, parameters, &buyer, &mut selection);
                 broker = commercial.broker;
                 broker_score = selection.score;
+                compare_market = commercial.compare_market;
                 if commercial.complete {
                     y = side;
                 }
@@ -122,7 +123,7 @@ impl SearchInput {
                     &mut selection.score,
                     comptime!(wholesale::RegionSearch::Workgroup),
                 );
-                if complete {
+                if complete && !compare_market {
                     y = side;
                 }
             }
@@ -386,7 +387,13 @@ impl SearchInput {
                     )
                 ) {
                     if equal(broker_score, selection.score) {
-                        exchange::mark(config, id, selection.proposal.peer, broker);
+                        exchange::mark(
+                            config,
+                            id,
+                            selection.proposal.peer,
+                            broker,
+                            selection.proposal.quantity,
+                        );
                     }
                 }
                 selection.proposal.store(proposals, id);

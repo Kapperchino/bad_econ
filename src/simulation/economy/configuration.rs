@@ -126,6 +126,8 @@ pub struct EconomyConfig {
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
+    #[cube(comptime)]
+    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -317,6 +319,7 @@ pub struct Configuration {
     market_opening: MarketOpening,
     pub market_table: burn_wgpu::CubeTensor,
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
+    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -374,19 +377,68 @@ impl Configuration {
         .chain(self.railway.graph_buffers())
     }
 
+    fn portfolio_offsets(
+        radius: u32,
+        networks: crate::domain::enterprise::CommercialNetworks,
+        firms: usize,
+    ) -> (usize, usize) {
+        use crate::domain::{commerce, wholesale};
+        let exchange = super::market::search::exchange::words(networks, firms);
+        let start = wholesale::TRIP_FARES
+            + wholesale::fare_words(radius)
+            + wholesale::quote_words(firms)
+            + exchange;
+        let size = match networks {
+            crate::domain::enterprise::CommercialNetworks::Disabled => 0,
+            crate::domain::enterprise::CommercialNetworks::Enabled => {
+                firms.next_multiple_of(256) * commerce::PORTFOLIO_WORDS
+            }
+        };
+        (start, size)
+    }
+
+    pub(in crate::simulation) fn portfolio_buffer(
+        &self,
+        direction: crate::simulation::CopyDirection,
+    ) -> Option<burn_wgpu::CubeTensor> {
+        let firms = (self.actors - self.first_firm) as usize;
+        let (start, size) =
+            Self::portfolio_offsets(self.search_radius, self.commercial_networks, firms);
+        (size > 0).then(|| {
+            tensor::word_slice(
+                &self.price_table,
+                start
+                    + match direction {
+                        crate::simulation::CopyDirection::Save => 0,
+                        crate::simulation::CopyDirection::Restore => size,
+                    },
+                firms * crate::domain::commerce::PORTFOLIO_WORDS,
+            )
+        })
+    }
+
     fn price_buffer(device: &Device, scenario: &Scenario, state: &State) -> burn_wgpu::CubeTensor {
-        let prices = crate::domain::wholesale::price_table(scenario.config());
+        let config = scenario.config();
+        let prices = crate::domain::wholesale::price_table(config);
         let firms = state.actors.len() - scenario.population_rows();
-        let offsets = prices.len() + crate::domain::wholesale::quote_words(firms);
-        let exchange =
-            super::market::search::exchange::words(scenario.config().commercial_networks, firms);
-        let table = device.empty(offsets + exchange);
+        let (start, size) =
+            Self::portfolio_offsets(config.search_radius, config.commercial_networks, firms);
+        let table = device.empty(start + 2 * size);
         device.write(&table, &prices);
+        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
         if exchange > 0 {
             device.write(
-                &tensor::word_slice(&table, offsets, exchange),
+                &tensor::word_slice(&table, start - exchange, exchange),
                 &vec![u32::MAX; exchange],
             );
+        }
+        if size > 0 {
+            let mut rows = vec![0; size];
+            let count = state.commercial_history.len().min(size);
+            rows[..count].copy_from_slice(&state.commercial_history[..count]);
+            for offset in [start, start + size] {
+                device.write(&tensor::word_slice(&table, offset, size), &rows);
+            }
         }
         table
     }
@@ -397,35 +449,37 @@ impl Configuration {
         scenario: &Scenario,
         state: &State,
     ) -> burn_wgpu::CubeTensor {
-        use crate::domain::wholesale;
         let config = scenario.config();
-        let prices = wholesale::TRIP_FARES + wholesale::fare_words(config.search_radius);
         let firms = state.actors.len() - scenario.population_rows();
-        let offsets = prices + wholesale::quote_words(firms);
-        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
-        let needed = offsets + exchange;
+        let old_firms = (self.actors - self.first_firm) as usize;
         let same_rates = self.map_size == config.map_size
             && self.search_radius == config.search_radius
             && self.shipment_speed == config.shipment_speed
             && self.starting_wage == config.wage;
-        match same_rates {
-            false => Self::price_buffer(device, scenario, state),
-            true if needed > self.price_table.meta.num_elements() => {
-                let grown = device.empty(needed);
-                tensor::copy_contiguous(
-                    device,
-                    &tensor::word_slice(&self.price_table, 0, prices),
-                    &tensor::word_slice(&grown, 0, prices),
-                );
-                if exchange > 0 {
-                    device.write(
-                        &tensor::word_slice(&grown, offsets, exchange),
-                        &vec![u32::MAX; exchange],
-                    );
+        let (start, size) =
+            Self::portfolio_offsets(config.search_radius, config.commercial_networks, firms);
+        let (old_start, old_size) =
+            Self::portfolio_offsets(self.search_radius, self.commercial_networks, old_firms);
+        match (same_rates, start == old_start && size == old_size) {
+            (true, true) => self.price_table.clone(),
+            _ => {
+                let grown = Self::price_buffer(device, scenario, state);
+                let words = old_size.min(size);
+                if words > 0 {
+                    for version in 0..2 {
+                        tensor::copy_contiguous(
+                            device,
+                            &tensor::word_slice(
+                                &self.price_table,
+                                old_start + version * old_size,
+                                words,
+                            ),
+                            &tensor::word_slice(&grown, start + version * size, words),
+                        );
+                    }
                 }
                 grown
             }
-            true => self.price_table.clone(),
         }
     }
 
@@ -735,6 +789,10 @@ impl Configuration {
             },
             market_opening,
             commercial_networks: config.commercial_networks,
+            wholesale_layout: match std::env::var("BAD_ECON_WAREHOUSE_LAYOUT").as_deref() {
+                Ok("contiguous") => crate::domain::wholesale::WarehouseLayout::Contiguous,
+                _ => crate::domain::wholesale::WarehouseLayout::Linked,
+            },
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
@@ -836,6 +894,7 @@ impl Configuration {
             opening_prices_and_rings: self.market_opening.buffer().buffer_arg(),
             market_table: self.market_table.buffer_arg(),
             commercial_networks: self.commercial_networks,
+            wholesale_layout: self.wholesale_layout,
             work_cap: self.work_cap,
             reserved_minutes: self.reserved_minutes,
             forecast_weight: self.forecast_weight,

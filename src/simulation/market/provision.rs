@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn brokered_input_pays_commission_and_records_the_direct_trade_on_gpu() -> Result<()> {
         use crate::domain::{
-            CommercialAccount, FirmSeed, HouseholdSeed, Population, Position, Technique,
+            FirmSeed, HouseholdSeed, Population, Position, Technique, commerce::*,
             enterprise::CommercialNetworks,
         };
         let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
@@ -316,19 +316,32 @@ mod tests {
         );
         initial.set(Field::RetailOpen, broker, 100);
         initial.set(Field::Cash, broker, 0);
-        let base = scenario.fields() - CommercialAccount::FIELDS - RetailAccount::FIELDS
-            + Good::Tools as usize
-            - 1;
-        initial.values[base * count + broker] = seller as u64;
-        initial.values[(base + CommercialAccount::Volume as usize) * count + broker] = 100;
+        initial.commercial_history =
+            vec![0; (count - scenario.population_rows()) * PORTFOLIO_WORDS];
+        let slot = (broker - scenario.population_rows()) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+        initial.commercial_history[slot..slot + RELATIONSHIP_WORDS].copy_from_slice(&[
+            Good::Tools as u32,
+            seller as u32,
+            0,
+            100,
+            0,
+        ]);
         let device = crate::simulation::tests::device(64)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+        device.write(
+            &simulation
+                .config
+                .portfolio_buffer(crate::simulation::CopyDirection::Save)
+                .unwrap(),
+            &initial.commercial_history,
+        );
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             count,
             simulation.config.state_stride as usize,
         ));
         device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        simulation.day = 31 - buyer as u64;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -355,6 +368,157 @@ mod tests {
             .unwrap();
         assert_eq!(relationship.supplier, 2);
         assert_eq!(relationship.trade_volume, activity.units);
+        Ok(())
+    }
+
+    #[test]
+    fn remote_members_share_brokerage_capacity_and_access_commission_on_gpu() -> Result<()> {
+        use crate::domain::{
+            FirmSeed, HouseholdSeed, Population, Position, Technique, commerce::*,
+            enterprise::CommercialNetworks,
+        };
+        let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Enabled;
+        config.firms = 6;
+        config.wage = 1;
+        let site = Position { x: 500, y: 500 };
+        config.population = Some(Population {
+            households: vec![HouseholdSeed {
+                identity: 1,
+                position: site,
+                cash: 1000,
+                inventories: [0; Good::COUNT],
+                fatigue: 0,
+            }],
+            firms: [
+                Good::Tools,
+                Good::Tools,
+                Good::Cloth,
+                Good::Tools,
+                Good::Cloth,
+                Good::Tools,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(slot, good)| FirmSeed {
+                identity: slot as u64 + 2,
+                good,
+                owner: 1,
+                position: match slot {
+                    1 => Position { x: 150, y: 150 },
+                    5 => Position { x: 850, y: 850 },
+                    _ => site,
+                },
+                cash: 10000,
+                inventories: [0; Good::COUNT],
+                capacity: 1,
+                technique: Technique::new(60, 1, 10).expect("valid recipe"),
+                wage: 1,
+                price: 80,
+            })
+            .collect(),
+        });
+        let scenario = Scenario::new(config)?;
+        let seller = scenario.index_of(2).unwrap();
+        let broker = scenario.index_of(3).unwrap();
+        let parent = scenario.index_of(7).unwrap();
+        let buyers = [scenario.index_of(4).unwrap(), scenario.index_of(6).unwrap()];
+        let mut initial = scenario.initial()?;
+        let actors = initial.actors.len();
+        for firm in scenario.population_rows()..actors {
+            initial.set(
+                Field::EnterpriseStatus,
+                firm,
+                EnterpriseState::Operating as u64,
+            );
+            initial.set(Field::FirstInput, firm, 0);
+            initial.set(Field::SecondInput, firm, 0);
+        }
+        for buyer in buyers {
+            initial.set(Field::FirstInput, buyer, Good::Tools as u64);
+            initial.set(Field::InputTicks, buyer, 5);
+        }
+        initial.set(Field::Tools, seller, 200);
+        for venue in [broker, parent] {
+            initial.set(
+                Field::EnterpriseModel,
+                venue,
+                EnterpriseModel::Distributor as u64,
+            );
+            initial.set(Field::Cash, venue, 0);
+            initial.set(Field::RetailOpen, venue, 100);
+        }
+        initial.set(Field::RetailOpen, broker, 20);
+        initial.commercial_history =
+            vec![0; (actors - scenario.population_rows()) * PORTFOLIO_WORDS];
+        let trade = Good::Tools as u32;
+        for (buyer, counterparty, good) in [
+            (parent, seller, trade),
+            (broker, parent, trade + Good::COUNT as u32),
+            (buyers[0], broker, trade + Good::COUNT as u32),
+            (buyers[1], broker, trade + Good::COUNT as u32),
+        ] {
+            let row = (buyer - scenario.population_rows()) * PORTFOLIO_WORDS;
+            let at = row + PORTFOLIO_HEADER;
+            initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+                good,
+                counterparty as u32,
+                0,
+                100,
+                0,
+            ]);
+            initial.commercial_history[row] = 41;
+        }
+        let device = crate::simulation::tests::device(64)?;
+        let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+        device.write(
+            &simulation
+                .config
+                .portfolio_buffer(crate::simulation::CopyDirection::Save)
+                .unwrap(),
+            &initial.commercial_history,
+        );
+        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
+            &initial.values,
+            actors,
+            simulation.config.state_stride as usize,
+        ));
+        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        simulation.device_market(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            Trace::Discard,
+            &mut PhaseEvidence::default(),
+        )?;
+        let state = simulation.download()?;
+        let local = state.brokerage(&scenario, broker).unwrap();
+        let upstream = state.brokerage(&scenario, parent).unwrap();
+        let mut total = 0;
+        let mut commission = 0;
+        let mut access = 0;
+        for buyer in buyers {
+            let units = state.get(Field::Transit, buyer);
+            assert!(units > 0);
+            let fee = units * 80 * 41 / 1000;
+            assert_eq!(
+                initial.get(Field::Cash, buyer) - state.get(Field::Cash, buyer),
+                units * 80 + fee
+            );
+            total += units;
+            commission += fee;
+            access += fee / 4;
+        }
+        assert_eq!(total, 20);
+        assert_eq!(local.units, total);
+        assert_eq!(local.commission, commission - access);
+        assert_eq!(upstream.commission, access);
+        assert_eq!(upstream.units, 0);
+        assert_eq!(
+            state.get(Field::Cash, seller) - initial.get(Field::Cash, seller),
+            total * 80
+        );
         Ok(())
     }
 

@@ -31,14 +31,12 @@ impl RetailAccount {
 #[repr(u32)]
 #[derive(Clone, Copy)]
 pub enum CommercialAccount {
-    Supplier,
-    Volume = Good::COUNT as u32,
-    BrokerageUnits = 2 * Good::COUNT as u32,
-    Commission = 2 * Good::COUNT as u32 + 1,
+    BrokerageUnits,
+    Commission,
 }
 
 impl CommercialAccount {
-    pub const FIELDS: usize = 2 * Good::COUNT + 2;
+    pub const FIELDS: usize = 2;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -287,6 +285,8 @@ pub struct State {
     pub ownership: Vec<enterprise::Ownership>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companies: Vec<company::Company>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commercial_history: Vec<u32>,
 }
 impl State {
     pub(super) fn retire_construction_stock(
@@ -359,24 +359,47 @@ impl State {
         buyer: usize,
         good: Good,
     ) -> Option<TradingRelationship> {
-        let base = self.commercial_base(scenario, buyer)? + good as usize - 1;
-        let count = self.actors.len();
-        let key = self.values[base * count + buyer];
-        let seller = key as u32 as usize;
-        let last_trade = (key >> 32) as u32;
-        let volume = self.values[(base + CommercialAccount::Volume as usize) * count + buyer];
-        let age = self.day.checked_sub(last_trade.into())?;
-        let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);
-        (seller < count && seller != buyer && volume > 0 && age <= days).then(|| {
-            TradingRelationship {
-                supplier: self.actors.at(seller).identity,
-                buyer: self.actors.at(buyer).identity,
-                good,
-                last_trade,
-                trade_volume: volume,
-                reliability_per_mille: (1000 * (days - age) / days) as u32,
-            }
-        })
+        self.trading_relationships(scenario, buyer, good)
+            .into_iter()
+            .max_by_key(|r| (r.trade_volume, r.last_trade, std::cmp::Reverse(r.supplier)))
+    }
+
+    pub fn trading_relationships(
+        &self,
+        scenario: &super::Scenario,
+        buyer: usize,
+        good: Good,
+    ) -> Vec<TradingRelationship> {
+        use super::commerce::*;
+        buyer
+            .checked_sub(scenario.population_rows())
+            .and_then(|firm| {
+                self.commercial_history
+                    .get(firm * PORTFOLIO_WORDS..(firm + 1) * PORTFOLIO_WORDS)
+            })
+            .into_iter()
+            .flat_map(|row| row[PORTFOLIO_HEADER..].chunks_exact(RELATIONSHIP_WORDS))
+            .filter_map(|slot| {
+                let age = self.day.checked_sub(u64::from(slot[2]))?;
+                let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);
+                let supplier = slot[1] as usize;
+                let volume = u64::from(slot[3]) | (u64::from(slot[4]) << 32);
+                (slot[0] == good as u32
+                    && supplier < self.actors.len()
+                    && supplier != buyer
+                    && age < days
+                    && volume > 0)
+                    .then(|| TradingRelationship {
+                        supplier: self.actors.at(supplier).identity,
+                        buyer: self.actors.at(buyer).identity,
+                        good,
+                        last_trade: slot[2],
+                        trade_volume: ((volume as u128 * u128::from(days - age)) / u128::from(days))
+                            as u64,
+                        reliability_per_mille: (1000 * (days - age) / days) as u32,
+                    })
+            })
+            .collect()
     }
 
     fn commercial_base(&self, scenario: &super::Scenario, actor: usize) -> Option<usize> {
@@ -493,6 +516,12 @@ impl State {
         self.values
             .iter()
             .for_each(|value| hash.update(value.to_le_bytes()));
+        if !self.commercial_history.is_empty() {
+            hash.update((self.commercial_history.len() as u64).to_le_bytes());
+            self.commercial_history
+                .iter()
+                .for_each(|word| hash.update(word.to_le_bytes()));
+        }
         match &self.research {
             None => hash.update([0]),
             Some(research) => {

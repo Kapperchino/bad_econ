@@ -370,9 +370,9 @@ impl<'a> OrderSearch<'a> {
         self.round
             .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
         if exchange {
-            self.launch(simulation, ExchangeDestinations);
-            self.launch(simulation, QuoteDestinations);
+            self.launch(simulation, ShareExchangeListings);
             self.launch(simulation, RequestBroker);
+            self.launch(simulation, AllocateBrokerRequests);
         }
         self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
@@ -592,11 +592,16 @@ impl<'a> OrderSearch<'a> {
                     count - simulation.config.first_firm as usize,
                 ))
                 .into(),
-            (BuildExchangeQuotes | ReserveBrokerCapacity, _) => device
+            (
+                BuildExchangeQuotes
+                | ShareExchangeListings
+                | AllocateBrokerRequests
+                | ReserveBrokerCapacity,
+                _,
+            ) => device
                 .count(count - simulation.config.first_firm as usize)
                 .into(),
-            (RequestBroker | ExchangeDestinations, _) => device.count(count).into(),
-            (QuoteDestinations, _) => device.count(search::exchange::QUOTE_WORK_ITEMS).into(),
+            (RequestBroker, _) => device.count(count).into(),
             (IndexLocalShops, _) => device.count(search::LOCAL_SIDE.pow(2) as usize).into(),
             (ListInputOffers | IndexStapleShops, _) => device.count(self.members).into(),
             (CollectStaple | CollectLocal, _) => {

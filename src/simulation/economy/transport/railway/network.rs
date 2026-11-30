@@ -312,9 +312,7 @@ impl Network {
             route_index: tables.index as u32,
             route_rows: tables.rows as u32,
             quotes: device.empty(
-                (stations.len() * stations.len() * scenario.ring()
-                    + usize::from(tables.index != 0) * stations.len())
-                .max(1),
+                (4 * stations.len() * stations.len() * scenario.ring() + stations.len()).max(1),
             ),
             regions: device.tensor(&topology.regions),
             segment_regions: device.tensor(&topology.segment_regions),

@@ -782,14 +782,23 @@ fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> R
             expected_row
         );
     }
-    assert_eq!(&actual.quotes[..expected.quotes.len()], &expected.quotes);
+    let quote_cells = nodes * nodes * scenario.ring();
+    let quote_terms = quote_cells + nodes;
+    assert_eq!(
+        &actual.quotes[..quote_cells],
+        &expected.quotes[..quote_cells]
+    );
+    assert_eq!(
+        &actual.quotes[quote_terms..],
+        &expected.quotes[quote_terms..]
+    );
     for destination in 0..nodes {
         let connected = (0..nodes).any(|origin| {
             expected.quotes[(origin * nodes + destination + 1) * scenario.ring() - 1]
                 < dense.company_count
         });
         assert_eq!(
-            actual.quotes[expected.quotes.len() + destination],
+            actual.quotes[quote_cells + destination],
             u32::from(connected)
         );
     }

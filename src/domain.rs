@@ -30,6 +30,7 @@ pub mod demography;
 pub mod diagnostics;
 mod employment;
 pub(crate) use employment::HiringTerm;
+pub(crate) mod commerce;
 pub mod enterprise;
 pub mod finance;
 pub mod food;

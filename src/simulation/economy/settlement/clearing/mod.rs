@@ -152,8 +152,12 @@ fn receive_shipment(
     let trip = economy.actors.distance(actor, other);
     let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
     let commission =
-        market::search::exchange::fee(config, actor, other, good, comptime!(parameters.market));
-    let cost = payment.buyer_cost(quantity, price.extract(LOW_WORD) + commission, control);
+        market::search::exchange::charge(config, actor, other, good, comptime!(parameters.market));
+    let cost = plus(
+        payment.buyer_cost(quantity, price.extract(LOW_WORD), control),
+        commission,
+    )
+    .record(control);
     let slot = cartage::booking_field(config, good, parameters.day, route.days, trip);
     let cash = economy.ledger.value(Field::Cash, actor);
     let incoming = plus(economy.ledger.value_at(slot, actor), quantity);
@@ -203,7 +207,6 @@ fn receive_shipment(
             price,
             cartage::road_price(config, control, price, trip, route.days),
         );
-        let delivered = plus(delivered, ticks(commission, 0)).record(control);
         for input in 0u32..2 {
             if economy
                 .ledger
@@ -433,18 +436,19 @@ impl PeerBalances {
                             supplier,
                             economy.actors.distance(peer, supplier),
                         );
-                        let commission = market::search::exchange::fee(
+                        let commission = market::search::exchange::charge(
                             economy.ledger.config,
                             peer,
                             supplier,
                             good,
                             comptime!(parameters.market),
                         );
-                        balances.purchase = payment.buyer_cost(
+                        let delivered = payment.buyer_cost(
                             quantity,
-                            economy.ledger.number_at(terms.price, supplier) + commission,
+                            economy.ledger.number_at(terms.price, supplier),
                             control,
                         );
+                        balances.purchase = plus(delivered, commission).record(control);
                     }
                 }
                 balances.outbound_freight = economy.ledger.value(Field::OutboundFreight, peer);

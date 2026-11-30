@@ -102,23 +102,43 @@ impl FreightRequest {
         result
     }
 
+    fn quote_index(&self, config: &EconomyConfig) -> usize {
+        let limit = min(
+            max(self.animal_days, self.access_days + 1) - self.access_days - 1,
+            config.ring - 1,
+        );
+        ((self.origin * config.railway.nodes + self.destination) * config.ring + limit) as usize
+    }
+
     pub(super) fn quoted_carrier(&self, config: &EconomyConfig) -> u32 {
-        let mut company = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut company = u32::new(u32::MAX as i64);
         if config.railway.has_routes() {
-            let limit = min(
-                max(self.animal_days, self.access_days + 1) - self.access_days - 1,
-                config.ring - 1,
-            );
-            company = config.railway.quotes[((self.origin * config.railway.nodes
-                + self.destination)
-                * config.ring
-                + limit) as usize];
+            company = config.railway.quotes[self.quote_index(config)];
         }
         company
     }
 
     pub(in crate::simulation::economy) fn preferred(&self, config: &EconomyConfig) -> FreightRoute {
-        self.candidate(config, self.quoted_carrier(config))
+        let mut route = self.animal();
+        if config.railway.has_routes() {
+            let i = self.quote_index(config);
+            let cells = (config.railway.nodes * config.railway.nodes * config.ring) as usize;
+            let terms = cells + config.railway.nodes as usize;
+            let carrier = config.railway.quotes[i];
+            if carrier < config.railway.company_count {
+                let days = self.access_days + config.railway.quotes[terms + i];
+                let fee = config.railway.quotes[terms + cells + i];
+                if days < self.animal_days && fee < cartage::rate(config, self.animal_days) {
+                    route.days = days;
+                    route.fee = fee;
+                    route.origin = self.origin;
+                    route.destination = self.destination;
+                    route.carrier = carrier;
+                    route.foreign_distance = config.railway.quotes[terms + 2 * cells + i];
+                }
+            }
+        }
+        route
     }
 }
 
@@ -280,10 +300,6 @@ impl FreightRoute {
 
 #[cube]
 impl FreightRoute {
-    pub fn unquoted(config: &EconomyConfig, trip: u32) -> Self {
-        Self::road(max(ceildiv(trip, config.shipment_speed), 1))
-    }
-
     fn road(days: u32) -> Self {
         FreightRoute {
             days,
@@ -458,7 +474,12 @@ impl RailNetwork {
                     selected.replace(&path);
                 }
             }
+            let cells = (nodes * nodes * ring) as usize;
+            let base = cells + nodes as usize + index as usize;
             self.quotes[index as usize] = selected.carrier;
+            self.quotes[base] = selected.days;
+            self.quotes[base + cells] = selected.fee;
+            self.quotes[base + 2 * cells] = selected.foreign_distance;
         }
     }
 

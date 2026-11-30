@@ -1,5 +1,19 @@
 # Agent standards
 
+## Architectural reasoning
+For complex or underspecified problems:
+
+- Prioritize understanding the problem over completing an implementation.
+- Derive solutions from first principles.
+- Treat the existing architecture as a candidate, not a constraint.
+- Explore fundamentally different approaches before selecting one.
+- Explicitly identify assumptions and invariants.
+- Analyze asymptotic complexity, memory access patterns, scalability, and correctness.
+- Consider whether the existing abstraction should be removed rather than extended.
+- Do not confuse passing tests with solving the underlying problem.
+- When asked a conceptual question, provide a thorough technical analysis without modifying code.
+- Do not prematurely converge on the easiest implementable solution.
+
 ## Code base guidelines
 - Prefer a functional approach whenever possible.
 - Use explicit state machines for stateful workflows.

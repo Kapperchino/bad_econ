@@ -261,6 +261,7 @@ impl SettlementBatch {
             values,
             ownership,
             companies: metadata.companies.clone(),
+            commercial_history: Vec::new(),
             day,
             next_identity: metadata.next_identity,
             initial_cash: metadata.initial_cash,

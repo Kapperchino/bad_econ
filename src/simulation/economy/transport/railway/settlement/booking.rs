@@ -251,16 +251,9 @@ impl FreightSettlementInput {
             let pickup = payment.buyer_rate > 0;
             let mut ledger = economy.ledger;
             let terms = household_production::TradeFields::new(&actors, &self.config, seller, good);
-            let commission = market::search::exchange::fee(
-                &self.config,
-                buyer,
-                seller,
-                good,
-                comptime!(MarketFlag::Input(InputMarket::Other)),
-            );
             let price = plus(
                 ledger.value_at(terms.price, seller),
-                ticks(allocation.buyer_rate + commission, 0),
+                ticks(allocation.buyer_rate, 0),
             )
             .record(&self.control);
             for input in 0u32..2 {

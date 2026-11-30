@@ -22,6 +22,7 @@ impl Scenario {
             initial_population: 0,
             ownership: Vec::new(),
             companies: Vec::new(),
+            commercial_history: Vec::new(),
         }
     }
 

@@ -14,18 +14,26 @@ pub(crate) const ORIGIN_FLAGS: usize = OFFER_REGIONS + Good::COUNT * REGIONS;
 pub(crate) const ORIGIN_IDS: usize = ORIGIN_FLAGS + REGIONS;
 pub(crate) const ORIGINS: usize = ORIGIN_IDS + REGIONS;
 pub(crate) const ORIGIN_COUNT: usize = ORIGINS + REGIONS;
-pub(crate) const FIRM_REGIONS: usize = ORIGIN_COUNT + 1;
+pub(crate) const CSR_COUNTS: usize = ORIGIN_COUNT + 1;
+pub(crate) const CSR_STARTS: usize = CSR_COUNTS + LOWEST_ASKS;
+pub(crate) const FIRM_REGIONS: usize = CSR_STARTS + LOWEST_ASKS;
 pub(crate) const REGIONS_PER_WORD: usize = size_of::<u32>();
 pub(crate) const ROW_HEADER: usize = 3;
-pub(crate) const QUOTE_WORDS: usize = 3;
+pub(crate) const QUOTE_WORDS: usize = 4;
 pub(crate) const TRIP_FARES: usize = PRICE_TABLE.len();
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum WarehouseLayout {
+    Linked,
+    Contiguous,
+}
 
 pub(crate) fn words(firms: usize) -> usize {
     let regions = firms.min(REGIONS);
     FIRM_REGIONS
         + 3 * firms
         + Good::COUNT * regions * (ROW_HEADER + regions.div_ceil(REGIONS_PER_WORD))
-        + 2 * Good::COUNT * firms
+        + 3 * Good::COUNT * firms
 }
 
 pub(crate) fn fare_words(radius: u32) -> usize {

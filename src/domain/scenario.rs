@@ -237,6 +237,13 @@ impl Scenario {
                 + super::wholesale::quote_words(self.actors() - self.population_rows())
                 + super::wholesale::fare_words(self.config.search_radius)) as u64
                 * 4
+            + if self.config.commercial_networks.is_disabled() {
+                0
+            } else {
+                (self.actors() - self.population_rows()).next_multiple_of(256) as u64
+                    * super::commerce::PORTFOLIO_WORDS as u64
+                    * 8
+            }
             + actors * SupplierCacheLayout::new(&self.initial_actors).extra_words as u64 * 4
             + actors * 4
             + u64::from(calendar::DAYS_PER_YEAR) * 4
@@ -270,7 +277,7 @@ impl Scenario {
                                 companies * stations.pow(2) * railway::RAIL_ROUTE_WORDS as u64
                             }
                         }
-                        + stations.pow(2) * self.ring() as u64
+                        + 4 * stations.pow(2) * self.ring() as u64
                         + companies.pow(2)
                         + 2 * companies
                         + 2

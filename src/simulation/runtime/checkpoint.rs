@@ -54,6 +54,12 @@ impl Simulation {
             },
             values,
             research,
+            commercial_history: self
+                .config
+                .portfolio_buffer(direction)
+                .map(|buffer| self.device.read(&buffer))
+                .transpose()?
+                .unwrap_or_default(),
             ..self.metadata.clone()
         })
     }
@@ -86,6 +92,15 @@ impl Simulation {
                 if let Some(mask) = self.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
+            }
+        }
+        if let (Some(live), Some(audited)) = (
+            self.config.portfolio_buffer(CopyDirection::Save),
+            self.config.portfolio_buffer(CopyDirection::Restore),
+        ) {
+            match direction {
+                CopyDirection::Save => tensor::copy_contiguous(&self.device, &live, &audited),
+                CopyDirection::Restore => tensor::copy_contiguous(&self.device, &audited, &live),
             }
         }
         if profile {
