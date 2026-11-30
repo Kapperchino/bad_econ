@@ -480,7 +480,7 @@ mod tests {
             initial.set(Field::Cash, venue, 0);
             initial.set(Field::RetailOpen, venue, 100);
         }
-        initial.set(Field::RetailOpen, broker, 20);
+        initial.set(Field::RetailOpen, broker, 21);
         initial.commercial_history =
             vec![0; (actors - scenario.population_rows()) * PORTFOLIO_WORDS];
         let trade = Good::Tools as u32;

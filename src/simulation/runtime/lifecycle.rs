@@ -287,8 +287,7 @@ impl Simulation {
         }
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        if self.day + 1 == profiling_day() && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some()
-        {
+        if profiling_day(self.day + 1) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
             eprintln!(
                 "AUDIT {} InitialObservation {:.3}",
                 self.day + 1,
@@ -353,8 +352,7 @@ impl Simulation {
     pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
         let started = Instant::now();
         economy::transport::railway::launch(self.gpu(), &self.control, stage);
-        if self.day + 1 == profiling_day() && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some()
-        {
+        if profiling_day(self.day + 1) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
             self.device
                 .sync()
                 .expect("railway profiling synchronization");

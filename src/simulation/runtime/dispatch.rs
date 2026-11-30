@@ -41,6 +41,7 @@ impl Simulation {
         }
         Ok(EconomyParameters {
             clock: crate::simulation::economy::parameters::MarketClock::Scalars,
+            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
             scan: parallel::ScanMode::new(&self.device),
             empty_orders: parameters::EmptyOrderMode::Settle,
             day,

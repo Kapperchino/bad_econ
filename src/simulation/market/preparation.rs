@@ -138,7 +138,7 @@ impl MarketRound<'_> {
     pub(super) fn compact_sparse_input(self, simulation: &Simulation) {
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         search.scan_successes(simulation);
-        search.dispatch(simulation, SearchStage::Compact);
+        search.launch(simulation, SearchStage::Compact);
     }
 }
 
@@ -191,6 +191,7 @@ impl<'a> OrderSearch<'a> {
             let side = config.map_size.div_ceil(config.search_radius);
             self.round
                 .launch_stage(simulation, EconomyStage::IndexCount, self.members);
+            let window = self.round.profile.start(&simulation.device);
             parallel::scan(
                 &simulation.device,
                 &simulation.work.scratch,
@@ -208,6 +209,9 @@ impl<'a> OrderSearch<'a> {
                     parameters: self.round.parameters.launch(),
                 },
             );
+            self.round
+                .profile
+                .end(&simulation.device, window, "SEARCH", "BuildSupplierIndex");
         }
     }
 
@@ -439,13 +443,16 @@ impl<'a> OrderSearch<'a> {
 
     fn allocate_broker_requests(&self, simulation: &Simulation) {
         let window = self.round.profile.start(&simulation.device);
-        simulation
-            .config
-            .commercial_orders
-            .allocate(simulation.gpu(), &self.round.parameters);
+        let orders = &simulation.config.commercial_orders;
         let stage = match self.buyers {
-            SearchBuyers::Prepared => "AllocateSelected",
-            SearchBuyers::BrokerRetries => "AllocateRetries",
+            SearchBuyers::Prepared => {
+                orders.allocate(simulation.gpu(), &self.round.parameters);
+                "AllocateSelected"
+            }
+            SearchBuyers::BrokerRetries => {
+                orders.allocate_retries(simulation.gpu(), &self.round.parameters);
+                "AllocateRetries"
+            }
         };
         self.round
             .profile
@@ -464,12 +471,16 @@ impl<'a> OrderSearch<'a> {
     }
 
     fn scan_successes(&self, simulation: &Simulation) {
+        let window = self.round.profile.start(&simulation.device);
         parallel::scan(
             &simulation.device,
             &simulation.searches.successes,
             orders::search_counts_offset(self.round.count),
             orders::search_blocks(self.round.count),
         );
+        self.round
+            .profile
+            .end(&simulation.device, window, "SEARCH", "ScanSuccesses");
     }
 
     fn launch(&self, simulation: &Simulation, stage: SearchStage) {
@@ -508,7 +519,7 @@ impl<'a> OrderSearch<'a> {
             .collecting(self.collection);
         program.buyers = self.buyers;
         program.quote_source = self.quote_source(simulation);
-        program.commercial_metrics = self.round.commercial_metrics(simulation);
+        program.commercial_metrics = self.round.parameters.commercial_metrics;
         if matches!(stage, Index | EmptySort) {
             program.directory = self.shop_directory(simulation);
         }
@@ -559,16 +570,14 @@ impl<'a> OrderSearch<'a> {
                     SearchStage::DiscoverRetryBrokers,
                 ),
             },
-            (RetryBrokerCapacity, _) => device
-                .count(
-                    simulation
-                        .config
-                        .broker_directory
-                        .actors
-                        .len()
-                        .max((count - simulation.config.first_firm as usize).div_ceil(32)),
-                )
-                .into(),
+            (RetryBrokerCapacity, _) => CubeCount::Static(
+                (simulation.config.broker_directory.actors.len() as u32)
+                    .div_ceil(workgroup)
+                    .clamp(1, 32),
+                1,
+                1,
+            )
+            .into(),
             (SearchBreadPool | SearchBreadOffers, Device::Metal(_)) if self.round.index > 0 => {
                 let limit = self.round.parameters.sort_count as usize;
                 CubeCount::Static(

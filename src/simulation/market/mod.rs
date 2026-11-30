@@ -303,7 +303,9 @@ impl Simulation {
             Trace::Discard,
             &profile,
         )?;
+        let window = profile.start(&self.device);
         MarketStart::ContinueInput.launch(self.market_buffers(), &round.parameters);
+        profile.end(&self.device, window, "SEARCH", "ContinueInput");
         round.parameters.clock = MarketClock::Device;
         round.resources = crate::simulation::settlement::ResourceSelection::RoutedInputs;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
@@ -354,7 +356,7 @@ impl Simulation {
     }
 
     fn market_profiling(&self, setting: &str) -> bool {
-        self.day + 1 == profiling_day() && std::env::var_os(setting).is_some()
+        profiling_day(self.day + 1) && std::env::var_os(setting).is_some()
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
@@ -412,6 +414,15 @@ impl<'a> MarketRound<'a> {
         let count = simulation.metadata.actors.len();
         let mut parameters = simulation.parameters(phase, market, 0, count)?;
         parameters.discovery = Discovery::Indexed;
+        if matches!(profile, MarketProfile::Commercial(_))
+            && crate::simulation::economy::market::search::exchange::applies(
+                simulation.config.commercial_networks,
+                market,
+            )
+        {
+            parameters.commercial_metrics =
+                crate::simulation::economy::configuration::Feature::Enabled;
+        }
         if market == Market::Household {
             parameters.sort_count = count as u32;
         }
@@ -469,7 +480,10 @@ impl<'a> MarketRound<'a> {
             (Market::Input(_) | Market::Consumer(_), _, Trace::Record) => MarketStart::ResetOrders,
             _ => MarketStart::Standard,
         };
+        let window = self.profile.start(&simulation.device);
         start.launch(simulation.market_buffers(), &self.parameters);
+        self.profile
+            .end(&simulation.device, window, "SEARCH", "MarketStart");
     }
 
     fn launch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
@@ -639,29 +653,27 @@ impl<'a> MarketRound<'a> {
         }
     }
 
-    fn commercial_metrics(
-        &self,
-        simulation: &Simulation,
-    ) -> crate::simulation::economy::configuration::Feature {
-        use crate::simulation::economy::{configuration::Feature, market::search::exchange};
-        match exchange::applies(simulation.config.commercial_networks, self.market)
-            && simulation.market_profiling("BAD_ECON_PROFILE_COMMERCIAL")
-        {
-            true => Feature::Enabled,
-            false => Feature::Disabled,
-        }
-    }
-
     fn finish_commercial(self, simulation: &mut Simulation) -> Result<()> {
         use crate::simulation::economy::{configuration::Feature, market::search::exchange};
         if exchange::applies(simulation.config.commercial_networks, self.market)
             && self.parameters.discovery.indexed()
         {
-            let metrics = self.commercial_metrics(simulation);
+            let metrics = self.parameters.commercial_metrics;
             exchange::finish(simulation, &self.parameters, metrics, self.profile);
             if metrics == Feature::Enabled {
                 simulation.readback_bytes += exchange::report(simulation, self.market, self.index)?;
             }
+        }
+        if matches!(self.profile, MarketProfile::Commercial(_)) {
+            let volume = simulation
+                .config
+                .commercial_orders
+                .profile_fulfillment(simulation, &self.parameters)?;
+            eprintln!(
+                "FULFILLMENT {:?} {} constructed={} fulfilled={}",
+                self.market, self.index, volume[0], volume[1]
+            );
+            simulation.readback_bytes += 2 * WORD_BYTES as u64;
         }
         Ok(())
     }
@@ -677,6 +689,7 @@ impl<'a> MarketRound<'a> {
     }
 
     fn record_feedback_from(mut self, simulation: &Simulation, source: orders::FeedbackSource) {
+        let window = self.profile.start(&simulation.device);
         self.parameters.status_start = 4 * self.count as u32;
         orders::feedback_boundary(
             &simulation.device,
@@ -685,5 +698,11 @@ impl<'a> MarketRound<'a> {
             source,
         );
         simulation.feedback_operation(EconomyStage::RecordFeedback, self.count, &self.parameters);
+        self.profile.end(
+            &simulation.device,
+            window,
+            "MARKET",
+            EconomyStage::RecordFeedback,
+        );
     }
 }

@@ -17,7 +17,9 @@ const STORED_LISTINGS: usize = LISTINGS + DIRECT_LISTINGS;
 const MARKET_GOOD: usize = 0;
 const DISCOVERY_COUNT: usize = 1;
 const RETRY_COUNT: usize = DISCOVERY_COUNT + 1;
-const HEADER: usize = RETRY_COUNT + 1;
+const RETRY_REQUESTS: usize = RETRY_COUNT + 1;
+const RETRY_BROKERS: usize = RETRY_REQUESTS + 1;
+const HEADER: usize = RETRY_BROKERS + 1;
 
 mod allocation;
 mod directory;
@@ -55,6 +57,10 @@ enum Column {
     Settled,
     FallbackLow,
     FallbackHigh,
+    SellerDecision,
+    EarlyRelease,
+    FreshRelease,
+    HeldRelease,
     RequestNext,
     RequestQuantity,
 }
@@ -62,6 +68,7 @@ enum Column {
 #[derive(Clone, Copy)]
 enum BrokerField {
     Capacity,
+    QuotedUnits,
     RequestCount,
     RequestHead,
     Reserved,
@@ -70,6 +77,12 @@ enum BrokerField {
     CreditLow,
     CreditHigh,
     InitialRequests,
+    SettledBefore,
+    PriorOrders,
+    ReservedOrders,
+    LaborMinutes,
+    Output,
+    RetryStart,
     Listings,
 }
 
@@ -80,7 +93,8 @@ const FIRM_WORDS: usize = HELD + OFFER_WORDS;
 const BROKER_HEADER: usize = BrokerField::Listings as usize + 1;
 const MASKS: usize = 2 * Good::COUNT;
 const CUSTOMER_ZONES: usize = 4;
-const LISTING_START: usize = BROKER_HEADER + 2 * CUSTOMER_ZONES;
+const ZONE_WORDS: usize = 3;
+const LISTING_START: usize = BROKER_HEADER + ZONE_WORDS * CUSTOMER_ZONES;
 const BROKER_WORDS: usize = LISTING_START + STORED_LISTINGS * LISTING_WORDS;
 
 pub(in crate::simulation) fn words(networks: CommercialNetworks, firms: usize) -> usize {
@@ -229,6 +243,47 @@ pub(in crate::simulation::economy) fn capacity(ledger: &Ledger<'_>, firm: u32) -
     available
 }
 
+#[derive(CubeType)]
+struct BrokerLabor {
+    capacity: u32,
+    prior_orders: u32,
+    minutes: u32,
+    output: u32,
+}
+
+#[cube]
+impl BrokerLabor {
+    fn load(config: &EconomyConfig, broker: u32) -> Self {
+        BrokerLabor {
+            capacity: broker_value(config, broker, comptime!(BrokerField::Capacity)),
+            prior_orders: broker_value(config, broker, comptime!(BrokerField::PriorOrders)),
+            minutes: max(
+                broker_value(config, broker, comptime!(BrokerField::LaborMinutes)),
+                1,
+            ),
+            output: broker_value(config, broker, comptime!(BrokerField::Output)),
+        }
+    }
+
+    fn administration(&self, prior: u32, orders: u32) -> u64 {
+        let minutes = u64::cast_from(self.minutes);
+        let output = u64::cast_from(self.output);
+        let setup = comptime!(relationships::DESK_MINUTES);
+        let previous = u64::cast_from(prior);
+        let total = previous + u64::cast_from(orders);
+        let opening = select(previous > 0, previous + setup, 0u64);
+        let closing = select(total > 0, total + setup, 0u64);
+        (closing * output + minutes - 1) / minutes - (opening * output + minutes - 1) / minutes
+    }
+
+    fn grant(&self, before: u64, preceding: u32, wanted: u32) -> u32 {
+        let budget = u64::cast_from(self.capacity);
+        let overhead = self.administration(self.prior_orders, preceding + 1);
+        let available = budget - min(budget, overhead);
+        min(u64::cast_from(wanted), available - min(available, before)) as u32
+    }
+}
+
 #[cube]
 fn commission(ask: u32, amount: Ticks, rate: u32) -> Ticks {
     let gross = times(amount, ask);
@@ -253,6 +308,8 @@ pub(super) fn reset(input: &SearchInput) {
         config.price_table[request_mask(config) + slot].store(0);
     }
     if slot == 0 {
+        config.price_table[base(config) + comptime!(RETRY_REQUESTS)].store(0);
+        config.price_table[base(config) + comptime!(RETRY_BROKERS)].store(0);
         config.price_table[base(config) + comptime!(RETRY_COUNT)].store(0);
         config.price_table[base(config) + comptime!(DISCOVERY_COUNT)].store(0);
         config.price_table[base(config) + comptime!(MARKET_GOOD)]
@@ -270,6 +327,10 @@ pub(super) fn reset(input: &SearchInput) {
         if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled) {
             write(config, firm, 0, comptime!(Column::ListingsEvaluated));
             write(config, firm, 0, comptime!(Column::Settled));
+            write(config, firm, 0, comptime!(Column::SellerDecision));
+            write(config, firm, 0, comptime!(Column::EarlyRelease));
+            write(config, firm, 0, comptime!(Column::FreshRelease));
+            write(config, firm, 0, comptime!(Column::HeldRelease));
         }
     }
 }
@@ -402,19 +463,34 @@ impl Listing {
     ) -> u64 {
         let config = economy.ledger.config;
         let zones = broker_row(config, broker) + comptime!(BROKER_HEADER);
-        let mut weighted = 0u64;
-        let mut customers = 0u64;
+        let mut costs = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
+        let mut weights = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
+        let mut demand = 0u64;
+        let mut greatest = 0u64;
         for zone in 0..comptime!(CUSTOMER_ZONES) {
-            let count = config.commercial().brokers[zones + 2 * zone].load();
-            if count > 0 {
-                let buyer = config.commercial().brokers[zones + 2 * zone + 1].load();
-                let cost = self.delivery_cost(economy, buyer);
-                weighted += u64::cast_from(count) * cost;
-                customers += u64::cast_from(count);
+            let at = zones + comptime!(ZONE_WORDS) * zone;
+            let weight = native(ticks(
+                config.commercial().brokers[at].load(),
+                config.commercial().brokers[at + 1].load(),
+            ));
+            let mut cost = 0u64;
+            if weight > 0 {
+                let buyer = config.commercial().brokers[at + 2].load();
+                cost = self.delivery_cost(economy, buyer);
             }
+            weights[zone] = weight;
+            costs[zone] = cost;
+            demand += weight;
+            greatest = max(greatest, cost);
         }
-        let delivery = if customers > 0 {
-            weighted / customers
+        let delivery = if demand > 0 {
+            let bits = (64 - demand.leading_zeros()) + (64 - greatest.leading_zeros());
+            let shift = u64::cast_from(max(bits, 64) - 64);
+            let mut weighted = 0u64;
+            for zone in 0..comptime!(CUSTOMER_ZONES) {
+                weighted += weights[zone] * (costs[zone] >> shift);
+            }
+            (weighted / demand) << shift
         } else {
             self.delivery_cost(economy, broker)
         };
@@ -577,9 +653,12 @@ pub(super) fn list(input: &mut SearchInput) {
             [broker_field(config, broker, comptime!(BrokerField::RequestHead))]
         .store(NO_ACTOR);
         for zone in 0..comptime!(CUSTOMER_ZONES) {
-            let at = broker_row(config, broker) + comptime!(BROKER_HEADER) + 2 * zone;
+            let at = broker_row(config, broker)
+                + comptime!(BROKER_HEADER)
+                + comptime!(ZONE_WORDS) * zone;
             config.commercial().brokers[at].store(0);
-            config.commercial().brokers[at + 1].store(u32::MAX);
+            config.commercial().brokers[at + 1].store(0);
+            config.commercial().brokers[at + 2].store(u32::MAX);
         }
         for listing in 0..comptime!(STORED_LISTINGS) {
             config.commercial().brokers[broker_row(config, broker)
@@ -590,7 +669,26 @@ pub(super) fn list(input: &mut SearchInput) {
         let economy = EconomyView::new(&mut input.state, &input.actors, config);
         let ledger = &economy.ledger;
         if pricing::distributor(ledger, broker) && operating(ledger, broker) {
-            let spare = capacity(ledger, broker);
+            let row = broker_row(config, broker);
+            let settled =
+                config.commercial().portfolios[relationships::portfolio(config, broker) + 2].load();
+            config.commercial().brokers[row + comptime!(BrokerField::SettledBefore as usize)]
+                .store(settled);
+            config.commercial().brokers[row + comptime!(BrokerField::PriorOrders as usize)]
+                .store(settled);
+            config.commercial().brokers[row + comptime!(BrokerField::LaborMinutes as usize)]
+                .store(ledger.number(Field::BasicLaborMinutes, broker));
+            config.commercial().brokers[row + comptime!(BrokerField::Output as usize)]
+                .store(ledger.number(Field::BasicOutputTicks, broker));
+            let opening =
+                minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD);
+            config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
+                .store(opening);
+            let labor = BrokerLabor::load(config, broker);
+            let quoted = labor.grant(0, 0, opening);
+            config.commercial().brokers[row + comptime!(BrokerField::QuotedUnits as usize)]
+                .store(quoted);
+            let spare = ticks(quoted, 0);
             if !equal(spare, zero()) {
                 let good = input.parameters.traded_good();
                 let own = index::Supply::new(&economy, broker, good);
@@ -639,11 +737,51 @@ pub(super) fn list(input: &mut SearchInput) {
                 config.commercial().brokers
                     [broker_field(config, broker, comptime!(BrokerField::Listings))]
                 .store((1u32 << count) - 1);
-                config.commercial().brokers
-                    [broker_field(config, broker, comptime!(BrokerField::Capacity))]
-                .store(minimum(spare, ticks(u32::MAX - 1, 0)).extract(LOW_WORD));
             }
         }
+    }
+}
+
+#[cube]
+fn customer_weight(input: &SearchInput, buyer: u32) -> u32 {
+    let wanted = BuyerDemand::load(&input.searches, input.config.actors, buyer).wanted;
+    min(native(wanted), u64::cast_from(u32::MAX)) as u32
+}
+
+#[cube]
+fn sample_key(buyer: u32, broker: u32, weight: u32) -> f32 {
+    let mut hash = buyer ^ (broker * 0x9e3779b9u32);
+    hash = (hash ^ (hash >> 16)) * 0x85ebca6bu32;
+    hash = (hash ^ (hash >> 13)) * 0xc2b2ae35u32;
+    hash ^= hash >> 16;
+    let uniform = f32::cast_from((hash >> 9) + 1) / 8388609.0f32;
+    -f32::ln(uniform) / f32::cast_from(max(weight, 1))
+}
+
+#[cube]
+fn record_destination(input: &SearchInput, broker: u32, buyer: u32, zone: u32, weight: u32) {
+    let config = &input.config;
+    let at = broker_row(config, broker)
+        + comptime!(BROKER_HEADER)
+        + comptime!(ZONE_WORDS) * zone as usize;
+    let customers = &config.commercial().brokers;
+    let low = customers[at].fetch_add(weight);
+    if low > u32::MAX - weight {
+        customers[at + 1].fetch_add(1);
+    }
+    let key = sample_key(buyer, broker, weight);
+    let mut selecting = true;
+    while selecting {
+        let previous = customers[at + 2].load();
+        let mut replace = previous == NO_ACTOR;
+        if previous < config.actors {
+            let incumbent = sample_key(previous, broker, customer_weight(input, previous));
+            replace = key < incumbent || (key == incumbent && buyer < previous);
+        }
+        if replace {
+            customers[at + 2].compare_exchange_weak(previous, buyer);
+        }
+        selecting = replace;
     }
 }
 
@@ -663,7 +801,8 @@ pub(super) fn locate_customers(input: &SearchInput) {
             let cell = observation::histogram_region(&actors, config, actor);
             let side = comptime!(crate::domain::wholesale::SIDE as u32);
             let zone = (cell % side) / (side / 2) + 2 * ((cell / side) / (side / 2));
-            while mask != 0 {
+            let weight = customer_weight(input, actor);
+            while weight > 0 && mask != 0 {
                 let index = mask.trailing_zeros();
                 mask &= mask - 1;
                 let member = Relationship::at(config, actor, input.parameters.day, index, good);
@@ -671,11 +810,7 @@ pub(super) fn locate_customers(input: &SearchInput) {
                     && member.peer >= config.first_firm
                     && broker_slot(config, member.peer) < config.brokers
                 {
-                    let at = broker_row(config, member.peer)
-                        + comptime!(BROKER_HEADER)
-                        + 2 * zone as usize;
-                    config.commercial().brokers[at].fetch_add(1);
-                    config.commercial().brokers[at + 1].fetch_min(actor);
+                    record_destination(input, member.peer, actor, zone, weight);
                 }
             }
         }
@@ -695,12 +830,12 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
             broker,
             relationships::code(good, comptime!(Connection::Broker)),
         );
-        let available = broker_value(config, broker, comptime!(BrokerField::Capacity));
+        let available = broker_value(config, broker, comptime!(BrokerField::QuotedUnits));
         if partners != 0 && available > 0 {
             let economy = EconomyView::new(&mut input.state, &input.actors, config);
             let rate = relationships::commission_rate(config, broker);
             let spare = ticks(
-                broker_value(config, broker, comptime!(BrokerField::Capacity)),
+                broker_value(config, broker, comptime!(BrokerField::QuotedUnits)),
                 0,
             );
             let own = index::Supply::new(&economy, broker, good);
@@ -861,8 +996,9 @@ impl RequestChoice {
         if broker != buyer.id && broker_slot(config, broker) < config.brokers {
             let row = broker_row(config, broker);
             let rate = relationships::commission_rate(config, broker);
-            let capacity =
-                config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)].load();
+            let capacity = config.commercial().brokers
+                [row + comptime!(BrokerField::QuotedUnits as usize)]
+            .load();
             let wanted = minimum(buyer.demand.wanted, ticks(capacity, 0));
             let mut mask =
                 config.commercial().brokers[row + comptime!(BrokerField::Listings as usize)].load();
@@ -996,6 +1132,11 @@ fn apply(config: &EconomyConfig, buyer: u32, broker: u32, accepted: u32) {
     set_quantity(config, buyer, amount);
     config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::Reserved))]
         .fetch_add(accepted);
+    if accepted > 0 {
+        config.commercial().brokers
+            [broker_field(config, broker, comptime!(BrokerField::ReservedOrders))]
+        .fetch_add(1);
+    }
 }
 
 #[cube]
@@ -1432,19 +1573,25 @@ pub(super) fn mark(
     parameters: &EconomyParameters,
     buyer: u32,
     broker: u32,
+    #[comptime] buyers: SearchBuyers,
 ) {
-    let firms = config.actors - config.first_firm;
-    let start = max(parameters.settlement_rotation, config.first_firm);
-    let priority = ((buyer - config.first_firm) + firms - (start - config.first_firm)) % firms;
-    config.price_table[request_mask(config) + (priority / 32) as usize]
-        .fetch_or(1u32 << (priority % 32));
     write(config, buyer, broker, comptime!(Column::Matched));
-    let previous = config.commercial().brokers
-        [broker_field(config, broker, comptime!(BrokerField::RequestHead))]
-    .exchange(buyer);
-    write(config, buyer, previous, comptime!(Column::RequestNext));
-    config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::RequestCount))]
-        .fetch_add(1);
+    let ordinal = config.commercial().brokers
+        [broker_field(config, broker, comptime!(BrokerField::RequestCount))]
+    .fetch_add(1);
+    if comptime!(buyers == SearchBuyers::BrokerRetries) {
+        write(config, buyer, ordinal, comptime!(Column::RequestNext));
+    } else {
+        let firms = config.actors - config.first_firm;
+        let start = max(parameters.settlement_rotation, config.first_firm);
+        let priority = ((buyer - config.first_firm) + firms - (start - config.first_firm)) % firms;
+        config.price_table[request_mask(config) + (priority / 32) as usize]
+            .fetch_or(1u32 << (priority % 32));
+        let previous = config.commercial().brokers
+            [broker_field(config, broker, comptime!(BrokerField::RequestHead))]
+        .exchange(buyer);
+        write(config, buyer, previous, comptime!(Column::RequestNext));
+    }
 }
 
 #[cube]
@@ -1473,6 +1620,31 @@ pub(in crate::simulation::economy) fn charge(
 }
 
 #[cube]
+pub(in crate::simulation::economy) fn seller_decision(
+    config: &EconomyConfig,
+    buyer: u32,
+    seller: u32,
+    available: Ticks,
+    quantity: Ticks,
+    funds: Ticks,
+    expense: Ticks,
+) {
+    if buyer >= config.first_firm
+        && read(config, buyer, comptime!(Column::Matched)) < config.actors
+        && seller == read(config, buyer, comptime!(Column::Seller))
+    {
+        let reasons =
+            u32::cast_from(lt(available, quantity)) + 2 * u32::cast_from(lt(funds, expense));
+        write(
+            config,
+            buyer,
+            1 + reasons,
+            comptime!(Column::SellerDecision),
+        );
+    }
+}
+
+#[cube]
 fn quoted_charge(config: &EconomyConfig, buyer: u32) -> Ticks {
     ticks(
         read(config, buyer, comptime!(Column::ChargeLow)),
@@ -1491,7 +1663,14 @@ pub(super) fn reserve(input: &mut SearchInput) {
             0,
         );
         if !equal(used, zero()) {
-            Ledger::new(&mut input.state, config).increase_at(
+            let mut ledger = Ledger::new(&mut input.state, config);
+            let labor = BrokerLabor::load(config, broker);
+            let prior = broker_value(config, broker, comptime!(BrokerField::SettledBefore));
+            let orders = broker_value(config, broker, comptime!(BrokerField::ReservedOrders));
+            let admin = labor.administration(prior, orders) as u32;
+            let open = ledger.value(Field::RetailOpen, broker);
+            ledger.set(Field::RetailOpen, broker, minus(open, ticks(admin, 0)));
+            ledger.increase_at(
                 &input.control,
                 relationships::field(config, comptime!(CommercialAccount::BrokerageUnits)),
                 broker,
@@ -1573,6 +1752,9 @@ fn release(config: &EconomyConfig, broker: u32, amount: u32) {
     if broker < config.actors && amount > 0 {
         config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::Reserved))]
             .fetch_sub(amount);
+        config.commercial().brokers
+            [broker_field(config, broker, comptime!(BrokerField::ReservedOrders))]
+        .fetch_sub(1);
     }
 }
 
@@ -1593,6 +1775,11 @@ pub(super) fn queue_shortfalls(input: &SearchInput) {
                     transfer_offer(config, buyer, comptime!(HeldOffer::Save));
                 } else {
                     release(config, broker, allocated);
+                    if comptime!(
+                        input.program.commercial_metrics == configuration::Feature::Enabled
+                    ) {
+                        write(config, buyer, allocated, comptime!(Column::EarlyRelease));
+                    }
                 }
                 write(config, buyer, NO_ACTOR, comptime!(Column::Matched));
                 write(config, buyer, NO_ACTOR, comptime!(Column::Venue));
@@ -1613,8 +1800,8 @@ pub(super) fn queue_shortfalls(input: &SearchInput) {
 #[cube]
 pub(super) fn retry_capacity(input: &SearchInput) {
     let config = &input.config;
-    let slot = ABSOLUTE_POS as u32;
-    if slot < config.brokers {
+    let mut slot = ABSOLUTE_POS as u32;
+    while retries(config) > 0 && slot < config.brokers {
         let broker = broker_at(config, slot);
         let row = broker_row(config, broker);
         let original = config.commercial().brokers
@@ -1625,15 +1812,22 @@ pub(super) fn retry_capacity(input: &SearchInput) {
         config.commercial().brokers[row + comptime!(BrokerField::RequestHead as usize)]
             .store(NO_ACTOR);
         let committed = broker_value(config, broker, comptime!(BrokerField::Reserved));
-        let opening = config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
-            .fetch_sub(committed);
-        if opening == committed {
+        let labor = BrokerLabor::load(config, broker);
+        let reserved = broker_value(config, broker, comptime!(BrokerField::ReservedOrders));
+        let used = committed + labor.administration(labor.prior_orders, reserved) as u32;
+        config.commercial().brokers[row + comptime!(BrokerField::PriorOrders as usize)]
+            .store(labor.prior_orders + reserved);
+        config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
+            .store(labor.capacity - used);
+        let available = BrokerLabor::load(config, broker);
+        let quoted = available.grant(0, 0, available.capacity);
+        config.commercial().brokers[row + comptime!(BrokerField::QuotedUnits as usize)]
+            .store(quoted);
+        if quoted == 0 {
             config.commercial().brokers[active_brokers(config) + (slot / 32) as usize]
                 .fetch_and(!(1u32 << (slot % 32)));
         }
-    }
-    if slot < ceildiv(config.actors - config.first_firm, 32) {
-        config.price_table[request_mask(config) + slot as usize].store(0);
+        slot += CUBE_COUNT as u32 * CUBE_DIM;
     }
 }
 
@@ -1661,13 +1855,29 @@ pub(super) fn publish(input: &mut SearchInput) {
             {
                 chosen = fresh;
             } else {
-                release(config, fresh, quantity(config, buyer).extract(LOW_WORD));
+                let amount = quantity(config, buyer).extract(LOW_WORD);
+                release(config, fresh, amount);
+                if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
+                    && fresh < config.actors
+                {
+                    write(config, buyer, amount, comptime!(Column::FreshRelease));
+                }
                 if held < config.actors && lt(incumbent, fallback) {
                     chosen = held;
                     transfer_offer(config, buyer, comptime!(HeldOffer::Restore));
                 }
             }
             if chosen != held {
+                if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
+                    && held < config.actors
+                {
+                    write(
+                        config,
+                        buyer,
+                        held_value(config, buyer, comptime!(Column::QuantityLow)),
+                        comptime!(Column::HeldRelease),
+                    );
+                }
                 release(
                     config,
                     held,
@@ -1922,11 +2132,15 @@ fn post_commissions(state: &mut [u32], config: EconomyConfig, control: &[Atomic<
             broker_value(&config, broker, comptime!(BrokerField::CreditHigh)),
         );
         let mut ledger = Ledger::new(state, &config);
-        relationships::count_customers(
-            &config,
-            broker,
-            broker_value(&config, broker, comptime!(BrokerField::Customers)),
-        );
+        let settled = broker_value(&config, broker, comptime!(BrokerField::Customers));
+        let prior = broker_value(&config, broker, comptime!(BrokerField::SettledBefore));
+        let orders = broker_value(&config, broker, comptime!(BrokerField::ReservedOrders));
+        if orders > settled {
+            let labor = BrokerLabor::load(&config, broker);
+            let refund = labor.administration(prior, orders) - labor.administration(prior, settled);
+            ledger.increase(control, Field::RetailOpen, broker, ticks(refund as u32, 0));
+        }
+        relationships::count_customers(&config, broker, settled);
         let released = broker_value(&config, broker, comptime!(BrokerField::Reserved))
             - broker_value(&config, broker, comptime!(BrokerField::SettledUnits));
         if released > 0 {
@@ -1977,6 +2191,11 @@ fn clear_accounts(state: &mut [u32], config: EconomyConfig) {
         if open > 0 && pricing::distributor(&ledger, actor) {
             let utilization = min(native(used) * 1000 / u64::cast_from(open), 1000) as u32;
             relationships::adjust_rate(&ledger, actor, utilization, used, paid);
+        } else {
+            let row = relationships::portfolio(&config, actor);
+            let previous = config.commercial().portfolios[row + 2].exchange(0);
+            config.commercial().portfolios[row + 1].store(previous);
+            config.commercial().portfolios[row + 3].store(0);
         }
         ledger.set_at(units, actor, zero());
         ledger.set_at(revenue, actor, zero());
@@ -2001,9 +2220,23 @@ pub(in crate::simulation) fn report(
     )?;
     let (mut settled, mut known, mut listings, mut settled_listings) = (0u64, 0u64, 0u64, 0u64);
     let mut requests = Vec::new();
+    let mut releases = [0u64; 3];
+    let mut decisions = [[0u64; 2]; 4];
     for row in words[HEADER - DISCOVERY_COUNT..].chunks_exact(FIRM_WORDS) {
         let status = row[Column::Settled as usize];
         let inspected = u64::from(row[Column::ListingsEvaluated as usize]);
+        for (sum, col) in releases.iter_mut().zip([
+            Column::EarlyRelease,
+            Column::FreshRelease,
+            Column::HeldRelease,
+        ]) {
+            *sum += u64::from(row[col as usize]);
+        }
+        if let Some(index) = row[Column::SellerDecision as usize].checked_sub(1) {
+            let bucket = &mut decisions[index as usize];
+            bucket[0] += 1;
+            bucket[1] += u64::from(row[Column::QuantityLow as usize]);
+        }
         listings += inspected;
         if status > 0 {
             settled += 1;
@@ -2037,8 +2270,17 @@ pub(in crate::simulation) fn report(
     let median = requests.get(requests.len() / 2).copied().unwrap_or(0);
     let max = requests.last().copied().unwrap_or(0);
     let total: u64 = requests.iter().map(|&count| u64::from(count)).sum();
+    let [early_release, fresh_release, held_release] = releases;
+    let publish_release = fresh_release + held_release;
+    let gross_allocated = reserved + early_release + publish_release;
+    let authorized_orders: u64 = decisions.iter().map(|d| d[0]).sum();
+    let authorized_units: u64 = decisions.iter().map(|d| d[1]).sum();
+    let rejected_orders = authorized_orders - decisions[0][0];
+    let rejected_units = authorized_units - decisions[0][1];
+    let stock_rejections = decisions[1][0] + decisions[3][0];
+    let freight_rejections = decisions[2][0] + decisions[3][0];
     eprintln!(
-        "COMMERCIAL {market:?} {round} known={known} settled={settled} discovery={} retries={} listings={listings} settled_listings={settled_listings} requesting_brokers={} requests={total} median_requests={median} max_requests={max} reserved={reserved} filled={filled} brokered_orders={customers}",
+        "COMMERCIAL {market:?} {round} known={known} settled={settled} discovery={} retries={} listings={listings} settled_listings={settled_listings} requesting_brokers={} requests={total} median_requests={median} max_requests={max} reserved={reserved} filled={filled} brokered_orders={customers} seller_authorized_orders={authorized_orders} seller_authorized_units={authorized_units} seller_rejected_orders={rejected_orders} seller_rejected_units={rejected_units} stock_rejections={stock_rejections} freight_funds_rejections={freight_rejections} gross_allocated_units={gross_allocated} early_released_units={early_release} publish_released_units={publish_release} fresh_released_units={fresh_release} held_released_units={held_release}",
         words[0],
         words[1],
         requests.len(),

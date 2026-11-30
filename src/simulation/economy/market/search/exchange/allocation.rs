@@ -72,6 +72,58 @@ impl BrokerOrders {
         )
     }
 
+    pub(in crate::simulation) fn profile_fulfillment(
+        &self,
+        simulation: &Simulation,
+        parameters: &EconomyParameters,
+    ) -> anyhow::Result<Vec<u32>> {
+        fulfilled_orders::launch(
+            &simulation.device.client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(simulation.device.workgroup),
+            simulation.work.scratch.buffer_arg(),
+            simulation.control.buffer_arg(),
+            self.scratch.buffer_arg(),
+            parameters.count,
+            parameters.sort_source,
+        );
+        simulation.device.read_range(&self.scratch, 0, 2)
+    }
+
+    pub(in crate::simulation) fn allocate_retries(
+        &self,
+        gpu: DeviceEconomy<'_>,
+        parameters: &EconomyParameters,
+    ) {
+        let device = gpu.device;
+        let groups = CubeCount::Static(
+            (gpu.config.actors - gpu.config.first_firm)
+                .div_ceil(device.workgroup)
+                .clamp(1, 32),
+            1,
+            1,
+        );
+        let dim = CubeDim::new_1d(device.workgroup);
+        for pass in [RetryLayout::Spans, RetryLayout::Buyers] {
+            group_retries::launch(
+                &device.client,
+                groups.clone(),
+                dim,
+                gpu.config.commercial_launch(),
+                self.scratch.buffer_arg(),
+                pass,
+            );
+        }
+        allocate_retry_groups::launch(
+            &device.client,
+            groups,
+            dim,
+            gpu.config.commercial_launch(),
+            self.scratch.buffer_arg(),
+            parameters.launch(),
+        );
+    }
+
     pub(in crate::simulation) fn allocate(
         &self,
         gpu: DeviceEconomy<'_>,
@@ -197,6 +249,30 @@ impl BrokerOrders {
 }
 
 #[cube(launch)]
+fn fulfilled_orders(
+    scratch: &mut [u32],
+    control: &[Atomic<u32>],
+    result: &mut [u32],
+    count: u32,
+    source: u32,
+) {
+    let constructed = control[CONSTRUCTED_EVENTS_WORD].load();
+    let mut slot = UNIT_POS;
+    let mut accepted = 0u32;
+    while slot < constructed {
+        let actor = scratch[(source + count + slot) as usize];
+        let status = KernelEventStatus::load(scratch, 4 * count + actor);
+        accepted += u32::cast_from(status.contains(comptime!(EventStatus::Accepted)));
+        slot += CUBE_DIM;
+    }
+    let filled = parallel::reduce::<u32>(accepted, comptime!(Reduction::Sum));
+    if UNIT_POS == 0 {
+        result[0usize] = constructed;
+        result[1usize] = filled;
+    }
+}
+
+#[cube(launch)]
 fn amount_dispatches(control: &[Atomic<u32>], dispatches: &mut [u32], width: u32, levels: u32) {
     let mut count = control[CONSTRUCTED_EVENTS_WORD].load();
     for level in 0..levels {
@@ -246,26 +322,25 @@ fn request_flags(mut config: EconomyConfig, flags: &mut [u32], mut parameters: E
                 let priority =
                     (buyer + parameters.count - parameters.settlement_rotation) % parameters.count;
                 let mut prior = 0u64;
+                let mut orders = 0u32;
                 let mut peer = initial;
                 while peer < config.actors {
                     let other = (peer + parameters.count - parameters.settlement_rotation)
                         % parameters.count;
                     if other < priority {
+                        orders += 1;
                         prior +=
                             u64::cast_from(read(&config, peer, comptime!(Column::RequestQuantity)));
                     }
                     peer = read(&config, peer, comptime!(Column::RequestNext));
                 }
-                let available = u64::cast_from(broker_value(
-                    &config,
-                    broker,
-                    comptime!(BrokerField::Capacity),
-                ));
-                let accepted = min(
-                    u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
-                    available - min(available, prior),
+                let labor = BrokerLabor::load(&config, broker);
+                let accepted = labor.grant(
+                    prior,
+                    orders,
+                    read(&config, buyer, comptime!(Column::RequestQuantity)),
                 );
-                apply(&config, buyer, broker, accepted as u32);
+                apply(&config, buyer, broker, accepted);
                 large &= !(1u32 << bit);
             }
         }
@@ -411,13 +486,128 @@ fn accept_orders(
                 before -= load_sum(sums, first - 1);
             }
         }
-        let capacity = broker_value(&config, broker, comptime!(BrokerField::Capacity));
-        let accepted = min(
-            u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
-            u64::cast_from(capacity) - min(before, u64::cast_from(capacity)),
-        ) as u32;
+        let labor = BrokerLabor::load(&config, broker);
+        let accepted = labor.grant(
+            before,
+            slot - first,
+            read(&config, buyer, comptime!(Column::RequestQuantity)),
+        );
         apply(&config, buyer, broker, accepted);
         slot += CUBE_COUNT as u32 * CUBE_DIM;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum RetryLayout {
+    Spans,
+    Buyers,
+}
+
+#[cube(launch)]
+fn group_retries(config: EconomyConfig, scratch: &mut [u32], #[comptime] pass: RetryLayout) {
+    let mut slot = ABSOLUTE_POS as u32;
+    let firms = config.actors - config.first_firm;
+    let count = retries(&config);
+    while slot < count {
+        let buyer = queued(&config, slot);
+        let broker = read(&config, buyer, comptime!(Column::Matched));
+        if broker < config.actors {
+            let ordinal = read(&config, buyer, comptime!(Column::RequestNext));
+            let start = broker_field(&config, broker, comptime!(BrokerField::RetryStart));
+            match comptime!(pass) {
+                RetryLayout::Spans => {
+                    if ordinal == 0 {
+                        let requests =
+                            broker_value(&config, broker, comptime!(BrokerField::RequestCount));
+                        let from = config.price_table[base(&config) + comptime!(RETRY_REQUESTS)]
+                            .fetch_add(requests);
+                        config.commercial().brokers[start].store(from);
+                        let job = config.price_table[base(&config) + comptime!(RETRY_BROKERS)]
+                            .fetch_add(1);
+                        scratch[(firms + job) as usize] = broker;
+                    }
+                }
+                RetryLayout::Buyers => {
+                    scratch[(config.commercial().brokers[start].load() + ordinal) as usize] = buyer;
+                }
+            }
+        }
+        slot += CUBE_COUNT as u32 * CUBE_DIM;
+    }
+}
+
+#[cube(launch)]
+fn allocate_retry_groups(
+    mut config: EconomyConfig,
+    scratch: &[u32],
+    mut parameters: EconomyParameters,
+) {
+    parameters.refresh(&mut config);
+    let firms = config.actors - config.first_firm;
+    let jobs = config.price_table[base(&config) + comptime!(RETRY_BROKERS)].load();
+    let mut job = CUBE_POS as u32;
+    while job < jobs {
+        let broker = scratch[(firms + job) as usize];
+        let start = broker_value(&config, broker, comptime!(BrokerField::RetryStart));
+        let count = broker_value(&config, broker, comptime!(BrokerField::RequestCount));
+        let labor = BrokerLabor::load(&config, broker);
+        let mut low = 0u32;
+        let mut high = parameters.count;
+        let mut before = 0u64;
+        let mut preceding = 0u32;
+        if count > 1 {
+            while low < high {
+                let pivot = low + (high - low) / 2;
+                let mut units = 0u64;
+                let mut orders = 0u32;
+                let mut index = UNIT_POS;
+                while index < count {
+                    let buyer = scratch[(start + index) as usize];
+                    let priority = (buyer + parameters.count - parameters.settlement_rotation)
+                        % parameters.count;
+                    if priority <= pivot {
+                        units += u64::cast_from(read(
+                            &config,
+                            buyer,
+                            comptime!(Column::RequestQuantity),
+                        ));
+                        orders += 1;
+                    }
+                    index += CUBE_DIM;
+                }
+                let total = parallel::reduce::<u64>(units, comptime!(Reduction::Sum));
+                let number = parallel::reduce::<u32>(orders, comptime!(Reduction::Sum));
+                let overhead = labor.administration(labor.prior_orders, number);
+                let fits = total <= u64::cast_from(labor.capacity)
+                    && overhead
+                        <= u64::cast_from(labor.capacity)
+                            - min(total, u64::cast_from(labor.capacity));
+                if fits {
+                    low = pivot + 1;
+                    preceding = number;
+                    before = total;
+                } else {
+                    high = pivot;
+                }
+                sync_cube();
+            }
+        }
+        let mut index = UNIT_POS;
+        while index < count {
+            let buyer = scratch[(start + index) as usize];
+            let priority =
+                (buyer + parameters.count - parameters.settlement_rotation) % parameters.count;
+            let wanted = read(&config, buyer, comptime!(Column::RequestQuantity));
+            let partial = labor.grant(before, preceding, wanted);
+            let accepted = select(
+                count == 1 || priority == low,
+                partial,
+                select(priority < low, wanted, 0),
+            );
+            apply(&config, buyer, broker, accepted);
+            index += CUBE_DIM;
+        }
+        job += CUBE_COUNT as u32;
     }
 }
 
@@ -452,6 +642,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         row[Column::PriceTarget as usize] = wanted;
         row[Column::UnitScore as usize] = 82;
         row[Column::RequestQuantity as usize] = wanted;
+        row[Column::RequestNext as usize] = ((buyer - 2) / 2) as u32;
     }
     device.write(&region, &rows);
     let mut parameters = simulation.parameters(
@@ -466,12 +657,19 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         2 * firms - 2,
         1,
     );
-    for active_end in [firms, 82] {
+    for (active_end, buyers) in [
+        (firms, SearchBuyers::Prepared),
+        (82, SearchBuyers::Prepared),
+        (firms, SearchBuyers::BrokerRetries),
+        (82, SearchBuyers::BrokerRetries),
+    ] {
         for broker in brokers {
             let count = config.broker_directory.actors.len();
             let offset = config.broker_table.meta.num_elements() - (count - broker) * BROKER_WORDS;
             let mut fields = [0; BROKER_HEADER];
             fields[BrokerField::Capacity as usize] = capacities[broker];
+            fields[BrokerField::LaborMinutes as usize] = 1;
+            fields[BrokerField::Output as usize] = 1;
             fields[BrokerField::RequestCount as usize] = ((active_end - 1 - broker) / 2) as u32;
             device.write(
                 &crate::simulation::gpu::tensor::word_slice(
@@ -496,19 +694,43 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
             ),
             &mask,
         );
-        config
-            .commercial_orders
-            .allocate(simulation.gpu(), &parameters);
+        match buyers {
+            SearchBuyers::Prepared => config
+                .commercial_orders
+                .allocate(simulation.gpu(), &parameters),
+            SearchBuyers::BrokerRetries => {
+                let queue: Vec<_> = (2..active_end).rev().map(|i| (i + first) as u32).collect();
+                device.write(
+                    &crate::simulation::gpu::tensor::word_slice(
+                        &config.price_table,
+                        base + HEADER + FIRM_WORDS * firms.next_multiple_of(256),
+                        queue.len(),
+                    ),
+                    &queue,
+                );
+                device.write(
+                    &crate::simulation::gpu::tensor::word_slice(
+                        &config.price_table,
+                        base + RETRY_COUNT,
+                        3,
+                    ),
+                    &[queue.len() as u32, 0, 0],
+                );
+                config
+                    .commercial_orders
+                    .allocate_retries(simulation.gpu(), &parameters);
+            }
+        }
         let allocated = device.read(&region)?;
-        let mut remaining = capacities;
+        let mut remaining = capacities.map(|units| units - 15);
         for buyer in (69..active_end).chain(2..69) {
-            let amount = wanted.min(remaining[buyer % 2]);
+            let amount = wanted.min(remaining[buyer % 2].saturating_sub(1));
             assert_eq!(
                 allocated[buyer * FIRM_WORDS + Column::QuantityLow as usize],
                 amount,
                 "buyer {buyer}"
             );
-            remaining[buyer % 2] -= amount;
+            remaining[buyer % 2] -= amount + u32::from(amount > 0);
         }
         assert_eq!(remaining, [0; 2]);
         if active_end < firms {

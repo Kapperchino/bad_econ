@@ -3,6 +3,8 @@ use crate::domain::{
     CommercialAccount, RetailAccount, commerce::*, enterprise::CommercialNetworks,
 };
 
+pub(super) const DESK_MINUTES: u64 = 15;
+
 #[cube]
 pub(in crate::simulation::economy) fn field(
     config: &EconomyConfig,
@@ -56,7 +58,7 @@ pub(super) fn adjust_rate(
         let quantity = min(native(units), u64::cast_from(u32::MAX));
         let handling = (quantity * minutes + output - 1) / output;
         let orders = u64::cast_from(customers);
-        let setup = 15u64;
+        let setup = comptime!(DESK_MINUTES);
         let cost = setup + orders + handling;
         let saved = min(setup * (orders - 1), paid_minutes - min(paid_minutes, cost));
         let discount = u32::cast_from(saved * u64::cast_from(next) / max(paid_minutes, 1));

@@ -104,7 +104,7 @@ impl MarketRound<'_> {
             freight: simulation.freight_execution,
             preparation: Preparation::new(self.market, self.index),
             consumer_reserves: self.consumer_reserves(simulation),
-            commercial_metrics: self.commercial_metrics(simulation),
+            commercial_metrics: self.parameters.commercial_metrics,
         }
     }
 
@@ -341,7 +341,10 @@ impl MarketRound<'_> {
     ) -> Result<u32> {
         match (orders.count, orders.routing) {
             (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
+                let window = self.profile.start(&simulation.device);
                 self.sort_input_tile(simulation);
+                self.profile
+                    .end(&simulation.device, window, "SORT", "InputTile");
                 self.parameters.sort_source = 0;
                 self.launch_stage(
                     simulation,

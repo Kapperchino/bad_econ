@@ -413,6 +413,7 @@ impl ProposalCase {
         let parameters = EconomyParameters {
             clock: crate::simulation::economy::parameters::MarketClock::Scalars,
             scan: self.scan,
+            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
             empty_orders: crate::simulation::economy::parameters::EmptyOrderMode::Settle,
             day: 0,
             matching_round: 0,

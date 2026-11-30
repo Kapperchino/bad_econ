@@ -603,9 +603,17 @@ impl PeerBalances {
                 let expense = positive(freight, cost);
                 let sales = plus(self.sales, quantity);
                 faults.insert(cash.faults.union(sales.faults));
-                valid = valid
-                    && !lt(positive(self.stock, self.reserve), quantity)
-                    && !lt(positive(self.cash, self.purchase), expense);
+                let available = positive(self.stock, self.reserve);
+                let funds = positive(self.cash, self.purchase);
+                if comptime!(parameters.commercial_metrics == Feature::Enabled)
+                    && valid
+                    && faults.is_empty()
+                {
+                    market::search::exchange::seller_decision(
+                        config, actor, peer, available, quantity, funds, expense,
+                    );
+                }
+                valid = valid && !lt(available, quantity) && !lt(funds, expense);
                 next_cash = minus(cash.value, expense);
                 next_stock = minus(self.stock, quantity);
                 next_sales = sales.value;

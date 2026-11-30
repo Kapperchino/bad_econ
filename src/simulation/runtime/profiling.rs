@@ -70,7 +70,7 @@ impl FreightProfile {
 
 impl MarketProfile {
     pub(in crate::simulation) fn new(device: &Device, day: u64, market: Market) -> Self {
-        match day == profiling_day() {
+        match profiling_day(day) {
             true if std::env::var_os("BAD_ECON_PROFILE_FREIGHT").is_some() => {
                 Self::Freight(RefCell::new(FreightProfile {
                     device: device.clone(),
@@ -213,14 +213,13 @@ pub(in crate::simulation) fn commercial_stage(
 ) {
     let device = &simulation.device;
     let day = simulation.day + 1;
-    let window = (day == profiling_day()
-        && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some())
-    .then(|| {
-        device
-            .client
-            .profile_start()
-            .expect("commercial profile start")
-    });
+    let window = (profiling_day(day) && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some())
+        .then(|| {
+            device
+                .client
+                .profile_start()
+                .expect("commercial profile start")
+        });
     launch();
     if let Some(window) = window {
         let duration = device
@@ -242,9 +241,8 @@ pub(in crate::simulation) fn audit_checkpoints(
     device: &Device,
     day: u64,
 ) -> impl FnMut(&str) + use<> {
-    let mut profile = (day == profiling_day()
-        && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some())
-    .then(|| (device.clone(), Instant::now()));
+    let mut profile = (profiling_day(day) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some())
+        .then(|| (device.clone(), Instant::now()));
     move |label| {
         if let Some((device, previous)) = &mut profile {
             device.sync().expect("audit profile synchronization");
@@ -258,14 +256,19 @@ pub(in crate::simulation) fn audit_checkpoints(
     }
 }
 
-pub(in crate::simulation) fn profiling_day() -> u64 {
-    static DAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *DAY.get_or_init(|| match std::env::var("BAD_ECON_PROFILE_DAY") {
-        Ok(day) => day
-            .parse::<std::num::NonZeroU64>()
-            .expect("BAD_ECON_PROFILE_DAY must be a positive day number")
-            .get(),
-        Err(std::env::VarError::NotPresent) => 30,
-        Err(error) => panic!("BAD_ECON_PROFILE_DAY: {error}"),
+pub(in crate::simulation) fn profiling_day(day: u64) -> bool {
+    static DAYS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    DAYS.get_or_init(|| {
+        std::env::var("BAD_ECON_PROFILE_DAY")
+            .unwrap_or_else(|_| "30".into())
+            .split(',')
+            .map(|day| {
+                day.trim()
+                    .parse::<std::num::NonZeroU64>()
+                    .expect("BAD_ECON_PROFILE_DAY requires positive day numbers")
+                    .get()
+            })
+            .collect()
     })
+    .contains(&day)
 }

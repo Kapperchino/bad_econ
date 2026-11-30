@@ -29,6 +29,8 @@ pub struct EconomyParameters {
     #[cube(comptime)]
     pub clock: MarketClock,
     #[cube(comptime)]
+    pub commercial_metrics: super::configuration::Feature,
+    #[cube(comptime)]
     pub scan: ScanMode,
     #[cube(comptime)]
     pub empty_orders: EmptyOrderMode,
@@ -53,6 +55,7 @@ impl EconomyParameters {
     pub fn launch(self) -> EconomyParametersLaunch {
         EconomyParametersLaunch {
             clock: self.clock,
+            commercial_metrics: self.commercial_metrics,
             scan: self.scan,
             empty_orders: self.empty_orders,
             day: self.day,

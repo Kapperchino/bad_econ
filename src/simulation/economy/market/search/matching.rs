@@ -414,7 +414,13 @@ impl SearchInput {
                     );
                 }
                 if deferred {
-                    exchange::mark(config, parameters, id, broker);
+                    exchange::mark(
+                        config,
+                        parameters,
+                        id,
+                        broker,
+                        comptime!(self.program.buyers),
+                    );
                 }
                 selection.proposal.store(proposals, id);
                 if !retry && !deferred && selection.proposal.peer != NO_ACTOR {

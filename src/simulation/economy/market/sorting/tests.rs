@@ -239,6 +239,7 @@ impl SortCase {
     fn parameters(&self) -> EconomyParameters {
         EconomyParameters {
             clock: crate::simulation::economy::parameters::MarketClock::Scalars,
+            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
             scan: self.scan,
             empty_orders: crate::simulation::economy::parameters::EmptyOrderMode::Settle,
             day: self.active as u32,

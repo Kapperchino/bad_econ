@@ -69,7 +69,7 @@ impl Simulation {
     pub(in crate::simulation) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
         let started = Instant::now();
         let profile =
-            self.day == profiling_day() && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
+            profiling_day(self.day) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
         if profile {
             eprintln!(
                 "COPYSHAPE words={} modulo={}",

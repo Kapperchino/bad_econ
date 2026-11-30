@@ -196,7 +196,7 @@ impl SettlementBatch {
         }
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        if day == crate::simulation::profiling_day()
+        if crate::simulation::profiling_day(day)
             && std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some()
         {
             let tiles = selected

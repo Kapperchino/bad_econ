@@ -161,7 +161,7 @@ fn direct_purchase_leaves_the_broker_free_for_a_new_customer_in_the_same_round_o
     let source = scenario.index_of(2).unwrap();
     let cheapest = scenario.index_of(7).unwrap();
     let trade = Good::Tools as u32;
-    initial.set(Field::RetailOpen, broker, 20);
+    initial.set(Field::RetailOpen, broker, 21);
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
     for (buyer, peer, key) in [
         (broker, source, trade),
@@ -217,7 +217,7 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
     let device = crate::simulation::tests::device(64)?;
     for capacity in [20, 25] {
         let mut initial = scenario.initial()?;
-        initial.set(Field::RetailOpen, broker, capacity);
+        initial.set(Field::RetailOpen, broker, capacity + 1);
         initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
         for (buyer, slot, peer, code) in [
             (broker, 0, seller, good),
@@ -317,5 +317,368 @@ fn brokerage_scale_savings_require_covered_labor_and_survive_a_move_on_gpu() -> 
     let slot = device.read_range(&directory, broker - first, 1)?[0] as usize;
     let members = device.read_range(&directory, count - first + REGIONS + 1 + slot, 1)?;
     assert_eq!(members, [broker as u32]);
+    Ok(())
+}
+
+fn profile_stage(simulation: &Simulation, stage: SearchStage) -> anyhow::Result<()> {
+    let config = &simulation.config;
+    let parameters = simulation.parameters(
+        Phase::ProvisionPurchase,
+        Market::Input(Good::Tools),
+        0,
+        config.actors as usize,
+    )?;
+    let mut program = stage.program(config);
+    program.commercial_metrics = Feature::Enabled;
+    MarketSearch::launch_elements(
+        &simulation.device,
+        config.actors as usize,
+        SearchInputLaunch {
+            state: simulation.state.buffer_arg(),
+            actors: simulation.actors.buffer_arg(),
+            config: config.commercial_launch(),
+            spatial: simulation.spatial.buffer_arg(),
+            proposals: simulation.work.proposals.buffer_arg(),
+            searches: simulation.searches.requests.buffer_arg(),
+            successes: simulation.searches.successes.buffer_arg(),
+            scratch: simulation.work.scratch.buffer_arg(),
+            control: simulation.control.buffer_arg(),
+            parameters: parameters.launch(),
+            status_reset: StatusReset::Active,
+            program,
+        },
+    );
+    Ok(())
+}
+
+fn exchange_base(config: &Configuration) -> usize {
+    use crate::domain::wholesale;
+    wholesale::TRIP_FARES
+        + wholesale::fare_words(config.search_radius)
+        + wholesale::quote_words((config.actors - config.first_firm) as usize)
+}
+
+fn broker_offset(config: &Configuration, broker: u32) -> usize {
+    let members = &config.broker_directory.actors;
+    let slot = members.iter().position(|id| *id == broker).unwrap();
+    config.broker_table.meta.num_elements() - (members.len() - slot) * BROKER_WORDS
+}
+
+#[test]
+fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    let scenario = tools_market()?;
+    let first = scenario.population_rows();
+    let broker = scenario.index_of(10).unwrap();
+    let buyers = [11, 12].map(|id| scenario.index_of(id).unwrap());
+    let mut initial = scenario.initial()?;
+    initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
+    for buyer in buyers {
+        let at = (buyer - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+        initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+            Good::Tools as u32 + Good::COUNT as u32,
+            broker as u32,
+            0,
+            1,
+            0,
+            100,
+            0,
+        ]);
+    }
+    let device = crate::simulation::tests::device(64)?;
+    let simulation = Simulation::from_state(scenario, initial, device.clone())?;
+    let config = &simulation.config;
+    device.write(&word_slice(&simulation.control, SEARCHES_WORD, 1), &[2]);
+    for heavy in [0, 1] {
+        for order in [buyers, [buyers[1], buyers[0]]] {
+            profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+            device.write(&simulation.searches.requests, &order.map(|id| id as u32));
+            for (index, id) in buyers.into_iter().enumerate() {
+                device.write(
+                    &word_slice(
+                        &simulation.searches.requests,
+                        config.actors as usize + id,
+                        1,
+                    ),
+                    &[if index == heavy { u32::MAX } else { 2 }],
+                );
+            }
+            profile_stage(&simulation, SearchStage::LocateBrokerCustomers)?;
+            let zones = device.read_range(
+                &config.broker_table,
+                broker_offset(config, broker as u32) + BROKER_HEADER,
+                CUSTOMER_ZONES * ZONE_WORDS,
+            )?;
+            let occupied: Vec<_> = zones
+                .chunks_exact(ZONE_WORDS)
+                .filter(|z| z[2] != NO_ACTOR)
+                .collect();
+            assert_eq!(occupied, [&[1, 1, buyers[heavy] as u32][..]]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    let scenario = tools_market()?;
+    let brokers = [8, 9].map(|id| scenario.index_of(id).unwrap() as u32);
+    let buyers = [2, 11, 12].map(|id| scenario.index_of(id).unwrap() as u32);
+    let seller = scenario.index_of(3).unwrap() as u32;
+    let mut initial = scenario.initial()?;
+    for broker in brokers {
+        initial.set(Field::RetailOpen, broker as usize, 50);
+    }
+    let device = crate::simulation::tests::device(64)?;
+    let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
+    let config = &simulation.config;
+    profile_stage(&simulation, SearchStage::ResetExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    let at = |id| exchange_base(config) + HEADER + (id - config.first_firm) as usize * FIRM_WORDS;
+    let put = |buyer, column: Column, value| {
+        device.write(
+            &word_slice(&config.price_table, at(buyer) + column as usize, 1),
+            &[value],
+        )
+    };
+    let broker_put = |broker, field: BrokerField, value| {
+        device.write(
+            &word_slice(
+                &config.broker_table,
+                broker_offset(config, broker) + field as usize,
+                1,
+            ),
+            &[value],
+        )
+    };
+    device.write(&simulation.searches.requests, &buyers);
+    device.write(&word_slice(&simulation.control, SEARCHES_WORD, 1), &[3]);
+    device.write(
+        &simulation.work.proposals,
+        &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
+    );
+    for (index, buyer) in buyers.into_iter().enumerate() {
+        for (col, value) in [
+            (Column::Matched, brokers[0]),
+            (Column::Venue, brokers[0]),
+            (Column::Seller, seller),
+            (Column::QuantityLow, [3, 6, 7][index]),
+            (Column::RequestQuantity, 10),
+            (Column::PriceTarget, 10),
+            (Column::FallbackHigh, if index == 0 { 0 } else { u32::MAX }),
+            (Column::UnitScore, 1),
+        ] {
+            put(buyer, col, value);
+        }
+    }
+    broker_put(brokers[0], BrokerField::Reserved, 16);
+    broker_put(brokers[0], BrokerField::ReservedOrders, 3);
+    profile_stage(&simulation, SearchStage::QueueBrokerShortfalls)?;
+    for (buyer, quantity) in [(buyers[1], 9), (buyers[2], 4)] {
+        put(buyer, Column::Matched, brokers[1]);
+        put(buyer, Column::Venue, brokers[1]);
+        put(buyer, Column::QuantityLow, quantity);
+    }
+    broker_put(brokers[1], BrokerField::Reserved, 13);
+    broker_put(brokers[1], BrokerField::ReservedOrders, 2);
+    profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
+    for (index, buyer) in buyers.into_iter().enumerate() {
+        let releases = device.read_range(
+            &config.price_table,
+            at(buyer) + Column::EarlyRelease as usize,
+            3,
+        )?;
+        assert_eq!(releases, [[3, 0, 0], [0, 0, 6], [0, 4, 0]][index]);
+    }
+    profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
+    let reserved = simulation.download()?;
+    for broker in brokers {
+        assert_eq!(reserved.get(Field::RetailOpen, broker as usize), 49);
+    }
+    post_commissions::launch(
+        &device.client,
+        device.count(simulation.config.broker_directory.actors.len()),
+        CubeDim::new_1d(device.workgroup),
+        simulation.state.buffer_arg(),
+        simulation.config.commercial_launch(),
+        simulation.control.buffer_arg(),
+    );
+    let refunded = simulation.download()?;
+    for broker in brokers {
+        assert_eq!(refunded.get(Field::RetailOpen, broker as usize), 50);
+    }
+    Ok(())
+}
+
+#[cube(launch)]
+fn check_seller(
+    state: &mut [u32],
+    actors: &[u32],
+    config: EconomyConfig,
+    proposals: &mut [u32],
+    control: &[Atomic<u32>],
+    parameters: EconomyParameters,
+    buyer: u32,
+    seller: u32,
+    prior: u32,
+) {
+    let mut economy = EconomyView::new(state, actors, &config);
+    let mut balances = PeerBalances::new(&mut economy, &parameters, seller, &*proposals, control);
+    let mut authorization = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+    if prior == comptime!(EventStatus::Accepted as u32) {
+        authorization.set(comptime!(EventStatus::Accepted));
+    }
+    balances.offer(
+        &mut economy,
+        proposals,
+        control,
+        &parameters,
+        PeerOffer {
+            actor: buyer,
+            peer: seller,
+            status: authorization,
+        },
+    );
+}
+
+#[test]
+fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constraints_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    let device = crate::simulation::tests::device(64)?;
+    let mut config = tools_market()?.config().clone();
+    let firm = config
+        .population
+        .as_mut()
+        .unwrap()
+        .firms
+        .iter_mut()
+        .find(|f| f.identity == 8)
+        .unwrap();
+    firm.position = Position { x: 0, y: 0 };
+    firm.price = 1;
+    let broker = Scenario::new(config.clone())?.index_of(10).unwrap() as u32;
+    for (prior, venue, funds, stock, expected) in [
+        (EventStatus::Rejected, broker, 0, 0, 0),
+        (EventStatus::Accepted, NO_ACTOR, 0, 0, 0),
+        (EventStatus::Accepted, broker, 100000, 10, 1),
+        (EventStatus::Accepted, broker, 100000, 0, 2),
+        (EventStatus::Accepted, broker, 0, 10, 3),
+        (EventStatus::Accepted, broker, 0, 0, 4),
+    ] {
+        let mut settings = config.clone();
+        let producer = settings
+            .population
+            .as_mut()
+            .unwrap()
+            .firms
+            .iter_mut()
+            .find(|firm| firm.identity == 8)
+            .unwrap();
+        producer.cash = funds;
+        producer.inventories[Good::Tools as usize - 1] = stock;
+        let scenario = Scenario::new(settings)?;
+        let seller = scenario.index_of(8).unwrap();
+        let buyer = scenario.index_of(11).unwrap();
+        let mut initial = scenario.initial()?;
+        initial.set(Field::Tools, seller, stock);
+        initial.set(Field::RetailOpen, seller, 10);
+        initial.set(Field::Price, seller, 1);
+        initial.set(Field::Cash, seller, funds);
+        let simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
+        let config = &simulation.config;
+        let at = exchange_base(config) + HEADER + (buyer - config.first_firm as usize) * FIRM_WORDS;
+        for (column, value) in [
+            (Column::Seller, seller as u32),
+            (Column::Matched, venue),
+            (Column::SellerDecision, 0),
+        ] {
+            device.write(
+                &word_slice(&config.price_table, at + column as usize, 1),
+                &[value],
+            );
+        }
+        let mut proposal = [0; ProposalLayout::WORDS];
+        proposal[ProposalLayout::ACTOR] = seller as u32;
+        proposal[ProposalLayout::QUANTITY_LOW] = 2;
+        device.write(
+            &word_slice(
+                &simulation.work.proposals,
+                buyer * ProposalLayout::WORDS,
+                ProposalLayout::WORDS,
+            ),
+            &proposal,
+        );
+        let mut parameters = simulation.parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            0,
+            config.actors as usize,
+        )?;
+        parameters.commercial_metrics = Feature::Enabled;
+        check_seller::launch(
+            &device.client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(1),
+            simulation.state.buffer_arg(),
+            simulation.actors.buffer_arg(),
+            config.launch(),
+            simulation.work.proposals.buffer_arg(),
+            simulation.control.buffer_arg(),
+            parameters.launch(),
+            buyer as u32,
+            seller as u32,
+            prior as u32,
+        );
+        assert_eq!(
+            device.read_range(&config.price_table, at + Column::SellerDecision as usize, 1)?,
+            [expected]
+        );
+    }
+    Ok(())
+}
+
+#[cube(launch)]
+fn desk_workloads(grants: &mut [u32]) {
+    let order = ABSOLUTE_POS as u32;
+    if order < 100 {
+        let desk = BrokerLabor {
+            capacity: 100,
+            prior_orders: 0,
+            minutes: 1,
+            output: 1,
+        };
+        grants[order as usize] = desk.grant(u64::cast_from(order), order, 1);
+        if order == 0 {
+            grants[100usize] = desk.grant(0, 0, 100);
+            let shared = BrokerLabor {
+                capacity: 100,
+                prior_orders: 1,
+                minutes: 60,
+                output: 1,
+            };
+            grants[101usize] = shared.administration(1, 44) as u32;
+            grants[102usize] = shared.administration(1, 45) as u32;
+        }
+    }
+}
+
+#[test]
+fn paid_labor_serves_more_units_in_bulk_and_shares_setup_across_rounds_on_gpu() -> anyhow::Result<()>
+{
+    let device = crate::simulation::tests::device(64)?;
+    let grants = device.empty(103);
+    desk_workloads::launch(
+        &device.client,
+        device.count(100),
+        CubeDim::new_1d(64),
+        grants.buffer_arg(),
+    );
+    let amounts = device.read(&grants)?;
+    assert_eq!(amounts[..100].iter().sum::<u32>(), 42);
+    assert_eq!(&amounts[100..], &[84, 0, 1]);
     Ok(())
 }
