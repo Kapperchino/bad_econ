@@ -1,7 +1,4 @@
-use super::{
-    Field, Good, GoodKind, Position, Scenario, State,
-    enterprise::{EnterpriseModel, EnterpriseState},
-};
+use super::{Field, Good, GoodKind, Position, Scenario, State, enterprise::EnterpriseState};
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -35,7 +32,7 @@ impl PropertyUse {
         ) {
             (0, _) => Ok(Self::Housing),
             (kind, _) if kind == Good::Housing as u32 => Ok(Self::Housing),
-            (_, model) if model == EnterpriseModel::Distributor as u64 => Ok(Self::Store),
+            (_, 1 | 2) => Ok(Self::Store),
             (kind, _) => match Good::from_index(kind)?.kind() {
                 GoodKind::Natural => Ok(Self::Farm),
                 GoodKind::Manufactured => Ok(Self::Factory),

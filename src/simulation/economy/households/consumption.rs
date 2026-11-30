@@ -106,7 +106,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let interval = config.market_table[good as usize - 1];
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
-            order.search = until_due <= config.coverage + config.ring
+            order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
                 || (luxury
                     && comptime!(
                         config.food_income == crate::domain::food::FoodIncome::PurchasingPower
@@ -168,7 +168,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let interval = config.market_table[good as usize - 1];
             let allowance = times(
                 divide_fixed(budget, 180u32),
-                interval + config.coverage + config.ring,
+                interval + food::HouseholdRation::shopping_days(config) + 1,
             )
             .record(control);
             maximum(divide(allowance, max(price, 1)), ticks(members, 0))
@@ -204,12 +204,18 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     }
                     QuoteSource::FromLedger => pricing::offer_price(economy, seller, output),
                 };
-                if price > 0 && !lt(cash, ticks(price, 0)) {
+                if price > 0
+                    && pricing::household_seller(&economy.ledger, seller)
+                    && !lt(cash, ticks(price, 0))
+                {
                     let trip = economy.actors.distance(household, seller);
                     let units = select(output == comptime!(Good::Coal as u32), 2u32, 1u32);
-                    let days = max(ceildiv(trip, config.shipment_speed), 1);
-                    let score = price * (2 / units) * (config.ring + 1) + days;
-                    if trip <= config.search_radius && score < best {
+                    let score = price * (2 / units);
+                    if trip <= config.search_radius
+                        && score < best
+                        && pricing::FirmPricing::new(seller, output, self.control)
+                            .offers_delivery(economy, household, trip, price)
+                    {
                         selected = output;
                         best = score;
                     }
@@ -252,7 +258,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 daily,
                 max(
                     comptime!(Good::LUXURY_RESERVE_DAYS),
-                    config.coverage + config.ring,
+                    food::HouseholdRation::shopping_days(config) + 1,
                 ),
             )
             .record(control);
@@ -286,7 +292,7 @@ impl ConsumerFoodReserve {
         let config = ledger.config;
         let ration = food::HouseholdRation::new(ledger, actor);
         let reserve = ticks(
-            ration.reserve(config) * (config.coverage + config.ring - 1),
+            ration.reserve(config) * food::HouseholdRation::shopping_days(config),
             0,
         );
         let food = ledger
@@ -409,7 +415,7 @@ impl HeatingDemand {
         let units = select(coal, 2u32, 1u32);
         let other_units = select(coal, 1u32, 2u32);
         let other_stock = ledger.stock_with_transit(other, household).record(control);
-        let target = times32(need, config.coverage + config.ring - 1);
+        let target = times32(need, food::HouseholdRation::shopping_days(config));
         let remaining = positive(
             target,
             times(minimum(other_stock, target), other_units).record(control),
@@ -423,7 +429,7 @@ impl HeatingDemand {
         let mut need = self.comfort;
         if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower) {
             let freezing = self.freezing;
-            let reserve = times32(freezing, config.coverage + config.ring - 2);
+            let reserve = times32(freezing, food::HouseholdRation::shopping_days(config) - 1);
             let limit = plus(reserve, ticks(need, 0)).record(control);
             let coal = minimum(
                 ledger.value_at(comptime!(Good::Coal as u32), household),

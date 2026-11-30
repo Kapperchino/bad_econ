@@ -82,7 +82,7 @@ pub struct ExpansionPolicy {
 impl Default for ExpansionPolicy {
     fn default() -> Self {
         Self {
-            small_business_per_mille: 80,
+            small_business_per_mille: 400,
             industrial_per_mille: 800,
         }
     }
@@ -355,11 +355,40 @@ pub enum EnterpriseModel {
     #[default]
     Producer,
     Distributor,
+    Store,
+}
+
+impl EnterpriseModel {
+    pub const FACTORY_PURCHASE_CAPACITY: u32 = 50;
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CommercialNetworks {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+impl CommercialNetworks {
+    pub const RELATIONSHIP_DAYS: u32 = 90;
+    pub const COMMISSION_PER_MILLE: u32 = 25;
+
+    pub fn is_disabled(&self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+
+    pub(crate) fn fields(self) -> usize {
+        match self {
+            Self::Disabled => 0,
+            Self::Enabled => super::CommercialAccount::FIELDS,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Distributor {
+pub struct MerchantSite {
     pub firm: u64,
     pub good: Good,
     pub handling_minutes: u32,
@@ -367,20 +396,22 @@ pub struct Distributor {
     pub reserve_days: u32,
     pub margin_per_mille: u32,
 }
-impl Distributor {
-    pub fn new(distributor: Self) -> Result<Self> {
-        match (1..=480).contains(&distributor.handling_minutes)
-            && (1..=100).contains(&distributor.units_per_shift)
-            && (1..=match distributor.good {
-                Good::Grain => super::calendar::DAYS_PER_YEAR,
-                _ => 30,
+pub type Distributor = MerchantSite;
+
+impl MerchantSite {
+    pub fn new(merchant: Self) -> Result<Self> {
+        match (1..=480).contains(&merchant.handling_minutes)
+            && (1..=100).contains(&merchant.units_per_shift)
+            && (1..=match Good::CROP_MASK & (1 << merchant.good as u32) {
+                0 => 30,
+                _ => super::calendar::DAYS_PER_YEAR,
             })
-                .contains(&distributor.reserve_days)
-            && distributor.margin_per_mille <= 1000
+                .contains(&merchant.reserve_days)
+            && merchant.margin_per_mille <= 1000
         {
-            true => Ok(distributor),
+            true => Ok(merchant),
             false => Err(anyhow!(
-                "distributor staffing, stock coverage, or margin is invalid"
+                "merchant staffing, stock coverage, or margin is invalid"
             )),
         }
     }

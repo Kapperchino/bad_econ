@@ -65,14 +65,21 @@ pub(super) fn discoverable(
         MarketFlag::Labor => economy.ledger.number(Field::Slots, firm) > 0,
         MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
             let good = parameters.traded_good();
-            let distributor = economy.ledger.number(Field::EnterpriseModel, firm) == 1;
+            let distributor = pricing::merchant(&economy.ledger, firm);
             let k = economy.actors.kind(firm);
             let status = economy.ledger.number(Field::EnterpriseStatus, firm);
             let producer = !k.is(comptime!(ActorKind::Household))
                 && k.output() == good
                 && status
                     < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32);
-            if comptime!(market == MarketFlag::Input(InputMarket::Construction)) {
+            if comptime!(
+                matches!(market, MarketFlag::Consumer(_) | MarketFlag::Household)
+                    && economy.ledger.config.separate_stores == Feature::Enabled
+            ) {
+                pricing::shop(&economy.ledger, firm)
+                    && status
+                        < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
+            } else if comptime!(market == MarketFlag::Input(InputMarket::Construction)) {
                 producer && !distributor
             } else {
                 producer

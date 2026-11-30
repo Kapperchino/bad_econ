@@ -7,6 +7,21 @@ pub(in crate::simulation::economy) fn distributor(ledger: &Ledger<'_>, firm: u32
 }
 
 #[cube]
+pub(in crate::simulation::economy) fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger.number(Field::EnterpriseModel, firm) != comptime!(EnterpriseModel::Producer as u32)
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger.number(Field::EnterpriseModel, firm) == comptime!(EnterpriseModel::Store as u32)
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
+    comptime!(ledger.config.separate_stores == Feature::Disabled) || shop(ledger, firm)
+}
+
+#[cube]
 pub(in crate::simulation::economy) fn retail_field(
     config: &EconomyConfig,
     good: u32,
@@ -118,7 +133,7 @@ impl ProductOrders {
         let config = ledger.config;
         let mut unfilled = ledger.value(Field::Unfilled, firm);
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
-        if distributor(ledger, firm) {
+        if merchant(ledger, firm) {
             requested = ledger.value_at(
                 retail_field(
                     config,
@@ -133,6 +148,50 @@ impl ProductOrders {
             requested,
             unfilled,
         }
+    }
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation::economy) struct MerchantCoverage {
+    primary: u32,
+    secondary: u32,
+    harvest: u32,
+    delivery: u32,
+}
+
+#[cube]
+impl MerchantCoverage {
+    pub fn new(ledger: &Ledger<'_>, firm: u32, day: u32) -> Self {
+        let config = ledger.config;
+        let reserve = ledger.number(Field::StockCoverage, firm);
+        let harvest = if reserve > 1 && distributor(ledger, firm) {
+            let date = day % comptime!(crate::domain::calendar::DAYS_PER_YEAR);
+            min(
+                reserve,
+                config.market_table
+                    [comptime!(configuration::HARVEST_CALENDAR_START) + date as usize],
+            )
+        } else {
+            0u32
+        };
+        MerchantCoverage {
+            primary: reserve,
+            secondary: min(config.coverage, reserve),
+            harvest,
+            delivery: config.ring,
+        }
+    }
+
+    fn days(&self, good: u32, ordinary: u32) -> u32 {
+        select(
+            farming::harvested_crop(good) && self.harvest > 0,
+            self.harvest,
+            ordinary,
+        ) + self.delivery
+    }
+
+    pub fn secondary_days(&self, good: u32) -> u32 {
+        self.days(good, self.secondary)
     }
 }
 
@@ -186,9 +245,7 @@ impl<'a> FirmPricing<'a> {
                 .record(control);
             }
         }
-        if ledger.number(Field::EnterpriseModel, firm)
-            == comptime!(EnterpriseModel::Distributor as u32)
-        {
+        if merchant(ledger, firm) {
             cost = plus(
                 cost,
                 times32(
@@ -199,6 +256,73 @@ impl<'a> FirmPricing<'a> {
             .record(control);
         }
         cost
+    }
+
+    pub(in crate::simulation::economy) fn offers_delivery(
+        &self,
+        economy: &EconomyView<'_>,
+        buyer: u32,
+        trip: u32,
+        price: u32,
+    ) -> bool {
+        let delivery = railway::DeliveryRequest::new(economy, buyer, self.firm, trip);
+        let quote = cartage::TransportQuote::new(economy, &delivery);
+        self.offers_at_fare(economy, price, quote.payment.seller_rate)
+    }
+
+    pub(in crate::simulation::economy) fn offers_at_fare(
+        &self,
+        economy: &EconomyView<'_>,
+        price: u32,
+        fare: u32,
+    ) -> bool {
+        let ledger = &economy.ledger;
+        let config = ledger.config;
+        let mut offered = true;
+        if comptime!(
+            config.economy == crate::domain::Economy::Industrial
+                && config.home_mode == Feature::Enabled
+        ) && fare > 0
+            && config.price_response > 0
+            && self.good != comptime!(Good::Construction as u32)
+        {
+            let output = max(ledger.number(Field::OutputTicks, self.firm), 1);
+            let mut cost = zero();
+            if !economy
+                .actors
+                .kind(self.firm)
+                .is(comptime!(ActorKind::Household))
+            {
+                cost = if merchant(ledger, self.firm)
+                    && self.good != economy.actors.kind(self.firm).output()
+                {
+                    let payroll = times32(
+                        ledger.number(Field::Wage, self.firm),
+                        ledger.number(Field::LaborMinutes, self.firm),
+                    );
+                    let basis = ledger.number_at(
+                        cost_field(config, economy.actors.kind(self.firm).output(), self.good),
+                        self.firm,
+                    );
+                    plus(payroll, times32(output, basis)).record(self.control)
+                } else {
+                    self.packet_cost(ledger)
+                };
+            }
+            let net = max(price, fare) - fare;
+            offered = price >= fare && !lt(times32(net, output), cost);
+        }
+        offered
+    }
+
+    pub(in crate::simulation::economy) fn freight_per_unit(
+        ledger: &Ledger<'_>,
+        firm: u32,
+    ) -> Ticks {
+        let cost = native(ledger.value(Field::OutboundFreight, firm));
+        let sold = max(native(ledger.value(Field::Sales, firm)), 1);
+        let average = cost / sold + u64::cast_from(cost % sold > 0);
+        ticks(average as u32, (average >> 32) as u32)
     }
 
     pub(in crate::simulation::economy) fn covers_batch(&self, ledger: &Ledger<'_>) -> bool {
@@ -221,12 +345,12 @@ impl<'a> FirmPricing<'a> {
                 comptime!(QuoteRule::Scarcity as u32),
             )
         } else {
-            let dealer = distributor(ledger, firm);
+            let dealer = merchant(ledger, firm);
             let stale_retail = dealer
                 && equal(orders.requested, zero())
                 && lt(
                     ledger.value(Field::Demand, firm),
-                    ledger.value(Field::OutputTicks, firm),
+                    ledger.value(Field::BasicOutputTicks, firm),
                 );
             let operating = (ledger.number(Field::FirstInput, firm) > 0 || dealer)
                 && !stale_retail
@@ -257,16 +381,19 @@ impl<'a> FirmPricing<'a> {
             && config.price_response > 0
             && repricing != comptime!(QuoteRule::Inventory as u32)
         {
-            let cost = self.packet_cost(ledger);
+            let freight = times(
+                Self::freight_per_unit(ledger, firm),
+                ledger.number(Field::OutputTicks, firm),
+            )
+            .record(control);
+            let cost = plus(self.packet_cost(ledger), freight).record(control);
             let labor = times32(
                 ledger.number(Field::Wage, firm),
                 ledger.number(Field::LaborMinutes, firm),
             );
             let margin_base = select(
                 self.good <= comptime!(Good::Bread as u32)
-                    && (ledger.number(Field::FirstInput, firm) > 0
-                        || ledger.number(Field::EnterpriseModel, firm)
-                            == comptime!(EnterpriseModel::Distributor as u32)),
+                    && (ledger.number(Field::FirstInput, firm) > 0 || merchant(ledger, firm)),
                 labor,
                 cost,
             );
@@ -344,7 +471,7 @@ impl<'a> FirmPricing<'a> {
             1 => u32::new(comptime!(i64::from(PRICE_SCALE))),
             2 => {
                 PRICE_SCALE
-                    - (PRICE_SCALE - config.price_table[0usize]) * config.price_response
+                    - (PRICE_SCALE - config.price_table[0usize].load()) * config.price_response
                         / POLICY_SCALE
             }
             _ => self.response(&*ledger, excess, orders, inventory_response),
@@ -362,20 +489,23 @@ impl<'a> FirmPricing<'a> {
         let actor = self.firm;
         let control = self.control;
         let config = economy.ledger.config;
-        let reserve = economy.ledger.number(Field::StockCoverage, actor);
-        if self.good == comptime!(Good::Grain as u32) {
-            let shifts = economy.actors.capacity(actor);
-            let units = economy.ledger.number(Field::OutputTicks, actor);
-            let capacity = times32(shifts, units);
-            let days = min(
-                reserve,
+        let coverage = MerchantCoverage::new(&economy.ledger, actor, day);
+        let days = if self.good == comptime!(Good::Grain as u32) && shop(&economy.ledger, actor) {
+            min(
+                coverage.primary,
                 farming::CropCalendar::new(config).on(day).days_to_harvest(),
-            );
-            let daily = minimum(capacity, maximum(demand, ticks(units, 0)));
-            times(daily, days + config.ring).record(control)
+            ) + config.ring
         } else {
-            times(demand, reserve + config.ring).record(control)
-        }
+            coverage.days(self.good, coverage.primary)
+        };
+        let daily = if self.good == comptime!(Good::Grain as u32) {
+            let units = economy.ledger.number(Field::BasicOutputTicks, actor);
+            let capacity = market::distribution::daily_handling_capacity(economy, actor);
+            minimum(capacity, maximum(demand, ticks(units, 0)))
+        } else {
+            demand
+        };
+        times(daily, days).record(control)
     }
 
     pub(in crate::simulation::economy) fn inventory_target(
@@ -392,8 +522,7 @@ impl<'a> FirmPricing<'a> {
             farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
             comptime!(InventoryPolicy::Seasonal as u32),
             select(
-                economy.ledger.number(Field::EnterpriseModel, firm)
-                    == comptime!(EnterpriseModel::Distributor as u32),
+                merchant(&economy.ledger, firm),
                 comptime!(InventoryPolicy::Distributor as u32),
                 comptime!(InventoryPolicy::Producer as u32),
             ),
@@ -451,7 +580,7 @@ pub(in crate::simulation::economy) fn offer_price(
         household_production::offers(economy, seller, good)
     };
     let available = (economy.actors.kind(seller).output() == good
-        || distributor(&economy.ledger, seller))
+        || merchant(&economy.ledger, seller))
         && status < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
         && offered;
     if available {
@@ -611,6 +740,16 @@ impl QuoteSamples {
     }
 }
 
+pub(in crate::simulation) const REPLACEMENT_QUOTES: usize = 3;
+
+#[cube]
+pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
+    match input {
+        0 | 1 => comptime!(Field::FirstInputCost as u32) + input,
+        _ => u32::new(comptime!(Field::ReplacementCost as i64)),
+    }
+}
+
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
     spatial: &'a [u32],
@@ -632,64 +771,41 @@ impl<'a> ReplacementMarket<'a> {
         }
     }
 
-    pub(in crate::simulation::economy) fn refresh(
+    pub(in crate::simulation::economy) fn replacement(
         &self,
-        economy: &mut EconomyView<'_>,
+        economy: &EconomyView<'_>,
         buyer: u32,
-    ) {
-        let control = self.control;
-        let config = economy.ledger.config;
-        if buyer < config.actors {
-            let active = !economy
-                .actors
-                .kind(buyer)
-                .is(comptime!(ActorKind::Household))
-                && economy.ledger.number(Field::EnterpriseStatus, buyer)
-                    < comptime!(EnterpriseState::Liquidating as u32);
-            if active {
-                for input in 0..3u32 {
-                    let field = match input {
-                        0 | 1 => comptime!(Field::FirstInputCost as u32) + input,
-                        _ => u32::new(comptime!(Field::ReplacementCost as i64)),
-                    };
-                    let good = match input {
-                        0 | 1 => economy
-                            .ledger
-                            .number_at(comptime!(Field::FirstInput as u32) + input, buyer),
-                        _ => {
-                            let distributor = economy.ledger.number(Field::EnterpriseModel, buyer)
-                                == comptime!(EnterpriseModel::Distributor as u32);
-                            select(distributor, economy.actors.kind(buyer).output(), 0u32)
-                        }
-                    };
-                    if good > 0 && !(input == 2 && good == comptime!(Good::Grain as u32)) {
-                        let stock = economy
-                            .ledger
-                            .stock_with_transit(good, buyer)
-                            .record(control);
-                        let batch = max(economy.ledger.number(Field::InputTicks, buyer), 1);
-                        let stocked =
-                            comptime!(config.economy == crate::domain::Economy::Industrial)
-                                && input < 2
-                                && !lt(stock, ticks(batch, 0))
-                                && economy.ledger.number_at(field, buyer) > 0;
-                        let orders = !equal(economy.ledger.value(Field::Sales, buyer), zero())
-                            || !equal(economy.ledger.value(Field::Unfilled, buyer), zero());
-                        if !stocked || orders {
-                            let current = self.quote(
-                                &*economy,
-                                buyer,
-                                good,
-                                comptime!(QuoteSource::FromLedger),
-                            );
-                            if current > 0 {
-                                economy.ledger.set_number_at(field, buyer, current);
-                            }
-                        }
-                    }
-                }
+        input: u32,
+    ) -> u32 {
+        let ledger = &economy.ledger;
+        let output = economy.actors.kind(buyer).output();
+        let good = match input {
+            0 | 1 => ledger.number_at(comptime!(Field::FirstInput as u32) + input, buyer),
+            _ => select(
+                merchant(ledger, buyer) && output != comptime!(Good::Grain as u32),
+                output,
+                0,
+            ),
+        };
+        let mut quote = 0u32;
+        if good > 0
+            && output != 0
+            && ledger.number(Field::EnterpriseStatus, buyer)
+                < comptime!(EnterpriseState::Liquidating as u32)
+        {
+            let stock = ledger.stock_with_transit(good, buyer).record(self.control);
+            let batch = max(ledger.number(Field::InputTicks, buyer), 1);
+            let stocked = comptime!(ledger.config.economy == crate::domain::Economy::Industrial)
+                && input < 2
+                && !lt(stock, ticks(batch, 0))
+                && ledger.number_at(replacement_field(input), buyer) > 0;
+            let orders = !equal(ledger.value(Field::Sales, buyer), zero())
+                || !equal(ledger.value(Field::Unfilled, buyer), zero());
+            if !stocked || orders {
+                quote = self.quote(economy, buyer, good, comptime!(QuoteSource::FromLedger));
             }
         }
+        quote
     }
 
     pub(in crate::simulation::economy) fn quote(
@@ -732,29 +848,35 @@ impl<'a> ReplacementMarket<'a> {
                         }
                         QuoteSource::FromLedger => offer_price(economy, seller, good),
                     };
-                    if price > 0
-                        && seller != buyer
-                        && household_production::counterparty(economy, buyer, seller, good)
-                    {
+                    if price > 0 && seller != buyer {
                         let trip = economy.actors.distance(buyer, seller);
                         let construction = good == comptime!(Good::Construction as u32);
-                        if trip <= config.search_radius {
-                            let days = if construction {
-                                0u32
-                            } else {
-                                railway::DeliveryRequest {
-                                    buyer,
-                                    seller,
-                                    trip,
-                                    buyer_access,
-                                }
-                                .days(config)
-                            };
-                            let delivered = select(
-                                construction,
-                                price,
-                                cartage::delivered_price(config, price, trip, days),
-                            );
+                        if trip <= config.search_radius
+                            && household_production::counterparty(
+                                economy, buyer, seller, good, price, trip,
+                            )
+                            && FirmPricing::new(seller, good, control)
+                                .offers_delivery(economy, buyer, trip, price)
+                        {
+                            let shelf_price = economy
+                                .actors
+                                .kind(buyer)
+                                .is(comptime!(ActorKind::Household));
+                            let mut days = 0u32;
+                            let mut delivered = price;
+                            if !construction && !shelf_price {
+                                let shipment = cartage::TransportQuote::new(
+                                    economy,
+                                    &railway::DeliveryRequest {
+                                        buyer,
+                                        seller,
+                                        trip,
+                                        buyer_access,
+                                    },
+                                );
+                                days = shipment.route.days;
+                                delivered = shipment.buyer_price(price);
+                            }
                             let score =
                                 plus(ticks(delivered, 0), times32(days, config.delivery_penalty))
                                     .record(control);

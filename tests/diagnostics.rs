@@ -57,6 +57,22 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
             kind if kind == Good::Railway as u32 => {
                 trading.get(Field::RailRevenue, index) + trading.get(Field::CartageIncome, index)
             }
+            _ if trading.get(Field::EnterpriseModel, index) != 0 => Good::ALL
+                .into_iter()
+                .map(|good| {
+                    let sold = opening.get(Field::inventory(good), index)
+                        - trading.get(Field::inventory(good), index);
+                    let quotes = scenario.fields() - RetailAccount::FIELDS;
+                    let price = match good as u32 == actor.kind {
+                        true => trading.get(Field::Price, index),
+                        false => {
+                            trading.values
+                                [(quotes + good as usize - 1) * trading.actors.len() + index]
+                        }
+                    };
+                    sold * price
+                })
+                .sum(),
             _ => trading.get(Field::Sales, index) * trading.get(Field::Price, index),
         };
         assert_eq!(

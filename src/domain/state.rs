@@ -7,8 +7,8 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v35";
-pub const USED_FIELDS: usize = Field::FinishedToday as usize + 1;
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v38";
+pub const USED_FIELDS: usize = Field::MillSteamAccess as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -26,6 +26,35 @@ impl RetailAccount {
     pub const PRIOR_SALES: usize = 3;
     pub const PRIOR_UNFILLED: usize = 2;
     pub const REPLACEMENT_EXPENSE: usize = 1;
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum CommercialAccount {
+    Supplier,
+    Volume = Good::COUNT as u32,
+    BrokerageUnits = 2 * Good::COUNT as u32,
+    Commission = 2 * Good::COUNT as u32 + 1,
+}
+
+impl CommercialAccount {
+    pub const FIELDS: usize = 2 * Good::COUNT + 2;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TradingRelationship {
+    pub supplier: u64,
+    pub buyer: u64,
+    pub good: Good,
+    pub last_trade: u32,
+    pub trade_volume: u64,
+    pub reliability_per_mille: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct BrokerageAccount {
+    pub units: u64,
+    pub commission: u64,
 }
 
 pub const BASE_FIELDS: usize = PRODUCTION_FIELDS + Good::COUNT;
@@ -210,6 +239,9 @@ pub enum Field {
     PrimaryRetailUnfilled,
     UncappedWage,
     FinishedToday,
+    DeliveryEscrow,
+    OutboundFreight,
+    MillSteamAccess,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {
@@ -308,6 +340,55 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    pub fn brokerage(&self, scenario: &super::Scenario, broker: usize) -> Option<BrokerageAccount> {
+        let base = self.commercial_base(scenario, broker)?;
+        let count = self.actors.len();
+        Some(BrokerageAccount {
+            units: self.values
+                [(base + CommercialAccount::BrokerageUnits as usize) * count + broker],
+            commission: self.values
+                [(base + CommercialAccount::Commission as usize) * count + broker],
+        })
+    }
+
+    pub fn trading_relationship(
+        &self,
+        scenario: &super::Scenario,
+        buyer: usize,
+        good: Good,
+    ) -> Option<TradingRelationship> {
+        let base = self.commercial_base(scenario, buyer)? + good as usize - 1;
+        let count = self.actors.len();
+        let key = self.values[base * count + buyer];
+        let seller = key as u32 as usize;
+        let last_trade = (key >> 32) as u32;
+        let volume = self.values[(base + CommercialAccount::Volume as usize) * count + buyer];
+        let age = self.day.checked_sub(last_trade.into())?;
+        let days = u64::from(enterprise::CommercialNetworks::RELATIONSHIP_DAYS);
+        (seller < count && seller != buyer && volume > 0 && age <= days).then(|| {
+            TradingRelationship {
+                supplier: self.actors.at(seller).identity,
+                buyer: self.actors.at(buyer).identity,
+                good,
+                last_trade,
+                trade_volume: volume,
+                reliability_per_mille: (1000 * (days - age) / days) as u32,
+            }
+        })
+    }
+
+    fn commercial_base(&self, scenario: &super::Scenario, actor: usize) -> Option<usize> {
+        match (
+            scenario.config().commercial_networks,
+            actor < self.actors.len(),
+        ) {
+            (enterprise::CommercialNetworks::Enabled, true) if self.actors.at(actor).kind > 0 => {
+                Some(scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS)
+            }
+            _ => None,
+        }
     }
 
     pub fn retain_basic_recipe(&mut self, actor: usize) {

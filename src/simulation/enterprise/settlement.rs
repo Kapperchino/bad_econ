@@ -221,6 +221,7 @@ fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usiz
             Field::Transit as usize,
             Field::RoadFreight as usize,
             Field::CartagePayable as usize,
+            Field::DeliveryEscrow as usize,
             Field::LandPlots as usize,
             Field::CropWork as usize,
             Field::InstalledCapital as usize,
@@ -332,7 +333,21 @@ fn liquidate(
             }
             state.set(Field::Transit, actor, total);
             state.set(Field::RoadFreight, actor, awaiting);
-            state.set(Field::CartagePayable, actor, payable);
+            if actor == firm {
+                let deposit = state.get(Field::DeliveryEscrow, firm);
+                let transferred = deposit.saturating_sub(payable);
+                state.set(Field::DeliveryEscrow, firm, deposit - transferred);
+                state.set(
+                    Field::DeliveryEscrow,
+                    receiver,
+                    add(state.get(Field::DeliveryEscrow, receiver), transferred)?,
+                );
+            }
+            state.set(
+                Field::CartagePayable,
+                actor,
+                payable - state.get(Field::DeliveryEscrow, actor),
+            );
         }
         remaining -= u64::from(share.units);
     }

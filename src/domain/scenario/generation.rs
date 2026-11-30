@@ -46,6 +46,7 @@ impl Scenario {
         config.people = cohorts.map(|_| households);
         config.cohort_sizes = cohorts.unwrap_or_default();
         config.economy = Economy::Industrial;
+        config.commercial_networks = enterprise::CommercialNetworks::Enabled;
         config.rent = Some(RentPolicy::default());
         let transport_scale = config.map_size / 1000;
         config.search_radius *= transport_scale;
@@ -88,10 +89,10 @@ impl Scenario {
         config.behavior.price_response = 1000;
         let commercial_farm_spacing = employment::InitialSettlement::new(&config).spacing();
         let mut grain_businesses = 0usize;
-        config.distributors = (0..config.firms)
+        (config.stores, config.distributors) = (0..config.firms)
             .map(|firm| (firm, generated_good(&config, firm as usize)))
             .filter(|&(firm, good)| match good {
-                Good::Bread => firm % 3 == 0,
+                Good::Bread => firm % 3 == 0 || firm % 6 == 1,
                 Good::Grain => {
                     let merchant = !grain_businesses.is_multiple_of(commercial_farm_spacing);
                     grain_businesses += 1;
@@ -99,26 +100,29 @@ impl Scenario {
                 }
                 _ => false,
             })
-            .map(|(firm, good)| enterprise::Distributor {
+            .map(|(firm, good)| enterprise::MerchantSite {
                 firm: u64::from(households + firm + 1),
                 good,
                 handling_minutes: 5,
                 units_per_shift: 24,
                 reserve_days: match good {
                     Good::Grain => crate::domain::calendar::DAYS_PER_YEAR,
-                    _ => 3,
+                    _ if firm % 3 == 0 => 3,
+                    _ => config.coverage,
                 },
                 margin_per_mille: 250,
             })
-            .collect();
+            .partition(|site| {
+                site.good == Good::Bread
+                    && (site.firm - u64::from(households) - 1).is_multiple_of(3)
+            });
         let labs = (0..config.firms.min(households))
             .filter(|&firm| {
                 !matches!(
                     generated_good(&config, firm as usize),
                     Good::Housing | Good::Railway
                 ) && !config
-                    .distributors
-                    .iter()
+                    .merchants()
                     .any(|store| store.firm == u64::from(households + firm + 1))
             })
             .map(|firm| research::ResearchLab {
@@ -172,13 +176,13 @@ impl Scenario {
         (0..actors).try_for_each(|actor| -> Result<()> {
             let entry = state.actors.at(actor);
             let kind = entry.kind;
-            let retailer = self.distributor(entry.identity);
+            let merchant = self.merchant(entry.identity);
             let cash = match kind {
                 0 => match &self.cohorts {
                     Some(layout) => layout.rows[actor].cash,
                     None => self.initial_employment.cash(config, actor)?,
                 },
-                _ => self.production.working_cash(config, retailer)?,
+                _ => self.production.working_cash(config, merchant)?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.cohorts) {
@@ -211,14 +215,14 @@ impl Scenario {
                     let output = Good::from_index(kind)?;
                     for stock in self
                         .production
-                        .inventory(config, &food_reserve, output, retailer)
+                        .inventory(config, &food_reserve, output, merchant)
                     {
                         stock.seed(&mut state, actor)?;
                     }
                     state.set(
                         Field::Price,
                         actor,
-                        u64::from(match retailer {
+                        u64::from(match merchant {
                             Some(store) => self.starting_prices.retail(store, config),
                             None => self.initial_price(output),
                         }),
@@ -230,7 +234,7 @@ impl Scenario {
                             Economy::Agrarian => {
                                 u64::from(entry.capacity) * u64::from(config.packet_output)
                             }
-                            Economy::Industrial => self.production.daily(output, retailer),
+                            Economy::Industrial => self.production.daily(output, merchant),
                         },
                     );
                 }

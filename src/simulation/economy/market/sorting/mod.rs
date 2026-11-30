@@ -336,10 +336,115 @@ fn input_tile(
         slot += CUBE_DIM;
     }
     sync_cube();
+    sort_pairs(&mut keys, length);
+    let mut slot = UNIT_POS;
+    while slot < orders {
+        let key = keys[slot as usize];
+        let peer = u32::cast_from(key >> 32);
+        let rotated = u32::cast_from(key) + rotation;
+        let previous = keys[(max(slot, 1) - 1) as usize];
+        let first = slot == 0 || u32::cast_from(previous >> 32) != peer;
+        scratch[slot as usize] = peer;
+        scratch[(count + slot) as usize] = select(rotated < count, rotated, rotated - count);
+        scratch[(5 * count + slot) as usize] = select(first, slot, u32::MAX);
+        if first {
+            scratch[(6 * count + slot) as usize] = seller_range_length(&keys, slot, orders, peer);
+        }
+        slot += CUBE_DIM;
+    }
+    if UNIT_POS == 0 {
+        control[orders::RANGE_SLOTS_WORD].store(orders);
+    }
+}
+
+pub(in crate::simulation) const CHECKOUT_TILE: usize = 4096;
+
+pub(in crate::simulation) fn sort_checkout(
+    device: &Device,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    count: u32,
+) {
+    checkout_tile::launch(
+        &device.client,
+        CubeCount::Static(1, 1, 1),
+        CubeDim::new_1d(256),
+        scratch.buffer_arg(),
+        control.buffer_arg(),
+        count,
+    );
+}
+
+#[cube(launch)]
+fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
+    let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
+    let length = 1u32 << (32 - (max(orders, 1) - 1).leading_zeros());
+    let mut keys = Shared::<[u64]>::new_slice(CHECKOUT_TILE);
+    let mut slot = UNIT_POS;
+    while slot < length {
+        let mut key = u64::cast_from(-1i64);
+        if slot < orders {
+            key = (u64::cast_from(scratch[slot as usize]) << 32) | u64::cast_from(slot);
+        }
+        keys[slot as usize] = key;
+        slot += CUBE_DIM;
+    }
+    sync_cube();
+    sort_pairs(&mut keys, length);
+    let mut slot = UNIT_POS;
+    while slot < orders {
+        let key = keys[slot as usize];
+        scratch[(2 * count + slot) as usize] = u32::cast_from(key >> 32);
+        scratch[(3 * count + slot) as usize] = scratch[(count + u32::cast_from(key)) as usize];
+        slot += CUBE_DIM;
+    }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn seller_range_length(
+    keys: &Shared<[u64]>,
+    start: u32,
+    orders: u32,
+    seller: u32,
+) -> u32 {
+    let mut low = start + 1;
+    let mut high = orders;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let same = u32::cast_from(keys[middle as usize] >> 32) == seller;
+        low = select(same, middle + 1, low);
+        high = select(same, high, middle);
+    }
+    low - start
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn sort_pairs(keys: &mut Shared<[u64]>, length: u32) {
+    let hardware = comptime::hardware_properties().comptime();
+    let shuffle = comptime!(
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && hardware.plane_size_min == 32
+            && hardware.plane_size_max == 32
+    );
     let mut width = 2u32;
+    if comptime!(shuffle) {
+        let mut i = UNIT_POS;
+        while i < length {
+            let mut key = keys[i as usize];
+            let mut span = 2u32;
+            while span <= min(32, length) {
+                key = merge_lanes(key, i, span, span / 2);
+                span *= 2;
+            }
+            keys[i as usize] = key;
+            i += CUBE_DIM;
+        }
+        sync_cube();
+        width = 64;
+    }
     while width <= length {
         let mut step = width / 2;
-        while step > 0 {
+        while step >= comptime!(if shuffle { 32u32 } else { 1u32 }) {
             let mut pair = UNIT_POS;
             while pair < length / 2 {
                 let left = 2 * pair - (pair & (step - 1));
@@ -354,23 +459,31 @@ fn input_tile(
             sync_cube();
             step /= 2;
         }
+        if comptime!(shuffle) {
+            let mut i = UNIT_POS;
+            while i < length {
+                keys[i as usize] = merge_lanes(keys[i as usize], i, width, 16);
+                i += CUBE_DIM;
+            }
+            sync_cube();
+        }
         width *= 2;
     }
-    let mut slot = UNIT_POS;
-    while slot < orders {
-        let key = keys[slot as usize];
-        let peer = u32::cast_from(key >> 32);
-        let rotated = u32::cast_from(key) + rotation;
-        let previous = keys[(max(slot, 1) - 1) as usize];
-        let first = slot == 0 || u32::cast_from(previous >> 32) != peer;
-        scratch[slot as usize] = peer;
-        scratch[(count + slot) as usize] = select(rotated < count, rotated, rotated - count);
-        scratch[(5 * count + slot) as usize] = select(first, slot, u32::MAX);
-        slot += CUBE_DIM;
+}
+
+#[cube]
+fn merge_lanes(key: u64, lane: u32, width: u32, stride: u32) -> u64 {
+    let mut key = key;
+    let mut step = stride;
+    while step > 0 {
+        let high = plane_shuffle_xor(u32::cast_from(key >> 32), step);
+        let low = plane_shuffle_xor(u32::cast_from(key), step);
+        let other = (u64::cast_from(high) << 32) | u64::cast_from(low);
+        let lower = (lane & width == 0) == (lane & step == 0);
+        key = select(lower, min(key, other), max(key, other));
+        step /= 2;
     }
-    if UNIT_POS == 0 {
-        control[orders::RANGE_SLOTS_WORD].store(orders);
-    }
+    key
 }
 
 impl MarketSort {

@@ -212,7 +212,10 @@ pub fn launch_buffered(
                 progress: buffers.progress.buffer_arg(),
                 parameters: parameters.into(),
                 stage,
-                resource_selection,
+                resource_selection: match resource_selection {
+                    ResourceSelection::RoutedInputs => ResourceSelection::MarketSuppliers,
+                    selection => selection,
+                },
                 execution,
             };
             let dimensions = CubeDim::new_1d(device.workgroup);

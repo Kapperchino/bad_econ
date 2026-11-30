@@ -16,6 +16,7 @@ pub(in crate::simulation) enum MarketStart {
     Standard,
     PrepareCandidates,
     ContinueInput,
+    ContinueCheckout,
     ResetCandidatesAndOrders,
     ResetOrders,
 }
@@ -32,9 +33,10 @@ impl MarketStart {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
                 device.count(parameters.count as usize)
             }
-            Self::Standard | Self::PrepareCandidates | Self::ContinueInput => {
-                CubeCount::Static(1, 1, 1)
-            }
+            Self::Standard
+            | Self::PrepareCandidates
+            | Self::ContinueInput
+            | Self::ContinueCheckout => CubeCount::Static(1, 1, 1),
         };
         start_market::launch(
             &device.client,
@@ -61,20 +63,35 @@ fn start_market(
 ) {
     let id = ABSOLUTE_POS as u32;
     if id == 0 {
-        parameters.write_clock(clock, heating);
+        if comptime!(start == MarketStart::ContinueCheckout) {
+            let batch = comptime!(configuration::CHECKOUT_CLOCK_START);
+            let slot = clock[batch] as usize;
+            clock[Good::COUNT + 1usize] = clock[batch + 1 + slot];
+            clock[batch] = slot as u32 + 1;
+        } else {
+            parameters.write_clock(clock, heating);
+        }
         control[LATCH_WORD].store(control[crate::simulation::storage::flags::FAULT_WORD].load());
         if comptime!(start == MarketStart::ContinueInput)
             && control[CONSTRUCTED_EVENTS_WORD].load() == 0
         {
             control[orders::PREPARATION_ACTORS_WORD].store(0);
         }
+        if comptime!(start == MarketStart::ContinueCheckout)
+            && control[orders::BREAD_FILLED_WORD].load() == 0
+        {
+            control[orders::PREPARATION_ACTORS_WORD].store(0);
+        }
         control[CONSTRUCTED_EVENTS_WORD].store(0);
         control[RANGE_SLOTS_WORD].store(0);
+        if comptime!(parameters.market == MarketFlag::Household) {
+            control[orders::BREAD_FILLED_WORD].store(0);
+        }
         control[orders::SEARCHES_WORD].store(0);
         if comptime!(parameters.market != MarketFlag::Input(InputMarket::Grain))
             || parameters.matching_round == 0
         {
-            control[search::INPUT_MINIMUM_QUOTE_WORD].store(u32::MAX);
+            control[search::MINIMUM_QUOTE_WORD].store(u32::MAX);
         }
         if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
             control[search::INPUT_RAIL_WORD].store(0);

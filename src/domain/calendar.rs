@@ -6,6 +6,32 @@ pub const DAYS_PER_YEAR: u32 = 365;
 pub const HARVEST_START: u32 = 270;
 pub const HARVEST_DAYS: u32 = 30;
 
+fn days_since_harvest_start(day: u32, start: u32) -> u32 {
+    (day % DAYS_PER_YEAR + DAYS_PER_YEAR - start) % DAYS_PER_YEAR
+}
+
+pub(crate) fn dealer_harvest_calendar(
+    start: u32,
+    harvest_days: u32,
+    delivery_buffer: u32,
+) -> [u32; DAYS_PER_YEAR as usize] {
+    let off_season = DAYS_PER_YEAR - harvest_days;
+    let collection_buffer = (harvest_days - 1).min(off_season);
+    let shipment_days = delivery_buffer - 1;
+    std::array::from_fn(|day| {
+        let arrival = day as u32 + shipment_days % DAYS_PER_YEAR;
+        let elapsed = days_since_harvest_start(arrival, start);
+        match elapsed {
+            _ if off_season <= delivery_buffer + 1 => 0,
+            harvest_day if harvest_day < harvest_days => {
+                let off_season_reserve = ((harvest_day + 1) * off_season).div_ceil(harvest_days);
+                collection_buffer + 1 + off_season_reserve
+            }
+            _ => DAYS_PER_YEAR - elapsed + collection_buffer,
+        }
+    })
+}
+
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Month {
@@ -202,7 +228,7 @@ impl HarvestSeason {
     }
 
     pub(super) fn in_window(date: CalendarDate, harvest_start: u32, harvest_days: u32) -> Self {
-        let elapsed = (date.day_of_year() + DAYS_PER_YEAR - harvest_start) % DAYS_PER_YEAR;
+        let elapsed = days_since_harvest_start(date.day_of_year(), harvest_start);
         let growing_days = 211.min(DAYS_PER_YEAR - harvest_days);
         match elapsed {
             phase if phase < harvest_days => Self::Harvesting,

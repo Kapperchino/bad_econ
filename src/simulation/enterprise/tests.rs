@@ -90,6 +90,13 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                 initial.set(Field::LaborMinutes, firm, 480);
                 initial.set(Field::Slots, firm, 100);
                 initial.set(Field::Price, firm, 1);
+                initial.set(Field::RetailOpen, firm, 1_000_000);
+                for good in [Good::Coal, Good::Wood] {
+                    let field = scenario.fields() - crate::domain::RetailAccount::FIELDS
+                        + good as usize
+                        - 1;
+                    initial.values[field * scenario.actors() + firm] = 1;
+                }
                 initial.set(
                     Field::Bread,
                     firm,

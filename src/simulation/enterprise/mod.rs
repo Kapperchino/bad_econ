@@ -292,7 +292,8 @@ fn requests(
             );
         }
         let ownership_change = (action > 0 && action <= Good::COUNT as u32)
-            || (action >> 24 >= 7 && action >> 24 <= 9);
+            || (action >> 24 >= 7 && action >> 24 <= 9)
+            || action >> 24 == 12;
         if people > 1 && ownership_change {
             economy
                 .ledger

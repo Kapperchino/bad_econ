@@ -25,7 +25,7 @@ pub struct Scenario {
     rail_geography: railway::RailGeography,
     production: supply::StartingProduction,
     starting_prices: prices::StartingPrices,
-    retailers: std::collections::BTreeMap<u64, enterprise::Distributor>,
+    merchants: std::collections::BTreeMap<u64, enterprise::MerchantSite>,
     grain_markets: setup::GrainMarkets,
     initial_actors: std::sync::Arc<ActorRows>,
     initial_employment: employment::InitialEmployment,
@@ -53,7 +53,7 @@ impl Scenario {
                 }));
             }
         }
-        inputs.extend(self.config.distributors.iter().map(|store| store.good));
+        inputs.extend(self.config.merchants().map(|store| store.good));
         if !self.config.railway.companies.is_empty() {
             inputs.extend([Good::Coal, Good::Steel, Good::Locomotives]);
         }
@@ -104,8 +104,8 @@ impl Scenario {
         &self.initial_employment
     }
 
-    pub(super) fn distributor(&self, firm: u64) -> Option<&enterprise::Distributor> {
-        self.retailers.get(&firm)
+    pub(super) fn merchant(&self, firm: u64) -> Option<&enterprise::MerchantSite> {
+        self.merchants.get(&firm)
     }
 
     pub fn config(&self) -> &ScenarioConfig {
@@ -145,7 +145,7 @@ impl Scenario {
         }
     }
     fn firm_geographic_capacity(&self, actor: &Actor) -> u32 {
-        match self.retailers.contains_key(&actor.identity) {
+        match self.merchants.contains_key(&actor.identity) {
             true => actor.capacity,
             false => match self.production_site(
                 Good::from_index(actor.kind).expect("validated firm good"),
@@ -161,7 +161,7 @@ impl Scenario {
     pub(super) fn operating_capacity(&self, state: &State, index: usize) -> u32 {
         let actor = state.actors.at(index);
         match state.get(Field::EnterpriseModel, index) {
-            model if model == enterprise::EnterpriseModel::Distributor as u64 => actor.capacity,
+            1 | 2 => actor.capacity,
             _ => self.geographic_capacity(&actor),
         }
     }
@@ -188,6 +188,7 @@ impl Scenario {
     pub fn fields(&self) -> usize {
         BASE_FIELDS
             + super::RetailAccount::FIELDS
+            + self.config.commercial_networks.fields()
             + 2 * self.ring() * Good::COUNT
             + self.rail_geography.blocks(self.actors()) * railway::RailCapacityField::COUNT
     }
@@ -232,8 +233,13 @@ impl Scenario {
                     * 164
             }
             + actors * 80
+            + (super::wholesale::words(self.actors() - self.population_rows())
+                + super::wholesale::quote_words(self.actors() - self.population_rows())
+                + super::wholesale::fare_words(self.config.search_radius)) as u64
+                * 4
             + actors * SupplierCacheLayout::new(&self.initial_actors).extra_words as u64 * 4
             + actors * 4
+            + u64::from(calendar::DAYS_PER_YEAR) * 4
             + 12
             + match self.config.railway.companies.is_empty() {
                 true => 0,
@@ -323,6 +329,20 @@ impl Scenario {
         }
     }
     pub fn technique(&self, index: usize) -> Technique {
+        let actor = self.actor(index);
+        match Good::from_index(actor.kind) {
+            Ok(Good::Flour)
+                if self.config.historical_mills() && self.merchant(actor.identity).is_none() =>
+            {
+                food::FlourMill::TraditionalWindmill
+                    .recipe(&self.config)
+                    .technique
+            }
+            _ => self.configured_technique(index),
+        }
+    }
+
+    pub(crate) fn configured_technique(&self, index: usize) -> Technique {
         match (
             &self.config.population,
             index.checked_sub(self.population_rows()),
@@ -359,6 +379,12 @@ impl Scenario {
                 technique,
                 inputs: good.inputs(),
             }),
+            Some(ProductionMethod::SteamMilling)
+                if self.config.historical_mills()
+                    && actor.capacity < food::FlourMill::MEDIUM_CAPACITY =>
+            {
+                Err(anyhow!("steam milling requires a medium or large mill"))
+            }
             Some(method) => match self.config.research.as_ref().is_some_and(|research| {
                 research
                     .labs
@@ -421,8 +447,8 @@ impl Scenario {
                         }
                     }
                 };
-                let retailer = self.retailers.get(&identity);
-                let position = match (kind, retailer, self.grain_markets.sites.get(&index)) {
+                let merchant = self.merchants.get(&identity);
+                let position = match (kind, merchant, self.grain_markets.sites.get(&index)) {
                     (0, _, _) => match (
                         config.household_production,
                         employment::InitialSettlement::new(&config).worker(index),
@@ -472,9 +498,9 @@ impl Scenario {
                     position,
                     kind,
                     owner: index as u32 % config.population_size(),
-                    capacity: match (kind, retailer) {
+                    capacity: match (kind, merchant) {
                         (0, _) => 1,
-                        (_, Some(store)) => self.production.retail_capacity(config, store),
+                        (_, Some(store)) => self.production.merchant_capacity(config, store),
                         _ => self.production.capacities[kind as usize - 1],
                     },
                 }

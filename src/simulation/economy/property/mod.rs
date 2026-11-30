@@ -2,7 +2,7 @@ pub(in crate::simulation) mod landlords;
 pub(in crate::simulation) mod rent;
 
 use crate::domain::{
-    enterprise::{EnterpriseModel, EnterpriseState},
+    enterprise::EnterpriseState,
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
 use crate::simulation::DeviceEconomy;
@@ -553,8 +553,7 @@ impl PropertySite {
             comptime!(PropertyUse::Farm as u32),
             comptime!(PropertyUse::Factory as u32),
         );
-        let distributor = economy.ledger.number(Field::EnterpriseModel, actor)
-            == comptime!(EnterpriseModel::Distributor as u32);
+        let distributor = pricing::merchant(&economy.ledger, actor);
         let usage = select(distributor, comptime!(PropertyUse::Store as u32), usage);
         select(
             kind == 0 || kind == comptime!(Good::Housing as u32),

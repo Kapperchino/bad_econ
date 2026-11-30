@@ -650,7 +650,7 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             )
         ),
         Menu::Market => format!(
-            "Available stocks    {} goods ticks\nGrain / flour / bread    {} / {} / {}\nHousehold food output    {:?}\nDistributors    {}\nTransport company workers    {}\nCartage receipts    {}\nFreight awaiting pickup    {}",
+            "Available stocks    {} goods ticks\nGrain / flour / bread    {} / {} / {}\nHousehold food output    {:?}\nStores / distributors    {} / {}\nTransport company workers    {}\nCartage receipts    {}\nFreight awaiting pickup    {}",
             number(
                 s.inventories
                     .iter()
@@ -661,6 +661,7 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             number(s.inventories[1]),
             number(s.inventories[2]),
             &s.household_production[..3],
+            number(s.economy.business_types[2]),
             number(s.distributors),
             number(s.economy.transport_workers),
             number(s.economy.cartage_receipts),
@@ -790,7 +791,7 @@ fn inspection_text(display: &Display) -> String {
                             i.heating_served, i.heating_need, i.heating_need.saturating_sub(i.heating_served)
                         ),
                         _ => format!(
-                            "{} {:?} | {}\nCondition {} | safety {}\nRent overdue {} days\nCompany {} ({} sites) | owner {}\nOwner stubbornness {}/1000\nWage {} | price {}\nCapacity {} (+{}) | planned {} | open {}\nMethod {:?} | {} output / {} min",
+                            "{} {:?} | {}\nCondition {} | safety {}\nRent overdue {} days\nCompany {} ({} sites) | owner {}\nOwner stubbornness {}/1000\nWage {} | price {}\nCapacity {} (+{}) | planned {} | open {}\nMethod {} | {} output / {} min",
                             i.enterprise_state.map(|state| format!("{state:?}")).unwrap_or_default(),
                             i.enterprise_model, i.business_scale.map(|scale| format!("{scale:?}")).unwrap_or_default(),
                             i.equipment_condition, i.safety_provision,
@@ -802,7 +803,8 @@ fn inspection_text(display: &Display) -> String {
                             i.actor.capacity,
                             i.pending_capacity,
                             i.planned_packets,
-                            i.open_slots, i.production_method, i.output_ticks, i.labor_minutes
+                            i.open_slots, i.flour_mill.map_or_else(|| format!("{:?}", i.production_method),
+                                |mill| format!("{mill} ({} t/week)", mill.weekly_flour_kg() / 1000)), i.output_ticks, i.labor_minutes
                         ),
                     };
                     let property = match i.property_region {

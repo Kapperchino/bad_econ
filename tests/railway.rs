@@ -137,32 +137,50 @@ fn network() -> Result<ScenarioConfig> {
     Ok(config)
 }
 
+fn restocking_network(shops: u32) -> Result<ScenarioConfig> {
+    let mut config = network()?;
+    let population = config.population.as_mut().unwrap();
+    for household in &mut population.households {
+        household.inventories[Good::Bread as usize - 1] = 100;
+    }
+    super::fixtures::add_bread_shops(
+        &mut config,
+        20..20 + u64::from(shops),
+        Position { x: 900, y: 0 },
+        60,
+    )?;
+    Ok(config)
+}
+
 fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
     state.values[state
-        .shipment_coordinate(Good::Bread, day % scenario.ring(), scenario.ring(), 0)
+        .shipment_coordinate(
+            Good::Bread,
+            day % scenario.ring(),
+            scenario.ring(),
+            scenario.index_of(20).unwrap(),
+        )
         .0 as usize]
 }
 
 #[test]
 fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<()> {
-    let scenario = Scenario::new(network()?)?;
+    let scenario = Scenario::new(restocking_network(1)?)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let quantity = state.get(Field::Purchased, 0);
+    let shop = scenario.index_of(20).unwrap();
+    let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
     assert_eq!(delivered(&state, &scenario, 1), quantity);
-    assert_eq!(state.get(Field::FoodPrice, 0), 10);
-    assert_eq!(
-        state.get(Field::Cash, 0),
-        1000 + state.get(Field::GrossIncome, 0) - quantity * 10
-    );
-    assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 3);
+
+    assert_eq!(state.get(Field::Cash, shop), 60 - quantity * 17);
+    assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
     assert_eq!(state.get(Field::Cash, 5), quantity * 2);
     assert_eq!(state.get(Field::Cash, 6), quantity * 5);
     assert_eq!(state.get(Field::BusinessRevenue, 5), quantity * 2);
     assert_eq!(state.get(Field::BusinessRevenue, 6), quantity * 5);
-    assert_eq!(state.get(Field::FreightEscrow, 0), 0);
+    assert_eq!(state.get(Field::DeliveryEscrow, shop), 0);
     for firm in [5, 6] {
         assert_eq!(
             state.get(Field::Plan, firm) - state.get(Field::Slots, firm),
@@ -198,6 +216,38 @@ fn connected_railways_charge_freight_and_foreign_track_fees_on_gpu() -> Result<(
 }
 
 #[test]
+fn merchant_ranks_suppliers_by_the_quoted_rail_fee_on_gpu() -> Result<()> {
+    let mut config = restocking_network(1)?;
+    let firms = &mut config.population.as_mut().unwrap().firms;
+    let mut alternate = firms[0].clone();
+    alternate.identity = 30;
+    alternate.position = Position { x: 400, y: 0 };
+    alternate.price = 16;
+    firms.push(alternate);
+    firms
+        .iter_mut()
+        .find(|firm| firm.identity == 20)
+        .unwrap()
+        .cash = 1_000;
+    config.firms = firms.len() as u32;
+    let scenario = Scenario::new(config)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    let supplier = scenario.index_of(10).unwrap();
+    let alternate = scenario.index_of(30).unwrap();
+    let shop = scenario.index_of(20).unwrap();
+    assert!(state.get(Field::Sales, supplier) > 0);
+    assert_eq!(state.get(Field::Sales, alternate), 0);
+    assert_eq!(state.get(Field::ReplacementCost, shop), 17);
+    assert_eq!(
+        state.get(Field::Cash, shop),
+        1_000 - state.get(Field::Purchased, shop) * 17
+    );
+    Ok(())
+}
+
+#[test]
 fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
     for missing in [
         None,
@@ -205,7 +255,7 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         Some(Good::Steel),
         Some(Good::Locomotives),
     ] {
-        let mut config = network()?;
+        let mut config = restocking_network(1)?;
         match missing {
             None => config.railway.segments[1].from.x = 401,
             Some(good) => {
@@ -216,19 +266,15 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let quantity = state.get(Field::Purchased, 0);
+        let shop = scenario.index_of(20).unwrap();
+        let quantity = state.get(Field::Purchased, shop);
         assert!(quantity > 0);
         assert_eq!(delivered(&state, &scenario, 9), quantity);
         assert_eq!(delivered(&state, &scenario, 1), 0);
         let fare = quantity * 9 * 3;
-        assert_eq!(state.get(Field::FoodPrice, 0), 10 + fare / quantity);
-        assert!(fare > quantity * 7);
-        assert_eq!(
-            state.get(Field::Cash, 0),
-            1000 + state.get(Field::GrossIncome, 0) + state.get(Field::CartageIncome, 0)
-                - quantity * 10
-                - fare
-        );
+
+        assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
+        assert_eq!(state.get(Field::Cash, shop), 60 - quantity * 10 - fare);
         assert_eq!(
             (0..4)
                 .map(|worker| state.get(Field::CartageIncome, worker))
@@ -241,8 +287,8 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
                 .sum::<u64>()
                 >= quantity * 9 * 2
         );
-        assert_eq!(state.get(Field::RoadFreight, 0), 0);
-        assert_eq!(state.get(Field::CartagePayable, 0), 0);
+        assert_eq!(state.get(Field::RoadFreight, shop), 0);
+        assert_eq!(state.get(Field::CartagePayable, shop), 0);
         assert_eq!(state.get(Field::Cash, 5), 0);
         assert_eq!(state.get(Field::Cash, 6), 0);
         if missing.is_some() {
@@ -269,14 +315,15 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
         let shared = agreements
             .first()
             .is_some_and(|agreement| agreement.owner == 12);
-        let mut config = network()?;
+        let mut config = restocking_network(1)?;
         config.railway.companies[1].sharing = RailSharing::Private;
         config.railway.sharing_agreements = agreements;
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let quantity = state.get(Field::Purchased, 0);
+        let shop = scenario.index_of(20).unwrap();
+        let quantity = state.get(Field::Purchased, shop);
         assert!(quantity > 0);
         assert_eq!(
             delivered(&state, &scenario, 1),
@@ -293,69 +340,28 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
 
 #[test]
 fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu() -> Result<()> {
-    struct FreightLoad {
-        capacity: u32,
-        budget: u64,
-        delivered: u64,
-    }
-    for load in [
-        FreightLoad {
-            capacity: 7,
-            budget: 10_000,
-            delivered: 7,
-        },
-        FreightLoad {
-            capacity: 1000,
-            budget: 10_000,
-            delivered: 273,
-        },
-        FreightLoad {
-            capacity: 1000,
-            budget: 49,
-            delivered: 7,
-        },
-    ] {
-        let mut config = network()?;
-        config.railway.units_per_level = load.capacity;
-        config.population.as_mut().unwrap().firms[0].cash = load.budget;
-        let population = config.population.as_mut().unwrap();
-        let template = population.households[0].clone();
-        for household in &mut population.households {
-            household.cash = 10;
-            household.inventories = [0; Good::COUNT];
-        }
-        population
-            .households
-            .extend((0..257).map(|index| HouseholdSeed {
-                identity: 100 + index,
-                cash: 10,
-                ..template.clone()
-            }));
-        config.households = population.households.len() as u32;
-        let households = config.households as usize;
+    let shops = 261;
+    for capacity in [7, 1000] {
+        let mut config = restocking_network(shops)?;
+        config.railway.units_per_level = capacity;
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
         simulation.advance()?;
         let state = simulation.download()?;
-        let rail_units = (0..households)
+        let first_shop = scenario.index_of(20).unwrap();
+        let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| {
                 state.values[state
                     .shipment_coordinate(Good::Bread, 1, scenario.ring(), buyer)
                     .0 as usize]
             })
             .sum::<u64>();
-        assert_eq!(rail_units, load.delivered);
+        assert_eq!(rail_units, u64::from(capacity.min(shops)));
+        assert_eq!(state.get(Field::RailRevenue, 5), rail_units * 2);
+        assert_eq!(state.get(Field::RailRevenue, 6), rail_units * 5);
         assert_eq!(
-            state.get(Field::RailRevenue, households + 1),
-            rail_units * 2
-        );
-        assert_eq!(
-            state.get(Field::RailRevenue, households + 2),
-            rail_units * 5
-        );
-        assert_eq!(
-            state.get(Field::Railway, households + 2),
-            u64::from(load.capacity) - rail_units
+            state.get(Field::Railway, 6),
+            u64::from(capacity) - rail_units
         );
         simulation.checkpoint()?.restore()?;
     }
@@ -398,7 +404,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     assert_eq!(delivered.get(Field::GrainSales, 0), 1);
     assert_eq!(
         delivered.get(Field::ReplacementCost, dealer),
-        u64::from(scenario.config().prices[0])
+        u64::from(scenario.config().prices[0]) + 7
     );
     assert_eq!(delivered.get(Field::Grain, 0), 92);
     assert_eq!(
@@ -409,7 +415,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     );
     assert_eq!(
         delivered.get(Field::Cash, 0),
-        1000 + delivered.get(Field::GrossIncome, 0) + u64::from(scenario.config().prices[0]) - 7
+        1000 + delivered.get(Field::GrossIncome, 0) + u64::from(scenario.config().prices[0])
     );
     assert_eq!(delivered.get(Field::RailRevenue, 5), 2);
     assert_eq!(delivered.get(Field::RailRevenue, 6), 5);
@@ -419,7 +425,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
 
 #[test]
 fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -> Result<()> {
-    let mut config = network()?;
+    let mut config = restocking_network(1)?;
     let working_age = config.demography.minimum_work_age_years * calendar::DAYS_PER_YEAR;
     config.demography.people = (1..=4)
         .map(|household| demography::PersonSeed {
@@ -433,10 +439,12 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     simulation.advance()?;
     let state = simulation.download()?;
-    let quantity = state.get(Field::Purchased, 0);
+    let shop = scenario.index_of(20).unwrap();
+    let quantity = state.get(Field::Purchased, shop);
     assert!(quantity > 0);
-    assert_eq!(state.get(Field::CartagePayable, 0), quantity * 27);
-    assert_eq!(state.get(Field::RoadFreight, 0), quantity);
+    assert_eq!(state.get(Field::DeliveryEscrow, shop), quantity * 27);
+    assert_eq!(state.get(Field::CartagePayable, shop), 0);
+    assert_eq!(state.get(Field::RoadFreight, shop), quantity);
     assert_eq!(delivered(&state, &scenario, 9), 0);
     assert_eq!(simulation.snapshot.economy.transport_workers, 0);
     assert_eq!(simulation.snapshot.economy.cartage_receipts, 0);
@@ -459,43 +467,31 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
 }
 
 #[test]
-fn a_single_working_age_carter_collects_a_paid_bread_order_on_gpu() -> Result<()> {
+fn a_family_buys_bread_in_person_without_a_carrier_on_gpu() -> Result<()> {
     let mut config = network()?;
-    for firm in &mut config.population.as_mut().unwrap().firms {
+    let population = config.population.as_mut().unwrap();
+    population.households[0].cash = 10;
+    for firm in &mut population.firms {
         firm.cash = 0;
     }
-    let adult = config.demography.minimum_work_age_years * calendar::DAYS_PER_YEAR;
-    config.demography.people = (1..=4)
-        .map(|household| demography::PersonSeed {
-            identity: 100 + household,
-            household,
-            age_days: if household == 4 { adult } else { adult / 2 },
-            sex: demography::Sex::Male,
-        })
-        .collect();
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
     simulation.advance()?;
-    let dispatched = simulation.download()?;
-    let quantity = delivered(&dispatched, &scenario, 9);
-    assert!(quantity > 0);
-    assert_eq!(dispatched.get(Field::CartageIncome, 3), quantity * 27);
-    assert_eq!(dispatched.get(Field::CartagePayable, 0), 0);
-    for _ in 0..9 {
-        simulation.advance()?;
-    }
-    let arrived = simulation.download()?;
-    assert_eq!(
-        arrived.get(Field::Bread, 0) + arrived.get(Field::Consumed, 0),
-        quantity
-    );
-    assert_eq!(simulation.snapshot.cash, dispatched.initial_cash);
+    let state = simulation.download()?;
+    assert_eq!(state.get(Field::Purchased, 0), 1);
+    assert_eq!(state.get(Field::Consumed, 0), 1);
+    assert_eq!(state.get(Field::Cash, 0), 0);
+    assert_eq!(state.get(Field::Cash, 4), 10);
+    assert_eq!(state.get(Field::Transit, 0), 0);
+    assert_eq!(state.get(Field::OutboundFreight, 4), 0);
+    assert_eq!(simulation.snapshot.economy.cartage_receipts, 0);
+    assert_eq!(simulation.snapshot.cash, state.initial_cash);
     Ok(())
 }
 
 #[test]
 fn funded_transport_companies_can_run_wagons_without_tracks_on_gpu() -> Result<()> {
-    let mut config = network()?;
+    let mut config = restocking_network(1)?;
     config.railway.segments.clear();
     let scenario = Scenario::new(config)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;

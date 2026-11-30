@@ -116,7 +116,7 @@ impl<'a> AuditedState<'a> {
                 && state.get(Field::EnterpriseStatus, i)
                     <= enterprise::EnterpriseState::Closed as u64
                 && state.get(Field::EnterpriseModel, i)
-                    <= enterprise::EnterpriseModel::Distributor as u64
+                    <= enterprise::EnterpriseModel::Store as u64
                 && state.get(Field::FoodAccess, i)
                     <= enterprise::FoodAccess::MatchingFailure as u64
                 && state.get(Field::MillingRemainder, i) < c.food.map_or(1, |_| 5)
@@ -138,15 +138,18 @@ impl<'a> AuditedState<'a> {
             .all(|field| state.get(field, i) == 0);
             let actor = &state.actors.at(i);
             let recipe = match (actor.kind, state.get(Field::EnterpriseModel, i)) {
-                (_, 1) => {
+                (_, 1 | 2) => {
+                    let minutes = state.get(Field::LaborMinutes, i);
+                    let workday = u64::from(c.work_cap.min(1440 - c.reserved_minutes));
+                    let batch_minutes = state.get(Field::BasicLaborMinutes, i);
+                    let batch_units = state.get(Field::BasicOutputTicks, i);
                     state.get(Field::FirstInput, i) == 0
                         && state.get(Field::SecondInput, i) == 0
-                        && Technique::new(
-                            state.get(Field::LaborMinutes, i) as u32,
-                            0,
-                            state.get(Field::OutputTicks, i) as u32,
-                        )
-                        .is_ok()
+                        && (1..=1440).contains(&batch_minutes)
+                        && (1..=100).contains(&batch_units)
+                        && (1..=workday.max(batch_minutes)).contains(&minutes)
+                        && minutes.is_multiple_of(batch_minutes)
+                        && state.get(Field::OutputTicks, i) == minutes / batch_minutes * batch_units
                 }
                 (kind, _) if kind == Good::Railway as u32 => {
                     (1..=1440).contains(&state.get(Field::LaborMinutes, i))
@@ -173,6 +176,41 @@ impl<'a> AuditedState<'a> {
                 ]
                 .into_iter()
                 .all(|field| state.get(field, i) == 0),
+                (kind, _) if kind == Good::Flour as u32 && c.historical_mills() => {
+                    let method = state.get(Field::ActiveMethod, i);
+                    let mill = match method {
+                        0 => Some(super::food::FlourMill::TraditionalWindmill),
+                        value
+                            if value == ProductionMethod::SteamMilling as u64
+                                && state.get(Field::MillSteamAccess, i) == 1
+                                && actor.capacity >= super::food::FlourMill::MEDIUM_CAPACITY =>
+                        {
+                            Some(super::food::FlourMill::SteamMill)
+                        }
+                        _ => None,
+                    };
+                    mill.is_some_and(|mill| {
+                        let recipe = mill.recipe(c);
+                        let basic = super::food::FlourMill::TraditionalWindmill.recipe(c);
+                        state.get(Field::BasicOutputTicks, i)
+                            == u64::from(basic.technique.output_ticks)
+                            && state.get(Field::BasicInputTicks, i)
+                                == u64::from(basic.technique.input_ticks)
+                            && state.get(Field::BasicFirstInput, i) == Good::Grain as u64
+                            && state.get(Field::BasicSecondInput, i) == 0
+                            && state.get(Field::BasicLaborMinutes, i)
+                                == u64::from(recipe.technique.labor_minutes)
+                            && (1..=u64::from(c.work_cap))
+                                .contains(&state.get(Field::LaborMinutes, i))
+                            && state.get(Field::InputTicks, i)
+                                == u64::from(recipe.technique.input_ticks)
+                            && state.get(Field::OutputTicks, i)
+                                == u64::from(recipe.technique.output_ticks)
+                            && state.get(Field::FirstInput, i) == Good::Grain as u64
+                            && state.get(Field::SecondInput, i)
+                                == recipe.inputs[1].map_or(0, |good| good as u64)
+                    })
+                }
                 _ => ProductionMethod::from_index(state.get(Field::ActiveMethod, i))
                     .and_then(|method| match i < scenario.actors() {
                         true => scenario.production_recipe(i, method),
@@ -319,9 +357,7 @@ impl<'a> AuditedState<'a> {
             (scenario.population_rows()..scenario.actors())
                 .filter(|&index| {
                     scenario.actor(index).kind == Good::Grain as u32
-                        && scenario
-                            .distributor(scenario.actor(index).identity)
-                            .is_none()
+                        && scenario.merchant(scenario.actor(index).identity).is_none()
                 })
                 .map(|index| {
                     food.hectares(scenario.actor(index).capacity, scenario.technique(index))

@@ -10,7 +10,7 @@ pub(crate) const SEGMENTS_PER_CREW: u32 = 4;
 
 pub(crate) const RAIL_ROUTE_WORDS: usize = 6;
 pub(crate) const FREIGHT_RESOURCE_WORDS: usize = 11;
-pub(crate) const FREIGHT_ACCOUNT_WORDS: usize = 9;
+pub(crate) const FREIGHT_ACCOUNT_WORDS: usize = 11;
 pub(crate) const FREIGHT_BOOKING_WORDS: usize = 2;
 pub(crate) const FREIGHT_QUEUE_WORDS: usize = 2;
 pub(crate) const FREIGHT_CLAIM_WORDS: usize = 5;

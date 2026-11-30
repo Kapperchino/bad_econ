@@ -309,12 +309,11 @@ impl Simulation {
             self.refresh_freight_quotes();
         }
         if matches!(phase, Phase::Proposal | Phase::AccountsDecisions) {
-            self.economy(
-                EconomyStage::InputQuotes,
-                self.metadata.actors.len(),
-                &parameters,
-                &self.work.proposals,
-            );
+            let quotes = (self.config.actors - self.config.first_firm) as usize
+                * economy::REPLACEMENT_QUOTES;
+            for stage in [EconomyStage::InputQuotes, EconomyStage::ApplyInputQuotes] {
+                self.economy(stage, quotes, &parameters, &self.work.scratch);
+            }
         }
         if let Phase::Opening = phase {
             self.feedback_operation(

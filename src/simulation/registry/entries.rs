@@ -41,7 +41,7 @@ impl EntryRequests {
             .filter(|record| Self::is_entry(record.request))
             .collect::<Vec<_>>();
         let sources = entries.iter().all(|record| match record.request >> 24 {
-            8 | 9 => (1..=actors as u32).contains(&record.payload()),
+            8 | 9 | 12 => (1..=actors as u32).contains(&record.payload()),
             _ => true,
         });
         match (
@@ -62,7 +62,7 @@ impl EntryRequests {
     }
 
     fn is_entry(action: u32) -> bool {
-        (1..=Good::COUNT as u32).contains(&action) || matches!(action >> 24, 1 | 8 | 9)
+        (1..=Good::COUNT as u32).contains(&action) || matches!(action >> 24, 1 | 8 | 9 | 12)
     }
 }
 
@@ -117,7 +117,7 @@ impl EntryBatch {
             .iter()
             .flat_map(|record| {
                 let source = match record.request >> 24 {
-                    8 | 9 => Some(record.target()),
+                    8 | 9 | 12 => Some(record.target()),
                     _ => None,
                 };
                 std::iter::once(record.actor as usize).chain(source)
@@ -149,7 +149,7 @@ impl EntryBatch {
             let owner = record.actor as usize;
             let index = selected.binary_search(&owner).expect("selected owner");
             compact_requests[index] = match record.request >> 24 {
-                8 | 9 => record.remap_target(
+                8 | 9 | 12 => record.remap_target(
                     selected
                         .binary_search(&record.target())
                         .expect("selected source"),

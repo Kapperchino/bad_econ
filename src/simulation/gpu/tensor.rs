@@ -298,7 +298,11 @@ struct SnapshotSegment {
     audited: CubeTensor,
 }
 
-fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTensor {
+pub(in crate::simulation) fn word_slice(
+    tensor: &CubeTensor,
+    offset: usize,
+    words: usize,
+) -> CubeTensor {
     let length = tensor.meta.num_elements();
     let handle = tensor
         .handle

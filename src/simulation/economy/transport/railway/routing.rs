@@ -280,6 +280,10 @@ impl FreightRoute {
 
 #[cube]
 impl FreightRoute {
+    pub fn unquoted(config: &EconomyConfig, trip: u32) -> Self {
+        Self::road(max(ceildiv(trip, config.shipment_speed), 1))
+    }
+
     fn road(days: u32) -> Self {
         FreightRoute {
             days,
@@ -294,6 +298,20 @@ impl FreightRoute {
 
 #[cube]
 impl DeliveryRequest {
+    pub fn new(economy: &EconomyView<'_>, buyer: u32, seller: u32, trip: u32) -> Self {
+        let config = economy.ledger.config;
+        let mut buyer_access = 0u32;
+        if config.railway.has_routes() {
+            buyer_access = config.railway.access[buyer as usize * 2 + 1];
+        }
+        DeliveryRequest {
+            buyer,
+            seller,
+            trip,
+            buyer_access,
+        }
+    }
+
     fn road_days(&self, config: &EconomyConfig) -> u32 {
         max(ceildiv(self.trip, config.shipment_speed), 1)
     }
@@ -313,15 +331,18 @@ impl DeliveryRequest {
     pub(in crate::simulation::economy) fn may_book(&self, config: &EconomyConfig) -> bool {
         let days = self.road_days(config);
         let freight = self.freight(config, days);
-        days > config.ring || freight.quoted_carrier(config) < config.railway.company_count
+        days > config.ring
+            || (config.railway.serves_buyer(self.buyer, config.ring)
+                && freight.quoted_carrier(config) < config.railway.company_count)
     }
 
-    pub(in crate::simulation::economy) fn days(&self, config: &EconomyConfig) -> u32 {
-        let mut days = self.road_days(config);
+    pub(in crate::simulation::economy) fn quote(&self, config: &EconomyConfig) -> FreightRoute {
+        let days = self.road_days(config);
+        let mut route = FreightRoute::road(days);
         if config.railway.has_routes() {
-            days = self.freight(config, days).preferred(config).days;
+            route.replace(&self.freight(config, days).preferred(config));
         }
-        days
+        route
     }
 }
 

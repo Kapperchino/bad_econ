@@ -9,6 +9,7 @@ pub(super) const HOUSEHOLD_Y_FIELD: u32 = 9;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum SupplySource {
     State,
+    Listed,
     Grain,
     Index,
 }
@@ -54,7 +55,7 @@ impl Supply {
         #[comptime] source: SupplySource,
     ) -> Self {
         if comptime!(
-            matches!(source, SupplySource::Index | SupplySource::Grain)
+            source != SupplySource::State
                 || matches!(
                     parameters.market,
                     MarketFlag::Consumer(_) | MarketFlag::Household
@@ -69,7 +70,7 @@ impl Supply {
     pub fn new(economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
         let kind = economy.actors.kind(actor);
         let producer = !kind.is(comptime!(ActorKind::Household))
-            && (kind.output() == good || pricing::distributor(&economy.ledger, actor));
+            && (kind.output() == good || pricing::merchant(&economy.ledger, actor));
         let supplier = household_production::supplier(economy, actor, good);
         let terms = household_production::TradeFields::new(
             &economy.actors,
@@ -213,6 +214,17 @@ impl SupplierBlockStats {
 
 #[cube]
 impl SearchInput {
+    pub(super) fn list_input_offers(&mut self) {
+        let member = ABSOLUTE_POS as u32;
+        let cells = self.config.spatial_side * self.config.spatial_side;
+        if member < self.spatial[cells as usize] {
+            let firm = self.spatial[(cells + 1 + member) as usize];
+            let economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
+            Supply::new(&economy, firm, self.parameters.traded_good())
+                .store(&mut self.scratch, member);
+        }
+    }
+
     pub(super) fn build_supplier_index(&mut self) {
         let view = EconomyView::new(&mut self.state, &self.actors, &self.config);
         let economy = &view;
@@ -273,10 +285,11 @@ impl SearchInput {
                     minimum_quote = min(minimum_quote, quote);
                 }
                 let offered = supply.offered;
-                if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-                    && good == comptime!(Good::Bread as u32)
+                if good == comptime!(Good::Bread as u32)
                     && quote > 0
-                    && (offered || supply.producer)
+                    && (offered
+                        || (comptime!(matches!(parameters.market, MarketFlag::Input(_)))
+                            && supply.producer))
                 {
                     minimum_eligible = min(minimum_eligible, quote);
                 }
@@ -295,7 +308,10 @@ impl SearchInput {
                             coprime_stride(length, offset);
                     }
                 }
-                if comptime!(matches!(parameters.market, MarketFlag::Consumer(_))) {
+                if comptime!(
+                    matches!(parameters.market, MarketFlag::Consumer(_))
+                        && self.program.directory != ShopDirectory::Reuse
+                ) {
                     scratch[(5 * config.actors + member) as usize] = empty::key(config, x, y);
                 }
                 let mut access = u32::new(comptime!(i64::from(u32::MAX)));
@@ -311,12 +327,14 @@ impl SearchInput {
             }
             block += step;
         }
-        if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-            && good == comptime!(Good::Bread as u32)
+        if comptime!(matches!(
+            parameters.market,
+            MarketFlag::Input(_) | MarketFlag::Household
+        )) && good == comptime!(Good::Bread as u32)
         {
             let minimum = parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum));
-            if UNIT_POS == 0 && minimum < control[INPUT_MINIMUM_QUOTE_WORD].load() {
-                control[INPUT_MINIMUM_QUOTE_WORD].fetch_min(minimum);
+            if UNIT_POS == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
+                control[MINIMUM_QUOTE_WORD].fetch_min(minimum);
             }
         }
         if good == comptime!(Good::Bread as u32) {
@@ -405,9 +423,7 @@ impl<'a> SupplierBlock<'a> {
         let empty_price = self.field(comptime!(BlockField::EmptyPrice));
         let stocked = self.field(comptime!(BlockField::Stocked));
         let distance = self.distance(buyer);
-        let days = self.delivery_days(buyer, distance);
-        let delivery = times32(days, self.config.delivery_penalty);
-        let lower_score = plus(ticks(empty_price, 0), delivery).value;
+        let lower_score = ticks(empty_price, 0);
         let stock_possible = stocked_price != u32::MAX && !lt(cash, ticks(stocked_price, 0));
         let empty_improves = chosen == NO_ACTOR
             && empty_price != u32::MAX

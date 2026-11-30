@@ -4,7 +4,7 @@ use crate::domain::SupplierCacheLayout;
 pub(super) const BLOCK: u32 = 8;
 pub(super) const LIMIT: u32 = SupplierCacheLayout::SUPPLIER_LIMIT as u32;
 const INLINE_WORDS: u32 = SupplierCacheLayout::INLINE_WORDS as u32;
-const FIELDS: u32 = 8;
+const FIELDS: u32 = 7;
 const CACHE_STATE_BITS: u32 = 4;
 const CACHE_STATE_MASK: u32 = (1 << CACHE_STATE_BITS) - 1;
 const CACHE_STOCKED_MASK: u32 = (1 << 12) - 1;
@@ -28,7 +28,6 @@ enum Bound {
     MaxX,
     MinY,
     MaxY,
-    Access,
     Stocked,
     MinimumQuote,
 }
@@ -65,7 +64,6 @@ struct Winner {
 
 #[derive(CubeType)]
 pub(super) struct Buyer {
-    inbound: bool,
     actor: u32,
     location: BuyerLocation,
     cash: Ticks,
@@ -75,14 +73,12 @@ pub(super) struct Buyer {
 #[cube]
 impl Buyer {
     pub(super) fn new(
-        config: &EconomyConfig,
         actor: u32,
         location: BuyerLocation,
         cash: Ticks,
         settlement_rotation: u32,
     ) -> Self {
         Buyer {
-            inbound: config.railway.serves_buyer(actor, config.ring),
             actor,
             location,
             cash,
@@ -170,6 +166,7 @@ pub(super) fn sort(
     scratch: &mut [u32],
     searches: &mut [u32],
     #[comptime] mode: parallel::ScanMode,
+    #[comptime] directory: ShopDirectory,
 ) {
     let count = spatial[(config.spatial_side * config.spatial_side) as usize];
     if CUBE_POS == 0 && count > 0 && count <= LIMIT {
@@ -191,44 +188,56 @@ pub(super) fn sort(
         if UNIT_POS == 0 {
             scratch[(7 * config.actors + count) as usize] = prefix.total;
         }
-        let mut members = Shared::<[u32]>::new_slice(LIMIT as usize);
-        let length = 1u32 << (32 - (count - 1).leading_zeros());
-        let mut position = UNIT_POS;
-        while position < length {
-            let mut packed = u32::new(comptime!(i64::from(u32::MAX)));
-            if position < count {
-                packed = (scratch[(5 * config.actors + position) as usize] << 11) | position;
+        if comptime!(directory == ShopDirectory::Reuse) {
+            let mut position = UNIT_POS;
+            while position < count {
+                scratch[(7 * config.actors + position) as usize] =
+                    searches[(16 * config.actors + position) as usize];
+                position += CUBE_DIM;
             }
-            members[position as usize] = packed;
-            position += CUBE_DIM;
-        }
-        sync_cube();
-        let mut width = 2u32;
-        while width <= length {
-            let mut stride = width / 2;
-            while stride > 0 {
-                let mut position = UNIT_POS;
-                while position < length {
-                    let other = position ^ stride;
-                    if other > position {
-                        let low = min(members[position as usize], members[other as usize]);
-                        let high = max(members[position as usize], members[other as usize]);
-                        let ascending = position & width == 0;
-                        members[position as usize] = select(ascending, low, high);
-                        members[other as usize] = select(ascending, high, low);
-                    }
-                    position += CUBE_DIM;
+        } else {
+            let mut members = Shared::<[u32]>::new_slice(LIMIT as usize);
+            let length = 1u32 << (32 - (count - 1).leading_zeros());
+            let mut position = UNIT_POS;
+            while position < length {
+                let mut packed = u32::new(comptime!(i64::from(u32::MAX)));
+                if position < count {
+                    packed = (scratch[(5 * config.actors + position) as usize] << 11) | position;
                 }
-                sync_cube();
-                stride /= 2;
+                members[position as usize] = packed;
+                position += CUBE_DIM;
             }
-            width *= 2;
-        }
-        let mut position = UNIT_POS;
-        while position < count {
-            scratch[(7 * config.actors + position) as usize] =
-                members[position as usize] & (LIMIT - 1);
-            position += CUBE_DIM;
+            sync_cube();
+            let mut width = 2u32;
+            while width <= length {
+                let mut stride = width / 2;
+                while stride > 0 {
+                    let mut position = UNIT_POS;
+                    while position < length {
+                        let other = position ^ stride;
+                        if other > position {
+                            let low = min(members[position as usize], members[other as usize]);
+                            let high = max(members[position as usize], members[other as usize]);
+                            let ascending = position & width == 0;
+                            members[position as usize] = select(ascending, low, high);
+                            members[other as usize] = select(ascending, high, low);
+                        }
+                        position += CUBE_DIM;
+                    }
+                    sync_cube();
+                    stride /= 2;
+                }
+                width *= 2;
+            }
+            let mut position = UNIT_POS;
+            while position < count {
+                let member = members[position as usize] & (LIMIT - 1);
+                scratch[(7 * config.actors + position) as usize] = member;
+                if comptime!(directory == ShopDirectory::Save) {
+                    searches[(16 * config.actors + position) as usize] = member;
+                }
+                position += CUBE_DIM;
+            }
         }
     }
 }
@@ -284,7 +293,6 @@ fn write_bound(
     let mut max_x = 0u32;
     let mut min_y = u32::new(comptime!(i64::from(u32::MAX)));
     let mut max_y = 0u32;
-    let mut access = u32::new(comptime!(i64::from(u32::MAX)));
     let mut stocked = 0u32;
     let mut minimum_quote = u32::new(comptime!(i64::from(u32::MAX)));
     let mut position = start;
@@ -311,9 +319,6 @@ fn write_bound(
             max_x = max(max_x, x);
             min_y = min(min_y, y);
             max_y = max(max_y, y);
-            if config.railway.has_routes() {
-                access = min(access, config.railway.access[actor as usize * 2 + 1]);
-            }
         }
         position += stride;
     }
@@ -323,7 +328,6 @@ fn write_bound(
         max_x = plane_max(max_x);
         min_y = plane_min(min_y);
         max_y = plane_max(max_y);
-        access = plane_min(access);
         stocked = plane_sum(stocked);
         minimum_quote = plane_min(minimum_quote);
     }
@@ -334,7 +338,6 @@ fn write_bound(
         scratch[(base + comptime!(Bound::MaxX as u32)) as usize] = max_x;
         scratch[(base + comptime!(Bound::MinY as u32)) as usize] = min_y;
         scratch[(base + comptime!(Bound::MaxY as u32)) as usize] = max_y;
-        scratch[(base + comptime!(Bound::Access as u32)) as usize] = access;
         scratch[(base + comptime!(Bound::Stocked as u32)) as usize] = stocked;
         scratch[(base + comptime!(Bound::MinimumQuote as u32)) as usize] = minimum_quote;
     }
@@ -485,22 +488,7 @@ impl<'a> EmptySuppliers<'a> {
             let distance = buyer
                 .location
                 .distance_to_bounds(min_x, max_x, min_y, max_y);
-            let mut days = max(ceildiv(distance, config.shipment_speed), 1);
-            let mut delivered = price;
-            if buyer.inbound {
-                let access = scratch[(base + comptime!(Bound::Access as u32)) as usize];
-                days = min(
-                    days,
-                    ceildiv(buyer.location.access + access, config.shipment_speed) + 1,
-                );
-            }
-            if !buyer.inbound {
-                delivered = cartage::delivered_price(config, price, distance, days);
-            }
-            let bound = delivered + days * config.delivery_penalty;
-            possible = distance <= config.search_radius
-                && bound <= winner.score
-                && !lt(buyer.cash, ticks(delivered, 0));
+            possible = distance <= config.search_radius && price <= winner.score;
         }
         possible
     }
@@ -553,32 +541,12 @@ impl<'a> EmptySuppliers<'a> {
                     relative + length - cell_rotation,
                 );
                 let preceding = cell < winner.cell || cell == winner.cell && rank < winner.rank;
-                let mut days = max(ceildiv(distance, config.shipment_speed), 1);
-                if buyer.inbound {
-                    days = minimum_delivery_days(config, buyer.location.access, seller, distance);
-                }
-                let minimum = cartage::delivered_price(config, supply.quote, distance, days);
-                let bound = minimum + days * config.delivery_penalty;
-                let improves = bound < winner.score
-                    || bound == winner.score
+                let score = supply.quote;
+                let improves = score < winner.score
+                    || score == winner.score
                         && (preceding || comptime!(cache_mode == CacheMode::Capture));
-                if distance <= config.search_radius
-                    && improves
-                    && !lt(buyer.cash, ticks(minimum, 0))
-                {
-                    if buyer.inbound {
-                        days = railway::DeliveryRequest {
-                            buyer: buyer.actor,
-                            seller,
-                            trip: distance,
-                            buyer_access: buyer.location.access,
-                        }
-                        .days(config);
-                    }
-                    let delivered = cartage::delivered_price(config, supply.quote, distance, days);
-                    let affordable = !lt(buyer.cash, ticks(delivered, 0));
-                    let score = delivered + days * config.delivery_penalty;
-                    if comptime!(cache_mode == CacheMode::Capture) && affordable {
+                if distance <= config.search_radius && improves {
+                    if comptime!(cache_mode == CacheMode::Capture) {
                         if score < winner.score {
                             clear_cache(config, cache, buyer.actor, count);
                             winner.summary &= !CACHE_SUMMARY_MASK;
@@ -589,7 +557,7 @@ impl<'a> EmptySuppliers<'a> {
                             winner.summary = record_word(winner.summary, member / 32);
                         }
                     }
-                    if affordable && (score < winner.score || score == winner.score && preceding) {
+                    if score < winner.score || score == winner.score && preceding {
                         winner.actor = seller;
                         winner.trip = distance;
                         winner.score = score;

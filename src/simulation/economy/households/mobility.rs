@@ -41,10 +41,11 @@ impl LocalNeeds {
             let seller =
                 spatial[(segment + cells + 1 + (offset + day + destination) % length) as usize];
             let output = economy.actors.kind(seller).output();
-            let dealer = pricing::distributor(&economy.ledger, seller);
+            let dealer = pricing::merchant(&economy.ledger, seller);
             #[unroll]
             for good in [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] {
-                let relevant = output == good || dealer;
+                let relevant = pricing::household_seller(&economy.ledger, seller)
+                    && (output == good || dealer);
                 if relevant {
                     let trip = economy.actors.distance(destination, seller);
                     let available = economy.ledger.number(Field::EnterpriseStatus, seller)

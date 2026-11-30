@@ -113,6 +113,10 @@ impl<'a> EconomyView<'a> {
                     )
                     .record(control),
                 );
+                totals.add(
+                    SummaryLayout::CASH as usize,
+                    self.ledger.value(Field::DeliveryEscrow, actor),
+                );
                 let rent = self.ledger.value(Field::RentTreasury, actor);
                 totals.add(SummaryLayout::RENT_COLLECTED as usize, rent);
                 totals.add(
@@ -290,7 +294,7 @@ impl<'a> EconomyView<'a> {
                                 let price = self.ledger.value(Field::Price, actor);
                                 totals.price(good, price);
                             }
-                            if pricing::distributor(&self.ledger, actor) {
+                            if pricing::merchant(&self.ledger, actor) {
                                 for item in 1..Good::COUNT as u32 + 1 {
                                     let field = pricing::retail_field(
                                         config,
@@ -347,7 +351,7 @@ impl<'a> EconomyView<'a> {
                         if status < 4 {
                             let category = select(
                                 k.output() == comptime!(Good::Housing as u32),
-                                2u32,
+                                3u32,
                                 self.ledger.number(Field::EnterpriseModel, actor),
                             );
                             totals

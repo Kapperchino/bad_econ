@@ -6,33 +6,42 @@ use crate::simulation::{
     orders::{LATCH_WORD, SEARCHES_WORD},
     storage::flags::InputMarket,
 };
+mod bread;
 mod candidates;
 mod demand;
 mod matching;
 mod prepare;
+mod queue;
 mod ranking;
 mod spatial;
+pub(in crate::simulation) mod wholesale;
 use candidates::*;
 pub(in crate::simulation::economy) use candidates::{
-    OfferRequest, accepts_input_quote, supplier_samples, supplier_start, supplier_stride,
-    supply_score,
+    OfferRequest, accepts_input_quote, input_counterparty, supplier_samples, supplier_start,
+    supplier_stride, supply_score,
 };
 use demand::BuyerDemand;
 pub(super) use spatial::SearchAxis;
 mod empty;
+pub(in crate::simulation) mod exchange;
 mod filter;
 mod fuel;
 pub(in crate::simulation) mod grain;
 mod index;
 pub(super) mod local;
+pub(in crate::simulation::economy) mod relationships;
+pub(in crate::simulation) use local::LOCAL_SIDE;
 mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
 pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
 
-pub(in crate::simulation) const INPUT_MINIMUM_QUOTE_WORD: usize = CONTROL_WORDS + 7;
+pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = CONTROL_WORDS + 7;
 pub(in crate::simulation) const INPUT_RAIL_WORD: usize = orders::WIDE_ORDERS_WORD;
 pub(in crate::simulation::economy) const UNMATCHED_WORD: usize = CONTROL_WORDS + 9;
+pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
+pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
 const UNMATCHED_FIELD: u32 = 13;
+pub(in crate::simulation::economy) const BREAD_PRIORITY_FIELD: u32 = 10;
 pub(in crate::simulation) const INPUT_BUYERS_FIELD: u32 = 12;
 pub(in crate::simulation::economy) const GRAIN_FIRMS_WORD: usize = CONTROL_WORDS + 8;
 
@@ -66,12 +75,25 @@ pub(in crate::simulation) enum SearchStage {
     EmptySort,
     EmptyBounds,
     Prepare,
+    ContinueBreadOrders,
     PrepareCandidates,
     PrepareSelected,
     Search,
+    ListInputOffers,
+    SearchInputOffers,
+    IndexStapleShops,
+    IndexLocalShops,
+    ResetExchangeQuotes,
+    BuildExchangeQuotes,
+    ExchangeDestinations,
+    QuoteDestinations,
+    RequestBroker,
+    ReserveBrokerCapacity,
+    CollectStaple,
     SearchIndexed,
     CollectLocal,
     SearchUnmatched,
+    SearchStapleFirms,
     GrainFirms,
     RefreshGrainSupply,
     SearchGrain,
@@ -80,6 +102,16 @@ pub(in crate::simulation) enum SearchStage {
     #[cfg_attr(not(test), allow(dead_code))]
     SearchHousehold,
     SearchSpatialFuel,
+    SearchBreadPool,
+    RefreshBreadOffers,
+    PlaceBreadOrders,
+    SortOrderTiles,
+    MergeOrderTiles,
+    FillBreadOrders,
+    PostBreadOrders,
+    OrderShopsByPrice,
+    ListBreadOffers,
+    SearchBreadOffers,
     FilterEmpty,
     FilterBuyers,
     StockLimits,
@@ -99,11 +131,21 @@ pub(in crate::simulation::economy) enum SupplierSearch {
 pub(in crate::simulation) enum OrderCollection {
     Bitmap,
     InputTile,
+    InputQueue,
     ConsumerMask,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum ShopDirectory {
+    Build,
+    Save,
+    Reuse,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) struct SearchProgram {
+    pub(in crate::simulation) directory: ShopDirectory,
+    pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
     collection: OrderCollection,
@@ -122,11 +164,15 @@ impl SearchStage {
         let shipment_speed = config.shipment_speed;
         let suppliers = match self {
             Self::Search
+            | Self::SearchInputOffers
             | Self::SearchUnmatched
+            | Self::SearchStapleFirms
             | Self::SearchGrain
             | Self::SearchIndexed
             | Self::SearchFuel
             | Self::SearchHousehold
+            | Self::SearchBreadOffers
+            | Self::SearchBreadPool
             | Self::SearchSpatialFuel => {
                 match config.spatial_side == 1 && config.map_size <= config.search_radius {
                     true => SupplierSearch::SingleCell { shipment_speed },
@@ -136,6 +182,8 @@ impl SearchStage {
             _ => SupplierSearch::Inactive,
         };
         SearchProgram {
+            directory: ShopDirectory::Build,
+            local_shops: Feature::Disabled,
             quote_source: QuoteSource::FromLedger,
             consumer_reserves: ConsumerReserves::Ledger,
             collection: OrderCollection::Bitmap,
@@ -218,6 +266,7 @@ impl GpuPass<SearchInput> for Search {
                     &mut input.scratch,
                     &mut input.searches,
                     comptime!(input.parameters.scan),
+                    comptime!(input.program.directory),
                 ),
                 SearchStage::EmptyBounds => empty::bounds(
                     &ActorTable::new(&input.actors),
@@ -227,6 +276,7 @@ impl GpuPass<SearchInput> for Search {
                     comptime!(input.parameters.scan),
                 ),
                 SearchStage::Prepare
+                | SearchStage::ContinueBreadOrders
                 | SearchStage::PrepareCandidates
                 | SearchStage::PrepareSelected => {
                     let mut group = CUBE_POS as u32;
@@ -259,14 +309,47 @@ impl GpuPass<SearchInput> for Search {
                     &mut input.scratch,
                     &input.control,
                 ),
-                SearchStage::CollectLocal => input.collect_local(),
+                SearchStage::ListInputOffers => {
+                    wholesale::refresh_offers(&mut input);
+                    input.list_input_offers();
+                }
+                SearchStage::ResetExchangeQuotes => exchange::reset(&input),
+                SearchStage::BuildExchangeQuotes => exchange::list(&mut input),
+                SearchStage::ExchangeDestinations => exchange::destinations(&input),
+                SearchStage::QuoteDestinations => exchange::quote_destinations(&mut input),
+                SearchStage::RequestBroker => exchange::request(&mut input),
+                SearchStage::ReserveBrokerCapacity => exchange::reserve(&mut input),
+                SearchStage::IndexLocalShops => local::index_pickups(&mut input),
+                SearchStage::IndexStapleShops => {
+                    wholesale::refresh_offers(&mut input);
+                    local::index_staple_shops(&mut input);
+                }
+                SearchStage::CollectStaple | SearchStage::CollectLocal => input.collect_local(),
                 SearchStage::Search
+                | SearchStage::SearchInputOffers
                 | SearchStage::SearchUnmatched
+                | SearchStage::SearchStapleFirms
                 | SearchStage::SearchGrain
                 | SearchStage::SearchIndexed => input.match_suppliers(),
                 SearchStage::SearchFuel
                 | SearchStage::SearchHousehold
+                | SearchStage::SearchBreadPool
                 | SearchStage::SearchSpatialFuel => input.match_fuel(),
+                SearchStage::RefreshBreadOffers => bread::refresh(&mut input),
+                SearchStage::PlaceBreadOrders => bread::place(&mut input),
+                SearchStage::SortOrderTiles => queue::sort(&mut input),
+                SearchStage::MergeOrderTiles => queue::merge(&mut input),
+                SearchStage::FillBreadOrders => bread::fill(&mut input),
+                SearchStage::PostBreadOrders => bread::post(&mut input),
+                SearchStage::OrderShopsByPrice => bread::order_shops(&mut input),
+                SearchStage::ListBreadOffers => bread::list_offers(&mut input),
+                SearchStage::SearchBreadOffers => {
+                    if bread::indexed(&input) {
+                        bread::search(&mut input);
+                    } else {
+                        input.match_fuel();
+                    }
+                }
                 SearchStage::RoadCandidates => road::prepare(
                     &ActorTable::new(&input.actors),
                     &input.config,
@@ -372,12 +455,23 @@ impl GpuPass<SearchInput> for Search {
 }
 
 #[cube]
+fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) -> u32 {
+    match comptime!(parameters.market) {
+        MarketFlag::Household => {
+            requests[(BREAD_PRIORITY_FIELD * parameters.count + actor) as usize] - 1
+        }
+        _ => (actor + parameters.count - parameters.settlement_rotation) % parameters.count,
+    }
+}
+
+#[cube]
 pub(in crate::simulation::economy) fn record_success(
+    requests: &[u32],
     successes: &[Atomic<u32>],
     parameters: &EconomyParameters,
     actor: u32,
 ) {
-    let position = (actor + parameters.count - parameters.settlement_rotation) % parameters.count;
+    let position = order_position(requests, parameters, actor);
     let masks = ceildiv(parameters.count, 32);
     successes[(position / 32) as usize].fetch_or(1u32 << (position % 32));
     successes[(masks + position / orders::COMPACTION_BLOCK) as usize].fetch_add(1);
@@ -424,7 +518,7 @@ pub(in crate::simulation::economy) fn compact(
         if peer != NO_ACTOR {
             KernelEventStatus::new(comptime!(EventStatus::Inactive))
                 .store(scratch, 4 * count + actor);
-            let position = (actor + count - parameters.settlement_rotation) % count;
+            let position = order_position(searches, parameters, actor);
             let block = position / orders::COMPACTION_BLOCK;
             let word = position / 32;
             let kept = successes[word as usize].load();

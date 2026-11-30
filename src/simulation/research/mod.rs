@@ -248,11 +248,11 @@ impl EncodedResearch {
             let firm = actor_index(lab.owner)?;
             let good = Good::from_index(initial.actors.at(firm).kind)?;
             for method in &lab.methods {
-                let recipe = crate::domain::food::upgraded_recipe(
+                let recipe = crate::domain::food::configured_upgrade(
                     scenario.config(),
                     *method,
                     good,
-                    scenario.technique(firm),
+                    scenario.configured_technique(firm),
                 );
                 methods.push(MethodLayout {
                     identity: *method as u32,
@@ -432,6 +432,7 @@ impl EncodedResearch {
 
 #[derive(Clone)]
 pub struct ResearchRuntime {
+    historical_mills: u32,
     header: Header,
     state_stride: u32,
     configuration: CubeTensor,
@@ -479,6 +480,7 @@ impl ResearchRuntime {
             })
             .collect::<Result<Arc<[_]>>>()?;
         let runtime = Self {
+            historical_mills: u32::from(scenario.config().historical_mills()),
             header: encoded.header,
             state_stride: initial.actors.len() as u32,
             configuration: device.tensor(&encoded.configuration[Header::WORDS..]),
@@ -598,7 +600,7 @@ impl ResearchRuntime {
                 main: launch.main.buffer_arg(),
                 state: launch.state.buffer_arg(),
                 config: KernelResearchConfigLaunch {
-                    parameters: self.header.launch(self.state_stride),
+                    parameters: self.header.launch(self.state_stride, self.historical_mills),
                     records: self.configuration.buffer_arg(),
                 },
                 table: self.table.buffer_arg(),

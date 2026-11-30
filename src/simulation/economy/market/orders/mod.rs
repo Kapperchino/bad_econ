@@ -20,6 +20,7 @@ pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize = CONTROL_WORDS +
 pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = CONTROL_WORDS + 4;
 pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = PROGRESS_WORD;
 pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = COMPLETED_WORD;
+pub(in crate::simulation) const BREAD_FILLED_WORD: usize = CONTROL_WORDS + 10;
 const MAX_RANGE_SPACING: u32 = 32;
 pub(in crate::simulation) const SEARCH_DISPATCH: usize = 0;
 pub(in crate::simulation) const SORT_DISPATCH: usize = 3;
@@ -36,6 +37,7 @@ pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
 pub(in crate::simulation) enum FeedbackSource {
     Constructed,
     Searches,
+    UnfilledCheckout,
 }
 
 #[cube]
@@ -792,7 +794,9 @@ fn latch_feedback(
     #[comptime] requested: FeedbackSource,
 ) {
     let source = match comptime!(requested) {
-        FeedbackSource::Constructed => u32::new(comptime!(FeedbackSource::Constructed as i64)),
+        FeedbackSource::Constructed | FeedbackSource::UnfilledCheckout => {
+            u32::new(comptime!(FeedbackSource::Constructed as i64))
+        }
         FeedbackSource::Searches => select(
             control[WIDE_ORDERS_WORD].load() == 0,
             comptime!(FeedbackSource::Searches as u32),
@@ -801,9 +805,15 @@ fn latch_feedback(
     };
     feedback[CONSTRUCTED_EVENTS_WORD].store(control[FAULT_WORD].load());
     feedback[FEEDBACK_SOURCE_WORD].store(source);
-    feedback[FEEDBACK_EVENTS_WORD].store(select(
+    let mut count = select(
         source == comptime!(FeedbackSource::Searches as u32),
         control[SEARCHES_WORD].load(),
         control[CONSTRUCTED_EVENTS_WORD].load(),
-    ));
+    );
+    if comptime!(requested == FeedbackSource::UnfilledCheckout)
+        && control[BREAD_FILLED_WORD].load() != 0
+    {
+        count = 0;
+    }
+    feedback[FEEDBACK_EVENTS_WORD].store(count);
 }

@@ -7,7 +7,7 @@ mod reference;
 mod settlement;
 mod submission;
 
-use crate::simulation::economy::market::farm_offers::BidRound;
+use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
 use crate::{
     domain::{Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
     simulation::{
@@ -56,7 +56,10 @@ impl MarketReplay {
             (Self::Reusable, _)
             | (
                 Self::RegistryGrowth,
-                MarketProgram::Consumer(_) | MarketProgram::HouseholdGoods | MarketProgram::Input,
+                MarketProgram::Consumer(_)
+                | MarketProgram::HouseholdGoods
+                | MarketProgram::Input
+                | MarketProgram::InfrastructureInput,
             ) => MarketClock::Device,
             _ => MarketClock::Scalars,
         }
@@ -65,8 +68,20 @@ impl MarketReplay {
 
 pub(super) enum MatchingState {
     Searching,
-    DeviceInput { capacity: usize },
+    DeviceInput {
+        capacity: usize,
+    },
+    BreadOrders {
+        capacity: usize,
+        queue: CheckoutQueue,
+    },
     Exhausted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckoutQueue {
+    Bitmap,
+    Tile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,11 +190,8 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         self.fault_result(counters.faults)?;
-        let execution = match (
-            self.next_phase,
-            self.scenario.config().railway.companies.is_empty(),
-        ) {
-            (Phase::ProvisionPurchase, false) => MarketExecution::Grouped,
+        let execution = match self.next_phase {
+            Phase::ProvisionPurchase => MarketExecution::Grouped,
             _ => self.market_execution,
         };
         match execution {
@@ -200,17 +212,19 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        if crate::simulation::economy::market::farm_offers::FarmMarket::takes_offers(
+        if let Some(sellers) = SellerDirectory::for_market(
+            self.config.commercial_networks,
             market,
             self.config.home_mode,
         ) {
             let parameters = self.parameters(phase, market, 0, self.metadata.actors.len())?;
-            self.config.farm_market.collect(
+            self.config.producer_orders.collect(
                 self.gpu(),
                 &self.spatial,
                 &self.control,
                 &parameters,
                 BidRound::Open,
+                sellers,
             );
         }
         match self.market_execution {
@@ -232,6 +246,7 @@ impl Simulation {
             &self.spatial,
             &self.work.proposals,
             &self.work.scratch,
+            &self.work.feedback,
             &self.control,
             &self.searches.requests,
             &self.searches.successes,
@@ -256,7 +271,10 @@ impl Simulation {
         let submission = round.submit(self)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(self, submission.activity)?;
-        round.record_feedback(self);
+        round.finish_commercial(self);
+        if market != Market::Household || matches!(matching, MatchingState::Exhausted) {
+            round.record_feedback(self);
+        }
         if let Trace::Record = trace {
             self.fault_check()?;
             self.record_market_decisions(round.count, evidence)?;
@@ -287,6 +305,7 @@ impl Simulation {
         round.parameters.clock = MarketClock::Device;
         round.resources = crate::simulation::settlement::ResourceSelection::RoutedInputs;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
+        round.finish_commercial(self);
         round.record_feedback(self);
         Ok(MatchingState::DeviceInput { capacity })
     }
@@ -315,13 +334,19 @@ impl Simulation {
         }
     }
 
+    fn records_market_feedback(&self, market: Market) -> bool {
+        match (market, self.provisioning) {
+            (Market::Labor | Market::Payroll | Market::Distribution, _)
+            | (_, Provisioning::Minimum) => false,
+            (Market::Household, _) | (_, Provisioning::Choice) => true,
+            _ => self.matching_round + 1 == self.matching_rounds(market),
+        }
+    }
+
     fn market_has_freight(&self, market: Market) -> bool {
         !self.scenario.config().railway.companies.is_empty()
             && market != Market::Input(Good::Construction)
-            && matches!(
-                market,
-                Market::Input(_) | Market::Consumer(_) | Market::Household
-            )
+            && matches!(market, Market::Input(_))
     }
 
     fn market_profiling(&self, setting: &str) -> bool {
@@ -383,6 +408,9 @@ impl<'a> MarketRound<'a> {
         let count = simulation.metadata.actors.len();
         let mut parameters = simulation.parameters(phase, market, 0, count)?;
         parameters.discovery = Discovery::Indexed;
+        if market == Market::Household {
+            parameters.sort_count = count as u32;
+        }
         parameters.empty_orders = match (market, trace) {
             (Market::Consumer(good), Trace::Discard) if good != Good::Bread => {
                 EmptyOrderMode::FeedbackOnly
@@ -404,9 +432,30 @@ impl<'a> MarketRound<'a> {
         })
     }
 
+    fn pools_checkout(&self, simulation: &Simulation) -> bool {
+        self.count >= 4096
+            && matches!(
+                (
+                    self.market,
+                    self.trace,
+                    simulation.provisioning,
+                    simulation.config.separate_stores
+                ),
+                (
+                    Market::Household,
+                    Trace::Discard,
+                    Provisioning::Minimum | Provisioning::Choice,
+                    crate::simulation::economy::configuration::Feature::Enabled
+                )
+            )
+    }
+
     fn initialize(&self, simulation: &Simulation) {
         use crate::simulation::economy::market::MarketStart;
         let start = match (self.market, self.index, self.trace) {
+            (Market::Household, 0, _) if self.pools_checkout(simulation) => {
+                MarketStart::PrepareCandidates
+            }
             (Market::Input(_) | Market::Consumer(_), 0, Trace::Discard) => {
                 MarketStart::PrepareCandidates
             }
@@ -521,6 +570,45 @@ impl<'a> MarketRound<'a> {
             self.market,
             self.index + 1 < simulation.matching_rounds(self.market),
         ) {
+            (_, Market::Household, _) => {
+                let batched =
+                    self.pools_checkout(simulation) && self.parameters.clock == MarketClock::Device;
+                let first_word = match batched {
+                    true => orders::SEARCHES_WORD,
+                    false => orders::BREAD_FILLED_WORD,
+                };
+                let filled = orders::BREAD_FILLED_WORD - first_word;
+                let words =
+                    simulation
+                        .device
+                        .read_range(&simulation.control, first_word, filled + 1)?;
+                simulation.readback_bytes += ((filled + 1) * WORD_BYTES) as u64;
+                Ok(match (words[filled], batched) {
+                    (0, _) => MatchingState::Exhausted,
+                    (_, true) => MatchingState::BreadOrders {
+                        queue: match (
+                            simulation.config.spatial_side,
+                            &simulation.device.cube,
+                            words[crate::simulation::economy::market::search::BREAD_INDEX_WORD
+                                - first_word],
+                            words[0] as usize,
+                        ) {
+                            (
+                                1,
+                                cubecl::Device::Metal(_),
+                                1,
+                                1..=crate::simulation::economy::market::search::MAX_CHECKOUT_ORDERS,
+                            ) => CheckoutQueue::Tile,
+                            _ => CheckoutQueue::Bitmap,
+                        },
+                        capacity: (words[0] as usize)
+                            .max(1)
+                            .next_power_of_two()
+                            .min(self.count),
+                    },
+                    _ => MatchingState::Searching,
+                })
+            }
             (Trace::Discard, Market::Input(_), true) => {
                 let count = match &activity {
                     Some(activity) => activity.orders.count,
@@ -547,26 +635,33 @@ impl<'a> MarketRound<'a> {
         }
     }
 
-    fn record_feedback(mut self, simulation: &Simulation) {
-        if let (Market::Input(_) | Market::Consumer(_) | Market::Household, true) = (
-            self.market,
-            self.index + 1 == simulation.matching_rounds(self.market),
-        ) {
-            self.parameters.status_start = 4 * self.count as u32;
-            orders::feedback_boundary(
-                &simulation.device,
-                &simulation.control,
-                &simulation.work.feedback,
-                match self.parameters.empty_orders {
-                    EmptyOrderMode::Settle => orders::FeedbackSource::Constructed,
-                    EmptyOrderMode::FeedbackOnly => orders::FeedbackSource::Searches,
-                },
-            );
-            simulation.feedback_operation(
-                EconomyStage::RecordFeedback,
-                self.count,
-                &self.parameters,
-            );
+    fn finish_commercial(self, simulation: &Simulation) {
+        use crate::simulation::economy::market::search::exchange;
+        if exchange::applies(simulation.config.commercial_networks, self.market)
+            && self.parameters.discovery.indexed()
+        {
+            exchange::finish(simulation, &self.parameters);
         }
+    }
+
+    fn record_feedback(self, simulation: &Simulation) {
+        if simulation.records_market_feedback(self.market) {
+            let source = match self.parameters.empty_orders {
+                EmptyOrderMode::Settle => orders::FeedbackSource::Constructed,
+                EmptyOrderMode::FeedbackOnly => orders::FeedbackSource::Searches,
+            };
+            self.record_feedback_from(simulation, source);
+        }
+    }
+
+    fn record_feedback_from(mut self, simulation: &Simulation, source: orders::FeedbackSource) {
+        self.parameters.status_start = 4 * self.count as u32;
+        orders::feedback_boundary(
+            &simulation.device,
+            &simulation.control,
+            &simulation.work.feedback,
+            source,
+        );
+        simulation.feedback_operation(EconomyStage::RecordFeedback, self.count, &self.parameters);
     }
 }

@@ -37,6 +37,8 @@ pub struct Inspection {
     pub railway_business: Option<railway::RailwayBusiness>,
     pub business_account: Option<diagnostics::BusinessAccount>,
     pub production_method: Option<ProductionMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flour_mill: Option<super::food::FlourMill>,
     pub labor_minutes: u64,
     pub output_ticks: u64,
     pub actor: Actor,
@@ -118,7 +120,20 @@ impl Inspection {
         let contract_employer = state.actors.assigned_identity(value(Field::Job));
         let enterprise_model = match value(Field::EnterpriseModel) {
             1 => enterprise::EnterpriseModel::Distributor,
+            2 => enterprise::EnterpriseModel::Store,
             _ => enterprise::EnterpriseModel::Producer,
+        };
+        let production_method = ProductionMethod::from_index(value(Field::ActiveMethod))?;
+        let flour_mill = match (enterprise_model, actor.kind) {
+            (enterprise::EnterpriseModel::Producer, kind)
+                if kind == Good::Flour as u32 && scenario.config().historical_mills() =>
+            {
+                Some(super::food::FlourMill::installed(
+                    actor.capacity,
+                    production_method,
+                ))
+            }
+            _ => None,
         };
         Ok(Inspection {
             railway_business: (actor.kind == Good::Railway as u32).then(|| {
@@ -135,7 +150,8 @@ impl Inspection {
                 closing_cash: value(Field::BusinessClosingCash),
                 revenue: value(Field::BusinessRevenue),
             }),
-            production_method: ProductionMethod::from_index(value(Field::ActiveMethod))?,
+            production_method,
+            flour_mill,
             labor_minutes: value(Field::LaborMinutes),
             output_ticks: value(Field::OutputTicks),
             day,
@@ -199,8 +215,8 @@ impl Inspection {
                 _ => state.company_sites(actor.identity),
             },
             workers_per_plot: value(Field::WorkersPerPlot),
-            scale_bonus_per_mille: match actor.kind {
-                0 => 0,
+            scale_bonus_per_mille: match (actor.kind, flour_mill) {
+                (0, _) | (_, Some(_)) => 0,
                 _ => {
                     industry::ProductionScale::for_plots(value(Field::OccupiedPlots))
                         .bonus_per_mille

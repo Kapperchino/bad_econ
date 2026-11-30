@@ -1,14 +1,44 @@
-use crate::domain::{ActorRows, Market, enterprise::EnterpriseState};
+use crate::domain::{
+    ActorRows, Market,
+    enterprise::{CommercialNetworks, EnterpriseState},
+};
 use crate::simulation::economy::*;
 use crate::simulation::{Device, DeviceEconomy};
 use burn_wgpu::CubeTensor;
 
-pub(in crate::simulation) const MAILBOX_START: usize = Good::COUNT + 5;
+pub(in crate::simulation) const MAILBOX_START: usize =
+    configuration::HARVEST_CALENDAR_START + crate::domain::calendar::DAYS_PER_YEAR as usize;
 
 const BID_ROWS: u32 = 32;
 const BID_BORDERS: usize = BID_ROWS as usize + 1;
-const BID_WORDS: usize = 4;
-const BID_COLUMNS: usize = 3 + BID_WORDS;
+const BID_WORDS: usize = 8;
+const BID_FIELDS: usize = 6;
+const BID_COLUMNS: usize = BID_FIELDS + BID_WORDS;
+
+#[derive(CubeType)]
+struct Bid {
+    buyer: u32,
+    x: u32,
+    y: u32,
+    unit_price: u32,
+    quantity: Ticks,
+    purchasing_power: Ticks,
+}
+
+#[cube]
+impl Bid {
+    fn load(bids: &[u32], firms: u32, slot: u32) -> Self {
+        let record = comptime!(BID_FIELDS) * firms as usize + slot as usize * comptime!(BID_WORDS);
+        Bid {
+            buyer: bids[record],
+            x: bids[record + 1],
+            y: bids[record + 2],
+            unit_price: bids[record + 3],
+            quantity: ticks(bids[record + 4], bids[record + 5]),
+            purchasing_power: ticks(bids[record + 6], bids[record + 7]),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::simulation) enum BidRound {
@@ -16,13 +46,34 @@ pub(in crate::simulation) enum BidRound {
     Continue,
 }
 
-pub(in crate::simulation) struct FarmMarket {
+#[derive(Clone, Copy)]
+pub(in crate::simulation) enum SellerDirectory {
+    FarmsAndFirms,
+    Firms,
+}
+
+impl SellerDirectory {
+    pub fn for_market(networks: CommercialNetworks, market: Market, home: Feature) -> Option<Self> {
+        match (market, home, networks) {
+            (Market::Input(Good::Grain), _, _)
+            | (Market::Input(Good::Bread), Feature::Enabled, _) => Some(Self::FarmsAndFirms),
+            (Market::Input(good), _, CommercialNetworks::Enabled)
+                if !matches!(good, Good::Construction | Good::Housing | Good::Railway) =>
+            {
+                Some(Self::Firms)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::simulation) struct CommercialOrders {
     firms: CubeTensor,
     bids: CubeTensor,
     count: usize,
 }
 
-impl FarmMarket {
+impl CommercialOrders {
     pub fn new(device: &Device, actors: &ActorRows, map_size: u32) -> Self {
         let height = map_size.div_ceil(BID_ROWS);
         let mut firms = actors.firm_indices().collect::<Vec<_>>();
@@ -55,13 +106,6 @@ impl FarmMarket {
         [&self.firms, &self.bids]
     }
 
-    pub fn takes_offers(market: Market, home: Feature) -> bool {
-        matches!(
-            (market, home),
-            (Market::Input(Good::Grain), _) | (Market::Input(Good::Bread), Feature::Enabled)
-        )
-    }
-
     pub fn collect(
         &self,
         gpu: DeviceEconomy<'_>,
@@ -69,6 +113,7 @@ impl FarmMarket {
         control: &CubeTensor,
         parameters: &EconomyParameters,
         round: BidRound,
+        sellers: SellerDirectory,
     ) {
         if self.count > 0 {
             let device = gpu.device;
@@ -97,16 +142,22 @@ impl FarmMarket {
                 self.firms.buffer_arg(),
                 self.bids.buffer_arg(),
             );
+            let first_seller = match sellers {
+                SellerDirectory::FarmsAndFirms => 0,
+                SellerDirectory::Firms => gpu.config.first_firm,
+            };
             submit_surplus::launch(
                 &device.client,
-                device.count(gpu.config.actors as usize),
+                device.count((gpu.config.actors - first_seller) as usize),
                 dim,
                 gpu.state.buffer_arg(),
                 gpu.actors.buffer_arg(),
                 gpu.config.launch(),
                 self.count as u32,
+                first_seller,
                 self.bids.buffer_arg(),
                 gpu.config.market_table.buffer_arg(),
+                control.buffer_arg(),
                 parameters.launch(),
             );
         }
@@ -131,7 +182,9 @@ fn publish_bids(
     if slot < firms.len() {
         let firm = firms[slot];
         let mut economy = EconomyView::new(state, actors, &config);
-        let mut budget = 0u32;
+        let mut budget = zero();
+        let mut quantity = zero();
+        let mut unit_price = u32::new(comptime!(i64::from(u32::MAX)));
         let open = comptime!(round == BidRound::Open)
             || control[orders::PREPARATION_ACTORS_WORD].load() > 0;
         if open
@@ -147,14 +200,37 @@ fn publish_bids(
                 firm,
                 comptime!(pricing::QuoteSource::FromLedger),
             );
-            budget = select(
-                order.search,
-                minimum(order.purchasing_power, ticks(u32::MAX, 0)).extract(LOW_WORD),
-                0,
-            );
+            if order.search {
+                budget = order.purchasing_power;
+                quantity = order.wanted;
+                if comptime!(matches!(
+                    config.commercial_networks,
+                    CommercialNetworks::Enabled
+                )) {
+                    let terms = household_production::TradeFields::new(
+                        &economy.actors,
+                        &config,
+                        firm,
+                        parameters.traded_good(),
+                    );
+                    let price = economy.ledger.number_at(terms.price, firm);
+                    unit_price = select(
+                        price > 0,
+                        price,
+                        config.opening_price(parameters.traded_good() - 1),
+                    );
+                } else {
+                    budget = minimum(budget, ticks(u32::MAX, 0));
+                }
+            }
         }
-        bids[slot] = u32::cast_from(budget > 0);
-        bids[2 * firms.len() + slot] = budget;
+        let record = 5 * slot + firms.len();
+        bids[record] = unit_price;
+        bids[record + 1] = quantity.extract(LOW_WORD);
+        bids[record + 2] = quantity.extract(HIGH_WORD);
+        bids[record + 3] = budget.extract(LOW_WORD);
+        bids[record + 4] = budget.extract(HIGH_WORD);
+        bids[slot] = u32::cast_from(!equal(budget, zero()));
         let mailbox = comptime!(MAILBOX_START) + firm as usize;
         inbox[mailbox] = 0;
         inbox[mailbox + config.actors as usize] = 0;
@@ -177,21 +253,27 @@ fn index_bids(actors: &[u32], firms: &[u32], bids: &mut [u32]) {
         if end > start {
             let buyers = ActorTable::new(actors);
             let buyer = firms[slot as usize];
-            let record = 3 * count as usize + start as usize * comptime!(BID_WORDS);
+            let record =
+                comptime!(BID_FIELDS) * count as usize + start as usize * comptime!(BID_WORDS);
             bids[record] = buyer;
             bids[record + 1] = buyers.x(buyer);
             bids[record + 2] = buyers.y(buyer);
-            bids[record + 3] = bids[(2 * count + slot) as usize];
+            let terms = (count + 5 * slot) as usize;
+            #[unroll]
+            for word in 0..5 {
+                bids[record + 3 + word] = bids[terms + word];
+            }
         }
     }
 }
 
 #[derive(CubeType)]
-struct FarmOffer {
+struct Ask {
     seller: u32,
     x: u32,
     y: u32,
     price: u32,
+    stock: Ticks,
     rotation: u32,
 }
 
@@ -200,6 +282,7 @@ struct DistributorSearch {
     distance: u32,
     priority: u32,
     buyer: u32,
+    revenue: Ticks,
 }
 
 #[cube]
@@ -210,32 +293,58 @@ impl DistributorSearch {
         firms: u32,
         bids: &[u32],
         index: u32,
-        offer: &FarmOffer,
+        offer: &Ask,
     ) -> bool {
-        let record = 3 * firms as usize + index as usize * comptime!(BID_WORDS);
-        let buyer = bids[record];
-        let bx = bids[record + 1];
-        let by = bids[record + 2];
+        let bid = Bid::load(bids, firms, index);
         let config = economy.ledger.config;
-        let dx = max(offer.x, bx) - min(offer.x, bx);
-        let within = dx <= self.distance;
-        let distance = dx + max(offer.y, by) - min(offer.y, by);
-        let priority = buyer ^ offer.rotation ^ offer.seller;
-        if distance < self.distance || (distance == self.distance && priority < self.priority) {
-            let mut access = 0u32;
-            if config.railway.has_routes() {
-                access = config.railway.access[buyer as usize * 2 + 1];
+        let radius = if comptime!(matches!(
+            config.commercial_networks,
+            CommercialNetworks::Enabled
+        )) {
+            config.search_radius
+        } else {
+            self.distance
+        };
+        let dx = max(offer.x, bid.x) - min(offer.x, bid.x);
+        let within = dx <= radius;
+        let distance = dx + max(offer.y, bid.y) - min(offer.y, bid.y);
+        let priority = bid.buyer ^ offer.rotation ^ offer.seller;
+        let nearer =
+            distance < self.distance || (distance == self.distance && priority < self.priority);
+        if comptime!(matches!(
+            config.commercial_networks,
+            CommercialNetworks::Enabled
+        )) {
+            if distance <= radius && bid.buyer != offer.seller && offer.price > 0 {
+                let request =
+                    railway::DeliveryRequest::new(economy, bid.buyer, offer.seller, distance);
+                let shipment = cartage::TransportQuote::new(economy, &request);
+                let price = shipment.buyer_price(offer.price);
+                let cash_price = shipment.budget_price(offer.price);
+                let funded = divide(bid.purchasing_power, max(cash_price, 1));
+                let sold = minimum(minimum(funded, bid.quantity), offer.stock);
+                let seller_rate = shipment.payment.seller_rate;
+                let net = offer.price - min(offer.price, seller_rate);
+                let proceeds = times(sold, net);
+                let revenue = select(
+                    proceeds.faults.is_empty(),
+                    proceeds.value,
+                    ticks(u32::MAX, u32::MAX),
+                );
+                if price <= bid.unit_price
+                    && !equal(revenue, zero())
+                    && (lt(self.revenue, revenue) || (equal(self.revenue, revenue) && nearer))
+                {
+                    self.buyer = bid.buyer;
+                    self.distance = distance;
+                    self.priority = priority;
+                    self.revenue = revenue;
+                }
             }
-            let days = railway::DeliveryRequest {
-                buyer,
-                seller: offer.seller,
-                trip: distance,
-                buyer_access: access,
-            }
-            .days(config);
-            let delivered = cartage::delivered_price(config, offer.price, distance, days);
-            if delivered <= bids[record + 3] {
-                self.buyer = buyer;
+        } else if nearer {
+            let delivered = offer.price + cartage::trip_rate(config, distance);
+            if !lt(bid.purchasing_power, ticks(delivered, 0)) {
+                self.buyer = bid.buyer;
                 self.distance = distance;
                 self.priority = priority;
             }
@@ -245,7 +354,7 @@ impl DistributorSearch {
 }
 
 #[cube]
-impl FarmOffer {
+impl Ask {
     fn visit_row(
         &self,
         search: &mut DistributorSearch,
@@ -263,7 +372,7 @@ impl FarmOffer {
         let mut right = past;
         while left < right {
             let mid = left + (right - left) / 2;
-            if bids[3 * n + mid as usize * comptime!(BID_WORDS) + 1] < x {
+            if bids[comptime!(BID_FIELDS) * n + mid as usize * comptime!(BID_WORDS) + 1] < x {
                 left = mid + 1;
             } else {
                 right = mid;
@@ -284,12 +393,13 @@ impl FarmOffer {
         }
     }
 
-    fn nearest(&self, economy: &EconomyView<'_>, firms: u32, bids: &[u32], count: u32) -> u32 {
+    fn best_bid(&self, economy: &EconomyView<'_>, firms: u32, bids: &[u32], count: u32) -> u32 {
         let config = economy.ledger.config;
         let mut search = DistributorSearch {
             distance: config.search_radius,
             priority: u32::MAX,
             buyer: NO_ACTOR,
+            revenue: zero(),
         };
         if count <= 16 {
             for slot in 0..count {
@@ -306,18 +416,23 @@ impl FarmOffer {
             let mut above = height - offset;
             self.visit_row(&mut search, economy, firms, bids, row);
             let last = (config.map_size - 1) / height;
-            while (lower > 0 && below <= search.distance)
-                || (upper < last && above <= search.distance)
-            {
-                if lower > 0 && below <= search.distance {
+            let mut radius = config.search_radius;
+            while (lower > 0 && below <= radius) || (upper < last && above <= radius) {
+                if lower > 0 && below <= radius {
                     lower -= 1;
                     below += height;
                     self.visit_row(&mut search, economy, firms, bids, lower);
                 }
-                if upper < last && above <= search.distance {
+                if upper < last && above <= radius {
                     upper += 1;
                     above += height;
                     self.visit_row(&mut search, economy, firms, bids, upper);
+                }
+                if comptime!(matches!(
+                    config.commercial_networks,
+                    CommercialNetworks::Disabled
+                )) {
+                    radius = search.distance;
                 }
             }
         }
@@ -331,48 +446,58 @@ fn submit_surplus(
     actors: &[u32],
     mut config: EconomyConfig,
     firms: u32,
+    first_seller: u32,
     bids: &[u32],
     inbox: &[Atomic<u32>],
+    control: &[Atomic<u32>],
     mut parameters: EconomyParameters,
 ) {
     parameters.refresh(&mut config);
-    let seller = ABSOLUTE_POS as u32;
+    let seller = first_seller + ABSOLUTE_POS as u32;
     let count = bids[(firms - 1) as usize];
     if seller < config.actors && count > 0 {
-        let economy = EconomyView::new(state, actors, &config);
+        let mut economy = EconomyView::new(state, actors, &config);
         let output = economy.actors.kind(seller).output();
         let good = parameters.traded_good();
         let household = output == 0 && economy.ledger.number(Field::LandPlots, seller) > 0;
-        let farm = good == comptime!(Good::Grain as u32)
+        let producer = (good == comptime!(Good::Grain as u32)
+            || comptime!(matches!(
+                config.commercial_networks,
+                CommercialNetworks::Enabled
+            )))
             && output == good
-            && !pricing::distributor(&economy.ledger, seller);
-        if (household || farm) && household_production::offers(&economy, seller, good) {
+            && !pricing::merchant(&economy.ledger, seller);
+        if (household || producer) && household_production::offers(&economy, seller, good) {
             let terms =
                 household_production::TradeFields::new(&economy.actors, &config, seller, good);
             let price = economy.ledger.number_at(terms.price, seller);
-            let offer = FarmOffer {
+            let offer = Ask {
                 seller,
                 x: economy.actors.x(seller),
                 y: economy.actors.y(seller),
                 price,
+                stock: positive(
+                    economy.ledger.value_at(terms.stock, seller),
+                    household_production::reserve(&economy, seller, good),
+                ),
                 rotation: parameters.settlement_rotation,
             };
-            let buyer = offer.nearest(&economy, firms, bids, count);
+            let buyer = offer.best_bid(&economy, firms, bids, count);
             if buyer != NO_ACTOR && price > 0 {
-                let meals = times32(
-                    economy.ledger.number(Field::NutritionNeed, seller),
-                    config.coverage + config.ring,
-                );
-                let funds = positive(
-                    economy.ledger.value(Field::Cash, seller),
-                    economy.ledger.value(Field::CartagePayable, seller),
-                );
-                let urgent = household
-                    && good == comptime!(Good::Grain as u32)
-                    && lt(
-                        funds,
-                        times(meals, economy.ledger.number(Field::FoodPrice, seller)).value,
+                let mut urgent = false;
+                if household && good == comptime!(Good::Grain as u32) {
+                    let meals = times32(
+                        economy.ledger.number(Field::NutritionNeed, seller),
+                        food::HouseholdRation::shopping_days(&config) + 1,
                     );
+                    let farm = household_production::HouseholdFarm::new(
+                        &mut economy.ledger,
+                        control,
+                        seller,
+                        parameters.day,
+                    );
+                    urgent = !equal(farm.grain_to_fund_meals(meals), zero());
+                }
                 let mailbox = comptime!(MAILBOX_START)
                     + buyer as usize
                     + u32::cast_from(urgent) as usize * config.actors as usize;

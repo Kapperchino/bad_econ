@@ -146,17 +146,18 @@ pub(in crate::simulation::economy) struct FarmSite {
 }
 
 #[cube]
+pub(in crate::simulation::economy) fn harvested_crop(good: u32) -> bool {
+    ((1u32 << good) & comptime!(Good::CROP_MASK)) != 0
+}
+
+#[cube]
 impl FarmSite {
     pub fn new(actor: u32, good: u32) -> Self {
         FarmSite { actor, good }
     }
 
     pub fn is_farm(&self, ledger: &Ledger<'_>) -> bool {
-        let crop = self.good == comptime!(Good::Grain as u32)
-            || self.good == comptime!(Good::Flax as u32)
-            || self.good == comptime!(Good::Cotton as u32)
-            || self.good == comptime!(Good::Dye as u32);
-        crop && ledger.number(Field::EnterpriseModel, self.actor) == 0
+        harvested_crop(self.good) && ledger.number(Field::EnterpriseModel, self.actor) == 0
     }
 
     pub fn sells_direct(&self, ledger: &Ledger<'_>) -> bool {
@@ -421,6 +422,11 @@ impl<'a> FarmProduction<'a> {
             .record(control);
             ledger.set(Field::HarvestedThisYear, actor, total);
             finished
+        } else if comptime!(config.historical_mills == Feature::Enabled)
+            && good == comptime!(Good::Flour as u32)
+            && !pricing::merchant(&*ledger, actor)
+        {
+            available
         } else {
             property::PropertySite::new(actor).scale_output(ledger, control, available)
         };

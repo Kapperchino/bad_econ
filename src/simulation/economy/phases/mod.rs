@@ -21,12 +21,17 @@ impl<'a> ActorDay<'a> {
         }
     }
 
-    pub(super) fn advance(&self, economy: &mut EconomyView<'_>, #[comptime] phase: Phase) {
+    pub(super) fn advance(
+        &self,
+        economy: &mut EconomyView<'_>,
+        stores: &[u32],
+        #[comptime] phase: Phase,
+    ) {
         if self.actor < economy.ledger.config.actors {
             match comptime!(phase) {
                 Phase::Opening => self.open_day(&mut economy.ledger),
                 Phase::Proposal => self.plan_production(economy),
-                Phase::WorkPayment => self.finish_work(economy),
+                Phase::WorkPayment => self.finish_work(economy, stores),
                 Phase::PhysicalClose => self.close_production(economy),
                 Phase::AccountsDecisions => self.update_accounts(economy),
                 _ => {}
@@ -56,6 +61,7 @@ impl<'a> ActorDay<'a> {
         ledger.set_number(Field::Employed, id, 0u32);
         ledger.set_number(Field::Employer, id, 0u32);
         ledger.set_number(Field::Sales, id, 0u32);
+        ledger.set_number(Field::OutboundFreight, id, 0);
         ledger.set_number(Field::GrainSales, id, 0u32);
         ledger.set_number(Field::Unfilled, id, 0u32);
         ledger.set_number(Field::Shortage, id, 0u32);
@@ -88,79 +94,18 @@ impl<'a> ActorDay<'a> {
             && kind.bits() != comptime!(Good::Housing as u32)
             && kind.bits() != comptime!(Good::Railway as u32)
         {
-            if comptime!(config.home_mode == Feature::Enabled) {
+            if milling::historical(&*economy, id) {
+                milling::select_method(economy, id, day);
+            } else if comptime!(config.home_mode == Feature::Enabled) {
                 enterprises::FirmPolicy::new(id, control).select_method(economy);
             }
-            employment::post_wage(&mut economy.ledger, control, id);
-            let mut demand = economy.ledger.value(Field::Demand, id);
-            if kind.bits() <= comptime!(Good::Bread as u32) {
-                demand = farming::production_target(control, demand);
-            }
-            let mut desired = proposed_starts(
-                KernelStarts {
-                    coverage: u32::cast_from(config.coverage),
-                    demand,
-                    finished: economy.ledger.value_at(kind.output(), id),
-                    pipeline: economy.ledger.value(Field::Pipeline, id),
-                },
-                control,
-            );
-            if kind.output() == comptime!(Good::Construction as u32) {
-                desired = demand;
-            }
-            if farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger) {
-                desired = farming::FarmProduction::new(
-                    &mut economy.ledger,
-                    control,
-                    farming::FarmSite::new(id, kind.output()),
-                    day,
-                )
-                .starts();
-            }
-            let quotient = divide(
-                plus(
-                    desired,
-                    ticks(economy.ledger.number(Field::OutputTicks, id) - 1u32, 0u32),
-                )
-                .record(control),
-                economy.ledger.number(Field::OutputTicks, id),
-            );
-            let mut planned = minimum(
-                maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
-                ticks(economy.actors.geographic_capacity(id), 0u32),
-            );
-            for input in 0u32..2 {
-                let good = economy
-                    .ledger
-                    .number_at(comptime!(Field::FirstInput as u32) + input, id);
-                if good > 0 {
-                    planned = minimum(
-                        planned,
-                        divide(
-                            economy.ledger.value_at(good, id),
-                            economy.ledger.number(Field::InputTicks, id),
-                        ),
-                    );
-                }
-            }
-            let budget = employment::ShiftBudget::new(&economy.ledger, control, id);
-            let funded = farming::FarmProduction::new(
-                &mut economy.ledger,
-                control,
-                farming::FarmSite::new(id, kind.output()),
-                day,
-            )
-            .funded_shifts(&budget);
-            planned = minimum(planned, funded);
-            if pricing::distributor(&economy.ledger, id) {
-                let units = max(economy.ledger.number(Field::OutputTicks, id), 1);
-                let sales = market::distribution::handling_demand(&*economy, control, id);
-                let shifts = divide(plus(sales, ticks(units - 1, 0)).record(control), units);
-                let capacity = ticks(economy.actors.capacity(id), 0);
-                planned = minimum(minimum(shifts, funded), capacity);
-            }
+            let planned = if pricing::merchant(&economy.ledger, id) {
+                market::distribution::plan_shifts(economy, control, id)
+            } else {
+                self.producer_shifts(economy)
+            };
             let status = economy.ledger.number(Field::EnterpriseStatus, id);
-            planned = select(
+            let planned = select(
                 status == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32),
                 planned,
                 zero(),
@@ -179,7 +124,76 @@ impl<'a> ActorDay<'a> {
         );
     }
 
-    fn finish_work(&self, economy: &mut EconomyView<'_>) {
+    fn producer_shifts(&self, economy: &mut EconomyView<'_>) -> Ticks {
+        let id = self.actor;
+        let control = self.control;
+        let day = self.day;
+        let config = economy.ledger.config;
+        let kind = economy.actors.kind(id);
+        employment::post_wage(&mut economy.ledger, control, id);
+        let mut demand = economy.ledger.value(Field::Demand, id);
+        if kind.bits() <= comptime!(Good::Bread as u32) {
+            demand = farming::production_target(control, demand);
+        }
+        let mut desired = proposed_starts(
+            KernelStarts {
+                coverage: u32::cast_from(config.coverage),
+                demand,
+                finished: economy.ledger.value_at(kind.output(), id),
+                pipeline: economy.ledger.value(Field::Pipeline, id),
+            },
+            control,
+        );
+        if kind.output() == comptime!(Good::Construction as u32) {
+            desired = demand;
+        }
+        if farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger) {
+            desired = farming::FarmProduction::new(
+                &mut economy.ledger,
+                control,
+                farming::FarmSite::new(id, kind.output()),
+                day,
+            )
+            .starts();
+        }
+        let quotient = divide(
+            plus(
+                desired,
+                ticks(economy.ledger.number(Field::OutputTicks, id) - 1u32, 0u32),
+            )
+            .record(control),
+            economy.ledger.number(Field::OutputTicks, id),
+        );
+        let mut planned = minimum(
+            maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
+            ticks(milling::shift_limit(&*economy, id, day), 0u32),
+        );
+        for input in 0u32..2 {
+            let good = economy
+                .ledger
+                .number_at(comptime!(Field::FirstInput as u32) + input, id);
+            if good > 0 {
+                planned = minimum(
+                    planned,
+                    divide(
+                        economy.ledger.value_at(good, id),
+                        economy.ledger.number(Field::InputTicks, id),
+                    ),
+                );
+            }
+        }
+        let budget = employment::ShiftBudget::new(&economy.ledger, control, id);
+        let funded = farming::FarmProduction::new(
+            &mut economy.ledger,
+            control,
+            farming::FarmSite::new(id, kind.output()),
+            day,
+        )
+        .funded_shifts(&budget);
+        minimum(planned, funded)
+    }
+
+    fn finish_work(&self, economy: &mut EconomyView<'_>, stores: &[u32]) {
         let id = self.actor;
         let control = self.control;
         let day = self.day;
@@ -205,8 +219,8 @@ impl<'a> ActorDay<'a> {
                 day,
             );
         }
-        if economy.ledger.number(Field::EnterpriseModel, id) == 1 {
-            market::distribution::open(economy, control, id);
+        if pricing::merchant(&economy.ledger, id) {
+            market::distribution::open(economy, stores, control, id);
             let services = economy.ledger.value(Field::Pipeline, id);
             let services = property::PropertySite::new(id).scale_output(
                 &mut economy.ledger,
@@ -422,7 +436,7 @@ impl<'a> ActorDay<'a> {
         if !kind.is(comptime!(ActorKind::Household)) {
             let business = u32::cast_from(kind.bits() == comptime!(Good::Housing as u32))
                 + 2 * u32::cast_from(kind.bits() == comptime!(Good::Railway as u32));
-            let revenue = match select(pricing::distributor(&economy.ledger, id), 3, business) {
+            let revenue = match select(pricing::merchant(&economy.ledger, id), 3, business) {
                 3 => economy.ledger.value(Field::BusinessRevenue, id),
                 2 => zero(),
                 1 => minus(
@@ -470,15 +484,11 @@ impl<'a> ActorDay<'a> {
                 firm.maintain(&mut economy.ledger, packets);
             }
             if comptime!(config.home_mode == Feature::Enabled)
-                || economy.ledger.number(Field::EnterpriseModel, id)
-                    == comptime!(crate::domain::enterprise::EnterpriseModel::Distributor as u32)
+                || pricing::merchant(&economy.ledger, id)
             {
                 firm.advance_lifecycle(economy, day);
             }
             let old = economy.ledger.value(Field::Demand, id);
-            if pricing::distributor(&economy.ledger, id) {
-                market::distribution::close(economy, control, id);
-            }
             let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.output());
             let demand = KernelObservation {
                 kind: comptime!(ObservationKind::Observed as u32),
@@ -521,8 +531,11 @@ impl<'a> ActorDay<'a> {
                 &mut economy.ledger,
                 excess,
                 &orders,
-                config.price_table[table_index as usize],
+                config.price_table[table_index as usize].load(),
             );
+            if pricing::merchant(&economy.ledger, id) {
+                market::distribution::close(economy, control, id, day);
+            }
             firm.reserve_operating_costs(economy);
 
             employment::adjust_wage(

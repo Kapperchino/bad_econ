@@ -3,7 +3,7 @@ use crate::simulation::{
     Device,
     economy::{
         self, EconomyStage,
-        configuration::Configuration,
+        configuration::{Configuration, Feature},
         market::orders,
         parameters::{EconomyParameters, SchedulerParameters},
     },
@@ -43,7 +43,9 @@ impl BufferSizes {
         let batch = actors.min(batch_limit as usize);
         let mut sizes = Self {
             proposals: actors * ProposalLayout::WORDS,
-            events: actors.div_ceil(economy::accounting::audit::TILE_ACTORS) * SummaryLayout::WORDS,
+            events: (actors.div_ceil(economy::accounting::audit::TILE_ACTORS)
+                * SummaryLayout::WORDS)
+                .max(actors.div_ceil(WORD_BITS as usize)),
             scratch: orders::scratch_words(actors),
             feedback: CONTROL_WORDS + actors * TICK_WORDS,
             #[cfg(test)]
@@ -132,6 +134,19 @@ impl EconomyBuffers<'_> {
         count: usize,
         parameters: &EconomyParameters,
     ) {
+        let config = self.economy.config;
+        if matches!(
+            (stage, parameters.phase),
+            (EconomyStage::Local, crate::domain::Phase::WorkPayment)
+        ) && config.separate_stores == Feature::Enabled
+            && config.price_response > 0
+        {
+            economy::EconomySystem::launch_elements(
+                self.economy.device,
+                (config.actors - config.first_firm).div_ceil(WORD_BITS) as usize,
+                self.launch_input(EconomyStage::IndexStores, parameters),
+            );
+        }
         match (stage, parameters.phase) {
             (EconomyStage::Local, crate::domain::Phase::Opening) => {
                 economy::phases::opening::launch(

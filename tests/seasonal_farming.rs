@@ -541,6 +541,98 @@ fn grain_dealer_scenario(grain: u64, bread: u64) -> Result<Scenario> {
 }
 
 #[test]
+fn grain_dealer_orders_against_the_harvest_at_delivery_on_gpu() -> Result<()> {
+    let mut config = grain_dealer_scenario(100, 100_000)?.config().clone();
+    config.shipment_speed = 10;
+    if let HouseholdProduction::Available { harvest_start, .. } = &mut config.household_production {
+        *harvest_start = 360;
+    }
+    config.distributors[0].reserve_days = 365;
+    config.distributors[0].units_per_shift = 1;
+    let device = support::device(64)?;
+    for (day, target) in [
+        (349, 41),
+        (359, 153),
+        (360, 164),
+        (365, 220),
+        (379, 376),
+        (380, 375),
+    ] {
+        for gap in [0, 1] {
+            let mut opening = config.clone();
+            let firms = &mut opening.population.as_mut().unwrap().firms;
+            firms[0].cash = 0;
+            firms[1].inventories[Good::Grain as usize - 1] = target - gap;
+            let scenario = Scenario::new(opening)?;
+            let mut state = scenario.initial()?;
+            state.day = day;
+            state.set(Field::LandPlots, 0, 1);
+            state.set(Field::Demand, scenario.index_of(14).unwrap(), 1);
+            let mut simulation =
+                Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+            simulation.advance()?;
+            assert_eq!(
+                simulation.download()?.get(Field::GrainSales, 0),
+                gap,
+                "order day {day}, stock gap {gap}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result<()> {
+    let mut config = farming_scenario(HouseholdProduction::industrial())?
+        .config()
+        .clone();
+    config.economy = Economy::Industrial;
+    config.search_radius = 100;
+    config.shipment_speed = 10;
+    let firms = &mut config.population.as_mut().unwrap().firms;
+    let warehouse = &mut firms[0];
+    warehouse.good = Good::Cotton;
+    config.distributors.push(enterprise::Distributor {
+        firm: warehouse.identity,
+        good: Good::Cotton,
+        handling_minutes: 5,
+        units_per_shift: 1,
+        reserve_days: 365,
+        margin_per_mille: 250,
+    });
+    for good in [Good::Cotton, Good::Dye, Good::Flax, Good::Wood] {
+        warehouse.inventories[good as usize - 1] = 150;
+    }
+    for producer in &mut firms[1..] {
+        producer.inventories[producer.good as usize - 1] = 100;
+    }
+    let scenario = Scenario::new(config)?;
+    let dealer = scenario.index_of(13).unwrap();
+    let mut state = scenario.initial()?;
+    state.day = 269;
+    state.set(Field::Demand, dealer, 1);
+    let demand =
+        scenario.fields() - RetailAccount::FIELDS + RetailAccount::Demand as usize * Good::COUNT;
+    for good in [Good::Dye, Good::Flax, Good::Wood] {
+        state.values[(demand + good as usize - 1) * scenario.actors() + dealer] = 1;
+    }
+    let mut simulation =
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    for (good, bought) in [
+        (Good::Cotton, 3),
+        (Good::Dye, 3),
+        (Good::Flax, 3),
+        (Good::Wood, 0),
+    ] {
+        let inbound = (TRANSIT_FIELDS + good as usize - 1) * scenario.actors() + dealer;
+        assert_eq!(state.values[inbound], bought, "{good}");
+    }
+    Ok(())
+}
+
+#[test]
 fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()> {
     let mut config = grain_dealer_scenario(11, 100_000)?.config().clone();
     let original = config.distributors[0].clone();
@@ -614,11 +706,12 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
         }
     }
     let device = support::device(64)?;
-    for seller in [0, 1] {
+    for (seller, cash, bread) in [(0, 100_000, 0), (0, 0, 100), (1, 0, 100)] {
         let mut run = config.clone();
         let households = &mut run.population.as_mut().unwrap().households;
         households[seller].cash = 0;
-        households[1 - seller].cash = 100_000;
+        households[1 - seller].cash = cash;
+        households[1 - seller].inventories[Good::Bread as usize - 1] = bread;
         let scenario = Scenario::new(run)?;
         let mut state = scenario.initial()?;
         for farmer in [0, 1] {
@@ -739,13 +832,21 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
             plots: 1,
         }],
     });
+    let store = config.distributors[0].clone();
+    config.stores.push(enterprise::Distributor {
+        firm: 13,
+        good: Good::Flour,
+        reserve_days: 3,
+        ..store
+    });
     let population = config.population.as_mut().unwrap();
+    population.households[2].position = population.firms[0].position;
     population.households[0].cash = 0;
     for household in &mut population.households {
         household.inventories[Good::Bread as usize - 1] = 0;
     }
     for firm in &mut population.firms {
-        if firm.identity != 14 {
+        if firm.identity != 14 && firm.identity != 13 {
             firm.cash = 0;
         }
     }
@@ -753,7 +854,9 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;
     let dealer = scenario.index_of(14).unwrap();
-    let mill = scenario.index_of(13).unwrap();
+    let store = scenario.index_of(13).unwrap();
+    state.set(Field::Job, 2, store as u64 + 1);
+    state.set(Field::JobDaysRemaining, 2, 7);
     state.set(Field::Job, 1, dealer as u64 + 1);
     state.set(Field::JobDaysRemaining, 1, 7);
     state.set(Field::Demand, dealer, 24);
@@ -765,12 +868,13 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     simulation.advance()?;
     let sale = simulation.download()?;
     let grain_sold = sale.get(Field::GrainSales, 0);
-    let flour_bought = sale.values[(TRANSIT_FIELDS + flour) * count];
+    let flour_bought = sale.get(Field::Flour, 0) + sale.values[(USED_FIELDS + flour) * count];
+    assert_eq!(sale.values[(TRANSIT_FIELDS + flour) * count], 0);
     assert!(grain_sold > 0 && flour_bought > 0);
     assert_eq!(sale.get(Field::GrossIncome, 0), 0);
-    assert_eq!(sale.get(Field::Sales, mill), flour_bought);
+    assert_eq!(sale.get(Field::Sales, store), flour_bought);
     assert_eq!(
-        sale.get(Field::Cash, 0) + flour_bought * state.get(Field::Price, mill),
+        sale.get(Field::Cash, 0) + flour_bought * state.get(Field::Price, store),
         grain_sold * sale.get(Field::GrainQuote, 0)
     );
     assert!(sale.get(Field::Grain, 0) >= sale.get(Field::GrainReserve, 0));
@@ -976,6 +1080,16 @@ fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
 fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Result<()> {
     let mut config = grain_dealer_scenario(1000, 100_000)?.config().clone();
     config.distributors[0].good = Good::Bread;
+    let store = config.distributors[0].clone();
+    config
+        .stores
+        .push(enterprise::Distributor { firm: 15, ..store });
+    let shop = &mut config.population.as_mut().unwrap().firms[2];
+    shop.good = Good::Bread;
+    shop.technique = Technique::new(60, 1, 1)?;
+    shop.position.x = 500;
+    shop.inventories = [0; Good::COUNT];
+    shop.cash = 100_000;
     let customer = &mut config.population.as_mut().unwrap().households[2];
     customer.position.x = 500;
     customer.inventories[Good::Bread as usize - 1] = 0;

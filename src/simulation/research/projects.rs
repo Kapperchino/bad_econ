@@ -37,36 +37,40 @@ impl<'a> ResearchView<'a> {
                 let method = self.parameters.method(index);
                 let required = self.records.number(&method, MethodLayout::REQUIREMENTS);
                 if self.state.lab_access(&lab.saved) & required == required {
-                    self.main.set_number(
-                        Field::ActiveMethod,
-                        owner,
-                        self.records.number(&method, MethodLayout::IDENTITY),
-                    );
-                    self.main.set_number(
-                        Field::LaborMinutes,
-                        owner,
-                        self.records.number(&method, MethodLayout::LABOR_MINUTES),
-                    );
-                    self.main.set_number(
-                        Field::InputTicks,
-                        owner,
-                        self.records.number(&method, MethodLayout::INPUT_TICKS),
-                    );
-                    self.main.set_number(
-                        Field::OutputTicks,
-                        owner,
-                        self.records.number(&method, MethodLayout::OUTPUT_TICKS),
-                    );
-                    self.main.set_number(
-                        Field::FirstInput,
-                        owner,
-                        self.records.number(&method, MethodLayout::FIRST_INPUT),
-                    );
-                    self.main.set_number(
-                        Field::SecondInput,
-                        owner,
-                        self.records.number(&method, MethodLayout::SECOND_INPUT),
-                    );
+                    let identity = self.records.number(&method, MethodLayout::IDENTITY);
+                    let mill = identity
+                        == comptime!(crate::domain::ProductionMethod::SteamMilling as u32)
+                        && self.parameters.historical_mills > 0;
+                    if mill {
+                        self.main.set_number(Field::MillSteamAccess, owner, 1);
+                    } else {
+                        self.main.set_number(Field::ActiveMethod, owner, identity);
+                        self.main.set_number(
+                            Field::LaborMinutes,
+                            owner,
+                            self.records.number(&method, MethodLayout::LABOR_MINUTES),
+                        );
+                        self.main.set_number(
+                            Field::InputTicks,
+                            owner,
+                            self.records.number(&method, MethodLayout::INPUT_TICKS),
+                        );
+                        self.main.set_number(
+                            Field::OutputTicks,
+                            owner,
+                            self.records.number(&method, MethodLayout::OUTPUT_TICKS),
+                        );
+                        self.main.set_number(
+                            Field::FirstInput,
+                            owner,
+                            self.records.number(&method, MethodLayout::FIRST_INPUT),
+                        );
+                        self.main.set_number(
+                            Field::SecondInput,
+                            owner,
+                            self.records.number(&method, MethodLayout::SECOND_INPUT),
+                        );
+                    }
                 }
             }
         }

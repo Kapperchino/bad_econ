@@ -39,6 +39,7 @@ pub(crate) fn mobility(
                 .is(comptime!(ActorKind::Household))
                 || economy.ledger.number(Field::LivingMembers, candidate) > 0;
             let accessible = receiving
+                && pricing::household_seller(&economy.ledger, candidate)
                 && household_production::offers(
                     &*economy,
                     candidate,
@@ -71,7 +72,8 @@ pub(in crate::simulation::economy) fn household_quote(
 ) {
     let config = ledger.config;
     let reserve = ticks(
-        ledger.number(Field::FoodNeed, household) * (config.coverage + config.ring),
+        ledger.number(Field::FoodNeed, household)
+            * (food::HouseholdRation::shopping_days(config) + 1),
         0,
     );
     let excess = positive(ledger.value(Field::Bread, household), reserve);
@@ -108,12 +110,12 @@ pub(in crate::simulation::economy) fn expand(
         }) + economy.ledger.number(Field::WorkersPerPlot, firm);
         let busy = economy.ledger.number(Field::Slots, firm) == 0
             && economy.ledger.number(Field::Plan, firm) >= capacity;
-        let target = times32(capacity, economy.ledger.number(Field::OutputTicks, firm));
-        let demand = if pricing::distributor(&economy.ledger, firm) {
-            market::distribution::handling_demand(&*economy, control, firm)
-        } else {
-            economy.ledger.value(Field::Demand, firm)
-        };
+        let mut target = times32(capacity, economy.ledger.number(Field::OutputTicks, firm));
+        let mut demand = economy.ledger.value(Field::Demand, firm);
+        if pricing::merchant(&economy.ledger, firm) {
+            target = market::distribution::daily_handling_capacity(&*economy, firm);
+            demand = market::distribution::handling_demand(&*economy, control, firm);
+        }
         let funded = !lt(
             economy.ledger.value(Field::Cash, firm),
             plus(
@@ -223,7 +225,7 @@ impl<'a> FirmPolicy<'a> {
                 .record(control);
             }
         }
-        if ledger.number(Field::EnterpriseModel, firm) == 1 {
+        if pricing::merchant(ledger, firm) {
             cost = times32(output, ledger.number(Field::ReplacementCost, firm));
         }
         cost
@@ -289,7 +291,11 @@ impl<'a> FirmPolicy<'a> {
         )
         .record(control);
         let costs = plus(
-            plus(replacement, payroll).record(control),
+            plus(
+                plus(replacement, payroll).record(control),
+                ledger.value(Field::OutboundFreight, firm),
+            )
+            .record(control),
             ticks(config.firm_rent, 0),
         )
         .record(control);
@@ -325,10 +331,7 @@ impl<'a> FirmPolicy<'a> {
         let current = equal(arrears, zero());
         let funded = current && !lt(cash, plus(payroll, ticks(config.firm_rent, 0)).value);
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
-        let viable = match u32::cast_from(
-            economy.ledger.number(Field::EnterpriseModel, firm)
-                == comptime!(EnterpriseModel::Distributor as u32),
-        ) {
+        let viable = match u32::cast_from(pricing::merchant(&economy.ledger, firm)) {
             1 => {
                 status == comptime!(EnterpriseState::Forming as u32)
                     || (good == comptime!(Good::Grain as u32) && funded)
@@ -456,7 +459,7 @@ impl<'a> FirmPolicy<'a> {
         let control = self.control;
         let firm = self.firm;
         let config = economy.ledger.config;
-        let distributor = economy.ledger.number(Field::EnterpriseModel, firm) == 1;
+        let distributor = pricing::merchant(&economy.ledger, firm);
         if comptime!(config.home_mode == Feature::Enabled) || distributor || config.firm_rent > 0 {
             let labor = economy.ledger.number(Field::Wage, firm)
                 * economy.ledger.number(Field::LaborMinutes, firm);
@@ -508,7 +511,7 @@ impl<'a> FirmPolicy<'a> {
         let firm = self.firm;
         let config = economy.ledger.config;
         let cash = economy.ledger.value(Field::Cash, firm);
-        let distributor = economy.ledger.number(Field::EnterpriseModel, firm) == 1;
+        let distributor = pricing::merchant(&economy.ledger, firm);
         let mut available = cash;
         if !economy
             .actors
@@ -523,18 +526,17 @@ impl<'a> FirmPolicy<'a> {
             let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
             let replacement = self.replacement_cost(&economy.ledger, output);
             let packet_cost = plus(labor, replacement).record(control);
-            if packet_cost.extract(HIGH_WORD) > 0 {
-                KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
-            }
+            let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
+                ticks(u32::cast_from(native(cash) / native(packet_cost)), 0)
+            } else {
+                divide(cash, max(packet_cost.extract(LOW_WORD), 1))
+            };
             let demand = economy.ledger.value(Field::Demand, firm);
             let forecast = maximum(
                 divide(plus(demand, ticks(output - 1, 0)).record(control), output),
                 ticks(1, 0),
             );
-            let funded = maximum(
-                divide(cash, max(packet_cost.extract(LOW_WORD), 1)),
-                ticks(1, 0),
-            );
+            let funded = maximum(affordable, ticks(1, 0));
             let capacity = ticks(economy.actors.capacity(firm), 0);
             let packets = minimum(minimum(forecast, funded), capacity);
             let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);

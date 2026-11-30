@@ -392,6 +392,7 @@ impl Metric {
                     Field::TaxTreasury as u32,
                     Field::ChargeTreasury as u32,
                     Field::RentPending as u32,
+                    Field::DeliveryEscrow as u32,
                 ] {
                     amount =
                         checked_sum(amount, native(ledger.value_at(coordinate, actor)), control);
@@ -466,7 +467,7 @@ impl Metric {
             11 => {
                 let category = select(
                     actor_kind == comptime!(Good::Housing as u32),
-                    2u32,
+                    3u32,
                     ledger.number(Field::EnterpriseModel, actor),
                 );
                 amount = u64::cast_from(
@@ -561,7 +562,7 @@ impl SummaryInput {
                     control,
                 );
             }
-            if priced && ledger.number(Field::EnterpriseModel, actor) == 1 {
+            if priced && ledger.number(Field::EnterpriseModel, actor) != 0 {
                 let status = ledger.number(Field::EnterpriseStatus, actor);
                 let trading = status
                     > comptime!(crate::domain::enterprise::EnterpriseState::Forming as u32)

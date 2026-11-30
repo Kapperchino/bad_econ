@@ -85,9 +85,29 @@ impl EconomyInput {
                     parameters.traded_good(),
                     id + config.first_firm,
                 ),
-                EconomyStage::InputQuotes => {
-                    pricing::ReplacementMarket::new(&*spatial, control, parameters.day)
-                        .refresh(economy, id)
+                EconomyStage::IndexStores => {
+                    market::distribution::index_stores(&economy.ledger, bundles, id)
+                }
+                EconomyStage::InputQuotes | EconomyStage::ApplyInputQuotes => {
+                    let buyer =
+                        config.first_firm + id / comptime!(pricing::REPLACEMENT_QUOTES as u32);
+                    let input = id % comptime!(pricing::REPLACEMENT_QUOTES as u32);
+                    if buyer < config.actors {
+                        if comptime!(self.stage == EconomyStage::InputQuotes) {
+                            proposals[id as usize] =
+                                pricing::ReplacementMarket::new(&*spatial, control, parameters.day)
+                                    .replacement(&*economy, buyer, input);
+                        } else {
+                            let quote = proposals[id as usize];
+                            if quote > 0 {
+                                economy.ledger.set_number_at(
+                                    pricing::replacement_field(input),
+                                    buyer,
+                                    quote,
+                                );
+                            }
+                        }
+                    }
                 }
                 EconomyStage::MarketBoundary => {
                     if id == 0 {
@@ -166,8 +186,11 @@ impl EconomyInput {
                 EconomyStage::HouseholdRent => {
                     rent::collect(economy, control, id, rent::Tenants::Households)
                 }
-                EconomyStage::Local => phases::ActorDay::new(id, parameters.day, control)
-                    .advance(economy, comptime!(parameters.phase)),
+                EconomyStage::Local => phases::ActorDay::new(id, parameters.day, control).advance(
+                    economy,
+                    &*bundles,
+                    comptime!(parameters.phase),
+                ),
                 EconomyStage::Propose => {
                     proposals::propose(
                         economy,

@@ -28,8 +28,8 @@ pub(super) fn collect_firms(
         }
     }
     let minimum = plane_min(household_quote);
-    if UNIT_POS_PLANE == 0 && minimum < control[INPUT_MINIMUM_QUOTE_WORD].load() {
-        control[INPUT_MINIMUM_QUOTE_WORD].fetch_min(minimum);
+    if UNIT_POS_PLANE == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
+        control[MINIMUM_QUOTE_WORD].fetch_min(minimum);
     }
     let active = u32::cast_from(firm != u32::MAX);
     let prefix = plane_exclusive_sum(active);

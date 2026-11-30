@@ -12,7 +12,7 @@ mod estimates;
 mod execution;
 mod finance;
 #[path = "support/fixtures.rs"]
-mod fixtures;
+pub(crate) mod fixtures;
 mod food;
 mod heating;
 mod households;

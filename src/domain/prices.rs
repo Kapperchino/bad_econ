@@ -1,6 +1,6 @@
 use super::{
     Economy, Good, ScenarioConfig,
-    enterprise::{Distributor, HouseholdProduction},
+    enterprise::{HouseholdProduction, MerchantSite},
     food,
 };
 
@@ -44,19 +44,33 @@ impl ProductionCycle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StartingPrices {
     goods: [u32; Good::COUNT],
+    wholesale: [u32; Good::COUNT],
 }
 
 impl StartingPrices {
     pub fn production(config: &ScenarioConfig) -> Self {
-        Self {
-            goods: Good::ALL.map(|good| price(config, good, FoodPricing::Production)),
-        }
+        Self::new(config, FoodPricing::Production)
     }
 
     pub fn configured(config: &ScenarioConfig) -> Self {
-        Self {
-            goods: Good::ALL.map(|good| price(config, good, FoodPricing::Configured)),
-        }
+        Self::new(config, FoodPricing::Configured)
+    }
+
+    fn new(config: &ScenarioConfig, pricing: FoodPricing) -> Self {
+        let goods = Good::ALL.map(|good| price(config, good, pricing));
+        let wholesale = goods.map(|cost| {
+            config
+                .distributors
+                .iter()
+                .map(|site| Self::asking_price(cost, site, config))
+                .min()
+                .unwrap_or(cost)
+        });
+        Self { goods, wholesale }
+    }
+
+    pub fn wholesale(&self, good: Good) -> u32 {
+        self.wholesale[good as usize - 1]
     }
 
     pub fn good(&self, good: Good) -> u32 {
@@ -71,11 +85,20 @@ impl StartingPrices {
         ]
     }
 
-    pub fn retail(&self, distributor: &Distributor, config: &ScenarioConfig) -> u32 {
-        let units = u64::from(distributor.units_per_shift);
-        let costs = u64::from(self.good(distributor.good)) * units
-            + u64::from(config.wage) * u64::from(distributor.handling_minutes);
-        (costs * u64::from(1000 + distributor.margin_per_mille))
+    pub fn retail(&self, site: &MerchantSite, config: &ScenarioConfig) -> u32 {
+        let cost = if config.stores.iter().any(|store| store.firm == site.firm) {
+            self.wholesale(site.good)
+        } else {
+            self.good(site.good)
+        };
+        Self::asking_price(cost, site, config)
+    }
+
+    fn asking_price(cost: u32, site: &MerchantSite, config: &ScenarioConfig) -> u32 {
+        let units = u64::from(site.units_per_shift);
+        let costs =
+            u64::from(cost) * units + u64::from(config.wage) * u64::from(site.handling_minutes);
+        (costs * u64::from(1000 + site.margin_per_mille))
             .div_ceil(units * 1000)
             .clamp(
                 u64::from(config.minimum_price),
@@ -87,10 +110,9 @@ impl StartingPrices {
         let members = config.demography.initial_household_members;
         let heat = members * super::calendar::Weather::default().heating_units_per_person;
         let bread = config
-            .distributors
-            .iter()
-            .filter(|distributor| distributor.good == Good::Bread)
-            .map(|distributor| self.retail(distributor, config))
+            .merchants()
+            .filter(|site| site.good == Good::Bread)
+            .map(|site| self.retail(site, config))
             .max()
             .unwrap_or(self.good(Good::Bread));
         u64::from(config.household_need) * u64::from(members) * u64::from(bread)
@@ -108,7 +130,14 @@ fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 
         (_, Good::Railway, _) => good.initial_price(),
         (Economy::Agrarian, _, _) => good.initial_price(),
         (Economy::Industrial, _, _) => {
-            let technique = food::technique(config, good);
+            let technique = match good {
+                Good::Flour if config.historical_mills() => {
+                    food::FlourMill::TraditionalWindmill
+                        .recipe(config)
+                        .technique
+                }
+                _ => food::technique(config, good),
+            };
             let cycle = ProductionCycle::new(config, good);
             let labor = u64::from(config.wage) * u64::from(technique.labor_minutes);
             let inputs = good

@@ -157,14 +157,14 @@ impl SearchProbe {
         }
         let bread = match market {
             Market::Consumer(_) => {
-                state.get(Field::FoodNeed, 0)
-                    * (u64::from(scenario.config().coverage) + scenario.ring() as u64)
+                state.get(Field::FoodNeed, 0) * 2 * u64::from(scenario.config().coverage)
             }
             _ => 0,
         };
         state.set(Field::Bread, 0, bread);
         if let Market::Consumer(_) = market {
             state.set(Field::Price, 0, 1);
+            state.set(Field::FoodPrice, 0, 1);
         }
         state.set(Field::Time, 0, u64::from(u32::MAX));
         if let SupplyCase::HighCash = case {
@@ -302,7 +302,7 @@ impl SearchProbe {
             bytemuck::cast_slice(&encode(&self.state.values)),
         );
         let mut control = vec![0; simulation.control.meta.num_elements()];
-        control[INPUT_MINIMUM_QUOTE_WORD] = u32::MAX;
+        control[MINIMUM_QUOTE_WORD] = u32::MAX;
         control[SEARCHES_WORD] = 1;
         device.write(&simulation.control, &control);
         device.write(
@@ -315,11 +315,14 @@ impl SearchProbe {
         };
         searches[..count * 6].fill(0);
         searches[0] = buyer as u32;
+        if parameters.market == MarketFlag::Household {
+            searches[BREAD_PRIORITY_FIELD as usize * count + buyer] = buyer as u32 + 1;
+        }
         let coverage = match parameters.market {
             MarketFlag::Input(_) if parameters.good == Good::Grain as u32 => {
                 simulation.config.coverage + simulation.config.ring
             }
-            _ => simulation.config.coverage + simulation.config.ring - 1,
+            _ => 2 * simulation.config.coverage,
         };
         let wanted = match parameters.market {
             MarketFlag::Input(InputMarket::Grain) if self.state.actors.at(buyer).kind == 0 => {

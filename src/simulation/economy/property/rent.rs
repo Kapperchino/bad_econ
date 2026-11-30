@@ -94,7 +94,10 @@ pub(in crate::simulation::economy) fn collect(
             if comptime!(tenants == Tenants::Households) {
                 let ledger = &economy.ledger;
                 let ration = food::HouseholdRation::new(ledger, actor);
-                let reserve = times32(ration.reserve(config), config.coverage + config.ring - 1);
+                let reserve = times32(
+                    ration.reserve(config),
+                    food::HouseholdRation::shopping_days(config),
+                );
                 let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
                 let mut funded = uncommitted;
                 if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
@@ -411,7 +414,7 @@ mod tests {
             initial.set(Field::RentArrears, case.actor, case.arrears);
             initial.set(Field::RentTreasury, case.actor, 1 << 32);
             let food = initial.get(Field::NutritionNeed, case.actor)
-                * (u64::from(scenario.config().coverage) + scenario.ring() as u64 - 1);
+                * (2 * u64::from(scenario.config().coverage));
             let stock = match case.actor {
                 1 => food - 1,
                 4 => 0,

@@ -2,6 +2,7 @@ pub(super) mod accounting;
 pub(super) mod configuration;
 pub(super) mod households;
 pub(super) mod market;
+pub(in crate::simulation) use market::pricing::REPLACEMENT_QUOTES;
 pub(super) mod parameters;
 pub(super) mod phases;
 pub(super) mod policy;
@@ -13,7 +14,7 @@ pub(super) mod transport;
 use accounting::observation;
 use households::{consumption, employment, food, production as household_production};
 use market::{feedback, indexing, orders, pricing, proposals, search, sorting};
-use production::{enterprises, farming};
+use production::{enterprises, farming, milling};
 use property::{landlords, rent};
 use settlement::{batch, clearing, events, groups, scheduler};
 use transport::{cartage, railway};
@@ -95,6 +96,8 @@ pub enum EconomyStage {
     GroupRadixLocal,
     GroupRadixScatter,
     InputQuotes,
+    ApplyInputQuotes,
+    IndexStores,
     RetailOrders,
 }
 
@@ -123,5 +126,18 @@ impl EconomyStage {
                 | EconomyStage::GroupFinalize
                 | EconomyStage::FinalizeFixedWages
         )
+    }
+}
+
+#[cube]
+fn market_is_purchase_for_household(
+    actors: &ActorTable<'_>,
+    buyer: u32,
+    #[comptime] market: MarketFlag,
+) -> bool {
+    match comptime!(market) {
+        MarketFlag::Consumer(_) | MarketFlag::Household => true,
+        MarketFlag::Input(_) => actors.kind(buyer).is(comptime!(ActorKind::Household)),
+        _ => false,
     }
 }

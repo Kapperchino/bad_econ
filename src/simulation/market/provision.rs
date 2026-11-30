@@ -26,26 +26,10 @@ impl ProvisionMarket {
     ) -> Result<()> {
         simulation.provisioning = self.provisioning;
         let market = self.market;
-        let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
-        (0..rounds).try_fold(MatchingState::Searching, |state, round| {
-            match (state, self.provisioning, market, round + 1 == rounds) {
-                (MatchingState::Searching, _, _, _)
-                | (
-                    MatchingState::Exhausted,
-                    Provisioning::Standard,
-                    Market::Household | Market::Consumer(Good::Coal | Good::Wood),
-                    true,
-                ) => {
-                    simulation.matching_round = round;
-                    simulation.market(market, Phase::ProvisionPurchase, trace, evidence)
-                }
-                (MatchingState::DeviceInput { capacity }, _, _, _) => {
-                    simulation.matching_round = round;
-                    simulation.continue_input(market, capacity)
-                }
-                _ => Ok(MatchingState::Exhausted),
-            }
-        })?;
+        match market {
+            Market::Household => simulation.clear_bread_orders(trace, evidence)?,
+            _ => self.clear_rounds(simulation, trace, evidence)?,
+        }
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             market,
@@ -80,14 +64,116 @@ impl ProvisionMarket {
         }
         Ok(())
     }
+
+    fn clear_rounds(
+        &self,
+        simulation: &mut Simulation,
+        trace: Trace,
+        evidence: &mut PhaseEvidence,
+    ) -> Result<()> {
+        let market = self.market;
+        let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
+        (0..rounds).try_fold(MatchingState::Searching, |state, round| {
+            match (state, self.provisioning, market, round + 1 == rounds) {
+                (MatchingState::Searching, _, _, _)
+                | (
+                    MatchingState::Exhausted,
+                    Provisioning::Standard,
+                    Market::Consumer(Good::Coal | Good::Wood),
+                    true,
+                ) => {
+                    simulation.matching_round = round;
+                    simulation.market(market, Phase::ProvisionPurchase, trace, evidence)
+                }
+                (MatchingState::DeviceInput { capacity }, _, _, _) => {
+                    simulation.matching_round = round;
+                    simulation.continue_input(market, capacity)
+                }
+                _ => Ok(MatchingState::Exhausted),
+            }
+        })?;
+        Ok(())
+    }
 }
+
 impl Simulation {
+    fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
+        self.matching_round = 0;
+        let mut matching = MatchingState::Searching;
+        while !matches!(matching, MatchingState::Exhausted) {
+            matching = match matching {
+                MatchingState::BreadOrders { capacity, queue } => {
+                    self.continue_checkout(capacity, queue)?
+                }
+                _ => {
+                    let state = self.device_market(
+                        Market::Household,
+                        Phase::ProvisionPurchase,
+                        trace,
+                        evidence,
+                    )?;
+                    self.matching_round += 1;
+                    state
+                }
+            };
+        }
+        Ok(())
+    }
+
+    fn continue_checkout(
+        &mut self,
+        capacity: usize,
+        queue: super::CheckoutQueue,
+    ) -> Result<MatchingState> {
+        use crate::simulation::{
+            economy::{
+                configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
+                market::orders,
+                parameters::MarketClock,
+            },
+            runtime::profiling::MarketProfile,
+        };
+        let mut round = super::MarketRound::new(
+            self,
+            Market::Household,
+            Phase::ProvisionPurchase,
+            Trace::Discard,
+            &MarketProfile::Disabled,
+        )?;
+        round.parameters.sort_count = capacity as u32;
+        round.parameters.clock = MarketClock::Device;
+        let mut clock = [0u32; CHECKOUT_BATCH_ROUNDS + 1];
+        for rotation in &mut clock[1..] {
+            *rotation = self
+                .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
+                .settlement_rotation;
+            self.matching_round += 1;
+        }
+        let table = crate::simulation::gpu::tensor::word_slice(
+            &self.config.market_table,
+            CHECKOUT_CLOCK_START,
+            clock.len(),
+        );
+        self.device.write(&table, &clock);
+        round.submit_checkout_continuation(self, queue)?;
+        let filled = self
+            .device
+            .read_range(&self.control, orders::BREAD_FILLED_WORD, 1)?;
+        self.readback_bytes += WORD_BYTES as u64;
+        Ok(match filled[0] {
+            0 => MatchingState::Exhausted,
+            _ => MatchingState::BreadOrders { capacity, queue },
+        })
+    }
+
     pub(in crate::simulation) fn provision(
         &mut self,
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
+        economy::market::search::exchange::begin_day(self);
         self.refresh_freight_quotes();
+        economy::market::search::wholesale::publish(self.gpu());
         self.freight_activity = match self.freight_activity {
             #[cfg(test)]
             FreightActivity::Unconditional => FreightActivity::Unconditional,
@@ -161,5 +247,230 @@ impl Simulation {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        Experiment, Field, RetailAccount, Scenario,
+        enterprise::{EnterpriseModel, EnterpriseState},
+    };
+
+    #[test]
+    fn brokered_input_pays_commission_and_records_the_direct_trade_on_gpu() -> Result<()> {
+        use crate::domain::{
+            CommercialAccount, FirmSeed, HouseholdSeed, Population, Position, Technique,
+            enterprise::CommercialNetworks,
+        };
+        let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Enabled;
+        config.population = Some(Population {
+            households: vec![HouseholdSeed {
+                identity: 1,
+                position: Position { x: 500, y: 500 },
+                cash: 1000,
+                inventories: [0; Good::COUNT],
+                fatigue: 0,
+            }],
+            firms: [(2, Good::Tools), (3, Good::Tools), (4, Good::Cloth)]
+                .into_iter()
+                .map(|(identity, good)| FirmSeed {
+                    identity,
+                    good,
+                    owner: 1,
+                    position: Position { x: 500, y: 500 },
+                    cash: 10000,
+                    inventories: [0; Good::COUNT],
+                    capacity: 1,
+                    technique: Technique::new(60, 1, 10).expect("valid recipe"),
+                    wage: 1,
+                    price: 80,
+                })
+                .collect(),
+        });
+        let scenario = Scenario::new(config)?;
+        let seller = scenario.index_of(2).unwrap();
+        let broker = scenario.index_of(3).unwrap();
+        let buyer = scenario.index_of(4).unwrap();
+        let mut initial = scenario.initial()?;
+        let count = initial.actors.len();
+        for firm in [seller, broker, buyer] {
+            initial.set(
+                Field::EnterpriseStatus,
+                firm,
+                EnterpriseState::Operating as u64,
+            );
+            initial.set(Field::FirstInput, firm, 0);
+            initial.set(Field::SecondInput, firm, 0);
+        }
+        initial.set(Field::FirstInput, buyer, Good::Tools as u64);
+        initial.set(Field::Tools, seller, 200);
+        initial.set(
+            Field::EnterpriseModel,
+            broker,
+            EnterpriseModel::Distributor as u64,
+        );
+        initial.set(Field::RetailOpen, broker, 100);
+        initial.set(Field::Cash, broker, 0);
+        let base = scenario.fields() - CommercialAccount::FIELDS - RetailAccount::FIELDS
+            + Good::Tools as usize
+            - 1;
+        initial.values[base * count + broker] = seller as u64;
+        initial.values[(base + CommercialAccount::Volume as usize) * count + broker] = 100;
+        let device = crate::simulation::tests::device(64)?;
+        let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
+            &initial.values,
+            count,
+            simulation.config.state_stride as usize,
+        ));
+        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        simulation.device_market(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            Trace::Discard,
+            &mut PhaseEvidence::default(),
+        )?;
+        let state = simulation.download()?;
+        let activity = state.brokerage(&scenario, broker).unwrap();
+        assert!(activity.units > 0);
+        assert_eq!(activity.commission, 2 * activity.units);
+        assert_eq!(state.get(Field::Cash, broker), activity.commission);
+        assert_eq!(
+            state.get(Field::Cash, seller) - initial.get(Field::Cash, seller),
+            80 * activity.units
+        );
+        assert_eq!(
+            initial.get(Field::Cash, buyer) - state.get(Field::Cash, buyer),
+            82 * activity.units
+        );
+        assert_eq!(state.get(Field::Transit, buyer), activity.units);
+        assert_eq!(state.get(Field::Transit, broker), 0);
+        let relationship = state
+            .trading_relationship(&scenario, buyer, Good::Tools)
+            .unwrap();
+        assert_eq!(relationship.supplier, 2);
+        assert_eq!(relationship.trade_volume, activity.units);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_staple_orders_preserve_checkout_lottery_inventory_and_unfilled_demand_on_gpu()
+    -> Result<()> {
+        let scenario = Scenario::industrial(6145, 42, Experiment::Baseline)?;
+        let mut initial = scenario.initial()?;
+        let actors = initial.actors.len();
+        let scenario_households = scenario.population_rows();
+        let retail = scenario.fields() - RetailAccount::FIELDS;
+        for actor in 0..actors {
+            if initial.actors.at(actor).kind == 0 {
+                initial.set(Field::Bread, actor, 0);
+                initial.set(Field::Flour, actor, 0);
+                initial.set(Field::Grain, actor, 0);
+                initial.set(Field::LivingMembers, actor, 3);
+                initial.set(Field::FoodNeed, actor, 3);
+                initial.set(Field::NutritionNeed, actor, 2);
+                initial.set(Field::LandPlots, actor, 1);
+                initial.set(Field::HouseholdBudget, actor, 960);
+                initial.set(
+                    Field::Cash,
+                    actor,
+                    match actor % 10 {
+                        0 => 0,
+                        1 => 1,
+                        _ => 10_000,
+                    },
+                );
+            } else {
+                let price = 2 + (actor % 23) as u64;
+                initial.set(Field::EnterpriseModel, actor, EnterpriseModel::Store as u64);
+                initial.set(
+                    Field::EnterpriseStatus,
+                    actor,
+                    EnterpriseState::Operating as u64,
+                );
+                initial.set(Field::RetailOpen, actor, 20);
+                initial.set(Field::Sales, actor, 0);
+                initial.set(Field::Price, actor, price);
+                initial.set(Field::Bread, actor, 3);
+                initial.set(Field::Flour, actor, actor as u64 % 7);
+                initial.set(Field::Grain, actor, 5);
+                for good in [Good::Bread, Good::Flour, Good::Grain] {
+                    initial.values[(retail + good as usize - 1) * actors + actor] = price;
+                }
+            }
+        }
+        let device = crate::simulation::tests::device(64)?;
+        let mut actual = Simulation::new(scenario.clone(), device.clone())?;
+        let mut reference = Simulation::new(scenario, device.clone())?;
+        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
+            &initial.values,
+            actors,
+            actual.config.state_stride as usize,
+        ));
+        for simulation in [&actual, &reference] {
+            device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        }
+        for market in [
+            Market::Household,
+            Market::Input(Good::Flour),
+            Market::Input(Good::Grain),
+        ] {
+            for (simulation, trace) in [
+                (&mut actual, Trace::Discard),
+                (&mut reference, Trace::Record),
+            ] {
+                ProvisionMarket {
+                    market,
+                    provisioning: match market {
+                        Market::Household => Provisioning::Choice,
+                        _ => Provisioning::Standard,
+                    },
+                }
+                .clear(simulation, trace, &mut PhaseEvidence::default())?;
+            }
+            let observed = actual.download()?;
+            let expected = reference.download()?;
+            assert_eq!(
+                observed
+                    .values
+                    .iter()
+                    .zip(&expected.values)
+                    .enumerate()
+                    .find(|(_, (a, b))| a != b)
+                    .map(|(i, (a, b))| (i / actors, i % actors, a, b)),
+                None,
+                "{market:?}"
+            );
+            assert_eq!(
+                &device.read(&actual.work.feedback)?[CONTROL_WORDS..],
+                &device.read(&reference.work.feedback)?[CONTROL_WORDS..]
+            );
+            if market == Market::Input(Good::Flour) {
+                assert!(
+                    (0..scenario_households).any(|actor| observed.get(Field::Flour, actor) > 0)
+                );
+            }
+            if market == Market::Input(Good::Grain) {
+                assert!(
+                    (0..scenario_households).any(|actor| observed.get(Field::Grain, actor) > 0)
+                );
+            }
+            if market == Market::Household {
+                assert!(
+                    observed
+                        .actors
+                        .firm_indices()
+                        .filter(|&shop| observed.get(Field::Sales, shop) > 0)
+                        .count()
+                        >= 9
+                );
+            }
+        }
+        Ok(())
     }
 }

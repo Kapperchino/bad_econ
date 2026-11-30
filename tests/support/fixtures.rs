@@ -2,10 +2,21 @@ use anyhow::Result;
 use bad_econ::{
     domain::{
         Experiment, FirmSeed, Good, HouseholdSeed, Population, Position, ResourceMap,
-        ResourceRegion, Scenario, ScenarioConfig, Technique,
+        ResourceRegion, Scenario, ScenarioConfig, Technique, enterprise,
     },
     simulation::analytics::{Coefficient, SparseMatrix},
 };
+
+pub(super) fn merchant_site(firm: u64, good: Good) -> enterprise::MerchantSite {
+    enterprise::MerchantSite {
+        firm,
+        good,
+        handling_minutes: 1,
+        units_per_shift: 24,
+        reserve_days: 3,
+        margin_per_mille: 100,
+    }
+}
 
 pub(super) struct WoodFirms {
     pub seed: u64,
@@ -98,4 +109,37 @@ pub(super) fn uniform_matrix(
     denominator: u32,
 ) -> Result<SparseMatrix> {
     dense_matrix(rows, columns, numerators, std::iter::repeat(denominator))
+}
+
+pub(crate) fn add_bread_shops(
+    config: &mut ScenarioConfig,
+    shops: std::ops::Range<u64>,
+    position: Position,
+    cash: u64,
+) -> Result<()> {
+    let population = config.population.as_mut().unwrap();
+    for identity in shops {
+        population.firms.push(FirmSeed {
+            identity,
+            owner: 1,
+            position,
+            good: Good::Bread,
+            cash,
+            inventories: [0; Good::COUNT],
+            capacity: 1,
+            technique: Technique::new(1, 1, 1)?,
+            wage: 1,
+            price: 10,
+        });
+        config.distributors.push(enterprise::Distributor {
+            firm: identity,
+            good: Good::Bread,
+            handling_minutes: 1,
+            units_per_shift: 1,
+            reserve_days: 1,
+            margin_per_mille: 250,
+        });
+    }
+    config.firms = population.firms.len() as u32;
+    Ok(())
 }

@@ -49,6 +49,7 @@ impl Company {
 pub enum BusinessLine {
     Production(Good),
     Distribution(Good),
+    Retail(Good),
 }
 
 impl BusinessLine {
@@ -57,6 +58,7 @@ impl BusinessLine {
         match model {
             value if value == EnterpriseModel::Producer as u64 => Ok(Self::Production(good)),
             value if value == EnterpriseModel::Distributor as u64 => Ok(Self::Distribution(good)),
+            value if value == EnterpriseModel::Store as u64 => Ok(Self::Retail(good)),
             _ => Err(anyhow!("unknown enterprise model {model}")),
         }
     }
@@ -68,6 +70,7 @@ impl std::fmt::Display for BusinessLine {
             Self::Production(Good::Housing) => formatter.write_str("Housing landlord"),
             Self::Production(Good::Railway) => formatter.write_str("Railway operator"),
             Self::Production(good) => write!(formatter, "{good} producer"),
+            Self::Retail(good) => write!(formatter, "{good} store"),
             Self::Distribution(good) => write!(formatter, "{good} distributor"),
         }
     }

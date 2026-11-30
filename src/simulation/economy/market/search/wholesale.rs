@@ -1,0 +1,822 @@
+use super::*;
+use crate::domain::{enterprise::EnterpriseState, wholesale::*};
+use crate::simulation::DeviceEconomy;
+
+#[cube]
+fn region_freight(radius: u32, origin: usize, source: usize) -> usize {
+    comptime!(TRIP_FARES) + radius as usize + 1 + origin * comptime!(REGIONS) + source
+}
+
+#[cube]
+fn quote_slot(radius: u32, firm: usize) -> usize {
+    comptime!(TRIP_FARES + 1 + REGIONS * REGIONS) + radius as usize + firm * comptime!(QUOTE_WORDS)
+}
+
+#[derive(CubeType)]
+struct RegionDirectory {
+    firm_regions: usize,
+    site_heads: usize,
+    site_links: usize,
+    row_stride: usize,
+    rows: usize,
+    sellers: usize,
+}
+
+#[cube]
+impl RegionDirectory {
+    fn new(base: usize, firms: u32) -> Self {
+        let regions = min(firms, comptime!(REGIONS as u32));
+        let firm_regions = base + comptime!(FIRM_REGIONS);
+        let site_heads = firm_regions + firms as usize;
+        let site_links = site_heads + firms as usize;
+        let rows = site_links + firms as usize;
+        let row_stride =
+            comptime!(ROW_HEADER) + ceildiv(regions, comptime!(REGIONS_PER_WORD as u32)) as usize;
+        RegionDirectory {
+            firm_regions,
+            site_heads,
+            site_links,
+            row_stride,
+            rows,
+            sellers: rows + comptime!(Good::COUNT) * regions as usize * row_stride,
+        }
+    }
+
+    fn site(&self, x: u32, y: u32, firms: u32) -> usize {
+        let hash = x * 0x9e3779b9u32 ^ y * 0x85ebca6bu32;
+        self.site_heads + ((hash ^ (hash >> 16)) % firms) as usize
+    }
+
+    fn row(&self, good: usize, origin: usize) -> usize {
+        self.rows + (origin * comptime!(Good::COUNT) + good) * self.row_stride
+    }
+
+    fn listing(&self, config: &EconomyConfig, good: usize, firm: u32) -> usize {
+        self.sellers
+            + 2 * (good * (config.actors - config.first_firm) as usize
+                + (firm - config.first_firm) as usize)
+    }
+}
+
+#[cube]
+fn start(actors: u32) -> usize {
+    comptime!(market::farm_offers::MAILBOX_START) + 2 * actors as usize
+}
+
+pub(in crate::simulation) fn publish(gpu: DeviceEconomy<'_>) {
+    let firms = gpu.config.actors - gpu.config.first_firm;
+    if firms > 0 {
+        let device = gpu.device;
+        let dim = CubeDim::new_1d(device.workgroup);
+        reset_prices::launch(
+            &device.client,
+            device.count(REGIONAL_ASKS.max(firms as usize)),
+            dim,
+            gpu.config.market_table.buffer_arg(),
+            gpu.config.actors,
+            gpu.config.price_table.buffer_arg(),
+            firms,
+            gpu.config.search_radius,
+        );
+        list_wholesalers::launch(
+            &device.client,
+            device.count(firms as usize),
+            dim,
+            gpu.state.buffer_arg(),
+            gpu.actors.buffer_arg(),
+            gpu.config.launch(),
+            gpu.config.market_table.buffer_arg(),
+        );
+        cheapest_warehouses::launch(
+            &device.client,
+            device.count(LOWEST_ASKS),
+            dim,
+            gpu.actors.buffer_arg(),
+            gpu.config.market_table.buffer_arg(),
+            gpu.config.launch(),
+        );
+        rank_regions::launch(
+            &device.client,
+            CubeCount::Static(firms.min(REGIONS as u32), Good::COUNT as u32, 1),
+            dim,
+            gpu.config.market_table.buffer_arg(),
+            gpu.config.actors,
+            gpu.config.search_radius,
+            gpu.config.first_firm,
+            gpu.config.price_table.buffer_arg(),
+        );
+    }
+}
+
+#[cube(launch)]
+fn reset_prices(table: &mut [u32], actors: u32, quotes: &mut [u32], firms: u32, radius: u32) {
+    let slot = ABSOLUTE_POS;
+    if slot < firms as usize {
+        quotes[quote_slot(radius, slot)] = 0;
+        table[RegionDirectory::new(start(actors), firms).site_heads + slot] = 0;
+    }
+    if slot == 0 {
+        table[start(actors) + comptime!(ORIGIN_COUNT)] = 0;
+    }
+    if slot < comptime!(REGIONS) {
+        table[start(actors) + comptime!(ORIGIN_FLAGS) + slot] = 0;
+    }
+    if slot < comptime!(Good::COUNT) {
+        table[start(actors) + comptime!(OFFER_COUNTS) + slot] = 0;
+    }
+    if slot < comptime!(REGIONAL_ASKS) {
+        table[start(actors) + slot] = select(slot < comptime!(LOWEST_ASKS), 0, u32::MAX);
+    }
+}
+
+#[cube(launch)]
+fn list_wholesalers(
+    state: &mut [u32],
+    actors: &[u32],
+    config: EconomyConfig,
+    table: &[Atomic<u32>],
+) {
+    let firm = config.first_firm + ABSOLUTE_POS as u32;
+    if firm < config.actors {
+        let economy = EconomyView::new(state, actors, &config);
+        let ledger = &economy.ledger;
+        if pricing::distributor(ledger, firm) {
+            let base = start(config.actors);
+            let dir = RegionDirectory::new(base, config.actors - config.first_firm);
+            let region = observation::histogram_region(&economy.actors, &config, firm) as usize;
+            table[dir.firm_regions + (firm - config.first_firm) as usize].store(region as u32);
+            if table[base + comptime!(ORIGIN_FLAGS) + region].exchange(1) == 0 {
+                let slot = table[base + comptime!(ORIGIN_COUNT)].fetch_add(1);
+                table[base + comptime!(ORIGIN_IDS) + region].store(slot);
+                table[base + comptime!(ORIGINS) + slot as usize].store(region as u32);
+            }
+            let open = ledger.number(Field::EnterpriseStatus, firm)
+                == comptime!(EnterpriseState::Operating as u32)
+                && lt(
+                    ledger.value(Field::Sales, firm),
+                    ledger.value(Field::RetailOpen, firm),
+                );
+            let firms = config.actors - config.first_firm;
+            let member = firm - config.first_firm;
+            let site = dir.site(economy.actors.x(firm), economy.actors.y(firm), firms);
+            let previous = table[site].exchange(member + 1);
+            table[dir.site_links + member as usize].store(previous);
+            for good in 1..Good::COUNT as u32 + 1 {
+                let index = (good - 1) as usize;
+                let record = dir.listing(&config, index, firm);
+                let mut ask = 0u32;
+                if open
+                    && good != comptime!(Good::Construction as u32)
+                    && !equal(ledger.value_at(good, firm), zero())
+                {
+                    let terms = household_production::TradeFields::new(
+                        &economy.actors,
+                        &config,
+                        firm,
+                        good,
+                    );
+                    ask = ledger.number_at(terms.price, firm);
+                    if ask > 0 {
+                        let cell = index * comptime!(REGIONS) + region;
+                        let previous = table[base + cell].exchange(firm - config.first_firm + 1);
+                        table[record].store(previous);
+                    }
+                }
+                table[record + 1].store(ask);
+            }
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct WarehouseListings {
+    records: usize,
+    head: usize,
+}
+
+#[cube]
+impl WarehouseListings {
+    fn record(&self, link: u32) -> usize {
+        self.records + 2 * (link - 1) as usize
+    }
+
+    fn merge(&self, table: &[Atomic<u32>], left: u32, right: u32) -> u32 {
+        let mut left = left;
+        let mut right = right;
+        let mut tail = self.head;
+        while left != 0 && right != 0 {
+            let a = self.record(left);
+            let b = self.record(right);
+            let left_ask = table[a + 1].load();
+            let right_ask = table[b + 1].load();
+            let take_left = left_ask < right_ask || (left_ask == right_ask && left < right);
+            let record = select(take_left, a, b);
+            let next = table[record].load();
+            table[tail].store(select(take_left, left, right));
+            left = select(take_left, next, left);
+            right = select(take_left, right, next);
+            tail = record;
+        }
+        table[tail].store(max(left, right));
+        table[self.head].load()
+    }
+}
+
+#[cube(launch)]
+fn cheapest_warehouses(actors: &[u32], table: &[Atomic<u32>], config: EconomyConfig) {
+    let cell = ABSOLUTE_POS;
+    if cell < comptime!(LOWEST_ASKS) {
+        let base = start(config.actors);
+        let mut link = table[base + cell].load();
+        if link != 0 {
+            let good = cell / comptime!(REGIONS);
+            let dir = RegionDirectory::new(base, config.actors - config.first_firm);
+            let lists = WarehouseListings {
+                records: dir.listing(&config, good, config.first_firm),
+                head: base + cell,
+            };
+            let mut runs = Array::<u32>::new(u32::BITS as usize);
+            let mut count = 0u32;
+            let sites = ActorTable::new(actors);
+            let mut min_x = config.map_size;
+            let mut min_y = config.map_size;
+            let mut max_x = 0u32;
+            let mut max_y = 0u32;
+            let mut min_sum = 2 * config.map_size;
+            let mut min_difference = 2 * config.map_size;
+            let mut max_sum = 0u32;
+            let mut max_difference = 0u32;
+            while link != 0 {
+                let seller = config.first_firm + link - 1;
+                let x = sites.x(seller);
+                let y = sites.y(seller);
+                min_x = min(min_x, x);
+                max_x = max(max_x, x);
+                min_y = min(min_y, y);
+                max_y = max(max_y, y);
+                let sum = x + y;
+                let difference = x + config.map_size - y;
+                min_sum = min(min_sum, sum);
+                max_sum = max(max_sum, sum);
+                min_difference = min(min_difference, difference);
+                max_difference = max(max_difference, difference);
+                let record = dir.listing(&config, good, seller);
+                let next = table[record].load();
+                table[record].store(0);
+                let mut run = link;
+                let mut level = 0u32;
+                while (count >> level) & 1 != 0 {
+                    run = lists.merge(table, runs[level as usize], run);
+                    level += 1;
+                }
+                runs[level as usize] = run;
+                count += 1;
+                link = next;
+            }
+            let mut head = 0u32;
+            let mut level = 0u32;
+            while count != 0 {
+                if count & 1 != 0 {
+                    head = lists.merge(table, runs[level as usize], head);
+                }
+                count >>= 1;
+                level += 1;
+            }
+            table[base + comptime!(LIVE_HEADS) + cell].store(head);
+            let ask = table[lists.record(head) + 1].load();
+            table[base + comptime!(LOWEST_ASKS) + good].fetch_min(ask);
+            table[base + comptime!(REGIONAL_ASKS) + cell].store(ask);
+            let bounds = base + comptime!(WAREHOUSE_BOUNDS) + comptime!(BOUND_WORDS) * cell;
+            table[bounds].store(min_x);
+            table[bounds + 1].store(max_x);
+            table[bounds + 2].store(min_y);
+            table[bounds + 3].store(max_y);
+            table[bounds + 4].store(min_sum);
+            table[bounds + 5].store(max_sum);
+            table[bounds + 6].store(min_difference);
+            table[bounds + 7].store(max_difference);
+            let slot = table[base + comptime!(OFFER_COUNTS) + good].fetch_add(1);
+            table[base + comptime!(OFFER_REGIONS) + good * comptime!(REGIONS) + slot as usize]
+                .store((cell % comptime!(REGIONS)) as u32);
+        }
+    }
+}
+
+#[cube]
+pub(super) fn refresh_offers(input: &mut SearchInput) {
+    let good = input.parameters.traded_good();
+    let base = start(input.config.actors);
+    let index = (good - 1) as usize;
+    let slot = ABSOLUTE_POS;
+    let count = input.config.market_table[base + comptime!(OFFER_COUNTS) + index];
+    if input.config.market_table[base + comptime!(LOWEST_ASKS) + index] > 0 && slot < count as usize
+    {
+        let offset = index * comptime!(REGIONS);
+        let region = input.config.market_table[base + comptime!(OFFER_REGIONS) + offset + slot];
+        let dir = RegionDirectory::new(base, input.config.actors - input.config.first_firm);
+        let mut tail = base + comptime!(LIVE_HEADS) + offset + region as usize;
+        let mut link = input.config.market_table[tail];
+        while link != 0 {
+            let seller = input.config.first_firm + link - 1;
+            let record = dir.listing(&input.config, index, seller);
+            let next = input.config.market_table[record];
+            let available = can_sell(
+                &EconomyView::new(&mut input.state, &input.actors, &input.config),
+                seller,
+                good,
+            );
+            if available {
+                tail = record;
+            } else {
+                input.config.market_table[tail] = next;
+            }
+            link = next;
+        }
+    }
+}
+
+#[cube(launch)]
+fn rank_regions(table: &mut [u32], actors: u32, radius: u32, first_firm: u32, prices: &[u32]) {
+    let base = start(actors);
+    let slot = CUBE_POS_X as usize;
+    let good = CUBE_POS_Y as usize;
+    let offers = table[base + comptime!(OFFER_COUNTS) + good];
+    if offers > 0 && slot < table[base + comptime!(ORIGIN_COUNT)] as usize {
+        let dir = RegionDirectory::new(base, actors - first_firm);
+        let origin = table[base + comptime!(ORIGINS) + slot] as usize;
+        let length = max(32u32, 1u32 << (32 - (offers - 1).leading_zeros()));
+        let mut keys = Shared::<[u64]>::new_slice(REGIONS);
+        let mut slot = UNIT_POS;
+        let mut occupied = 0u32;
+        while slot < length {
+            let mut key = u64::cast_from(u64::MAX);
+            if slot < offers {
+                let source = table
+                    [base + comptime!(OFFER_REGIONS) + good * comptime!(REGIONS) + slot as usize]
+                    as usize;
+                let cell = good * comptime!(REGIONS) + source;
+                let ask = table[base + comptime!(REGIONAL_ASKS) + cell];
+                let freight = prices[region_freight(radius, origin, source)];
+                let floor = u64::cast_from(ask) + u64::cast_from(freight);
+                if floor < u64::cast_from(u32::MAX) {
+                    let leader = first_firm + table[base + cell] - 1;
+                    key = (floor << 32) | u64::cast_from(leader);
+                    occupied += 1;
+                }
+            }
+            keys[slot as usize] = key;
+            slot += CUBE_DIM;
+        }
+        let count = parallel::reduce::<u32>(occupied, comptime!(Reduction::Sum));
+        sync_cube();
+        sorting::sort_pairs(&mut keys, length);
+        let row = dir.row(good, CUBE_POS_X as usize);
+        if UNIT_POS == 0 {
+            table[row] = count;
+            table[row + 1] = u32::cast_from(keys[0] >> 32);
+            table[row + 2] = u32::cast_from(keys[0]);
+        }
+        let mut word = UNIT_POS;
+        while word * comptime!(REGIONS_PER_WORD as u32) < count {
+            let mut packed = 0u32;
+            #[unroll]
+            for byte in 0..comptime!(REGIONS_PER_WORD as u32) {
+                let rank = word * comptime!(REGIONS_PER_WORD as u32) + byte;
+                if rank < count {
+                    let leader = u32::cast_from(keys[rank as usize]);
+                    let source = table[dir.firm_regions + (leader - first_firm) as usize];
+                    packed |= source << (byte * 8);
+                }
+            }
+            table[row + comptime!(ROW_HEADER) + word as usize] = packed;
+            word += CUBE_DIM;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation::economy) enum RegionSearch {
+    Buyer,
+    Workgroup,
+}
+
+#[cube]
+fn bid_key(price: u64, seller: u32) -> u64 {
+    (min(price, u64::cast_from(u32::MAX)) << 32) | u64::cast_from(seller)
+}
+
+#[cube]
+fn delivered_bid(economy: &EconomyView<'_>, buyer: u32, seller: u32, quote: u32) -> u64 {
+    let config = economy.ledger.config;
+    let trip = economy.actors.distance(buyer, seller);
+    let freight =
+        config.price_table[comptime!(TRIP_FARES) + min(trip, config.search_radius) as usize].load();
+    let key = bid_key(u64::cast_from(quote) + u64::cast_from(freight), seller);
+    select(trip <= config.search_radius, key, u64::MAX)
+}
+
+#[cube]
+fn available_bid(economy: &EconomyView<'_>, seller: u32, good: u32, key: u64, best: u64) -> u64 {
+    let mut bid = best;
+    if key < best && can_sell(economy, seller, good) {
+        bid = key;
+    }
+    bid
+}
+
+#[derive(CubeType)]
+pub(super) struct WarehouseQuote {
+    pub seller: u32,
+    pub delivered: u32,
+}
+
+#[cube]
+fn can_sell(economy: &EconomyView<'_>, seller: u32, good: u32) -> bool {
+    !equal(economy.ledger.value_at(good, seller), zero())
+        && !equal(exchange::capacity(&economy.ledger, seller), zero())
+}
+
+#[derive(CubeType)]
+struct WarehouseRegion {
+    cell: usize,
+    live: u32,
+    bound: u64,
+}
+
+#[cube]
+impl WarehouseRegion {
+    fn at(
+        config: &EconomyConfig,
+        base: usize,
+        row: usize,
+        slot: u32,
+        index: usize,
+        origin: usize,
+    ) -> Self {
+        let packed = config.market_table
+            [row + comptime!(ROW_HEADER) + slot as usize / comptime!(REGIONS_PER_WORD)];
+        let region = ((packed >> ((slot % comptime!(REGIONS_PER_WORD as u32)) * 8)) & 255) as usize;
+        let cell = index * comptime!(REGIONS) + region;
+        let freight =
+            config.price_table[region_freight(config.search_radius, origin, region)].load();
+        let ask = config.market_table[base + comptime!(REGIONAL_ASKS) + cell];
+        let leader = config.first_firm + config.market_table[base + cell] - 1;
+        WarehouseRegion {
+            cell,
+            live: config.market_table[base + comptime!(LIVE_HEADS) + cell],
+            bound: bid_key(u64::cast_from(ask) + u64::cast_from(freight), leader),
+        }
+    }
+
+    fn best_offer(
+        &self,
+        economy: &EconomyView<'_>,
+        dir: &RegionDirectory,
+        location: &BuyerLocation,
+        buyer: u32,
+        good: u32,
+        first: u32,
+        incumbent: u64,
+    ) -> u64 {
+        let config = economy.ledger.config;
+        let base = start(config.actors);
+        let bounds = base + comptime!(WAREHOUSE_BOUNDS) + comptime!(BOUND_WORDS) * self.cell;
+        let min_x = config.market_table[bounds];
+        let max_x = config.market_table[bounds + 1];
+        let min_y = config.market_table[bounds + 2];
+        let max_y = config.market_table[bounds + 3];
+        let sum = location.x + location.y;
+        let difference = location.x + config.map_size - location.y;
+        let min_sum = config.market_table[bounds + 4];
+        let max_sum = config.market_table[bounds + 5];
+        let min_difference = config.market_table[bounds + 6];
+        let max_difference = config.market_table[bounds + 7];
+        let near = max(
+            location.distance_to_bounds(min_x, max_x, min_y, max_y),
+            max(
+                road::nearest(min_sum, max_sum, sum),
+                road::nearest(min_difference, max_difference, difference),
+            ),
+        );
+        let far = max(
+            road::farthest_axis(min_sum, max_sum, sum),
+            road::farthest_axis(min_difference, max_difference, difference),
+        );
+        let fares = comptime!(TRIP_FARES);
+        let freight =
+            config.price_table[fares + min(max(near, 1), config.search_radius) as usize].load();
+        let index = (good - 1) as usize;
+        let leader = config.first_firm + self.live - 1;
+        let ask = config.market_table[dir.listing(config, index, leader) + 1];
+        let bound = bid_key(u64::cast_from(ask) + u64::cast_from(freight), leader);
+        let mut best = incumbent;
+        if near <= config.search_radius && bound < best {
+            let uniform_fare = far <= config.search_radius
+                && config.price_table[fares + min(max(far, 1), config.search_radius) as usize]
+                    .load()
+                    == freight;
+            let mut link = self.live;
+            while link != 0 {
+                let seller = config.first_firm + link - 1;
+                let record = dir.listing(config, index, seller);
+                let quote = config.market_table[record + 1];
+                let floor = bid_key(u64::cast_from(quote) + u64::cast_from(freight), seller);
+                if floor < best
+                    && seller != first
+                    && seller != buyer
+                    && can_sell(economy, seller, good)
+                {
+                    let key = if uniform_fare {
+                        floor
+                    } else {
+                        delivered_bid(economy, buyer, seller, quote)
+                    };
+                    best = min(key, best);
+                }
+                link = select(floor < best, config.market_table[record], 0);
+            }
+        }
+        best
+    }
+}
+
+#[cube]
+fn search_regions(
+    economy: &EconomyView<'_>,
+    buyer: u32,
+    good: u32,
+    limit: u64,
+    #[comptime] search: RegionSearch,
+    #[comptime] scan: parallel::ScanMode,
+) -> u64 {
+    let config = economy.ledger.config;
+    let base = start(config.actors);
+    let location = BuyerLocation::new(&economy.actors, config, buyer);
+    let index = (good - 1) as usize;
+    let mut best = bid_key(limit, NO_ACTOR);
+    let firms = config.actors - config.first_firm;
+    let dir = RegionDirectory::new(base, firms);
+    let mut link = config.market_table[dir.site(location.x, location.y, firms)];
+    while link != 0 {
+        let seller = config.first_firm + link - 1;
+        if seller != buyer && economy.actors.distance(buyer, seller) == 0 {
+            let ask = config.market_table[dir.listing(config, index, seller) + 1];
+            if ask > 0 {
+                best = available_bid(
+                    economy,
+                    seller,
+                    good,
+                    bid_key(u64::cast_from(ask), seller),
+                    best,
+                );
+            }
+        }
+        link = config.market_table[dir.site_links + (link - 1) as usize];
+    }
+    let origin =
+        config.market_table[dir.firm_regions + (buyer - config.first_firm) as usize] as usize;
+    let row = dir.row(
+        index,
+        config.market_table[base + comptime!(ORIGIN_IDS) + origin] as usize,
+    );
+    let count = config.market_table[row];
+    let first_bound = (u64::cast_from(config.market_table[row + 1]) << 32)
+        | u64::cast_from(config.market_table[row + 2]);
+    let mut first = u32::new(comptime!(i64::from(NO_ACTOR)));
+    if count > 0 && first_bound < best {
+        let region = WarehouseRegion::at(config, base, row, 0, index, origin);
+        if region.live != 0 {
+            first = config.first_firm + region.live - 1;
+            if first != buyer && can_sell(economy, first, good) {
+                let quote = config.market_table[dir.listing(config, index, first) + 1];
+                best = min(best, delivered_bid(economy, buyer, first, quote));
+            }
+        }
+    }
+    let mut slot = match comptime!(search) {
+        RegionSearch::Buyer => 0u32,
+        RegionSearch::Workgroup => UNIT_POS,
+    };
+    let stride = match comptime!(search) {
+        RegionSearch::Buyer => 1u32,
+        RegionSearch::Workgroup => CUBE_DIM,
+    };
+    if count > 0 && first_bound < best {
+        while slot < count {
+            let region = WarehouseRegion::at(config, base, row, slot, index, origin);
+            if region.bound < best && region.live != 0 {
+                best = region.best_offer(economy, &dir, &location, buyer, good, first, best);
+            }
+            slot = select(region.bound >= best, count, slot + stride);
+        }
+        if let RegionSearch::Workgroup = comptime!(search) {
+            if comptime!(scan == parallel::ScanMode::Plane) && CUBE_DIM <= PLANE_DIM {
+                let cost = u32::cast_from(best >> 32);
+                let cheapest = plane_min(cost);
+                let seller = plane_min(select(cost == cheapest, u32::cast_from(best), NO_ACTOR));
+                best = (u64::cast_from(cheapest) << 32) | u64::cast_from(seller);
+            } else {
+                best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum));
+                sync_cube();
+            }
+        }
+    }
+    best
+}
+
+#[cube]
+fn search_rail(
+    economy: &EconomyView<'_>,
+    buyer: u32,
+    good: u32,
+    cash: Ticks,
+    limit: u64,
+    #[comptime] search: RegionSearch,
+) -> u64 {
+    let config = economy.ledger.config;
+    let base = start(config.actors);
+    let firms = config.actors - config.first_firm;
+    let directory = RegionDirectory::new(base, firms);
+    let good_index = (good - 1) as usize;
+    let regions = config.market_table[base + comptime!(OFFER_COUNTS) + good_index];
+    let mut region = match comptime!(search) {
+        RegionSearch::Buyer => 0u32,
+        RegionSearch::Workgroup => UNIT_POS,
+    };
+    let stride = match comptime!(search) {
+        RegionSearch::Buyer => 1u32,
+        RegionSearch::Workgroup => CUBE_DIM,
+    };
+    let buyer_access = BuyerLocation::new(&economy.actors, config, buyer).access;
+    let mut best = bid_key(limit, NO_ACTOR);
+    while region < regions {
+        let index = config.market_table
+            [base + comptime!(OFFER_REGIONS) + good_index * comptime!(REGIONS) + region as usize];
+        let mut link = config.market_table
+            [base + comptime!(LIVE_HEADS) + good_index * comptime!(REGIONS) + index as usize];
+        while link != 0 {
+            let seller = config.first_firm + link - 1;
+            let record = directory.listing(config, good_index, seller);
+            let ask = config.market_table[record + 1];
+            let trip = economy.actors.distance(buyer, seller);
+            if seller != buyer && trip <= config.search_radius && can_sell(economy, seller, good) {
+                let request = railway::DeliveryRequest {
+                    buyer,
+                    seller,
+                    trip,
+                    buyer_access,
+                };
+                let shipment = cartage::TransportQuote::new(economy, &request);
+                if u64::cast_from(shipment.budget_price(ask)) <= native(cash) {
+                    best = min(
+                        best,
+                        bid_key(u64::cast_from(shipment.buyer_price(ask)), seller),
+                    );
+                }
+            }
+            link = select(
+                u64::cast_from(ask) <= (best >> 32),
+                config.market_table[record],
+                0,
+            );
+        }
+        region += stride;
+    }
+    if let RegionSearch::Workgroup = comptime!(search) {
+        best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum));
+        sync_cube();
+    }
+    best
+}
+
+#[cube]
+pub(super) fn source(
+    economy: &EconomyView<'_>,
+    buyer: u32,
+    good: u32,
+    cash: Ticks,
+    #[comptime] search: RegionSearch,
+    #[comptime] scan: parallel::ScanMode,
+) -> WarehouseQuote {
+    let config = economy.ledger.config;
+    let ceiling = market::distribution::resale_ceiling(economy, buyer, good);
+    let limit = min(native(cash), u64::cast_from(ceiling - min(ceiling, 1)));
+    let mut best = bid_key(limit, NO_ACTOR);
+    let lowest =
+        config.market_table[start(config.actors) + comptime!(LOWEST_ASKS) + (good - 1) as usize];
+    if lowest > 0 && u64::cast_from(lowest) <= limit {
+        let slot = quote_slot(config.search_radius, (buyer - config.first_firm) as usize);
+        let mut search_needed = true;
+        if !config.railway.has_routes() && config.price_table[slot].load() == good {
+            let price = u64::cast_from(config.price_table[slot + 1].load());
+            let seller = config.price_table[slot + 2].load();
+            if seller == NO_ACTOR {
+                search_needed = limit > price;
+            } else if limit < price {
+                search_needed = false;
+            } else if can_sell(economy, seller, good) {
+                best = bid_key(price, seller);
+                search_needed = false;
+            }
+        }
+        if search_needed {
+            if config.railway.has_routes() {
+                best = search_rail(economy, buyer, good, cash, limit, comptime!(search));
+            } else {
+                best = search_regions(
+                    economy,
+                    buyer,
+                    good,
+                    limit,
+                    comptime!(search),
+                    comptime!(scan),
+                );
+            }
+            if let RegionSearch::Workgroup = comptime!(search) {
+                sync_cube();
+            }
+            if comptime!(matches!(search, RegionSearch::Buyer)) || UNIT_POS == 0 {
+                config.price_table[slot + 1].store(u32::cast_from(best >> 32));
+                config.price_table[slot + 2].store(u32::cast_from(best));
+                config.price_table[slot].store(good);
+            }
+        }
+    }
+    WarehouseQuote {
+        seller: u32::cast_from(best),
+        delivered: u32::cast_from(best >> 32),
+    }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn consider(
+    economy: &EconomyView<'_>,
+    control: &[Atomic<u32>],
+    parameters: &EconomyParameters,
+    buyer: u32,
+    wanted: Ticks,
+    cash: Ticks,
+    proposal: &mut MarketProposal,
+    score: &mut Ticks,
+    #[comptime] search: RegionSearch,
+) -> bool {
+    let config = economy.ledger.config;
+    let mut complete = false;
+    if comptime!(matches!(
+        parameters.market,
+        MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
+    )) && buyer >= config.first_firm
+        && pricing::distributor(&economy.ledger, buyer)
+    {
+        let quote = source(
+            economy,
+            buyer,
+            parameters.traded_good(),
+            cash,
+            comptime!(search),
+            comptime!(parameters.scan),
+        );
+        let seller = quote.seller;
+        if seller != NO_ACTOR {
+            let offer = OfferRequest {
+                buyer,
+                seller,
+                trip: economy.actors.distance(buyer, seller),
+                buyer_access: BuyerLocation::new(&economy.actors, economy.ledger.config, buyer)
+                    .access,
+                demand: BuyerDemand {
+                    wanted,
+                    purchasing_power: cash,
+                },
+            }
+            .evaluate(economy, control, parameters);
+            if offer.eligible && (proposal.peer == NO_ACTOR || lt(offer.score, *score)) {
+                proposal.peer = seller;
+                proposal.trip = offer.trip;
+                proposal.quantity = offer.quantity;
+                *score = offer.score;
+            }
+        }
+        if comptime!(
+            parameters.market == MarketFlag::Input(InputMarket::Grain)
+                && config.separate_stores == Feature::Enabled
+        ) && proposal.peer != NO_ACTOR
+        {
+            let published = config.market_table
+                [start(config.actors) + comptime!(LOWEST_ASKS) + Good::Grain as usize - 1]
+                > 0;
+            let maximum_days = max(ceildiv(config.search_radius, config.shipment_speed), 1);
+            let penalty = u64::cast_from(config.delivery_penalty);
+            let maximum_score = u64::cast_from(market::distribution::resale_ceiling(
+                economy,
+                buyer,
+                Good::Grain as u32,
+            )) + penalty * u64::cast_from(maximum_days);
+            complete = published
+                && (seller == NO_ACTOR
+                    || (maximum_score <= u64::cast_from(u32::MAX)
+                        && native(*score) <= u64::cast_from(quote.delivered) + penalty));
+        }
+    }
+    complete
+}

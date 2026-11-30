@@ -38,6 +38,10 @@ impl HouseholdRation {
         }
     }
 
+    pub fn shopping_days(config: &EconomyConfig) -> u32 {
+        2 * config.coverage
+    }
+
     pub fn minimum(&self) -> u32 {
         select(self.nutrition > 0, self.nutrition, self.desired)
     }
@@ -59,7 +63,7 @@ impl HouseholdRation {
     }
 
     pub fn consumption_reserve(&self, config: &EconomyConfig) -> Ticks {
-        times32(self.nutrition, config.coverage + config.ring - 2)
+        times32(self.nutrition, Self::shopping_days(config) - 1)
     }
 }
 

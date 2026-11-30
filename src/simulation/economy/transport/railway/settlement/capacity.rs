@@ -127,6 +127,7 @@ pub(super) struct CapacityRequest<'a> {
     path: &'a FreightRoute,
     quantity: Ticks,
     sender: u32,
+    deposit: Ticks,
 }
 
 #[cube]
@@ -136,6 +137,7 @@ impl<'a> CapacityRequest<'a> {
         path: &'a FreightRoute,
         quantity: Ticks,
         sender: u32,
+        deposit: Ticks,
     ) -> Self {
         CapacityRequest::<'a> {
             config: &input.config,
@@ -144,6 +146,7 @@ impl<'a> CapacityRequest<'a> {
             path,
             quantity,
             sender,
+            deposit,
         }
     }
 
@@ -154,7 +157,10 @@ impl<'a> CapacityRequest<'a> {
     fn funded(&self) -> bool {
         !lt(
             self.available(self.sender),
-            times(self.quantity, self.path.fee).record(self.control),
+            positive(
+                times(self.quantity, self.path.fee).record(self.control),
+                self.deposit,
+            ),
         )
     }
 

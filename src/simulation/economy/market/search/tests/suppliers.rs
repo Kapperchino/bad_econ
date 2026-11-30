@@ -54,6 +54,7 @@ impl GpuPass<EmptyPreparationInput> for CheckEmptyPreparation {
                 &mut input.scratch,
                 &mut input.searches,
                 comptime!(input.mode),
+                comptime!(super::super::ShopDirectory::Build),
             ),
         }
     }

@@ -463,6 +463,10 @@ fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Res
                 actual[5 * capacity + slot],
                 if first { slot as u32 } else { u32::MAX }
             );
+            if first {
+                let length = expected[slot..].partition_point(|next| next % 13 == buyer % 13);
+                assert_eq!(actual[6 * capacity + slot], length as u32);
+            }
         }
         assert_eq!(
             device.read(&buffers.control)?[orders::RANGE_SLOTS_WORD],

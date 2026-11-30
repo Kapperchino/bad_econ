@@ -117,6 +117,51 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
 }
 
 #[test]
+fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()> {
+    let mut config = heating_scenario(3)?.config().clone();
+    config.economy = Economy::Industrial;
+    config.distribution_rate = 0;
+    config.behavior.price_response = 0;
+    config.search_radius = 400;
+    config.shipment_speed = 50;
+    let population = config.population.as_mut().unwrap();
+    population.households[0].cash = 3;
+    population.households[0].inventories[Good::Bread as usize - 1] = 100;
+    population.firms[0].price = 3;
+    population.firms[0].cash = 500;
+    population.firms[1].price = 1;
+    population.firms[1].cash = 500;
+    population.firms[1].position.x = 300;
+    population.households[2].position.x = 300;
+    config.stores = vec![
+        super::fixtures::merchant_site(4, Good::Wood),
+        super::fixtures::merchant_site(5, Good::Coal),
+    ];
+    let scenario = Scenario::new(config)?;
+    let mut initial = scenario.initial()?;
+    for (worker, identity) in [(1, 4), (2, 5)] {
+        let store = scenario.index_of(identity).unwrap();
+        initial.set(Field::Job, worker, store as u64 + 1);
+        initial.set(Field::JobDaysRemaining, worker, 5);
+    }
+    let mut simulation =
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    assert_eq!(state.get(Field::Transit, 0), 0);
+    assert_eq!(state.get(Field::Purchased, 0), 3);
+    assert_eq!(state.get(Field::Wood, 0), 0);
+    assert_eq!(state.get(Field::Cash, 0), 0);
+    assert_eq!(state.get(Field::OutboundFreight, 4), 0);
+    assert_eq!(
+        state.get(Field::BusinessRevenue, 4),
+        state.get(Field::Sales, 4)
+    );
+    assert_eq!(simulation.snapshot.cash, state.initial_cash);
+    Ok(())
+}
+
+#[test]
 fn unheated_exposure_has_a_distinct_cause_and_checkpoint_replay() -> Result<()> {
     let mut config = heating_scenario(3)?.config().clone();
     config.demography.mortality.cold_daily_ppm_at_seven_days = 100_000;

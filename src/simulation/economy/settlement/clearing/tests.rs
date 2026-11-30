@@ -249,9 +249,15 @@ impl GpuPass<EmptySellerProbeInput> for CompareEmptySeller {
                     &prior,
                 ),
                 EmptySellerExecution::Peer => {
-                    let mut balances = PeerBalances::new(&mut economy, &input.parameters, peer);
+                    let mut balances = PeerBalances::new(
+                        &mut economy,
+                        &input.parameters,
+                        peer,
+                        &input.proposals,
+                        &input.control,
+                    );
                     let status = balances.offer(
-                        &mut economy.ledger,
+                        &mut economy,
                         &mut input.proposals,
                         &input.control,
                         &input.parameters,
@@ -435,10 +441,12 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             let mut control = vec![0; simulation.control.meta.num_elements()];
             control[orders::SEARCHES_WORD] = 1;
             device.write(&simulation.control, &control);
-            device.write(&simulation.searches.requests, &[0]);
             let masks = count.div_ceil(32);
             let blocks = orders::search_blocks(count);
             let position = count - parameters.settlement_rotation as usize;
+            let mut requests = vec![0; simulation.searches.requests.meta.num_elements()];
+            requests[search::BREAD_PRIORITY_FIELD as usize * count] = (position + 1) as u32;
+            device.write(&simulation.searches.requests, &requests);
             let mut successes = vec![0; simulation.searches.successes.meta.num_elements()];
             successes[position / 32] = 1 << (position % 32);
             for block in 0..blocks {

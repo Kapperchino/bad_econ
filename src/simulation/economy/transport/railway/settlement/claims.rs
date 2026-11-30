@@ -361,7 +361,7 @@ impl FreightSettlementInput {
             resource: booking.seller,
             priority: booking.priority,
             buyer: booking.buyer,
-            amount: cost,
+            amount: positive(cost, booking.deposit),
         });
         let mut cursor = RegionCursor::new(&booking.path);
         let mut record = cursor.next(&self.config);

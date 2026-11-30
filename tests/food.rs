@@ -132,8 +132,13 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         for household in &mut population.households {
             household.inventories = Good::food([100, 0, 0]);
         }
-        population.firms[2].good = Good::Grain;
-        population.firms[2].technique = Technique::new(20, 0, 1)?;
+        config
+            .stores
+            .push(super::fixtures::merchant_site(6, Good::Flour));
+        population.firms[2].good = Good::Flour;
+        population.firms[2].cash = 10_000;
+        population.firms[2].price = 3;
+        population.firms[2].capacity = 50;
         let mill = &mut population.firms[1];
         mill.inventories = Good::food([5, 0, 0]);
         mill.technique = Technique::new(20, 5, 4)?;
@@ -142,11 +147,14 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
         let mill = scenario.index_of(5).unwrap();
+        let store = scenario.index_of(6).unwrap();
         initial.set(Field::LandPlots, 0, 1);
         initial.set(Field::MillingRemainder, 0, 4);
         initial.set(Field::Demand, mill, 4);
         initial.set(Field::Job, 1, mill as u64 + 1);
         initial.set(Field::JobDaysRemaining, 1, 5);
+        initial.set(Field::Job, 2, store as u64 + 1);
+        initial.set(Field::JobDaysRemaining, 2, 5);
         let mut simulation =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
         simulation.advance()?;
@@ -158,10 +166,15 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         assert_eq!(milled.get(Field::Grain, mill), 0);
         assert_eq!(milled.values[bread_output], 0);
         simulation.advance()?;
-        let traded = simulation.download()?;
+        let restocked = simulation.download()?;
         let flour_transit = (TRANSIT_FIELDS + Good::Flour as usize - 1) * count;
-        assert_eq!(traded.values[flour_transit], 4);
-        assert_eq!(traded.get(Field::Sales, mill), 4);
+        assert_eq!(restocked.values[flour_transit + store], 4);
+        assert_eq!(restocked.get(Field::Sales, mill), 4);
+        simulation.advance()?;
+        let traded = simulation.download()?;
+        assert_eq!(traded.values[flour_transit], 0);
+        assert_eq!(traded.get(Field::Purchased, 0), 4);
+        assert_eq!(traded.get(Field::Sales, store), 4);
         simulation.advance()?;
         let baked = simulation.download()?;
         assert_eq!(baked.values[bread_output], 10);
@@ -197,8 +210,17 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         population.firms[1].price = 2;
         population.firms[2].inventories = Good::food([0, 0, 1000]);
         population.firms[2].price = 100;
+        population.firms[2].cash = 1000;
+        config
+            .stores
+            .push(super::fixtures::merchant_site(6, Good::Bread));
         let scenario = Scenario::new(config)?;
-        let mut simulation = Simulation::new(scenario, device.clone())?;
+        let mut initial = scenario.initial()?;
+        let store = scenario.index_of(6).unwrap();
+        initial.set(Field::Job, 2, store as u64 + 1);
+        initial.set(Field::JobDaysRemaining, 2, 5);
+        let mut simulation =
+            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
         simulation.advance()?;
         let ordered = simulation.download()?;
         let count = ordered.actors.len();
@@ -211,7 +233,12 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
                 );
             }
         }
-        assert!(ordered.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + 2] > 0);
+        assert_eq!(
+            ordered.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + 2],
+            0
+        );
+        assert!(ordered.get(Field::Purchased, 2) > 0);
+        assert!(ordered.get(Field::Consumed, 2) >= ordered.get(Field::NutritionNeed, 2));
         simulation.advance()?;
         let state = simulation.download()?;
         assert_eq!(state.get(Field::Grain, 1), 5);

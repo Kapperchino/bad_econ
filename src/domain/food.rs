@@ -49,6 +49,8 @@ impl WheatHusbandry {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FoodPolicy {
+    #[serde(default, skip_serializing_if = "MillCalibration::is_automatic")]
+    pub milling: MillCalibration,
     pub medium_daily_salary: u32,
     pub rich_daily_salary: u32,
     pub wheat_kg_per_hectare: u32,
@@ -61,11 +63,105 @@ pub struct FoodPolicy {
 impl Default for FoodPolicy {
     fn default() -> Self {
         Self {
+            milling: MillCalibration::Automatic,
             medium_daily_salary: 2000,
             rich_daily_salary: 10_000,
             wheat_kg_per_hectare: 1601,
             commercial_wheat: WheatHusbandry::AnnualWheat,
             income: FoodIncome::Nominal,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MillCalibration {
+    #[default]
+    Automatic,
+    Historical,
+}
+
+impl MillCalibration {
+    fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FlourMill {
+    TraditionalWindmill,
+    TowerWindmill,
+    Watermill,
+    SteamMill,
+}
+
+impl std::fmt::Display for FlourMill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TraditionalWindmill => "Traditional windmill (1 pair of stones)",
+            Self::TowerWindmill => "Tower windmill (2 pairs of stones)",
+            Self::Watermill => "Watermill (4 pairs of stones)",
+            Self::SteamMill => "Steam mill (5 pairs of stones)",
+        })
+    }
+}
+
+impl FlourMill {
+    pub const MEDIUM_CAPACITY: u32 = super::enterprise::BusinessScale::INDUSTRIAL_CAPACITY;
+    pub const LARGE_CAPACITY: u32 = 50;
+    pub const BASIC_BATCH_KG: u32 = 400;
+    pub const STEAM_BATCH_KG: u32 = 800;
+
+    pub fn installed(capacity: u32, method: Option<ProductionMethod>) -> Self {
+        match (capacity, method) {
+            (Self::MEDIUM_CAPACITY.., Some(ProductionMethod::SteamMilling)) => Self::SteamMill,
+            (Self::LARGE_CAPACITY.., _) => Self::Watermill,
+            (Self::MEDIUM_CAPACITY.., _) => Self::TowerWindmill,
+            _ => Self::TraditionalWindmill,
+        }
+    }
+
+    pub const fn weekly_flour_kg(self) -> u32 {
+        match self {
+            Self::TraditionalWindmill => 2_000,
+            Self::TowerWindmill => 10_000,
+            Self::Watermill => 24_000,
+            Self::SteamMill => 32_000,
+        }
+    }
+
+    pub const fn batch_kg(self) -> u32 {
+        match self {
+            Self::SteamMill => Self::STEAM_BATCH_KG,
+            _ => Self::BASIC_BATCH_KG,
+        }
+    }
+
+    pub const fn weekly_shifts(self) -> u32 {
+        self.weekly_flour_kg() / self.batch_kg()
+    }
+
+    pub const fn grain_per_batch(self) -> u32 {
+        self.batch_kg() * 5 / 4
+    }
+
+    pub fn recipe(self, config: &ScenarioConfig) -> Recipe {
+        let output = self.batch_kg();
+        Recipe {
+            technique: Technique {
+                labor_minutes: (config.packet_minutes * (Self::BASIC_BATCH_KG / 20))
+                    .min(config.work_cap)
+                    .min(1440 - config.reserved_minutes)
+                    .max(1),
+                input_ticks: self.grain_per_batch(),
+                output_ticks: output,
+            },
+            inputs: [
+                Some(Good::Grain),
+                match self {
+                    Self::SteamMill => Some(Good::Coal),
+                    _ => None,
+                },
+            ],
         }
     }
 }
@@ -201,6 +297,20 @@ pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
 }
 
 pub fn upgraded_recipe(
+    config: &ScenarioConfig,
+    method: ProductionMethod,
+    good: Good,
+    base: Technique,
+) -> Recipe {
+    match method {
+        ProductionMethod::SteamMilling if good == Good::Flour && config.historical_mills() => {
+            FlourMill::SteamMill.recipe(config)
+        }
+        _ => configured_upgrade(config, method, good, base),
+    }
+}
+
+pub(crate) fn configured_upgrade(
     config: &ScenarioConfig,
     method: ProductionMethod,
     good: Good,

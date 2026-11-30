@@ -215,7 +215,7 @@ pub struct SummaryLayout {
     pub awaiting_pickup: TickLayout,
     pub household_cash: TickLayout,
     pub active_by_good: [TickLayout; Good::COUNT],
-    pub business_types: [TickLayout; 3],
+    pub business_types: [TickLayout; 4],
     pub business_states: [TickLayout; 4],
     pub firm_cash: [TickLayout; Good::COUNT],
     pub business_opening: [TickLayout; Good::COUNT],
@@ -278,7 +278,7 @@ impl SummaryLayout {
     pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
     pub const ACTORS_PER_GROUP: u32 = 64;
     pub const WEALTH_BINS: usize = u64::BITS as usize;
-    pub const REGION_SIDE: usize = 16;
+    pub const REGION_SIDE: usize = crate::domain::wholesale::SIDE;
     pub const REGIONS: usize = Self::REGION_SIDE * Self::REGION_SIDE;
     pub const WEALTH_START: usize = offset_of!(ObservationControlLayout, wealth_bins) / WORD_BYTES;
     pub const REGIONS_START: usize = offset_of!(ObservationControlLayout, regions) / WORD_BYTES;

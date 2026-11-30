@@ -176,12 +176,12 @@ impl Simulation {
             }
             _ => plan.actors.as_ref().unwrap_or(&self.metadata.actors),
         };
-        let farm_market = plan
+        let producer_orders = plan
             .changes
             .iter()
             .any(|record| record.request >> 24 == 3 && rows.at(record.actor as usize).kind > 0)
             .then(|| {
-                economy::market::farm_offers::FarmMarket::new(
+                economy::market::farm_offers::CommercialOrders::new(
                     &self.device,
                     rows,
                     self.config.map_size,
@@ -304,8 +304,8 @@ impl Simulation {
                     }
                     _ => (),
                 }
-                if let Some(market) = farm_market {
-                    self.config.farm_market = market;
+                if let Some(market) = producer_orders {
+                    self.config.producer_orders = market;
                 }
                 runtimes.commit(self);
                 if let Some(companies) =

@@ -35,11 +35,31 @@ pub struct EconomyObservation {
     pub awaiting_pickup: u64,
     pub household_cash: u64,
     pub active_by_good: [u64; Good::COUNT],
-    pub business_types: [u64; 3],
+    #[serde(deserialize_with = "read_business_types")]
+    pub business_types: [u64; 4],
     pub business_states: [u64; 4],
     pub firm_cash: [u64; Good::COUNT],
     pub accounts: [BusinessAccount; Good::COUNT],
 }
+
+fn read_business_types<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[u64; 4], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Counts {
+        Current([u64; 4]),
+        Legacy([u64; 3]),
+    }
+
+    Ok(match Counts::deserialize(deserializer)? {
+        Counts::Current(counts) => counts,
+        Counts::Legacy([producers, distributors, landlords]) => {
+            [producers, distributors, 0, landlords]
+        }
+    })
+}
+
 impl EconomyObservation {
     pub fn from_state(scenario: &Scenario, state: &State) -> Result<Self> {
         state
@@ -99,8 +119,8 @@ impl EconomyObservation {
                         let good = kind as usize - 1;
                         let status = state.get(Field::EnterpriseStatus, index);
                         let business = match (kind, state.get(Field::EnterpriseModel, index)) {
-                            (kind, _) if kind == Good::Housing as u32 => 2,
-                            (_, 1) => 1,
+                            (kind, _) if kind == Good::Housing as u32 => 3,
+                            (_, model @ (1 | 2)) => model as usize,
                             _ => 0,
                         };
                         if status < EnterpriseState::Closed as u64 {

@@ -2,7 +2,8 @@ use super::Scenario;
 use crate::{
     arithmetic::add,
     domain::{
-        Field, Good, HiringTerm, State, Technique, company, enterprise, food, industry, landlords,
+        Field, Good, HiringTerm, RetailAccount, State, Technique, company, enterprise, food,
+        industry, landlords,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -79,48 +80,70 @@ impl Scenario {
             let owner = state.actors.at(actor).owner as usize;
             state.set(Field::InvestmentFirm, owner, actor as u64 + 1);
         }
-        for distributor in &self.config.distributors {
+        for (model, merchant) in self
+            .config
+            .distributors
+            .iter()
+            .map(|site| (enterprise::EnterpriseModel::Distributor, site))
+            .chain(
+                self.config
+                    .stores
+                    .iter()
+                    .map(|site| (enterprise::EnterpriseModel::Store, site)),
+            )
+        {
             let firm = self
-                .index_of(distributor.firm)
-                .context("unknown distributor identity")?;
-            match state.actors.at(firm).kind == distributor.good as u32 {
+                .index_of(merchant.firm)
+                .context("unknown merchant identity")?;
+            match state.actors.at(firm).kind == merchant.good as u32 {
                 true => (),
-                false => Err(anyhow!("distributor inventory good must match its firm"))?,
+                false => Err(anyhow!("merchant inventory good must match its firm"))?,
             }
-            state.set(
-                Field::EnterpriseModel,
-                firm,
-                enterprise::EnterpriseModel::Distributor as u64,
-            );
-            state.set(Field::StockCoverage, firm, distributor.reserve_days.into());
-            state.set(
-                Field::RetailMargin,
-                firm,
-                distributor.margin_per_mille.into(),
-            );
+            state.set(Field::EnterpriseModel, firm, model as u64);
+            state.set(Field::StockCoverage, firm, merchant.reserve_days.into());
+            state.set(Field::RetailMargin, firm, merchant.margin_per_mille.into());
             state.set(
                 Field::ReplacementCost,
                 firm,
-                self.initial_price(distributor.good).into(),
+                self.initial_price(merchant.good).into(),
             );
             state.set(
                 Field::Demand,
                 firm,
                 match &self.config.population {
-                    None => self.production.daily(distributor.good, Some(distributor)),
+                    None => self.production.daily(merchant.good, Some(merchant)),
                     Some(_) => {
                         u64::from(state.actors.at(firm).capacity)
-                            * u64::from(distributor.units_per_shift)
+                            * u64::from(merchant.units_per_shift)
                     }
                 },
             );
+            if self.config.population.is_none() && self.config.separate_stores() {
+                let demand = self.production.shelf_demand(&self.config, merchant);
+                let shelf = self.fields() - RetailAccount::FIELDS
+                    + RetailAccount::Demand as usize * Good::COUNT;
+                for (good, daily) in Good::ALL.into_iter().zip(demand) {
+                    let index = good as usize - 1;
+                    state.values[(shelf + index) * self.actors() + firm] = daily;
+                    if model == enterprise::EnterpriseModel::Store {
+                        let cost = u64::from(self.starting_prices.wholesale(good));
+                        let field = self.fields() - RetailAccount::FIELDS
+                            + RetailAccount::Cost as usize * Good::COUNT
+                            + index;
+                        state.values[field * self.actors() + firm] = cost;
+                        if good == merchant.good {
+                            state.set(Field::ReplacementCost, firm, cost);
+                        }
+                    }
+                }
+            }
             state.set_recipe(
                 firm,
                 industry::Recipe {
                     technique: Technique::new(
-                        distributor.handling_minutes,
+                        merchant.handling_minutes,
                         0,
-                        distributor.units_per_shift,
+                        merchant.units_per_shift,
                     )?,
                     inputs: [None, None],
                 },

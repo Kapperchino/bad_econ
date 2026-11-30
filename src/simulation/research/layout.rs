@@ -51,6 +51,7 @@ impl Header {
 
 #[derive(CubeType, CubeLaunch)]
 pub struct ResearchParameters {
+    pub historical_mills: u32,
     pub state_stride: u32,
     pub lab_count: u32,
     pub project_count: u32,
@@ -71,8 +72,9 @@ pub struct ResearchParameters {
     pub strike_state: u32,
 }
 impl Header {
-    pub fn launch(self, state_stride: u32) -> ResearchParametersLaunch {
+    pub fn launch(self, state_stride: u32, historical_mills: u32) -> ResearchParametersLaunch {
         ResearchParametersLaunch {
+            historical_mills,
             state_stride,
             lab_count: self.lab_count,
             project_count: self.project_count,

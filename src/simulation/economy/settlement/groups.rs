@@ -35,7 +35,7 @@ impl<'a> GroupedOrders<'a> {
             EconomyStage::GroupSort => self.sort(id),
             EconomyStage::GroupMerge => self.merge(id),
             EconomyStage::SettleInputTile => self.settle_input_tile(economy),
-            EconomyStage::GroupExecute => self.execute(economy, id),
+            EconomyStage::GroupExecute => self.execute(economy, id, comptime!(stage)),
             EconomyStage::GroupRemainder => self.fill_remainder(economy, id),
             _ => (),
         }
@@ -148,7 +148,7 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    fn execute(&mut self, economy: &mut EconomyView<'_>, id: u32) {
+    fn execute(&mut self, economy: &mut EconomyView<'_>, id: u32, #[comptime] stage: EconomyStage) {
         let control = self.control;
         let parameters = self.parameters;
         let range = id;
@@ -174,13 +174,22 @@ impl<'a> GroupedOrders<'a> {
                 let mut cursor = low;
                 let mut active = true;
                 let mut event = Array::<u32>::new(EVENT_WORDS);
-                let mut peer = PeerBalances::new(economy, parameters, key);
-                let deferred = comptime!(
-                    parameters.market == MarketFlag::Household
+                let mut peer =
+                    PeerBalances::new(economy, parameters, key, &*self.proposals, control);
+                let opening_stock = peer.available_stock();
+                let remainder = comptime!(
+                    stage == EconomyStage::GroupExecute
                         && parameters.discovery == Discovery::Indexed
+                        && matches!(
+                            parameters.market,
+                            MarketFlag::Household | MarketFlag::Input(InputMarket::Flour)
+                        )
                 );
+                let deferred = remainder
+                    && (comptime!(parameters.market == MarketFlag::Household)
+                        || pricing::shop(&economy.ledger, key));
                 if deferred {
-                    active = peer.has_supply();
+                    active = !equal(opening_stock, zero());
                 }
                 while cursor < active_count && active {
                     active = self.scratch[(source + cursor) as usize] == key;
@@ -203,8 +212,8 @@ impl<'a> GroupedOrders<'a> {
                                 .store(self.scratch, 4 * count + actor);
                         } else {
                             let prior = KernelEventStatus::load(self.scratch, 4 * count + actor);
-                            peer.offer(
-                                &mut economy.ledger,
+                            let status = peer.offer(
+                                economy,
                                 self.proposals,
                                 control,
                                 parameters,
@@ -213,18 +222,23 @@ impl<'a> GroupedOrders<'a> {
                                     peer: key,
                                     status: prior,
                                 },
-                            )
-                            .store(self.scratch, 4 * count + actor);
+                            );
+                            status.store(self.scratch, 4 * count + actor);
                         }
                         cursor += 1;
                         if deferred {
-                            active = peer.has_supply();
+                            active = !equal(peer.available_stock(), zero());
                         }
                     }
                 }
-                if deferred {
+                if remainder {
                     self.scratch[(7 * count + key) as usize] = cursor;
                     cursor = low + self.scratch[(6 * count + range) as usize];
+                }
+                if comptime!(parameters.market == MarketFlag::Household)
+                    && lt(peer.available_stock(), opening_stock)
+                {
+                    control[orders::BREAD_FILLED_WORD].store(1);
                 }
                 control[PROGRESS_WORD].fetch_max(cursor - low);
                 control[COMPLETED_WORD].fetch_add(cursor - low);
@@ -242,9 +256,10 @@ impl<'a> GroupedOrders<'a> {
             if id >= self.scratch[(7 * count + key) as usize] {
                 let actor = self.scratch[(parameters.sort_source + count + id) as usize];
                 let prior = KernelEventStatus::load(self.scratch, 4 * count + actor);
-                let mut peer = PeerBalances::new(economy, parameters, key);
+                let mut peer =
+                    PeerBalances::new(economy, parameters, key, &*self.proposals, control);
                 peer.offer(
-                    &mut economy.ledger,
+                    economy,
                     self.proposals,
                     control,
                     parameters,
@@ -278,7 +293,7 @@ impl<'a> GroupedOrders<'a> {
             sync_storage();
             let mut slot = UNIT_POS;
             while slot < orders {
-                self.execute(economy, slot);
+                self.execute(economy, slot, comptime!(EconomyStage::SettleInputTile));
                 slot += CUBE_DIM;
             }
             sync_storage();

@@ -17,7 +17,9 @@ enum ScanPopulation {
 impl SearchInput {
     pub(super) fn match_fuel(&mut self) {
         let order = comptime!(match self.program.stage {
-            SearchStage::SearchSpatialFuel => SearchOrder::Spatial,
+            SearchStage::SearchBreadPool
+            | SearchStage::SearchBreadOffers
+            | SearchStage::SearchSpatialFuel => SearchOrder::Spatial,
             _ => SearchOrder::Compact,
         });
         let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
@@ -31,10 +33,18 @@ impl SearchInput {
         let control: &[Atomic<u32>] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
+        let pooled = comptime!(matches!(
+            self.program.stage,
+            SearchStage::SearchBreadPool | SearchStage::SearchBreadOffers
+        ));
         let config = economy.ledger.config;
         let mut job = ABSOLUTE_POS as u32;
         let stride = CUBE_COUNT as u32 * CUBE_DIM;
         let jobs = control[SEARCHES_WORD].load();
+        let mut lowest_price = 0u32;
+        if pooled {
+            lowest_price = control[MINIMUM_QUOTE_WORD].load();
+        }
         let spatial_order = comptime!(order == SearchOrder::Spatial) && jobs > config.actors / 8;
         let count = select(spatial_order, config.actors, jobs);
         while job < count {
@@ -54,9 +64,7 @@ impl SearchInput {
                 let demand = BuyerDemand::load(&*searches, config.actors, id);
                 let wanted = demand.wanted;
                 let purchasing_power = demand.purchasing_power;
-                let inbound = config.railway.serves_buyer(id, config.ring);
                 let location = BuyerLocation::new(&economy.actors, config, id);
-                let buyer_access = location.access;
                 let px = location.x;
                 let py = location.y;
                 let radius = config.search_radius;
@@ -68,7 +76,7 @@ impl SearchInput {
                 let mut price = 0u32;
                 let mut available = zero();
                 let mut best = u32::new(comptime!(i64::from(u32::MAX)));
-                let mut considered = 0u32;
+                let mut remaining_quotes = select(pooled, u32::MAX, DISCOVERY_CANDIDATES);
                 let mut seen_supply = false;
                 let mut empty_seller = u32::new(comptime!(i64::from(NO_ACTOR)));
                 let mut empty_trip = 0u32;
@@ -88,9 +96,9 @@ impl SearchInput {
                     comptime!(ScanPopulation::Original as u32),
                 );
                 let mut y = select(stocked > 0 && affordable, rows.first, side);
-                while y <= rows.last && considered < DISCOVERY_CANDIDATES {
+                while y <= rows.last && remaining_quotes > 0 {
                     let mut x = columns.first;
-                    while x <= columns.last && considered < DISCOVERY_CANDIDATES {
+                    while x <= columns.last && remaining_quotes > 0 {
                         let cell = y * side + x;
                         let begin = spatial[cell as usize];
                         let end = spatial[(cell + 1) as usize];
@@ -102,9 +110,11 @@ impl SearchInput {
                             length = stocked;
                             cursor = empty_suppliers.stock_cursor(&*searches, stocked, cursor);
                         }
-                        let limit = begin + supplier_samples(config, parameters, length);
+                        let limit = begin
+                            + select(pooled, length, supplier_samples(config, parameters, length));
                         let mut stride = 1u32;
                         if comptime!(parameters.market == MarketFlag::Household)
+                            && !pooled
                             && length > HOUSEHOLD_SEARCH_SAMPLES
                         {
                             let offset = (id + parameters.settlement_rotation) % (length / 2);
@@ -116,7 +126,7 @@ impl SearchInput {
                         if columns.distance_to(x) + rows.distance_to(y) > radius {
                             j = end;
                         }
-                        while j < limit && considered < DISCOVERY_CANDIDATES {
+                        while j < limit && remaining_quotes > 0 {
                             let previous = j;
                             let rotated = begin + cursor;
                             let block = rotated / index::BLOCK;
@@ -128,9 +138,14 @@ impl SearchInput {
                                     index::SupplierBlock::new(scratch, config, block)
                                         .skip_stocked(&location, purchasing_power)
                                 } else {
+                                    let price_limit = select(
+                                        pooled && chosen != NO_ACTOR,
+                                        ticks(best - 1, 0),
+                                        purchasing_power,
+                                    );
                                     index::SupplierBlock::new(scratch, config, block).skip(
                                         &location,
-                                        purchasing_power,
+                                        price_limit,
                                         chosen,
                                         ticks(
                                             empty_score,
@@ -153,9 +168,7 @@ impl SearchInput {
                             if skipped == 0 {
                                 let width = select(j == begin, 8u32, 32u32);
                                 let mut offset = 0u32;
-                                while offset < min(width, limit - j)
-                                    && considered < DISCOVERY_CANDIDATES
-                                {
+                                while offset < min(width, limit - j) && remaining_quotes > 0 {
                                     let position = cursor + offset;
                                     let member = match comptime!(parameters.market) {
                                         MarketFlag::Household => {
@@ -207,43 +220,28 @@ impl SearchInput {
                                         && !lt(purchasing_power, ticks(supply.quote, 0))
                                         && !equal(wanted, zero())
                                     {
-                                        let mut days =
-                                            max(ceildiv(distance, config.shipment_speed), 1);
-                                        if inbound {
-                                            days = railway::DeliveryRequest {
-                                                buyer: id,
-                                                seller: firm,
-                                                trip: distance,
-                                                buyer_access,
-                                            }
-                                            .days(config);
-                                        }
-                                        let delivered = cartage::delivered_price(
-                                            config,
-                                            supply.quote,
-                                            distance,
-                                            days,
-                                        );
-                                        let affordable = !lt(purchasing_power, ticks(delivered, 0));
-                                        let score = delivered + days * config.delivery_penalty;
-                                        if affordable && supply.offered {
-                                            considered += 1;
+                                        let score = supply.quote;
+                                        if supply.offered {
+                                            remaining_quotes = select(
+                                                pooled && score == lowest_price,
+                                                0,
+                                                remaining_quotes - 1,
+                                            );
                                             if chosen == NO_ACTOR || score < best {
                                                 chosen = firm;
                                                 trip = distance;
                                                 best = score;
-                                                price = delivered;
+                                                price = supply.quote;
                                                 available = supply.available;
                                             }
                                         }
-                                        if affordable
-                                            && !supply.offered
+                                        if !supply.offered
                                             && (empty_seller == NO_ACTOR || score < empty_score)
                                         {
                                             empty_seller = firm;
                                             empty_trip = distance;
                                             empty_score = score;
-                                            empty_price = delivered;
+                                            empty_price = supply.quote;
                                         }
                                     }
                                     offset += 1;
@@ -280,10 +278,9 @@ impl SearchInput {
                         && stocked <= 8
                     {
                         region = road::candidates(config, px, py);
-                        local = road::available(config, &*searches, region, id);
+                        local = road::available(&*searches, region);
                     }
                     let buyer = empty::Buyer::new(
-                        config,
                         id,
                         location,
                         purchasing_power,
@@ -300,7 +297,6 @@ impl SearchInput {
                             id,
                             parameters.settlement_rotation,
                             purchasing_power,
-                            buyer_access,
                         );
                         offer.actor = selected.actor;
                         offer.trip = selected.trip;
@@ -339,17 +335,7 @@ impl SearchInput {
                                 parameters.traded_good(),
                             );
                             let quote = economy.ledger.number_at(terms.price, chosen);
-                            let mut days = max(ceildiv(trip, config.shipment_speed), 1);
-                            if inbound {
-                                days = railway::DeliveryRequest {
-                                    buyer: id,
-                                    seller: chosen,
-                                    trip,
-                                    buyer_access,
-                                }
-                                .days(config);
-                            }
-                            price = cartage::delivered_price(config, quote, trip, days);
+                            price = quote;
                         }
                     }
                     let affordable = minimum(wanted, divide(purchasing_power, max(price, 1)));
@@ -376,7 +362,7 @@ impl SearchInput {
                 .store(proposals, id);
                 if chosen != NO_ACTOR {
                     if comptime!(collection != OrderCollection::ConsumerMask) {
-                        record_success(successes, parameters, id);
+                        record_success(&*searches, successes, parameters, id);
                     }
                     record_wide_order(control, parameters, quantity);
                 }

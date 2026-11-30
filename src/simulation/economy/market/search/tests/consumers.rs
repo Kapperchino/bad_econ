@@ -489,13 +489,24 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let peers = state
             .actors
             .firm_indices()
-            .filter(|&peer| state.actors.at(peer).kind == good as u32)
+            .filter(|&peer| {
+                state.get(Field::EnterpriseModel, peer)
+                    == crate::domain::enterprise::EnterpriseModel::Store as u64
+            })
             .collect::<Vec<_>>();
         assert!(!peers.is_empty());
         for peer in households..state.actors.len() {
             state.set(Field::inventory(good), peer, 0);
             state.set(Field::Wood, peer, 0);
-            state.set(Field::Price, peer, 1);
+            let quote = match orders {
+                Orders::SellerOverflow => 1_000,
+                _ => 1,
+            };
+            let field =
+                scenario.fields() - crate::domain::RetailAccount::FIELDS + good as usize - 1;
+            state.values[field * scenario.actors() + peer] = quote;
+            state.set(Field::RetailOpen, peer, 3);
+            state.set(Field::Price, peer, quote);
             state.set(Field::Sales, peer, 0);
             state.set(
                 Field::Cash,

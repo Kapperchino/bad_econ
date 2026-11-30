@@ -369,7 +369,7 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
 }
 
 #[test]
-fn a_founder_buys_materials_and_leaves_an_explicit_cohort_on_gpu() -> Result<()> {
+fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<()> {
     use bad_econ::simulation::Simulation;
     let mut config = Scenario::for_people(
         11,
@@ -435,12 +435,6 @@ fn a_founder_buys_materials_and_leaves_an_explicit_cohort_on_gpu() -> Result<()>
     let mut sim =
         Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
     sim.advance()?;
-    let ordered = sim.download()?;
-    assert_eq!(ordered.get(Field::Tools, 0), 0);
-    assert_eq!(
-        ordered.values[(TRANSIT_FIELDS + Good::Tools as usize - 1) * ordered.actors.len()],
-        20
-    );
     sim.advance()?;
     let separated = sim.download()?;
     let founder = separated
@@ -461,6 +455,7 @@ fn a_founder_buys_materials_and_leaves_an_explicit_cohort_on_gpu() -> Result<()>
             .any(|firm| firm.kind > 0 && firm.owner as usize == founder)
     );
     assert_eq!(state.get(Field::InvestmentFirm, 0), 0);
+    assert!(state.get(Field::InvestmentFirm, founder) > 0);
     assert_eq!(state.people.len(), initial.people.len());
     sim.checkpoint()?.restore()?;
     Ok(())

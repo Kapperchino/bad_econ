@@ -8,6 +8,7 @@ enum Account {
     Revenue = 2,
     Used = 4,
     Sold = 6,
+    Refund = 8,
 }
 
 #[derive(CubeType)]
@@ -18,6 +19,7 @@ pub(super) struct ReadyBooking {
     pub(super) quantity: Ticks,
     pub(super) path: FreightRoute,
     road_days: u32,
+    pub(super) deposit: Ticks,
 }
 
 #[cube]
@@ -39,6 +41,20 @@ impl FreightSettlementInput {
 
     fn seller(&self, buyer: u32) -> u32 {
         self.proposals[buyer as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR]
+    }
+
+    fn deposit(&mut self, buyer: u32, seller: u32, quantity: Ticks) -> Ticks {
+        let economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
+        let payment = cartage::FreightPayment::new(
+            &economy,
+            buyer,
+            seller,
+            economy.actors.distance(buyer, seller),
+        );
+        minimum(
+            economy.ledger.value(Field::DeliveryEscrow, buyer),
+            times(quantity, max(payment.buyer_rate, payment.seller_rate)).record(&self.control),
+        )
     }
 
     fn active_bookings(&self) -> u32 {
@@ -73,11 +89,14 @@ impl FreightSettlementInput {
                     buyer,
                     seller,
                 );
+                let quantity = self.quantity(buyer);
+                let deposit = self.deposit(buyer, seller, quantity);
                 let booking = ReadyBooking {
+                    deposit,
                     priority,
                     buyer,
                     seller,
-                    quantity: self.quantity(buyer),
+                    quantity,
                     path: request.candidate(
                         &self.config,
                         self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1],
@@ -98,6 +117,7 @@ impl FreightSettlementInput {
             self.accounts[buyer as usize * ACCOUNT_WORDS + DENIED].store(0);
             let seller = self.seller(buyer);
             let amount = self.quantity(buyer);
+            let deposit = self.deposit(buyer, seller, amount);
             let request =
                 FreightRequest::new(&ActorTable::new(&self.actors), &self.config, buyer, seller);
             let mut selected = request.animal();
@@ -132,7 +152,7 @@ impl FreightSettlementInput {
                     &self.config,
                     self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1],
                 );
-                if CapacityRequest::new(&*self, &previous, amount, seller).fits() {
+                if CapacityRequest::new(&*self, &previous, amount, seller, deposit).fits() {
                     selected.replace(&previous);
                     start = end;
                 }
@@ -146,7 +166,7 @@ impl FreightSettlementInput {
                 u32::MAX,
             );
             if tested_carrier < self.config.railway.company_count
-                && CapacityRequest::new(&*self, &preferred, amount, seller).fits()
+                && CapacityRequest::new(&*self, &preferred, amount, seller, deposit).fits()
             {
                 selected.replace(&preferred);
                 start = end;
@@ -157,7 +177,7 @@ impl FreightSettlementInput {
                 if company != tested_carrier
                     && path.carrier < self.config.railway.company_count
                     && path.preferred_to(&selected)
-                    && CapacityRequest::new(&*self, &path, amount, seller).fits()
+                    && CapacityRequest::new(&*self, &path, amount, seller, deposit).fits()
                 {
                     selected.replace(&path);
                 }
@@ -169,7 +189,7 @@ impl FreightSettlementInput {
                     comptime!(BookingState::Ready as u32);
                 self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1] = selected.carrier;
                 let cost = times(amount, selected.fee).record(&self.control);
-                self.claim(seller, cost);
+                self.claim(seller, positive(cost, deposit));
                 let mut cursor = RegionCursor::new(&selected);
                 let mut record = cursor.next(&self.config);
                 while record < self.config.railway.region_count {
@@ -223,15 +243,26 @@ impl FreightSettlementInput {
             let good = self.parameters.good;
             let base = BASE_FIELDS as u32 + (good - 1) * self.config.ring;
             let old_field = cartage::waiting_field(&self.config, good, booking.road_days);
-            let mut ledger = Ledger::new(&mut self.state, &self.config);
             let actors = ActorTable::new(&self.actors);
+            let economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
+            let trip = actors.distance(buyer, seller);
+            let payment = cartage::FreightPayment::new(&economy, buyer, seller, trip);
+            let allocation = payment.allocation(trip, &self.config, path);
+            let pickup = payment.buyer_rate > 0;
+            let mut ledger = economy.ledger;
             let terms = household_production::TradeFields::new(&actors, &self.config, seller, good);
-            let price = ledger.value_at(terms.price, seller);
-            if good == comptime!(Good::Bread as u32)
-                && actors.kind(buyer).is(comptime!(ActorKind::Household))
-            {
-                ledger.set(Field::FoodPrice, buyer, price);
-            }
+            let commission = market::search::exchange::fee(
+                &self.config,
+                buyer,
+                seller,
+                good,
+                comptime!(MarketFlag::Input(InputMarket::Other)),
+            );
+            let price = plus(
+                ledger.value_at(terms.price, seller),
+                ticks(allocation.buyer_rate + commission, 0),
+            )
+            .record(&self.control);
             for input in 0u32..2 {
                 if ledger.number_at(comptime!(Field::FirstInput as u32) + input, buyer) == good {
                     ledger.set_at(
@@ -241,14 +272,24 @@ impl FreightSettlementInput {
                     );
                 }
             }
-            if pricing::distributor(&ledger, buyer) {
+            if pricing::merchant(&ledger, buyer) {
                 let field = pricing::cost_field(&self.config, actors.kind(buyer).output(), good);
                 ledger.set_at(field, buyer, price);
             }
             let payable = ledger.value(Field::CartagePayable, buyer);
             let waived =
                 times(amount, cartage::rate(&self.config, booking.road_days)).record(&self.control);
-            ledger.set(Field::CartagePayable, buyer, minus(payable, waived));
+            ledger.set(
+                Field::CartagePayable,
+                buyer,
+                minus(payable, minus(waived, booking.deposit)),
+            );
+            let reserved = ledger.value(Field::DeliveryEscrow, buyer);
+            ledger.set(
+                Field::DeliveryEscrow,
+                buyer,
+                minus(reserved, booking.deposit),
+            );
             let waiting = ledger.value(Field::RoadFreight, buyer);
             ledger.set(Field::RoadFreight, buyer, minus(waiting, amount));
             let new_field = base + (self.parameters.day + path.days) % self.config.ring;
@@ -257,8 +298,16 @@ impl FreightSettlementInput {
             ledger.set_at(old_field, buyer, minus(old, amount));
             ledger.set_at(new_field, buyer, new);
             let cost = times(amount, path.fee).record(&self.control);
-            self.consume_resource(seller, cost);
-            self.account(seller, cost, comptime!(Account::Cost));
+            let due = positive(cost, booking.deposit);
+            let refund = positive(booking.deposit, cost);
+            if pickup {
+                ledger.increase(&self.control, Field::Cash, buyer, refund);
+            }
+            self.consume_resource(seller, due);
+            self.account(seller, due, comptime!(Account::Cost));
+            if !pickup {
+                self.account(seller, refund, comptime!(Account::Refund));
+            }
             let mut cursor = RegionCursor::new(path);
             let mut record = cursor.next(&self.config);
             let mut units = 0u32;
@@ -273,7 +322,16 @@ impl FreightSettlementInput {
             let total = times(amount, units).record(&self.control);
             let carrier = self.config.railway.companies[path.carrier as usize * COMPANY_WORDS];
             let rate = self.config.railway.companies[path.carrier as usize * COMPANY_WORDS + 1];
-            self.account(seller, total, comptime!(Account::Used));
+            if pickup {
+                record_use(
+                    &mut Ledger::new(&mut self.state, &self.config),
+                    &self.control,
+                    buyer,
+                    total,
+                );
+            } else {
+                self.account(seller, total, comptime!(Account::Used));
+            }
             self.account(
                 carrier,
                 times(total, rate).record(&self.control),
@@ -303,12 +361,16 @@ impl FreightSettlementInput {
                 &mut self.scratch,
                 4 * self.parameters.count + buyer - self.parameters.offset,
             );
+            let shipment = status.contains(comptime!(EventStatus::Accepted))
+                && !ActorTable::new(&self.actors)
+                    .kind(buyer)
+                    .is(comptime!(ActorKind::Household));
             self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] = select(
-                status.contains(comptime!(EventStatus::Accepted)),
+                shipment,
                 comptime!(BookingState::Pending as u32),
                 comptime!(BookingState::Complete as u32),
             );
-            if status.contains(comptime!(EventStatus::Accepted)) {
+            if shipment {
                 let slot = self.progress[comptime!(Wave::Initial as usize)].fetch_add(1);
                 self.queue[slot as usize] = invocation;
             }
@@ -335,8 +397,18 @@ impl FreightSettlementInput {
                 AtomicBalance::at(&self.accounts, offset + comptime!(Account::Sold as usize))
                     .load();
             let cash = ledger.value(Field::Cash, id);
-            let cash = plus(minus(cash, cost), revenue).record(&self.control);
+            let refund =
+                AtomicBalance::at(&self.accounts, offset + comptime!(Account::Refund as usize))
+                    .load();
+            let cash = plus(
+                minus(cash, cost),
+                plus(revenue, refund).record(&self.control),
+            )
+            .record(&self.control);
             ledger.set(Field::Cash, id, cash);
+            let freight =
+                plus(ledger.value(Field::OutboundFreight, id), cost).record(&self.control);
+            ledger.set(Field::OutboundFreight, id, minus(freight, refund));
             ledger.increase(&self.control, Field::RailRevenue, id, revenue);
             record_use(&mut ledger, &self.control, id, used);
             let stock = ledger.value(Field::Railway, id);

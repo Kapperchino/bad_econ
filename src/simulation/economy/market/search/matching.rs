@@ -4,6 +4,8 @@ use super::{ranking::MatchSelection, *};
 impl SearchInput {
     pub(super) fn match_suppliers(&mut self) {
         let source = comptime!(match self.program.stage {
+            SearchStage::SearchStapleFirms | SearchStage::SearchInputOffers =>
+                index::SupplySource::Listed,
             SearchStage::SearchIndexed => index::SupplySource::Index,
             SearchStage::SearchGrain => index::SupplySource::Grain,
             _ => index::SupplySource::State,
@@ -23,14 +25,14 @@ impl SearchInput {
         let jobs = orders::job_count(
             control,
             comptime!(match self.program.stage {
-                SearchStage::SearchUnmatched => UNMATCHED_WORD,
+                SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => UNMATCHED_WORD,
                 _ => SEARCHES_WORD,
             }),
         );
         let mut job = CUBE_POS as u32;
         while job < jobs {
             let id = match comptime!(self.program.stage) {
-                SearchStage::SearchUnmatched => {
+                SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
                     searches[(comptime!(UNMATCHED_FIELD) * config.actors + job) as usize]
                 }
                 _ => searches[job as usize],
@@ -79,12 +81,54 @@ impl SearchInput {
                     proposals[slot + ProposalLayout::QUANTITY_LOW],
                     proposals[slot + ProposalLayout::QUANTITY_HIGH],
                 );
-                y = side;
-            } else if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
-                && pricing::distributor(&economy.ledger, id)
+                if economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                    || pricing::distributor(&economy.ledger, id)
+                {
+                    selection.score = selection
+                        .proposal
+                        .input_score(&*economy, parameters, id, wanted);
+                } else {
+                    y = side;
+                }
+            }
+            let mut broker = u32::new(comptime!(i64::from(u32::MAX)));
+            let mut broker_score = zero();
+            if comptime!(
+                matches!(
+                    config.commercial_networks,
+                    crate::domain::enterprise::CommercialNetworks::Enabled
+                ) && matches!(
+                    parameters.market,
+                    MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
+                )
+            ) {
+                let commercial =
+                    exchange::consider(&*economy, control, parameters, &buyer, &mut selection);
+                broker = commercial.broker;
+                broker_score = selection.score;
+                if commercial.complete {
+                    y = side;
+                }
+            }
+            if y <= rows.last {
+                let complete = wholesale::consider(
+                    &*economy,
+                    control,
+                    parameters,
+                    id,
+                    wanted,
+                    purchasing_power,
+                    &mut selection.proposal,
+                    &mut selection.score,
+                    comptime!(wholesale::RegionSearch::Workgroup),
+                );
+                if complete {
+                    y = side;
+                }
+            }
+            if comptime!(source == index::SupplySource::Grain)
+                && selection.proposal.peer == NO_ACTOR
             {
-                y = side;
-            } else if comptime!(source == index::SupplySource::Grain) {
                 let trade = grain::search(
                     &*economy,
                     &*spatial,
@@ -108,7 +152,7 @@ impl SearchInput {
             ) && parameters.traded_good() == Good::Bread as u32
                 && lt(
                     purchasing_power,
-                    ticks(control[INPUT_MINIMUM_QUOTE_WORD].load(), 0),
+                    ticks(control[MINIMUM_QUOTE_WORD].load(), 0),
                 )
             {
                 y = side;
@@ -117,7 +161,7 @@ impl SearchInput {
                 let mut x = columns.first;
                 while x <= columns.last && selection.considered < selection.limit {
                     let cell = y * side + x;
-                    let begin = supplier_start(&*economy, &*spatial, parameters, id, cell);
+                    let begin = supplier_start(&*economy, &*spatial, parameters, cell);
                     let end = spatial[(cell + 1) as usize];
                     let length = end - begin;
                     let limit = begin + supplier_samples(config, parameters, length);
@@ -162,6 +206,7 @@ impl SearchInput {
                             source == index::SupplySource::Index
                                 && matches!(parameters.market, MarketFlag::Input(_))
                         ) && stride == 1
+                            && !economy.actors.kind(id).is(comptime!(ActorKind::Household))
                             && selection.proposal.peer != NO_ACTOR
                             && input_target.extract(HIGH_WORD) == 0
                         {
@@ -265,7 +310,6 @@ impl SearchInput {
                             }
                             if comptime!(
                                 source != index::SupplySource::Index
-                                    && !matches!(parameters.market, MarketFlag::Input(_))
                                     && parameters.scan
                                         == crate::simulation::parallel::ScanMode::Plane
                             ) {
@@ -314,20 +358,8 @@ impl SearchInput {
                         selection.proposal.peer,
                         parameters.traded_good(),
                     );
-                    let days = railway::DeliveryRequest {
-                        buyer: id,
-                        seller: selection.proposal.peer,
-                        trip: selection.proposal.trip,
-                        buyer_access,
-                    }
-                    .days(config);
-                    let delivered = cartage::delivered_price(
-                        config,
-                        supply.quote,
-                        selection.proposal.trip,
-                        days,
-                    );
-                    let affordable = minimum(wanted, divide(purchasing_power, max(delivered, 1)));
+                    let affordable =
+                        minimum(wanted, divide(purchasing_power, max(supply.quote, 1)));
                     selection.proposal.quantity = select(
                         missing_supply,
                         affordable,
@@ -341,6 +373,21 @@ impl SearchInput {
                         used_fallback: missing_supply,
                     };
                     result.record(&mut economy.ledger, id, wanted, purchasing_power);
+                }
+                if comptime!(
+                    matches!(
+                        config.commercial_networks,
+                        crate::domain::enterprise::CommercialNetworks::Enabled
+                    ) && matches!(
+                        parameters.market,
+                        MarketFlag::Input(
+                            InputMarket::Grain | InputMarket::Flour | InputMarket::Other
+                        )
+                    )
+                ) {
+                    if equal(broker_score, selection.score) {
+                        exchange::mark(config, id, selection.proposal.peer, broker);
+                    }
                 }
                 selection.proposal.store(proposals, id);
                 if selection.proposal.peer != NO_ACTOR {
@@ -356,20 +403,28 @@ impl SearchInput {
                             InputMarket::Grain | InputMarket::Flour | InputMarket::Other
                         )
                     )) && config.railway.has_routes()
+                        && !economy.actors.kind(id).is(comptime!(ActorKind::Household))
                         && control[INPUT_RAIL_WORD].load() == 0
                         && delivery.may_book(config)
                     {
                         control[INPUT_RAIL_WORD].store(1);
                     }
-                    if comptime!(collection == OrderCollection::InputTile) {
+                    if comptime!(matches!(
+                        collection,
+                        OrderCollection::InputTile | OrderCollection::InputQueue
+                    )) {
                         let slot = control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
-                        if slot < comptime!(sorting::INPUT_TILE as u32) {
+                        if comptime!(collection == OrderCollection::InputQueue)
+                            || slot < comptime!(sorting::INPUT_TILE as u32)
+                        {
                             searches
                                 [(comptime!(INPUT_BUYERS_FIELD) * config.actors + slot) as usize] =
                                 id;
                         }
                     }
-                    record_success(successes, parameters, id);
+                    if comptime!(collection != OrderCollection::InputQueue) {
+                        record_success(&*searches, successes, parameters, id);
+                    }
                     record_wide_order(control, parameters, selection.proposal.quantity);
                 }
             }

@@ -325,6 +325,7 @@ impl GpuPass<ProposalInput> for ProposalPass {
                     let peer = input.proposals[actor as usize * ProposalLayout::WORDS];
                     if peer != NO_ACTOR {
                         super::super::search::record_success(
+                            &input.searches,
                             &input.successes,
                             &input.parameters,
                             actor,

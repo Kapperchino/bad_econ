@@ -155,16 +155,18 @@ impl GpuPass<FitCheckInput> for CheckRouteFit {
             let quantity = ticks(input.quantity_low, input.quantity_high);
             let allowed = match comptime!(input.method) {
                 FitMethod::Tracked => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller).fits_tracked()
+                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
+                        .fits_tracked()
                 }
                 FitMethod::Exhaustive => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller).fits_exhaustive()
+                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
+                        .fits_exhaustive()
                 }
                 FitMethod::Bounded => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller).fits()
+                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero()).fits()
                 }
                 FitMethod::Unconstrained => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller)
+                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
                         .fits_unconstrained()
                 }
             };
@@ -815,6 +817,10 @@ fn freight_execution(
         state.set(Field::Cash, seller + 4, load.budget());
     }
     let count = state.actors.len();
+    let mut actors = device.read(&simulation.actors)?;
+    let kind = crate::simulation::storage::layout::ActorLayout::KIND * count;
+    actors[kind..kind + shipments].fill(Good::Flour as u32);
+    device.write(&simulation.actors, &actors);
     for firm in [buyers + 1, buyers + 2] {
         state.set(Field::RailBuilt, firm, 1);
         state.set(Field::RailOperating, firm, 1);
@@ -1553,7 +1559,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
     config.railway.units_per_level = match contention {
         ClaimContention::Absent => 100_000,
-        ClaimContention::Present => 64,
+        ClaimContention::Present => 12,
     };
     config.entrepreneurship.interested_per_mille = 0;
     let population = config
@@ -1570,15 +1576,12 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     for household in &mut population.households {
         household.cash = 50_000;
         household.position = Position { x: 900, y: 0 };
-        household.inventories[Good::Bread as usize - 1] = 0;
+        household.inventories[Good::Bread as usize - 1] = 100;
     }
     population.households[0].inventories[Good::Tools as usize - 1] = 10;
     population.households[0].inventories[Good::Wood as usize - 1] = 100;
     for firm in &mut population.firms {
-        firm.cash = match contention {
-            ClaimContention::Absent => 1_000_000_000,
-            ClaimContention::Present => firm.cash,
-        };
+        firm.cash = 1_000_000;
         if firm.good == Good::Railway {
             for good in [Good::Coal, Good::Steel, Good::Locomotives] {
                 firm.inventories[good as usize - 1] = 100;
@@ -1586,55 +1589,18 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         }
     }
     config.households = population.households.len() as u32;
+    crate::tests::fixtures::add_bread_shops(&mut config, 500..524, Position { x: 900, y: 0 }, 0)?;
     let scenario = Scenario::new(config)?;
     let device = crate::simulation::tests::device(64)?;
     let mut warmup = Simulation::new(scenario.clone(), device.clone())?;
     warmup.advance()?;
     let mut state = warmup.download()?;
-    let count = state.actors.len();
-    let seller = scenario.config().households as usize;
-    let mut returned = 0;
-    for household in 0..seller {
-        let incoming =
-            state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + household];
-        returned += state.get(Field::Bread, household) + incoming;
-        state.set(Field::Bread, household, 0);
-        state.set(
-            Field::Transit,
-            household,
-            state.get(Field::Transit, household) - incoming,
-        );
-        state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + household] = 0;
-        for slot in 0..scenario.ring() {
-            let coordinate =
-                state.shipment_coordinate(Good::Bread, slot, scenario.ring(), household);
-            state.values[coordinate.0 as usize] = 0;
-            let pickup = state.cartage_coordinate(Good::Bread, slot, scenario.ring(), household);
-            let waiting = state.values[pickup.0 as usize];
-            state.values[pickup.0 as usize] = 0;
-            state.set(
-                Field::RoadFreight,
-                household,
-                state.get(Field::RoadFreight, household) - waiting,
-            );
-            let fare = waiting
-                * slot as u64
-                * u64::from(
-                    crate::domain::railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY
-                        * scenario.config().wage,
-                );
-            state.set(
-                Field::CartagePayable,
-                household,
-                state.get(Field::CartagePayable, household) - fare,
-            );
-        }
+    let seller = scenario.index_of(10).unwrap();
+    let first_shop = scenario.index_of(500).unwrap();
+    for shop in first_shop..first_shop + 24 {
+        state.set(Field::Cash, shop, state.get(Field::Cash, shop) + 200);
+        state.set(Field::Cash, 0, state.get(Field::Cash, 0) - 200);
     }
-    state.set(
-        Field::Bread,
-        seller,
-        state.get(Field::Bread, seller) + returned,
-    );
     let mut buffered = Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
     let mut synchronous = Simulation::from_state(scenario, state, device.clone())?;
     let mut limited = device.clone();
@@ -1661,10 +1627,9 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
             assert!(buffered.snapshot.used[Good::Railway as usize - 1] > 0);
         }
         ClaimContention::Present => {
-            assert!(grown_capacity >= buffered.config.railway.freight.sorting.tile());
             assert!(
-                grown_capacity > 1,
-                "day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
+                grown_capacity >= buffered.config.railway.freight.sorting.tile().max(2),
+                "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                 recovered.day,
                 buffered.freight_activity,
                 (0..seller)

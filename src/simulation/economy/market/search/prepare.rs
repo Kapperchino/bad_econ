@@ -1,6 +1,25 @@
 use super::*;
 
 #[cube]
+fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
+    let bits = max(32 - (count - 1).leading_zeros(), 1);
+    let mask = u32::MAX >> (32 - bits);
+    let shift = ceildiv(bits, 2);
+    let key = seed ^ day * 0x9e3779b9u32;
+    let mut rank = actor;
+    let mut drawing = true;
+    while drawing {
+        rank = (rank + key) & mask;
+        rank = ((rank ^ (rank >> shift)) * 0x85ebca6bu32) & mask;
+        rank = ((rank ^ (rank >> shift)) + (key >> 16)) & mask;
+        rank = ((rank ^ (rank >> shift)) * 0xc2b2ae35u32) & mask;
+        rank ^= rank >> shift;
+        drawing = rank >= count;
+    }
+    rank + 1
+}
+
+#[cube]
 impl SearchInput {
     pub(super) fn prepare_buyer(&mut self, invocation: u32) {
         let round = comptime!(match self.program.stage {
@@ -129,6 +148,28 @@ impl SearchInput {
                                 comptime!(reserves),
                             );
                             searching = order.search;
+                            if comptime!(market == MarketFlag::Household) {
+                                let slot = (BREAD_PRIORITY_FIELD * config.actors + id) as usize;
+                                if comptime!(matches!(
+                                    self.program.stage,
+                                    SearchStage::ContinueBreadOrders | SearchStage::PrepareSelected
+                                )) {
+                                    searching = searches[slot] != 0
+                                        && !equal(order.wanted, zero())
+                                        && !equal(order.purchasing_power, zero());
+                                } else {
+                                    searches[slot] = select(
+                                        searching,
+                                        bread_priority(
+                                            id,
+                                            config.actors,
+                                            config.checkout_seed,
+                                            parameters.day,
+                                        ),
+                                        0,
+                                    );
+                                }
+                            }
                             wanted = order.wanted;
                             purchasing_power = order.purchasing_power;
                         }
@@ -152,8 +193,13 @@ impl SearchInput {
                             || economy.ledger.number(Field::SecondInput, id) == traded
                             || k.output() == traded
                             || k.output() == comptime!(Good::Railway as u32)
-                            || pricing::distributor(&economy.ledger, id);
+                            || pricing::merchant(&economy.ledger, id);
                         eligible = select(k.is(comptime!(ActorKind::Household)), searching, firm);
+                    }
+                    if comptime!(
+                        round == PreparationRound::Capture && market == MarketFlag::Household
+                    ) {
+                        eligible = searching || pricing::shop(&economy.ledger, id);
                     }
                     if comptime!(
                         round == PreparationRound::Capture
@@ -185,6 +231,12 @@ impl SearchInput {
                     }
                     if searching {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
+                            let mut candidates = u32::new(comptime!(u32::MAX as i64));
+                            if comptime!(self.program.local_shops == Feature::Enabled)
+                                && k.is(comptime!(ActorKind::Household))
+                            {
+                                candidates = local::pickup_mask(&*economy, &*searches, id);
+                            }
                             local::staple(
                                 &*economy,
                                 spatial,
@@ -193,6 +245,7 @@ impl SearchInput {
                                 id,
                                 wanted,
                                 purchasing_power,
+                                candidates,
                             )
                             .store(proposals, id);
                         }

@@ -397,7 +397,7 @@ impl Chart {
                 "Receipts use actual trading-day prices and collected rent. Outlays include wages, inputs and capital purchases. Profit can be negative; no depreciation or inventory revaluation is applied."
             }
             Self::BusinessTypes => {
-                "Mutually exclusive types of non-closed business sites. Producers make goods, distributors resell goods, and landlords supply housing."
+                "Mutually exclusive types of non-closed business sites. Producers make goods, distributors supply businesses, stores sell to households, and landlords supply housing."
             }
             Self::Industries => {
                 "Counts non-closed sites by the good they supply. Multi-site companies contribute one count per site."
@@ -503,7 +503,7 @@ impl Chart {
             Self::Accounts => ["Receipts", "Cash outlays", "Cash profit"]
                 .map(String::from)
                 .into(),
-            Self::BusinessTypes => ["Producers", "Distributors", "Landlords"]
+            Self::BusinessTypes => ["Producers", "Distributors", "Stores", "Landlords"]
                 .map(String::from)
                 .into(),
             Self::Businesses => ["Forming", "Operating", "Dormant", "Liquidating"]

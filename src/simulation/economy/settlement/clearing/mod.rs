@@ -86,7 +86,6 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     other: u32,
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
-    let config = economy.ledger.config;
     let good = parameters.traded_good();
     let quantity = ticks(
         proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
@@ -95,11 +94,66 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     let terms =
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
     let price = economy.ledger.value_at(terms.price, other);
-    let cost = times(quantity, price.extract(LOW_WORD)).record(control);
     let retained = household_production::reserve(&*economy, other, good);
     let _ = plus(retained, quantity).record(control);
+    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+    if market_is_purchase_for_household(&economy.actors, actor, comptime!(parameters.market)) {
+        let total = times(quantity, price.extract(LOW_WORD)).record(control);
+        let cash = economy.ledger.value(Field::Cash, actor);
+        let stock = plus(economy.ledger.value_at(good, actor), quantity);
+        let purchased = plus(economy.ledger.value(Field::Purchased, actor), quantity);
+        let faults = stock.faults.union(purchased.faults);
+        if !lt(cash, total) {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        if comptime!(posting == Posting::ApplyActor)
+            && status.contains(comptime!(EventStatus::Accepted))
+        {
+            economy.ledger.set(Field::Cash, actor, minus(cash, total));
+            economy.ledger.set_at(good, actor, stock.value);
+            economy.ledger.set(Field::Purchased, actor, purchased.value);
+            if good == comptime!(Good::Bread as u32) {
+                economy.ledger.set(Field::FoodPrice, actor, price);
+            }
+        }
+    } else {
+        status.replace(receive_shipment(
+            economy,
+            control,
+            parameters,
+            actor,
+            other,
+            quantity,
+            price,
+            comptime!(posting),
+        ));
+    }
+    status
+}
+
+#[cube]
+fn receive_shipment(
+    economy: &mut EconomyView<'_>,
+    control: &[Atomic<u32>],
+    parameters: &EconomyParameters,
+    actor: u32,
+    other: u32,
+    quantity: Ticks,
+    price: Ticks,
+    #[comptime] posting: Posting,
+) -> KernelEventStatus {
+    let config = economy.ledger.config;
+    let good = parameters.traded_good();
     let route = railway::FreightRoute::by_road(&economy.actors, config, actor, other);
     let trip = economy.actors.distance(actor, other);
+    let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
+    let commission =
+        market::search::exchange::fee(config, actor, other, good, comptime!(parameters.market));
+    let cost = payment.buyer_cost(quantity, price.extract(LOW_WORD) + commission, control);
     let slot = cartage::booking_field(config, good, parameters.day, route.days, trip);
     let cash = economy.ledger.value(Field::Cash, actor);
     let incoming = plus(economy.ledger.value_at(slot, actor), quantity);
@@ -121,7 +175,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     if trip > 0 {
         let freight = times(quantity, cartage::rate(config, route.days)).record(control);
         let orders = plus(economy.ledger.value(Field::RoadFreight, actor), quantity);
-        let fees = plus(economy.ledger.value(Field::CartagePayable, actor), freight);
+        let fees = plus(economy.ledger.value_at(payment.account, actor), freight);
         faults.insert(orders.faults.union(fees.faults));
         waiting = orders.value;
         payable = fees.value;
@@ -141,18 +195,15 @@ pub(in crate::simulation::economy) fn buyer_settlement(
         economy.ledger.set(Field::Cash, actor, minus(cash, cost));
         economy.ledger.set_at(slot, actor, incoming.value);
         if trip > 0 {
-            economy.ledger.set(Field::CartagePayable, actor, payable);
+            economy.ledger.set_at(payment.account, actor, payable);
             economy.ledger.set(Field::RoadFreight, actor, waiting);
         }
-        let delivered = cartage::road_price(config, control, price, trip, route.days);
-        if good == comptime!(Good::Bread as u32)
-            && economy
-                .actors
-                .kind(actor)
-                .is(comptime!(ActorKind::Household))
-        {
-            economy.ledger.set(Field::FoodPrice, actor, delivered);
-        }
+        let delivered = select(
+            payment.seller_rate > 0,
+            price,
+            cartage::road_price(config, control, price, trip, route.days),
+        );
+        let delivered = plus(delivered, ticks(commission, 0)).record(control);
         for input in 0u32..2 {
             if economy
                 .ledger
@@ -166,7 +217,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
                 );
             }
         }
-        if pricing::distributor(&economy.ledger, actor) {
+        if pricing::merchant(&economy.ledger, actor) {
             let cost_field = pricing::cost_field(config, economy.actors.kind(actor).output(), good);
             economy.ledger.set_at(cost_field, actor, delivered);
         }
@@ -230,9 +281,13 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
     let cost = times(quantity, quote);
     let cash = plus(ledger.value(Field::Cash, peer), cost.value);
     let sales = plus(ledger.value(Field::Sales, peer), quantity);
+    let freight = times(quantity, cartage::rate(config, config.ring - 1));
+    let expense = plus(ledger.value(Field::OutboundFreight, peer), freight.value);
     cost.faults
         .union(cash.faults)
         .union(sales.faults)
+        .union(freight.faults)
+        .union(expense.faults)
         .is_empty()
 }
 
@@ -256,9 +311,16 @@ pub(in crate::simulation::economy) fn empty_seller_settlement(
     );
     let quote = economy.ledger.number_at(terms.price, peer);
     let cost = times(quantity, quote).record(control);
-    let cash = plus(economy.ledger.value(Field::Cash, peer), cost);
+    let payment =
+        cartage::FreightPayment::new(&*economy, actor, peer, economy.actors.distance(actor, peer));
+    let freight = times(quantity, payment.seller_rate).record(control);
+    let cash = plus(
+        economy.ledger.value(Field::Cash, peer),
+        positive(cost, freight),
+    );
     let sales = plus(economy.ledger.value_at(terms.sales, peer), quantity);
-    let faults = cash.faults.union(sales.faults);
+    let expense = plus(economy.ledger.value(Field::OutboundFreight, peer), freight);
+    let faults = cash.faults.union(sales.faults).union(expense.faults);
     let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
     if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
         faults.record(control);
@@ -288,15 +350,23 @@ pub(in crate::simulation::economy) struct PeerBalances {
     sales: Ticks,
     quote: u32,
     reserve: Ticks,
+    purchase: Ticks,
+    outbound_freight: Ticks,
 }
 
 #[cube]
 impl PeerBalances {
-    pub fn has_supply(&self) -> bool {
-        lt(self.reserve, self.stock)
+    pub fn available_stock(&self) -> Ticks {
+        positive(self.stock, self.reserve)
     }
 
-    pub fn new(economy: &mut EconomyView<'_>, parameters: &EconomyParameters, peer: u32) -> Self {
+    pub fn new(
+        economy: &mut EconomyView<'_>,
+        parameters: &EconomyParameters,
+        peer: u32,
+        proposals: &[u32],
+        control: &[Atomic<u32>],
+    ) -> Self {
         let mut balances = PeerBalances {
             cash: zero(),
             escrow: zero(),
@@ -310,6 +380,8 @@ impl PeerBalances {
             sales: zero(),
             quote: 0,
             reserve: zero(),
+            purchase: zero(),
+            outbound_freight: zero(),
         };
         match comptime!(parameters.market) {
             MarketFlag::Labor => {
@@ -338,6 +410,44 @@ impl PeerBalances {
             _ => {
                 let good = parameters.traded_good();
                 balances.cash = economy.ledger.value(Field::Cash, peer);
+                if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
+                    && peer >= parameters.offset
+                    && peer < parameters.offset + parameters.count
+                {
+                    let base = peer as usize * ProposalLayout::WORDS;
+                    let supplier = proposals[base + ProposalLayout::ACTOR];
+                    if supplier < economy.ledger.config.actors && supplier != peer {
+                        let terms = household_production::TradeFields::new(
+                            &economy.actors,
+                            economy.ledger.config,
+                            supplier,
+                            good,
+                        );
+                        let quantity = ticks(
+                            proposals[base + ProposalLayout::QUANTITY_LOW],
+                            proposals[base + ProposalLayout::QUANTITY_HIGH],
+                        );
+                        let payment = cartage::FreightPayment::new(
+                            &*economy,
+                            peer,
+                            supplier,
+                            economy.actors.distance(peer, supplier),
+                        );
+                        let commission = market::search::exchange::fee(
+                            economy.ledger.config,
+                            peer,
+                            supplier,
+                            good,
+                            comptime!(parameters.market),
+                        );
+                        balances.purchase = payment.buyer_cost(
+                            quantity,
+                            economy.ledger.number_at(terms.price, supplier) + commission,
+                            control,
+                        );
+                    }
+                }
+                balances.outbound_freight = economy.ledger.value(Field::OutboundFreight, peer);
                 balances.reserve = household_production::reserve(&*economy, peer, good);
                 let terms = household_production::TradeFields::new(
                     &economy.actors,
@@ -353,22 +463,44 @@ impl PeerBalances {
         balances
     }
 
+    pub fn checkout_batch_fits(&self) -> bool {
+        let stock = self.available_stock();
+        let proceeds = times(stock, self.quote);
+        native(stock) <= u64::cast_from(u32::MAX / 32)
+            && proceeds.faults.is_empty()
+            && plus(self.cash, proceeds.value).faults.is_empty()
+            && plus(self.sales, stock).faults.is_empty()
+    }
+
+    pub fn sell_bread(&mut self, quantity: u32) {
+        let sold = ticks(quantity, 0);
+        self.stock = minus(self.stock, sold);
+        self.sales = plus(self.sales, sold).value;
+        self.cash = plus(self.cash, times32(quantity, self.quote)).value;
+    }
+
     pub fn offer(
         &mut self,
-        ledger: &mut Ledger<'_>,
+        economy: &mut EconomyView<'_>,
         proposals: &mut [u32],
         control: &[Atomic<u32>],
         parameters: &EconomyParameters,
         offer: PeerOffer,
     ) -> KernelEventStatus {
+        let ledger = &economy.ledger;
         let config = ledger.config;
         let actor = offer.actor;
         let peer = offer.peer;
         let prior = offer.status;
-        let quantity = ticks(
-            proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
-            proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH],
-        );
+        let base = actor as usize * ProposalLayout::WORDS;
+        let low = base + ProposalLayout::QUANTITY_LOW;
+        let high = base + ProposalLayout::QUANTITY_HIGH;
+        let mut quantity = ticks(proposals[low], proposals[high]);
+        if comptime!(parameters.market == MarketFlag::Household) && lt(self.reserve, self.stock) {
+            quantity = minimum(quantity, self.available_stock());
+            proposals[low] = quantity.extract(LOW_WORD);
+            proposals[high] = quantity.extract(HIGH_WORD);
+        }
         let mut valid = prior.contains(comptime!(EventStatus::Accepted));
         let mut faults = KernelFaults::none();
         let mut next_cash = self.cash;
@@ -381,6 +513,7 @@ impl PeerBalances {
         let mut next_pipeline = self.pipeline;
         let mut next_used = self.used;
         let mut next_sales = self.sales;
+        let mut next_freight = self.outbound_freight;
         match comptime!(parameters.market) {
             MarketFlag::Labor => {
                 let mut shifts = employment::shifts(config, quantity);
@@ -447,11 +580,29 @@ impl PeerBalances {
             MarketFlag::Payroll | MarketFlag::Distribution => (),
             _ => {
                 let cost = times(quantity, self.quote).record(control);
-                let cash = plus(self.cash, cost);
+                let freight = match comptime!(parameters.market) {
+                    MarketFlag::Household | MarketFlag::Consumer(_) => zero(),
+                    _ => {
+                        let payment = cartage::FreightPayment::new(
+                            &*economy,
+                            actor,
+                            peer,
+                            economy.actors.distance(actor, peer),
+                        );
+                        times(quantity, payment.seller_rate).record(control)
+                    }
+                };
+                let charged = plus(self.outbound_freight, freight);
+                faults.insert(charged.faults);
+                next_freight = charged.value;
+                let cash = plus(self.cash, positive(cost, freight));
+                let expense = positive(freight, cost);
                 let sales = plus(self.sales, quantity);
                 faults.insert(cash.faults.union(sales.faults));
-                valid = valid && !lt(positive(self.stock, self.reserve), quantity);
-                next_cash = cash.value;
+                valid = valid
+                    && !lt(positive(self.stock, self.reserve), quantity)
+                    && !lt(positive(self.cash, self.purchase), expense);
+                next_cash = minus(cash.value, expense);
                 next_stock = minus(self.stock, quantity);
                 next_sales = sales.value;
             }
@@ -475,6 +626,7 @@ impl PeerBalances {
             self.pipeline = next_pipeline;
             self.used = next_used;
             self.sales = next_sales;
+            self.outbound_freight = next_freight;
         }
         status
     }
@@ -506,6 +658,9 @@ impl PeerBalances {
             _ => {
                 let good = parameters.traded_good();
                 economy.ledger.set(Field::Cash, peer, self.cash);
+                economy
+                    .ledger
+                    .set(Field::OutboundFreight, peer, self.outbound_freight);
                 economy.ledger.set_at(
                     household_production::trade_stock_field(good),
                     peer,

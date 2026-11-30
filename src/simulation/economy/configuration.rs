@@ -1,16 +1,16 @@
 use super::transport::railway;
+use crate::domain::{Good, Scenario, State};
 use crate::simulation::{
     Device, gpu::tensor, negotiation::BargainingConfig, parallel::ScanMode,
     storage::layout::WORD_BITS, system::AsBufferArg,
 };
-use crate::{
-    arithmetic::PRICE_TABLE,
-    domain::{Good, Scenario, State},
-};
 use cubecl::prelude::*;
 
-const RING_OCCUPANCY_MIN_ACTORS: u32 = 262_144;
+const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const OPENING_PRICE_WORDS: usize = Good::COUNT.next_multiple_of(4);
+pub(in crate::simulation) const CHECKOUT_BATCH_ROUNDS: usize = 8;
+pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize = Good::COUNT + 5;
+pub(super) const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum Feature {
@@ -99,8 +99,13 @@ pub struct EconomyConfig {
     pub grain_rounds: u32,
     pub first_firm: u32,
     pub retail_rotation: u32,
+    #[cube(comptime)]
+    pub separate_stores: Feature,
+    #[cube(comptime)]
+    pub historical_mills: Feature,
     pub search_radius: u32,
     pub map_size: u32,
+    pub checkout_seed: u32,
     pub commute_speed: u32,
     pub shipment_speed: u32,
     pub railway: railway::RailNetwork,
@@ -119,6 +124,8 @@ pub struct EconomyConfig {
     pub home: HomeProduction,
     opening_prices_and_rings: Box<[Atomic<u32>]>,
     pub market_table: Box<[u32]>,
+    #[cube(comptime)]
+    pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -146,7 +153,7 @@ pub struct EconomyConfig {
     pub fatigue_response: u32,
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
-    pub price_table: Box<[u32]>,
+    pub price_table: Box<[Atomic<u32>]>,
     #[cube(comptime)]
     pub home_mode: Feature,
     pub tax_brackets: Sequence<TaxBracket>,
@@ -290,8 +297,11 @@ pub struct Configuration {
     pub grain_rounds: u32,
     pub first_firm: u32,
     pub retail_rotation: u32,
+    pub separate_stores: Feature,
+    pub historical_mills: Feature,
     pub search_radius: u32,
     pub map_size: u32,
+    pub checkout_seed: u32,
     pub commute_speed: u32,
     pub shipment_speed: u32,
     pub railway: railway::Network,
@@ -306,6 +316,7 @@ pub struct Configuration {
     pub home: HomeProduction,
     market_opening: MarketOpening,
     pub market_table: burn_wgpu::CubeTensor,
+    pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -337,7 +348,7 @@ pub struct Configuration {
     pub property_mode: Feature,
     pub property_regions: burn_wgpu::CubeTensor,
     pub grain_farms: burn_wgpu::CubeTensor,
-    pub farm_market: super::market::farm_offers::FarmMarket,
+    pub producer_orders: super::market::farm_offers::CommercialOrders,
     pub cartage_accounts: burn_wgpu::CubeTensor,
     pub cartage_firms: u32,
     pub rental_accounts: burn_wgpu::CubeTensor,
@@ -359,8 +370,63 @@ impl Configuration {
             &self.cartage_accounts,
         ]
         .into_iter()
-        .chain(self.farm_market.graph_buffers())
+        .chain(self.producer_orders.graph_buffers())
         .chain(self.railway.graph_buffers())
+    }
+
+    fn price_buffer(device: &Device, scenario: &Scenario, state: &State) -> burn_wgpu::CubeTensor {
+        let prices = crate::domain::wholesale::price_table(scenario.config());
+        let firms = state.actors.len() - scenario.population_rows();
+        let offsets = prices.len() + crate::domain::wholesale::quote_words(firms);
+        let exchange =
+            super::market::search::exchange::words(scenario.config().commercial_networks, firms);
+        let table = device.empty(offsets + exchange);
+        device.write(&table, &prices);
+        if exchange > 0 {
+            device.write(
+                &tensor::word_slice(&table, offsets, exchange),
+                &vec![u32::MAX; exchange],
+            );
+        }
+        table
+    }
+
+    fn updated_prices(
+        &self,
+        device: &Device,
+        scenario: &Scenario,
+        state: &State,
+    ) -> burn_wgpu::CubeTensor {
+        use crate::domain::wholesale;
+        let config = scenario.config();
+        let prices = wholesale::TRIP_FARES + wholesale::fare_words(config.search_radius);
+        let firms = state.actors.len() - scenario.population_rows();
+        let offsets = prices + wholesale::quote_words(firms);
+        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
+        let needed = offsets + exchange;
+        let same_rates = self.map_size == config.map_size
+            && self.search_radius == config.search_radius
+            && self.shipment_speed == config.shipment_speed
+            && self.starting_wage == config.wage;
+        match same_rates {
+            false => Self::price_buffer(device, scenario, state),
+            true if needed > self.price_table.meta.num_elements() => {
+                let grown = device.empty(needed);
+                tensor::copy_contiguous(
+                    device,
+                    &tensor::word_slice(&self.price_table, 0, prices),
+                    &tensor::word_slice(&grown, 0, prices),
+                );
+                if exchange > 0 {
+                    device.write(
+                        &tensor::word_slice(&grown, offsets, exchange),
+                        &vec![u32::MAX; exchange],
+                    );
+                }
+                grown
+            }
+            true => self.price_table.clone(),
+        }
     }
 
     pub fn new(device: &Device, scenario: &Scenario, state: &State) -> Self {
@@ -374,6 +440,7 @@ impl Configuration {
             railway,
             CartageAccounts::new(device, state),
             MarketOpening::new(device, scenario),
+            Self::price_buffer(device, scenario, state),
         )
     }
 
@@ -498,6 +565,7 @@ impl Configuration {
             railway,
             cartage,
             self.market_opening.clone(),
+            self.updated_prices(device, scenario, state),
         );
         if profile {
             eprintln!(
@@ -541,6 +609,7 @@ impl Configuration {
         railway: railway::Network,
         cartage: CartageAccounts,
         market_opening: MarketOpening,
+        price_table: burn_wgpu::CubeTensor,
     ) -> Self {
         let config = scenario.config();
         let collection_days = config
@@ -558,6 +627,12 @@ impl Configuration {
             }
             _ => super::policy::MATCHING_ROUNDS,
         };
+        let home = HomeProduction::new(config.household_production, config.prices[0]);
+        let harvest_calendar = crate::domain::calendar::dealer_harvest_calendar(
+            home.harvest_start,
+            home.harvest_days,
+            scenario.ring() as u32,
+        );
         Self {
             heating_per_person: crate::domain::calendar::Weather::on_day(state.day)
                 .heating_units_per_person,
@@ -574,7 +649,12 @@ impl Configuration {
             ring: scenario.ring() as u32,
             grain_rounds: grain_rounds as u32,
             first_firm: scenario.population_rows() as u32,
-            retail_rotation: (config.distributors.len() as u32)
+            separate_stores: if config.separate_stores() {
+                Feature::Enabled
+            } else {
+                Feature::Disabled
+            },
+            retail_rotation: (config.merchants().count() as u32)
                 .div_ceil(
                     super::policy::DISCOVERY_CANDIDATES.saturating_mul(
                         config
@@ -584,8 +664,14 @@ impl Configuration {
                     ),
                 )
                 .clamp(1, Good::COUNT as u32),
+            historical_mills: if config.historical_mills() {
+                Feature::Enabled
+            } else {
+                Feature::Disabled
+            },
             search_radius: config.search_radius,
             map_size: config.map_size,
+            checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
             commute_speed: config.commute_speed,
             shipment_speed: config.shipment_speed,
             railway,
@@ -602,9 +688,9 @@ impl Configuration {
                 .unwrap_or_default(),
             economy: config.economy,
             cohorts: Feature::from(config.people.as_ref()),
-            home: HomeProduction::new(config.household_production, config.prices[0]),
+            home,
             property_mode: Feature::from(config.property.as_ref()),
-            farm_market: super::market::farm_offers::FarmMarket::new(
+            producer_orders: super::market::farm_offers::CommercialOrders::new(
                 device,
                 &state.actors,
                 config.map_size,
@@ -648,13 +734,18 @@ impl Configuration {
                 }
             },
             market_opening,
-            market_table: device.tensor(
-                &Good::ALL
-                    .map(Good::consumption_interval)
-                    .into_iter()
-                    .chain(std::iter::repeat_n(0, 5 + 2 * state.actors.len()))
-                    .collect::<Vec<_>>(),
-            ),
+            commercial_networks: config.commercial_networks,
+            market_table: {
+                let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
+                prefix.resize(HARVEST_CALENDAR_START, 0);
+                prefix.extend(harvest_calendar);
+                let base = prefix.len() + 2 * state.actors.len();
+                let firms = state.actors.len() - scenario.population_rows();
+                let table = device.empty(base + crate::domain::wholesale::words(firms));
+                prefix.resize(base + crate::domain::wholesale::REGIONAL_ASKS, 0);
+                device.write(&table, &prefix);
+                table
+            },
             work_cap: config.work_cap,
             reserved_minutes: config.reserved_minutes,
             forecast_weight: config.forecast_weight,
@@ -704,7 +795,7 @@ impl Configuration {
                         .collect()
                 })
                 .unwrap_or_default(),
-            price_table: device.tensor(&PRICE_TABLE),
+            price_table,
         }
     }
     pub fn launch(&self) -> EconomyConfigLaunch {
@@ -725,8 +816,11 @@ impl Configuration {
             grain_rounds: self.grain_rounds,
             first_firm: self.first_firm,
             retail_rotation: self.retail_rotation,
+            separate_stores: self.separate_stores,
+            historical_mills: self.historical_mills,
             search_radius: self.search_radius,
             map_size: self.map_size,
+            checkout_seed: self.checkout_seed,
             commute_speed: self.commute_speed,
             shipment_speed: self.shipment_speed,
             railway: self.railway.launch(),
@@ -741,6 +835,7 @@ impl Configuration {
             home: self.home.launch(),
             opening_prices_and_rings: self.market_opening.buffer().buffer_arg(),
             market_table: self.market_table.buffer_arg(),
+            commercial_networks: self.commercial_networks,
             work_cap: self.work_cap,
             reserved_minutes: self.reserved_minutes,
             forecast_weight: self.forecast_weight,
@@ -836,7 +931,8 @@ mod tests {
             let tracked = simulation.observe_rings(RingValidation::Occupied)?;
             let tracked_mask =
                 device.read(simulation.snapshot_copy.ring_mask().expect("ring mask"))?;
-            assert!(tracked.transit[Good::Bread as usize - 1] > 0);
+            assert!(tracked.transit[Good::Flour as usize - 1] > 0);
+            assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
             assert_eq!(simulation.observe()?, tracked);
             assert_eq!(
                 device.read(simulation.snapshot_copy.ring_mask().expect("ring mask"))?,

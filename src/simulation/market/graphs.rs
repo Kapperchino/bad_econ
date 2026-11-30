@@ -44,6 +44,12 @@ enum Recording {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GraphScope {
     PrepareOrders,
+    PooledCheckout,
+    CheckoutContinuation {
+        capacity: usize,
+        queue: super::CheckoutQueue,
+        provisioning: super::Provisioning,
+    },
     SingleInput,
     InputContinuation {
         capacity: usize,
@@ -73,6 +79,7 @@ pub(super) enum MarketProgram {
     FlourInput,
     BreadInput,
     ConstructionInput,
+    InfrastructureInput,
     Input,
     BreadConsumer,
     Fuel,
@@ -93,6 +100,7 @@ impl From<crate::domain::Market> for MarketProgram {
             Market::Input(Good::Flour) => Self::FlourInput,
             Market::Input(Good::Bread) => Self::BreadInput,
             Market::Input(Good::Construction) => Self::ConstructionInput,
+            Market::Input(Good::Housing | Good::Railway) => Self::InfrastructureInput,
             Market::Input(_) => Self::Input,
             Market::Consumer(Good::Bread) => Self::BreadConsumer,
             Market::Consumer(Good::Coal | Good::Wood) => Self::Fuel,
@@ -497,12 +505,14 @@ mod tests {
                 actual.phase(phase, Trace::Discard)?;
                 expected.phase(phase, Trace::Discard)?;
                 if let Phase::ProvisionPurchase = phase {
-                    for routing in [RouteAvailability::Available, RouteAvailability::Dormant] {
-                        assert!(actual.market_graphs.entries.iter().any(|entry| {
-                            entry.key.routing == routing
-                                && matches!(entry.key.market, MarketProgram::Household)
-                        }));
-                    }
+                    assert!(actual.market_graphs.entries.iter().any(|entry| {
+                        entry.key.routing == RouteAvailability::Dormant
+                            && entry.key.market == MarketProgram::Household
+                    }));
+                    assert!(actual.market_graphs.entries.iter().all(|entry| {
+                        entry.key.market != MarketProgram::Household
+                            || entry.key.routing == RouteAvailability::Dormant
+                    }));
                 }
                 assert_eq!(
                     actual.config.railway.route_availability(),

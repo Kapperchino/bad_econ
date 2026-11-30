@@ -487,8 +487,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             Good::Coal => 2,
             _ => 1,
         };
-        let horizon =
-            u64::from(dense.simulation.config.coverage + dense.simulation.config.ring - 1);
+        let horizon = u64::from(2 * dense.simulation.config.coverage);
         let freezing = 2 * horizon / units;
         let comfort = 4 * horizon / units;
         for probe in [&mut dense, &mut selected] {
@@ -565,7 +564,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             Good::Coal => 2,
             _ => 1,
         };
-        let target = 3 * (u64::from(scenario.config().coverage) + scenario.ring() as u64 - 1);
+        let target = 3 * (2 * u64::from(scenario.config().coverage));
         let reserve = target.div_ceil(units);
         let probe = || -> Result<SearchProbe> {
             let simulation = Simulation::new(scenario.clone(), device(64)?)?;

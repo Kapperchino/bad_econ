@@ -61,7 +61,7 @@ pub(in crate::simulation) fn enter(
         .iter()
         .enumerate()
         .filter(|(_, request)| {
-            (1..=Good::COUNT as u32).contains(*request) || matches!(**request >> 24, 8 | 9)
+            (1..=Good::COUNT as u32).contains(*request) || matches!(**request >> 24, 8 | 9 | 12)
         })
         .map(|(owner, &request)| opportunities::EntryPlan::new(state, scenario, owner, request))
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -130,9 +130,10 @@ pub(in crate::simulation) fn enter(
         state.set(Field::InvestmentFirm, owner, firm as u64 + 1);
         state.set(Field::InvestmentGood, owner, 0);
         state.set_recipe(firm, entry.recipe);
+        state.set(Field::MillSteamAccess, firm, entry.mill_steam_access);
         state.set(Field::FirstInputCost, firm, entry.first_cost);
         state.set(Field::SecondInputCost, firm, entry.second_cost);
-        if entry.model == EnterpriseModel::Distributor {
+        if entry.model != EnterpriseModel::Producer {
             state.set(Field::ReplacementCost, firm, entry.first_cost);
             state.set(Field::StockCoverage, firm, 3);
             state.set(Field::RetailMargin, firm, 250);

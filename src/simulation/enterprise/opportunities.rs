@@ -1,12 +1,13 @@
 use super::acquisitions::PURCHASE;
 use crate::domain::{Field, Good, enterprise::EnterpriseState};
-use crate::simulation::economy::configuration::EconomyConfig;
+use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
 use cubecl::prelude::*;
 
 pub(in crate::simulation) const PRODUCER_ENTRY: u32 = 8 << 24;
 pub(in crate::simulation) const DISTRIBUTOR_ENTRY: u32 = 9 << 24;
+pub(in crate::simulation) const STORE_ENTRY: u32 = 12 << 24;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum EntryQuoteMode {
@@ -24,6 +25,7 @@ pub(in crate::simulation) struct EntryPlan {
     pub price: u64,
     pub first_cost: u64,
     pub second_cost: u64,
+    pub mill_steam_access: u64,
 }
 
 impl EntryPlan {
@@ -45,10 +47,16 @@ impl EntryPlan {
                     good,
                     position: state.actors.at(owner).position,
                     model: EnterpriseModel::Producer,
-                    recipe: Recipe {
-                        technique: Technique::new(240, 20, 20)?,
-                        inputs: good.inputs(),
+                    recipe: match good {
+                        Good::Flour if config.historical_mills() => {
+                            crate::domain::food::FlourMill::TraditionalWindmill.recipe(config)
+                        }
+                        _ => Recipe {
+                            technique: Technique::new(240, 20, 20)?,
+                            inputs: good.inputs(),
+                        },
                     },
+                    mill_steam_access: 0,
                     price: state
                         .get(Field::Price, owner)
                         .max(u64::from(config.prices[2])),
@@ -56,7 +64,7 @@ impl EntryPlan {
                     second_cost: 0,
                 }
             }
-            8 | 9 => {
+            8 | 9 | 12 => {
                 let source = (request & 0x00ffffff)
                     .checked_sub(1)
                     .context("missing enterprise reference")? as usize;
@@ -64,16 +72,26 @@ impl EntryPlan {
                     .actors
                     .get(source)
                     .context("unknown enterprise reference")?;
-                let good = Good::from_index(actor.kind)?;
+                let output = Good::from_index(actor.kind)?;
                 let model = match request >> 24 {
                     8 => EnterpriseModel::Producer,
-                    _ => EnterpriseModel::Distributor,
+                    9 => EnterpriseModel::Distributor,
+                    _ => EnterpriseModel::Store,
+                };
+                let good = match (model, output) {
+                    (EnterpriseModel::Store, Good::Grain) => Good::Bread,
+                    _ => output,
                 };
                 let recipe = match model {
-                    EnterpriseModel::Distributor => Recipe {
+                    EnterpriseModel::Distributor | EnterpriseModel::Store => Recipe {
                         technique: Technique::new(60, 0, 24)?,
                         inputs: [None, None],
                     },
+                    EnterpriseModel::Producer
+                        if good == Good::Flour && config.historical_mills() =>
+                    {
+                        crate::domain::food::FlourMill::TraditionalWindmill.recipe(config)
+                    }
                     EnterpriseModel::Producer => {
                         let input = |field| match state.get(field, source) {
                             0 => Ok(None),
@@ -97,13 +115,15 @@ impl EntryPlan {
                     good,
                     position: match model {
                         EnterpriseModel::Producer => actor.position,
-                        EnterpriseModel::Distributor => state.actors.at(owner).position,
+                        EnterpriseModel::Distributor | EnterpriseModel::Store => {
+                            state.actors.at(owner).position
+                        }
                     },
                     model,
                     recipe,
                     price: match model {
                         EnterpriseModel::Producer => state.get(Field::Price, source),
-                        EnterpriseModel::Distributor => {
+                        EnterpriseModel::Distributor | EnterpriseModel::Store => {
                             first_cost * 1250 / 1000
                                 + u64::from(
                                     60 * config.wage
@@ -114,6 +134,12 @@ impl EntryPlan {
                     },
                     first_cost,
                     second_cost: state.get(Field::SecondInputCost, owner),
+                    mill_steam_access: match (model, good) {
+                        (EnterpriseModel::Producer, Good::Flour) => {
+                            state.get(Field::MillSteamAccess, source)
+                        }
+                        _ => 0,
+                    },
                 }
             }
             _ => Err(anyhow!("unsupported enterprise entry request"))?,
@@ -279,11 +305,16 @@ pub(in crate::simulation) fn discover(
         let producer = economy.ledger.number(Field::EnterpriseModel, source) == 0;
         if kind > 0
             && active
-            && producer
+            && (producer
+                || (comptime!(config.separate_stores == Feature::Enabled)
+                    && economy.ledger.number(Field::EnterpriseModel, source)
+                        == comptime!(
+                            crate::domain::enterprise::EnterpriseModel::Distributor as u32
+                        )))
             && economy.actors.distance(owner, source) <= config.search_radius
         {
             let price = economy.ledger.number(Field::Price, source);
-            if economy.actors.geographic_capacity(source) > 0 {
+            if producer && economy.actors.geographic_capacity(source) > 0 {
                 let inputs = economy.ledger.number(Field::BasicInputTicks, source);
                 let first = entry_quote(
                     &*economy, spatial, quotes, source, inputs, day, 0, quote_mode,
@@ -326,7 +357,17 @@ pub(in crate::simulation) fn discover(
                     }
                 }
             }
-            let stock = economy.ledger.value_at(kind, source);
+            let staple_store = !producer && kind == comptime!(Good::Grain as u32);
+            let merchandise = select(staple_store, comptime!(Good::Bread as u32), kind);
+            let bread_quote = config.fields
+                - comptime!(crate::domain::RetailAccount::FIELDS as u32)
+                + comptime!(Good::Bread as u32 - 1);
+            let price = select(
+                staple_store,
+                economy.ledger.number_at(bread_quote, source),
+                price,
+            );
+            let stock = economy.ledger.value_at(merchandise, source);
             let traded = kind == comptime!(Good::Grain as u32)
                 || kind == comptime!(Good::Bread as u32)
                 || kind == comptime!(Good::Wood as u32)
@@ -352,7 +393,12 @@ pub(in crate::simulation) fn discover(
                 )
                 .value;
                 if lt(best, margin) && !lt(investment, required) && quote <= config.maximum_price {
-                    selected = comptime!(DISTRIBUTOR_ENTRY) + source + 1;
+                    selected = select(
+                        producer,
+                        comptime!(DISTRIBUTOR_ENTRY),
+                        comptime!(STORE_ENTRY),
+                    ) + source
+                        + 1;
                     best = margin;
                     first_cost = price;
                     second_cost = 0;

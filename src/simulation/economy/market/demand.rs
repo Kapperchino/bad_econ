@@ -92,8 +92,6 @@ impl PurchaseRequest {
                 );
                 order.wanted = plus(project, maintenance).record(control);
                 order.search = !equal(order.wanted, zero());
-                order.purchasing_power =
-                    enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
             }
             MarketFlag::Input(_) => {
                 order.prepare_input(economy, control, id, &kind, good, parameters.day);
@@ -108,7 +106,7 @@ impl PurchaseRequest {
                 order.search = kind.is(comptime!(ActorKind::Household));
                 let ledger = &economy.ledger;
                 let ration = food::HouseholdRation::new(ledger, id);
-                let days = config.coverage + config.ring - 1;
+                let days = food::HouseholdRation::shopping_days(config);
                 order.wanted = times32(ration.purchase(config, parameters), days);
                 if food::HomeKitchen::available(ledger, id) {
                     let flour = ledger
@@ -173,13 +171,18 @@ impl PurchaseRequest {
                 );
                 order.wanted = select(dealer || mill, minimum(order.wanted, lot), order.wanted);
             }
-            order.purchasing_power = positive(
-                order.purchasing_power,
-                economy.ledger.value(Field::CartagePayable, id),
-            );
-            order.search = order.search
-                && !equal(order.wanted, zero())
-                && !equal(order.purchasing_power, zero());
+            order.search = order.search && !equal(order.wanted, zero());
+            if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
+                order.purchasing_power =
+                    enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
+            }
+            if !kind.is(comptime!(ActorKind::Household)) {
+                order.purchasing_power = positive(
+                    order.purchasing_power,
+                    economy.ledger.value(Field::CartagePayable, id),
+                );
+            }
+            order.search = order.search && !equal(order.purchasing_power, zero());
         }
         order
     }
@@ -193,8 +196,6 @@ impl PurchaseRequest {
         good: u32,
         day: u32,
     ) {
-        self.purchasing_power =
-            enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
         let config = economy.ledger.config;
         let pricing = pricing::FirmPricing::new(id, k.output(), control);
         let mut search = !k.is(comptime!(ActorKind::Household))
@@ -206,7 +207,7 @@ impl PurchaseRequest {
                 * consumption::input_coverage(config, k.bits()),
             0u32,
         );
-        if economy.ledger.number(Field::EnterpriseModel, id) == 1 {
+        if pricing::merchant(&economy.ledger, id) {
             let secondary = economy.ledger.value_at(
                 pricing::retail_field(
                     config,
@@ -220,14 +221,8 @@ impl PurchaseRequest {
             wanted = if good == k.output() {
                 pricing.distributor_target(&*economy, forecast, day)
             } else {
-                times(
-                    secondary,
-                    min(
-                        config.coverage,
-                        economy.ledger.number(Field::StockCoverage, id),
-                    ) + config.ring,
-                )
-                .record(control)
+                let coverage = pricing::MerchantCoverage::new(&economy.ledger, id, day);
+                times(secondary, coverage.secondary_days(good)).record(control)
             };
         }
         if !k.is(comptime!(ActorKind::Household))
@@ -243,7 +238,7 @@ impl PurchaseRequest {
                 .record(control),
                 max(economy.ledger.number(Field::OutputTicks, id), 1),
             );
-            let capacity = economy.actors.capacity(id);
+            let capacity = times32(economy.actors.capacity(id), horizon);
             let profitable = comptime!(config.economy != crate::domain::Economy::Industrial)
                 || config.price_response == 0
                 || pricing.covers_batch(&economy.ledger);
@@ -253,7 +248,7 @@ impl PurchaseRequest {
                         select(profitable, packets, zero()),
                         trial_packet(&economy.ledger, id, k.output()),
                     ),
-                    times32(capacity, horizon),
+                    capacity,
                 ),
                 economy.ledger.number(Field::InputTicks, id),
             )
@@ -268,7 +263,7 @@ impl PurchaseRequest {
             wanted = if good == comptime!(Good::Grain as u32) {
                 household_production::seed_reserve(&economy.ledger, control, id)
             } else {
-                let days = config.coverage + config.ring - 1;
+                let days = food::HouseholdRation::shopping_days(config);
                 let bread = economy
                     .ledger
                     .stock_with_transit(comptime!(Good::Bread as u32), id)
@@ -304,6 +299,26 @@ impl PurchaseRequest {
         {
             wanted = select(search, maximum(wanted, ticks(2, 0)), ticks(2, 0));
             search = true;
+        }
+        if (good == comptime!(Good::Grain as u32) || good == comptime!(Good::Coal as u32))
+            && milling::historical(&*economy, id)
+        {
+            if good == comptime!(Good::Coal as u32) && milling::steam_eligible(&*economy, id) {
+                search = true;
+                wanted = maximum(
+                    wanted,
+                    ticks(
+                        comptime!(crate::domain::food::FlourMill::SteamMill.grain_per_batch()),
+                        0,
+                    ),
+                );
+            }
+            let days = if comptime!(config.home_mode == Feature::Enabled) {
+                config.coverage + config.ring
+            } else {
+                consumption::input_coverage(config, k.bits())
+            };
+            wanted = minimum(wanted, milling::input_limit(&*economy, id, good, day, days));
         }
         let rail = railway::demand(economy, id, good);
         self.search = search || !equal(rail, zero());

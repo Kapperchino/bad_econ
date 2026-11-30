@@ -197,6 +197,7 @@ impl GpuPass<QuantityInput> for SettleQuantities {
                         input.proposals[base + ProposalLayout::QUANTITY_LOW],
                         input.proposals[base + ProposalLayout::QUANTITY_HIGH],
                     );
+
                     prior.replace(KernelEventStatus::load(
                         &mut input.scratch,
                         4 * count + actor,
@@ -235,6 +236,7 @@ impl GpuPass<QuantityInput> for SettleQuantities {
                                     input.proposals[base + ProposalLayout::QUANTITY_LOW],
                                     input.proposals[base + ProposalLayout::QUANTITY_HIGH],
                                 );
+
                                 let prior =
                                     KernelEventStatus::load(&mut input.scratch, 4 * count + actor);
                                 balances

@@ -35,7 +35,8 @@ pub(super) fn sample_order(
             seller,
             parameters.traded_good(),
         );
-        let cost = times32(units, ledger.number_at(terms.price, seller));
+        let quote = ledger.number_at(terms.price, seller);
+        let cost = times32(units, quote);
         if !lt(ledger.value(Field::Cash, actor), cost) {
             let slot = prefix_slot(successes, config.actors, seller);
             successes[slot].fetch_add(units);

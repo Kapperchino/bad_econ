@@ -6,7 +6,7 @@ use crate::domain::{
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-pub const SCENARIO_VERSION: u32 = 6;
+pub const SCENARIO_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 pub enum Experiment {
@@ -104,7 +104,11 @@ scenario_config! {
     #[serde(default)]
     pub household_production: enterprise::HouseholdProduction,
     #[serde(default)]
-    pub distributors: Vec<enterprise::Distributor>,
+    pub distributors: Vec<enterprise::MerchantSite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<enterprise::MerchantSite>,
+    #[serde(default, skip_serializing_if = "enterprise::CommercialNetworks::is_disabled")]
+    pub commercial_networks: enterprise::CommercialNetworks,
     #[serde(default)]
     pub ownership: Vec<enterprise::Ownership>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -122,6 +126,23 @@ fn is_zero_count(count: &u32) -> bool {
 }
 
 impl ScenarioConfig {
+    pub fn merchants(&self) -> impl Iterator<Item = &enterprise::MerchantSite> {
+        self.distributors.iter().chain(&self.stores)
+    }
+
+    pub fn historical_mills(&self) -> bool {
+        self.economy == Economy::Industrial
+            && self.food.is_some_and(|food| {
+                self.population.is_none() || food.milling == food::MillCalibration::Historical
+            })
+    }
+
+    pub fn separate_stores(&self) -> bool {
+        !self.stores.is_empty()
+            || (self.version >= 8
+                && (self.economy == Economy::Industrial || !self.distributors.is_empty()))
+    }
+
     pub fn population_size(&self) -> u32 {
         self.people.unwrap_or(self.households)
     }
@@ -155,8 +176,13 @@ impl ScenarioConfig {
         config.distributors = config
             .distributors
             .into_iter()
-            .map(enterprise::Distributor::new)
+            .map(enterprise::MerchantSite::new)
             .collect::<Result<Vec<_>>>()?;
+        config.stores = config
+            .stores
+            .into_iter()
+            .map(enterprise::MerchantSite::new)
+            .collect::<Result<_>>()?;
         config.land_access = config
             .land_access
             .map(enterprise::LandAccess::new)
@@ -291,6 +317,8 @@ impl ScenarioConfig {
             demography: demography::DemographicPolicy::default(),
             household_production: enterprise::HouseholdProduction::Unavailable,
             distributors: Vec::new(),
+            stores: Vec::new(),
+            commercial_networks: enterprise::CommercialNetworks::Disabled,
             ownership: Vec::new(),
             companies: Vec::new(),
             land_access: None,

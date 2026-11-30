@@ -1,7 +1,7 @@
 use super::{
     Economy, Field, Good, ScenarioConfig, State,
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason},
-    enterprise::{Distributor, EnterpriseModel, HouseholdProduction},
+    enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     prices::StartingPrices,
     supply::StartingProduction,
 };
@@ -20,6 +20,7 @@ impl HiringTerm {
         let good = Good::from_index(state.actors.at(firm).kind)?;
         let model = match state.get(Field::EnterpriseModel, firm) {
             1 => EnterpriseModel::Distributor,
+            2 => EnterpriseModel::Store,
             _ => EnterpriseModel::Producer,
         };
         Ok(match (model, good, worker_plots) {
@@ -114,7 +115,7 @@ impl InitialEmployment {
     pub fn new(
         config: &ScenarioConfig,
         production: &StartingProduction,
-        retailers: &std::collections::BTreeMap<u64, Distributor>,
+        merchants: &std::collections::BTreeMap<u64, MerchantSite>,
     ) -> Self {
         match (
             config.economy,
@@ -144,8 +145,8 @@ impl InitialEmployment {
                         let good = super::scenario::generated_good(config, firm);
                         let index = good as usize - 1;
                         let actor = config.population_size() as usize + firm;
-                        let retailer = retailers.get(&(actor as u64 + 1));
-                        let (output, capacity) = match (retailer, good) {
+                        let merchant = merchants.get(&(actor as u64 + 1));
+                        let (output, capacity) = match (merchant, good) {
                             (Some(store), _) => (store.units_per_shift, config.capacity),
                             (None, Good::Railway) => (1, 0),
                             (None, _) => (
@@ -154,7 +155,7 @@ impl InitialEmployment {
                             ),
                         };
                         slots += production
-                            .daily(good, retailer)
+                            .daily(good, merchant)
                             .div_ceil(u64::from(output))
                             .max(1)
                             .min(u64::from(capacity)) as usize;

@@ -15,17 +15,16 @@ pub(in crate::simulation::economy) fn reserve(
         && good == comptime!(Good::Bread as u32)
     {
         held = ticks(
-            economy.ledger.number(Field::FoodNeed, actor) * (config.coverage + config.ring),
+            economy.ledger.number(Field::FoodNeed, actor)
+                * (food::HouseholdRation::shopping_days(config) + 1),
             0,
         );
     }
     if good == comptime!(Good::Grain as u32) {
         held = economy.ledger.value(Field::GrainReserve, actor);
     }
-    if economy.ledger.number(Field::EnterpriseModel, actor) == 1 {
-        let capacity = economy.ledger.value(Field::RetailOpen, actor);
-        let sales = economy.ledger.value(Field::Sales, actor);
-        let available = positive(capacity, sales);
+    if pricing::merchant(&economy.ledger, actor) {
+        let available = market::search::exchange::capacity(&economy.ledger, actor);
         held = positive(economy.ledger.value_at(good, actor), available);
     }
     held
@@ -91,7 +90,7 @@ pub(in crate::simulation::economy) fn supplier(
             && good == comptime!(Good::Grain as u32)
             && economy.ledger.number(Field::LivingMembers, actor) > 0
             && economy.ledger.number(Field::GrainQuote, actor) > 0);
-    let dealer = pricing::distributor(&economy.ledger, actor);
+    let dealer = pricing::merchant(&economy.ledger, actor);
     if good == comptime!(Good::Construction as u32) {
         k.output() == good && !dealer
     } else {
@@ -118,12 +117,38 @@ pub(in crate::simulation::economy) fn counterparty(
     buyer: u32,
     seller: u32,
     good: u32,
+    quote: u32,
+    trip: u32,
 ) -> bool {
     let buyer_is_dealer = pricing::distributor(&economy.ledger, buyer);
     let seller_is_dealer = pricing::distributor(&economy.ledger, seller);
     let output = economy.actors.kind(seller).output();
     if good == comptime!(Good::Construction as u32) {
         output == good && !seller_is_dealer
+    } else if buyer_is_dealer && seller_is_dealer {
+        market::distribution::profitable_resale(economy, buyer, seller, good, quote, trip)
+    } else if comptime!(economy.ledger.config.separate_stores == Feature::Enabled) {
+        let buyer_kind = economy.actors.kind(buyer);
+        let store = pricing::shop(&economy.ledger, seller);
+        let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
+        if buyer_kind.is(comptime!(ActorKind::Household)) {
+            store
+        } else if pricing::shop(&economy.ledger, buyer) {
+            seller_is_dealer
+                || (factory
+                    && economy.actors.capacity(buyer)
+                        >= comptime!(
+                            crate::domain::enterprise::EnterpriseModel::FACTORY_PURCHASE_CAPACITY
+                        ))
+        } else if buyer_is_dealer {
+            !pricing::merchant(&economy.ledger, seller)
+        } else if good == comptime!(Good::Grain as u32) {
+            seller_is_dealer
+                || (buyer_kind.output() == comptime!(Good::Flour as u32)
+                    && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
+        } else {
+            factory || seller_is_dealer
+        }
     } else if buyer_is_dealer {
         !seller_is_dealer
     } else if good == comptime!(Good::Grain as u32) {
@@ -264,7 +289,7 @@ impl<'a> HouseholdFarm<'a> {
             .increase_at(control, PRODUCTION_FIELDS as u32 + good - 1, actor, amount);
     }
 
-    fn grain_to_fund_meals(&self, target: Ticks) -> Ticks {
+    pub fn grain_to_fund_meals(&self, target: Ticks) -> Ticks {
         let actor = self.actor;
         let kitchen = food::HomeKitchen::new(&self.ledger, actor);
         let bread = self
@@ -281,10 +306,7 @@ impl<'a> HouseholdFarm<'a> {
         let loaves = positive(missing, kitchen.bread_from_flour(flour));
         let quote = max(self.ledger.number(Field::GrainQuote, actor), 1);
         let cost = times(loaves, self.ledger.number(Field::FoodPrice, actor)).record(self.control);
-        let available = positive(
-            self.ledger.value(Field::Cash, actor),
-            self.ledger.value(Field::CartagePayable, actor),
-        );
+        let available = self.ledger.value(Field::Cash, actor);
         CheckedTicks::ceiling_ratio(positive(cost, available), 1, quote).record(self.control)
     }
 
@@ -314,7 +336,7 @@ impl<'a> HouseholdFarm<'a> {
                 .record(control);
                 let meals = times32(
                     self.ledger.number(Field::NutritionNeed, actor),
-                    config.coverage + config.ring,
+                    food::HouseholdRation::shopping_days(config) + 1,
                 );
                 let food_budget = self.grain_to_fund_meals(times(meals, 2).record(control));
                 maximum(seed, positive(stock, maximum(daily_lot, food_budget)))
@@ -491,7 +513,7 @@ impl<'a> HouseholdFarm<'a> {
         });
         let target = ticks(
             self.ledger.number(Field::FoodNeed, actor)
-                * (config.coverage + config.ring + surplus_days),
+                * (food::HouseholdRation::shopping_days(config) + 1 + surplus_days),
             0,
         );
         let bread_needed = positive(target, self.ledger.value(Field::Bread, actor));

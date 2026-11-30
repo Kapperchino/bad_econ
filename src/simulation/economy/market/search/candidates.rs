@@ -123,10 +123,15 @@ impl CandidateTile {
         });
         let mut offer = Candidate::empty();
         let mut relevant = true;
+        let household = economy
+            .actors
+            .kind(buyer.id)
+            .is(comptime!(ActorKind::Household));
         if comptime!(
             source == index::SupplySource::Index
                 && matches!(parameters.market, MarketFlag::Input(_))
-        ) && selection.proposal.peer != NO_ACTOR
+        ) && !household
+            && selection.proposal.peer != NO_ACTOR
             && buyer.input_target.extract(HIGH_WORD) == 0
         {
             relevant = !(lt(supply.available, buyer.input_target)
@@ -140,9 +145,7 @@ impl CandidateTile {
                 MarketFlag::Household | MarketFlag::Consumer(_)
             )) {
                 let quote = supply.quote;
-                let days = minimum_delivery_days(config, buyer.access, firm, trip);
-                let lower_score =
-                    plus(ticks(quote, 0), times32(days, config.delivery_penalty)).value;
+                let lower_score = ticks(quote, 0);
                 relevant = supply.offered
                     || (selection.proposal.peer == NO_ACTOR
                         && quote > 0
@@ -151,7 +154,8 @@ impl CandidateTile {
             if comptime!(
                 source == index::SupplySource::Index
                     && matches!(parameters.market, MarketFlag::Input(_))
-            ) && selection.proposal.peer != NO_ACTOR
+            ) && !household
+                && selection.proposal.peer != NO_ACTOR
                 && buyer.input_target.extract(HIGH_WORD) == 0
                 && lt(supply.available, buyer.input_target)
                 && equal(supply.available, selection.proposal.quantity)
@@ -179,7 +183,7 @@ impl CandidateTile {
                 },
             };
             offer.replace(match comptime!(parameters.market) {
-                MarketFlag::Consumer(_) => request.consumer(config, supply),
+                MarketFlag::Consumer(_) => request.consumer(economy, supply),
                 _ => request.with_scored_supply(
                     economy,
                     &self.faults[fault_start..fault_start + fault_words],
@@ -258,7 +262,6 @@ pub(in crate::simulation::economy) fn supplier_start(
     economy: &EconomyView<'_>,
     spatial: &[u32],
     parameters: &EconomyParameters,
-    buyer: u32,
     cell: u32,
 ) -> u32 {
     let config = economy.ledger.config;
@@ -269,7 +272,6 @@ pub(in crate::simulation::economy) fn supplier_start(
             && config.economy == crate::domain::Economy::Industrial
             && config.home_mode == Feature::Enabled
     ) && end - start > HOUSEHOLD_SEARCH_SAMPLES
-        && !pricing::distributor(&economy.ledger, buyer)
     {
         let base = config.spatial_side * config.spatial_side + 1;
         while start < end {
@@ -329,6 +331,31 @@ pub(super) fn input_target(
         target = positive(times32(shifts, input), ledger.value(Field::Grain, buyer));
     }
     minimum(wanted, target)
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn input_counterparty(
+    economy: &EconomyView<'_>,
+    parameters: &EconomyParameters,
+    buyer: u32,
+    seller: u32,
+    quote: u32,
+    trip: u32,
+) -> bool {
+    let good = parameters.traded_good();
+    let farm_offer = comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
+        && pricing::distributor(&economy.ledger, buyer)
+        && !pricing::merchant(&economy.ledger, seller);
+    if farm_offer {
+        seller
+            == market::farm_offers::sender(
+                economy.ledger.config,
+                buyer,
+                parameters.settlement_rotation,
+            )
+    } else {
+        household_production::counterparty(economy, buyer, seller, good, quote, trip)
+    }
 }
 
 #[cube]
@@ -430,6 +457,33 @@ impl ScoringTarget {
 }
 
 #[derive(CubeType)]
+pub(super) struct OfferPrice {
+    pub(super) quoted: u32,
+    pub(super) budget: u32,
+    pub(super) seller_fare: u32,
+    pub(super) days: u32,
+}
+
+#[cube]
+impl OfferPrice {
+    pub(super) fn delivered(quote: u32, freight: &cartage::TransportQuote, fee: u32) -> Self {
+        OfferPrice {
+            quoted: freight.buyer_price(quote) + fee,
+            budget: freight.budget_price(quote) + fee,
+            seller_fare: freight.payment.seller_rate,
+            days: freight.route.days,
+        }
+    }
+
+    fn replace(&mut self, price: &OfferPrice) {
+        self.quoted = price.quoted;
+        self.budget = price.budget;
+        self.seller_fare = price.seller_fare;
+        self.days = price.days;
+    }
+}
+
+#[derive(CubeType)]
 pub(in crate::simulation::economy) struct OfferRequest {
     pub(super) buyer: u32,
     pub(super) seller: u32,
@@ -500,10 +554,69 @@ impl OfferRequest {
         supply: &index::Supply,
         target: ScoringTarget,
     ) -> Candidate {
+        let config = economy.ledger.config;
+        let mut price = OfferPrice {
+            quoted: supply.quote,
+            budget: supply.quote,
+            seller_fare: 0,
+            days: 0,
+        };
+        if !market_is_purchase_for_household(
+            &economy.actors,
+            self.buyer,
+            comptime!(parameters.market),
+        ) && comptime!(!matches!(
+            parameters.market,
+            MarketFlag::Labor | MarketFlag::Input(InputMarket::Construction)
+        )) && self.trip <= config.search_radius
+        {
+            let shipment = cartage::TransportQuote::new(
+                economy,
+                &railway::DeliveryRequest {
+                    buyer: self.buyer,
+                    seller: self.seller,
+                    trip: self.trip,
+                    buyer_access: self.buyer_access,
+                },
+            );
+            price.replace(&OfferPrice::delivered(supply.quote, &shipment, 0));
+        }
+        self.with_price(economy, control, parameters, supply, &price, target)
+    }
+
+    pub(super) fn with_broker_price(
+        &self,
+        economy: &EconomyView<'_>,
+        control: &[Atomic<u32>],
+        parameters: &EconomyParameters,
+        supply: &index::Supply,
+        price: &OfferPrice,
+    ) -> Candidate {
+        self.with_price(
+            economy,
+            control,
+            parameters,
+            supply,
+            price,
+            ScoringTarget {
+                quantity: self.demand.wanted,
+                basis: TargetBasis::Wanted,
+            },
+        )
+    }
+
+    fn with_price(
+        &self,
+        economy: &EconomyView<'_>,
+        control: &[Atomic<u32>],
+        parameters: &EconomyParameters,
+        supply: &index::Supply,
+        price: &OfferPrice,
+        target: ScoringTarget,
+    ) -> Candidate {
         let id = self.buyer;
         let firm = self.seller;
         let dist = self.trip;
-        let buyer_access = self.buyer_access;
         let wanted = self.demand.wanted;
         let purchasing_power = self.demand.purchasing_power;
         let config = economy.ledger.config;
@@ -517,8 +630,8 @@ impl OfferRequest {
         let mut amount = zero();
         let mut accessible = dist <= config.search_radius;
         if comptime!(matches!(market, MarketFlag::Input(_))) {
-            accessible = accessible
-                && household_production::counterparty(economy, id, firm, parameters.traded_good());
+            accessible =
+                accessible && input_counterparty(economy, parameters, id, firm, supply.quote, dist);
         }
         if accessible {
             let mut wage = economy.ledger.number(Field::Wage, firm);
@@ -526,29 +639,19 @@ impl OfferRequest {
             let mut inspect = true;
             if comptime!(market != MarketFlag::Labor) {
                 let cash = purchasing_power;
-                inspect = !lt(cash, ticks(max(quote, 1), 0));
+                inspect = !lt(cash, ticks(max(price.budget, 1), 0))
+                    && (!supply.offered
+                        || pricing::FirmPricing::new(firm, parameters.traded_good(), control)
+                            .offers_at_fare(economy, quote, price.seller_fare));
                 if !inspect {
                     seen_supply = seen_supply || supply.offered;
                 }
             }
             if inspect {
                 eligible = true;
-                let days = match comptime!(market) {
-                    MarketFlag::Labor => max(ceildiv(dist, config.shipment_speed), 1),
-                    MarketFlag::Input(InputMarket::Construction) => u32::new(0),
-                    _ => railway::DeliveryRequest {
-                        buyer: id,
-                        seller: firm,
-                        trip: dist,
-                        buyer_access,
-                    }
-                    .days(config),
-                };
-                let quote = match comptime!(market) {
-                    MarketFlag::Labor | MarketFlag::Input(InputMarket::Construction) => quote,
-                    _ => cartage::delivered_price(config, quote, dist, days),
-                };
-                score = ticks(quote + days * config.delivery_penalty, 0u32);
+                let quote = price.quoted;
+                let budget_price = price.budget;
+                score = ticks(quote + price.days * config.delivery_penalty, 0u32);
                 amount = ticks(1u32, 0u32);
                 if comptime!(market == MarketFlag::Labor) {
                     if comptime!(config.bargaining.enabled == Feature::Enabled) {
@@ -635,11 +738,12 @@ impl OfferRequest {
                     eligible = accepts_input_quote(economy, control, parameters, id, quote);
                     let offered = supply.offered;
                     let stocked = minimum(wanted, supply.available);
-                    let payment = times(stocked, max(quote, 1u32));
+                    let payment = times(stocked, max(budget_price, 1u32));
                     let funded = payment.faults.is_empty() && !lt(purchasing_power, payment.value);
                     let mut affordable = stocked;
                     if !offered || !funded {
-                        affordable = minimum(wanted, divide(purchasing_power, max(quote, 1u32)));
+                        affordable =
+                            minimum(wanted, divide(purchasing_power, max(budget_price, 1u32)));
                     }
                     seen_supply = seen_supply || (eligible && offered);
                     let known_producer = supply.producer;
@@ -675,11 +779,11 @@ impl OfferRequest {
         }
     }
 
-    fn consumer(&self, config: &EconomyConfig, supply: &index::Supply) -> Candidate {
+    fn consumer(&self, economy: &EconomyView<'_>, supply: &index::Supply) -> Candidate {
+        let config = economy.ledger.config;
         let id = self.buyer;
         let firm = self.seller;
         let dist = self.trip;
-        let buyer_access = self.buyer_access;
         let wanted = self.demand.wanted;
         let purchasing_power = self.demand.purchasing_power;
         let mut eligible = false;
@@ -690,19 +794,8 @@ impl OfferRequest {
             seen_supply = supply.offered;
             let quote = supply.quote;
             if !lt(purchasing_power, ticks(max(quote, 1), 0)) {
-                let days = railway::DeliveryRequest {
-                    buyer: id,
-                    seller: firm,
-                    trip: dist,
-                    buyer_access,
-                }
-                .days(config);
-                let quote = cartage::delivered_price(config, quote, dist, days);
-                score = ticks(quote + days * config.delivery_penalty, 0);
-                let usable = firm != id
-                    && supply.quote > 0
-                    && !lt(purchasing_power, ticks(quote, 0))
-                    && !equal(wanted, zero());
+                score = ticks(quote, 0);
+                let usable = firm != id && supply.quote > 0 && !equal(wanted, zero());
                 eligible = usable && supply.offered;
                 empty = usable && supply.producer && !supply.offered;
             }

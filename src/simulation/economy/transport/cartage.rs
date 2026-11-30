@@ -10,6 +10,129 @@ pub(in crate::simulation::economy) fn rate(config: &EconomyConfig, days: u32) ->
 }
 
 #[cube]
+pub(in crate::simulation::economy) fn trip_rate(config: &EconomyConfig, distance: u32) -> u32 {
+    rate(config, ceildiv(distance, config.shipment_speed))
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation::economy) struct FreightPayment {
+    pub account: u32,
+    pub seller_rate: u32,
+    pub buyer_rate: u32,
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn merchant_pickup(
+    ledger: &Ledger<'_>,
+    buyer: u32,
+    seller: u32,
+) -> bool {
+    pricing::distributor(ledger, buyer)
+        || (pricing::shop(ledger, buyer) && !pricing::distributor(ledger, seller))
+}
+
+#[cube]
+impl FreightPayment {
+    pub fn new(economy: &EconomyView<'_>, buyer: u32, seller: u32, distance: u32) -> Self {
+        let ledger = &economy.ledger;
+        let household = economy
+            .actors
+            .kind(buyer)
+            .is(comptime!(ActorKind::Household));
+        let pickup = !household && merchant_pickup(ledger, buyer, seller);
+        let delivery = !household && !pickup && pricing::distributor(ledger, seller);
+        let fare = trip_rate(ledger.config, distance);
+        FreightPayment {
+            account: select(
+                delivery || pickup,
+                comptime!(Field::DeliveryEscrow as u32),
+                comptime!(Field::CartagePayable as u32),
+            ),
+            seller_rate: select(delivery, fare, 0),
+            buyer_rate: select(pickup, fare, 0),
+        }
+    }
+
+    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &[Atomic<u32>]) -> Ticks {
+        plus(
+            times(quantity, quote).record(control),
+            times(quantity, self.buyer_rate).record(control),
+        )
+        .record(control)
+    }
+
+    pub fn allocation(
+        &self,
+        trip: u32,
+        config: &EconomyConfig,
+        route: &railway::FreightRoute,
+    ) -> FreightAllocation {
+        let rail = route.carrier < config.railway.company_count;
+        let road_due = select(
+            self.account == comptime!(Field::CartagePayable as u32),
+            trip_rate(config, trip),
+            0,
+        );
+        FreightAllocation {
+            buyer_rate: select(
+                rail,
+                select(self.buyer_rate > 0, route.fee, 0),
+                self.buyer_rate + road_due,
+            ),
+            seller_rate: select(
+                rail,
+                select(self.buyer_rate > 0, 0, route.fee),
+                self.seller_rate,
+            ),
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation::economy) struct FreightAllocation {
+    pub buyer_rate: u32,
+    pub seller_rate: u32,
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation::economy) struct TransportQuote {
+    pub route: railway::FreightRoute,
+    pub payment: FreightAllocation,
+    pub road_deposit: u32,
+}
+
+#[cube]
+impl TransportQuote {
+    pub fn new(economy: &EconomyView<'_>, request: &railway::DeliveryRequest) -> Self {
+        let config = economy.ledger.config;
+        Self::on_route(economy, request, request.quote(config))
+    }
+
+    pub fn on_route(
+        economy: &EconomyView<'_>,
+        request: &railway::DeliveryRequest,
+        route: railway::FreightRoute,
+    ) -> Self {
+        let config = economy.ledger.config;
+        let road = FreightPayment::new(economy, request.buyer, request.seller, request.trip);
+        let payment = road.allocation(request.trip, config, &route);
+        TransportQuote {
+            route,
+            payment,
+            road_deposit: road.buyer_rate,
+        }
+    }
+
+    pub fn buyer_price(&self, price: u32) -> u32 {
+        price + self.payment.buyer_rate
+    }
+
+    pub fn budget_price(&self, price: u32) -> u32 {
+        price + max(self.road_deposit, self.payment.buyer_rate)
+    }
+}
+
+#[cube]
 pub(in crate::simulation::economy) fn road_price(
     config: &EconomyConfig,
     control: &[Atomic<u32>],
@@ -18,22 +141,6 @@ pub(in crate::simulation::economy) fn road_price(
     days: u32,
 ) -> Ticks {
     plus(quote, ticks(select(distance > 0, rate(config, days), 0), 0)).record(control)
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn delivered_price(
-    config: &EconomyConfig,
-    quote: u32,
-    trip: u32,
-    days: u32,
-) -> u32 {
-    let animal_days = ceildiv(trip, config.shipment_speed);
-    quote
-        + select(
-            trip > 0 && days >= animal_days,
-            rate(config, animal_days),
-            0,
-        )
 }
 
 #[cube]
@@ -132,11 +239,15 @@ fn index_pickups(state: &mut [u32], config: &EconomyConfig, manifest: &mut [u32]
     let client = ABSOLUTE_POS as u32;
     if client < config.actors {
         let waiting = ledger.value(Field::RoadFreight, client);
-        let cash = ledger.value(Field::Cash, client);
+        let funds = plus(
+            ledger.value(Field::DeliveryEscrow, client),
+            ledger.value(Field::Cash, client),
+        )
+        .value;
         let mut days = 1u32;
         while days < config.ring
             && !equal(waiting, zero())
-            && !lt(cash, ticks(rate(config, days), 0))
+            && !lt(funds, ticks(rate(config, days), 0))
         {
             let mut goods = 0u32;
             for good in 1..Good::COUNT as u32 + 1 {
@@ -172,7 +283,9 @@ fn collect(
         && (comptime!(time_field == Field::CartageCapacity)
             || economy.ledger.number(Field::Worker, driver) != NO_ACTOR)
     {
-        let mut cash = economy.ledger.value(Field::Cash, client);
+        let deposit = economy.ledger.value(Field::DeliveryEscrow, client);
+        let cash = economy.ledger.value(Field::Cash, client);
+        let mut funds = plus(cash, deposit).record(control);
         let mut minutes = time - travel;
         let mut income = zero();
         let mut days = 1u32;
@@ -183,7 +296,7 @@ fn collect(
         while days < config.ring
             && !equal(waiting, zero())
             && minutes >= days * comptime!(CART_MINUTES_PER_UNIT_DAY)
-            && !lt(cash, ticks(rate(config, days), 0))
+            && !lt(funds, ticks(rate(config, days), 0))
         {
             let effort = days * comptime!(CART_MINUTES_PER_UNIT_DAY);
             let rate = rate(config, days);
@@ -194,13 +307,13 @@ fn collect(
             while goods != 0
                 && !equal(waiting, zero())
                 && minutes >= effort
-                && !lt(cash, ticks(rate, 0))
+                && !lt(funds, ticks(rate, 0))
             {
                 let good = goods.trailing_zeros() + 1;
                 let field = waiting_field(config, good, days);
                 let order = economy.ledger.value_at(field, client);
                 if !equal(order, zero()) {
-                    let affordable = minimum(divide(cash, rate), ticks(minutes / effort, 0));
+                    let affordable = minimum(divide(funds, rate), ticks(minutes / effort, 0));
                     let load = minimum(order, affordable);
                     let fee = times(load, rate).record(control);
                     let slot =
@@ -209,7 +322,7 @@ fn collect(
                     economy.ledger.set_at(field, client, minus(order, load));
                     waiting = minus(waiting, load);
                     minutes -= load.extract(LOW_WORD) * effort;
-                    cash = minus(cash, fee);
+                    funds = minus(funds, fee);
                     income = plus(income, fee).record(control);
                 }
                 goods &= goods - 1;
@@ -217,11 +330,16 @@ fn collect(
             days += 1;
         }
         if !equal(income, zero()) {
+            let paid = minimum(income, deposit);
+            let due = minus(income, paid);
+            economy
+                .ledger
+                .set(Field::DeliveryEscrow, client, minus(deposit, paid));
             let payable = economy.ledger.value(Field::CartagePayable, client);
             economy
                 .ledger
-                .set(Field::CartagePayable, client, minus(payable, income));
-            economy.ledger.set(Field::Cash, client, cash);
+                .set(Field::CartagePayable, client, minus(payable, due));
+            economy.ledger.set(Field::Cash, client, minus(cash, due));
             economy.ledger.set(Field::RoadFreight, client, waiting);
             economy
                 .ledger

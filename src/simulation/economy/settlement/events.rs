@@ -77,11 +77,6 @@ pub(in crate::simulation::economy) fn construct(
     if id < parameters.count {
         let actor = id + parameters.offset;
         let other = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-        let mut route = railway::FreightRoute::by_road(&economy.actors, config, actor, actor);
-        if parameters.traded_good() > 0 && other < config.actors {
-            let planned = railway::FreightRoute::by_road(&economy.actors, config, actor, other);
-            route.replace(&planned);
-        }
         let event_id = match comptime!(storage) {
             EventStorage::Buffer => id,
             EventStorage::Local => 0,
@@ -263,27 +258,12 @@ pub(in crate::simulation::economy) fn construct(
                     let good = parameters.traded_good();
                     let terms = household_production::TradeFields::new(
                         &economy.actors,
-                        economy.ledger.config,
+                        config,
                         other,
                         good,
                     );
-                    let cost = times(quantity, economy.ledger.number_at(terms.price, other))
-                        .record(control);
-                    let freight = times(quantity, route.fee).record(control);
-                    let trip = economy.actors.distance(actor, other);
-                    let slot =
-                        cartage::booking_field(config, good, parameters.day, route.days, trip);
-                    if trip > 0 {
-                        event.transfer(
-                            comptime!(Field::CartagePayable as u32),
-                            actor,
-                            zero,
-                            times(quantity, cartage::rate(config, route.days)).record(control),
-                        );
-                        event.transfer(comptime!(Field::RoadFreight as u32), actor, zero, quantity);
-                    }
-                    event.transfer(comptime!(Field::Cash as u32), actor, cost, zero);
-                    event.transfer(comptime!(Field::Cash as u32), other, freight, cost);
+                    let price = economy.ledger.value_at(terms.price, other);
+                    let cost = times(quantity, price.extract(LOW_WORD)).record(control);
                     let retained = household_production::reserve(&*economy, other, good);
                     event.leg(KernelLeg {
                         field: good,
@@ -295,35 +275,97 @@ pub(in crate::simulation::economy) fn construct(
                         )),
                         guard: plus(retained, quantity).record(control),
                     });
-                    config.mark_ring_occupancy(actor, good - 1);
-                    event.transfer(slot, actor, zero, quantity);
-                    let delivered = cartage::road_price(
-                        config,
-                        control,
-                        economy.ledger.value_at(terms.price, other),
-                        trip,
-                        route.days,
-                    );
-                    if good == comptime!(Good::Bread as u32)
-                        && economy
-                            .actors
-                            .kind(actor)
-                            .is(comptime!(ActorKind::Household))
-                    {
+                    if market_is_purchase_for_household(
+                        &economy.actors,
+                        actor,
+                        comptime!(parameters.market),
+                    ) {
+                        event.transfer(comptime!(Field::Cash as u32), actor, cost, zero);
+                        event.transfer(comptime!(Field::Cash as u32), other, zero, cost);
+                        event.transfer(good, actor, zero, quantity);
+                        if good == comptime!(Good::Bread as u32) {
+                            event.transfer(
+                                comptime!(Field::FoodPrice as u32),
+                                actor,
+                                economy.ledger.value(Field::FoodPrice, actor),
+                                price,
+                            );
+                        }
+                    } else {
+                        let trip = economy.actors.distance(actor, other);
+                        let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
+                        let freight = times(quantity, payment.seller_rate).record(control);
+                        let payment_due =
+                            plus(cost, times(quantity, payment.buyer_rate).record(control))
+                                .record(control);
+                        let route =
+                            railway::FreightRoute::by_road(&economy.actors, config, actor, other);
+                        let slot =
+                            cartage::booking_field(config, good, parameters.day, route.days, trip);
+                        if trip > 0 {
+                            event.transfer(
+                                payment.account,
+                                actor,
+                                zero,
+                                times(quantity, cartage::rate(config, route.days)).record(control),
+                            );
+                            event.transfer(
+                                comptime!(Field::RoadFreight as u32),
+                                actor,
+                                zero,
+                                quantity,
+                            );
+                        }
+                        if payment.seller_rate > 0 {
+                            event.transfer(
+                                comptime!(Field::OutboundFreight as u32),
+                                other,
+                                zero,
+                                freight,
+                            );
+                        }
+                        event.transfer(comptime!(Field::Cash as u32), actor, payment_due, zero);
                         event.transfer(
-                            comptime!(Field::FoodPrice as u32),
-                            actor,
-                            economy.ledger.value(Field::FoodPrice, actor),
+                            comptime!(Field::Cash as u32),
+                            other,
+                            positive(freight, cost),
+                            positive(cost, freight),
+                        );
+                        config.mark_ring_occupancy(actor, good - 1);
+                        event.transfer(slot, actor, zero, quantity);
+                        let delivered = cartage::road_price(
+                            config,
+                            control,
+                            economy.ledger.value_at(terms.price, other),
+                            trip,
+                            route.days,
+                        );
+                        let delivered = select(
+                            payment.seller_rate > 0,
+                            economy.ledger.value_at(terms.price, other),
                             delivered,
                         );
-                    }
-                    for input in 0u32..2 {
-                        if economy
-                            .ledger
-                            .number_at(comptime!(Field::FirstInput as u32) + input, actor)
-                            == good
-                        {
-                            let cost_field = comptime!(Field::FirstInputCost as u32) + input;
+                        for input in 0u32..2 {
+                            if economy
+                                .ledger
+                                .number_at(comptime!(Field::FirstInput as u32) + input, actor)
+                                == good
+                            {
+                                let cost_field = comptime!(Field::FirstInputCost as u32) + input;
+                                event.transfer(
+                                    cost_field,
+                                    actor,
+                                    economy.ledger.value_at(cost_field, actor),
+                                    delivered,
+                                );
+                            }
+                        }
+                        if pricing::merchant(&economy.ledger, actor) {
+                            let cost_field = pricing::cost_field(
+                                config,
+                                economy.actors.kind(actor).output(),
+                                good,
+                            );
                             event.transfer(
                                 cost_field,
                                 actor,
@@ -331,19 +373,9 @@ pub(in crate::simulation::economy) fn construct(
                                 delivered,
                             );
                         }
+                        event.transfer(TRANSIT_FIELDS as u32 + good - 1, actor, zero, quantity);
+                        event.transfer(comptime!(Field::Transit as u32), actor, zero, quantity);
                     }
-                    if pricing::distributor(&economy.ledger, actor) {
-                        let cost_field =
-                            pricing::cost_field(config, economy.actors.kind(actor).output(), good);
-                        event.transfer(
-                            cost_field,
-                            actor,
-                            economy.ledger.value_at(cost_field, actor),
-                            delivered,
-                        );
-                    }
-                    event.transfer(TRANSIT_FIELDS as u32 + good - 1, actor, zero, quantity);
-                    event.transfer(comptime!(Field::Transit as u32), actor, zero, quantity);
                     event.transfer(terms.sales, other, zero, quantity);
                     event.transfer(comptime!(Field::Purchased as u32), actor, zero, quantity);
                     event.leg(KernelLeg {

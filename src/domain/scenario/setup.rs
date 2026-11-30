@@ -16,7 +16,7 @@ pub(super) struct GrainMarkets {
 }
 
 impl GrainMarkets {
-    fn new(config: &ScenarioConfig, retailers: &BTreeMap<u64, enterprise::Distributor>) -> Self {
+    fn new(config: &ScenarioConfig, merchants: &BTreeMap<u64, enterprise::MerchantSite>) -> Self {
         match (config.version, config.economy, &config.population) {
             (5.., crate::domain::Economy::Industrial, None) => {
                 let rows = |good| {
@@ -24,7 +24,7 @@ impl GrainMarkets {
                         .filter(move |&firm| generated_good(config, firm) == good)
                         .map(move |firm| config.population_size() as usize + firm)
                 };
-                let dealer = |row: &usize| retailers.get(&(*row as u64 + 1));
+                let dealer = |row: &usize| merchants.get(&(*row as u64 + 1));
                 let villages = rows(Good::Grain)
                     .filter(|row| dealer(row).is_some_and(|store| store.good == Good::Grain))
                     .collect();
@@ -43,25 +43,26 @@ impl GrainMarkets {
 impl Scenario {
     pub fn new(config: ScenarioConfig) -> Result<Self> {
         let config = config.normalized()?;
-        let retailers = config
-            .distributors
-            .iter()
+        let merchants = config
+            .merchants()
             .cloned()
             .map(|store| (store.firm, store))
             .collect::<BTreeMap<_, _>>();
-        match retailers.len() == config.distributors.len() {
+        match merchants.len() == config.merchants().count() {
             true => (),
-            false => Err(anyhow!("distributor identities must be unique"))?,
+            false => Err(anyhow!(
+                "stores and distributors must have distinct firm identities"
+            ))?,
         }
-        let production = supply::StartingProduction::new(&config, &retailers);
+        let production = supply::StartingProduction::new(&config, &merchants);
         let initial_employment =
-            employment::InitialEmployment::new(&config, &production, &retailers);
+            employment::InitialEmployment::new(&config, &production, &merchants);
         let totals = match &config.population {
             Some(population) => population.totals()?,
-            None => generated_totals(&config, &production, &initial_employment, &retailers)?,
+            None => generated_totals(&config, &production, &initial_employment, &merchants)?,
         };
         let resources = resources::ResourceGeography::new(&config)?;
-        let grain_markets = GrainMarkets::new(&config, &retailers);
+        let grain_markets = GrainMarkets::new(&config, &merchants);
         let mut scenario = Self {
             starting_prices: prices::StartingPrices::configured(&config),
             config,
@@ -69,7 +70,7 @@ impl Scenario {
             resources,
             rail_geography: railway::RailGeography::default(),
             production,
-            retailers,
+            merchants,
             grain_markets,
             initial_actors: std::sync::Arc::default(),
             initial_employment,
@@ -134,7 +135,7 @@ fn generated_totals(
     config: &ScenarioConfig,
     production: &supply::StartingProduction,
     initial_employment: &employment::InitialEmployment,
-    retailers: &BTreeMap<u64, enterprise::Distributor>,
+    merchants: &BTreeMap<u64, enterprise::MerchantSite>,
 ) -> Result<InitialTotals> {
     let cash_sources = if config.people.is_some() {
         0
@@ -159,9 +160,9 @@ fn generated_totals(
     }
     for firm in 0..config.firms as usize {
         let good = generated_good(config, firm);
-        let retailer = retailers.get(&generated_firm_identity(config, firm));
-        cash += u128::from(production.working_cash(config, retailer)?);
-        for stock in production.inventory(config, &food_reserve, good, retailer) {
+        let merchant = merchants.get(&generated_firm_identity(config, firm));
+        cash += u128::from(production.working_cash(config, merchant)?);
+        for stock in production.inventory(config, &food_reserve, good, merchant) {
             stock.add_to(&mut goods)?;
         }
     }

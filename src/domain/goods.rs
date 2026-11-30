@@ -36,6 +36,10 @@ pub enum Good {
 }
 impl Good {
     pub const COUNT: usize = 22;
+    pub(crate) const CROP_MASK: u32 = (1 << Self::Grain as u32)
+        | (1 << Self::Flax as u32)
+        | (1 << Self::Cotton as u32)
+        | (1 << Self::Dye as u32);
     pub const LUXURY_RESERVE_DAYS: u32 = 30;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Grain,

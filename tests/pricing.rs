@@ -131,6 +131,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
     }
     population.firms[2].inventories = [0; Good::COUNT];
     population.firms[2].price = 9000;
+    make_wholesale_bread_buyer(&mut config)?;
     let scenario = Scenario::new(config)?;
     let bakery = scenario.index_of(4).unwrap();
     let mut initial = scenario.initial()?;
@@ -206,6 +207,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     bakery_seed.wage = 2;
     bakery_seed.price = 10;
     bakery_seed.inventories = Good::food([0, 50, 1000]);
+    make_wholesale_bread_buyer(&mut config)?;
     let scenario = Scenario::new(config)?;
     let bakery = scenario.index_of(4).unwrap();
     let mut initial = scenario.initial()?;
@@ -225,6 +227,19 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
         closing.get(Field::Price, bakery),
         batch_cost.div_ceil(closing.get(Field::OutputTicks, bakery))
     );
+    Ok(())
+}
+
+fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
+    let buyer = &mut config.population.as_mut().unwrap().firms[0];
+    buyer.good = Good::Bread;
+    buyer.technique = Technique::new(1, 1, 1)?;
+    buyer.inventories = [0; Good::COUNT];
+    buyer.cash = 1000;
+    buyer.wage = 1;
+    config
+        .distributors
+        .push(super::fixtures::merchant_site(buyer.identity, Good::Bread));
     Ok(())
 }
 
@@ -302,11 +317,12 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
 fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.behavior.price_response = 1000;
+    super::fixtures::add_bread_shops(&mut config, 5..6, Position { x: 500, y: 500 }, 500)?;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 80;
     population.households[0].inventories = Good::food([100, 0, 0]);
     let bakery = &mut population.firms[2];
-    bakery.price = 1;
+    bakery.price = 4;
     bakery.position.x += 10;
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;

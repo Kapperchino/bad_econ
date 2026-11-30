@@ -170,3 +170,143 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     assert_eq!(restored.download()?, expected);
     Ok(())
 }
+
+#[test]
+fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
+    use bad_econ::domain::food::{FoodPolicy, MillCalibration};
+    let mut config = Scenario::baseline(80, 42, Experiment::Concentrated)?
+        .config()
+        .clone();
+    config.economy = Economy::Industrial;
+    config.food = Some(FoodPolicy {
+        milling: MillCalibration::Historical,
+        ..FoodPolicy::industrial()
+    });
+    config.packet_minutes = 20;
+    config.firms = 8;
+    config.forecast_weight = 0;
+    config.distribution_rate = 0;
+    config.entrepreneurship.interested_per_mille = 0;
+    config.behavior.wage_increment = 0;
+    config.behavior.price_response = 0;
+    let position = Position { x: 500, y: 500 };
+    let capacities = [1, 19, 20, 50, 20, 50, 20];
+    let mut inventory = Good::food([200_000, 0, 0]);
+    inventory[Good::Coal as usize - 1] = 100_000;
+    inventory[Good::Tools as usize - 1] = 50;
+    config.population = Some(Population {
+        households: (1..=80)
+            .map(|identity| HouseholdSeed {
+                identity,
+                position,
+                cash: 10_000,
+                inventories: Good::food([0, 0, 300]),
+                fatigue: 0,
+            })
+            .collect(),
+        firms: capacities
+            .into_iter()
+            .enumerate()
+            .map(|(i, capacity)| FirmSeed {
+                identity: 101 + i as u64,
+                owner: i as u64 + 1,
+                position,
+                good: Good::Flour,
+                cash: 10_000_000,
+                inventories: match i {
+                    6 => {
+                        let mut unfueled = inventory;
+                        unfueled[Good::Coal as usize - 1] = 0;
+                        unfueled
+                    }
+                    _ => inventory,
+                },
+                capacity,
+                technique: Technique {
+                    labor_minutes: 20,
+                    input_ticks: 25,
+                    output_ticks: 20,
+                },
+                wage: 10,
+                price: 300,
+            })
+            .chain(std::iter::once(FirmSeed {
+                identity: 108,
+                owner: 8,
+                position,
+                good: Good::Coal,
+                cash: 0,
+                inventories: {
+                    let mut stock = [0; Good::COUNT];
+                    stock[Good::Coal as usize - 1] = 100_000;
+                    stock
+                },
+                capacity: 1,
+                technique: Technique::new(20, 0, 1)?,
+                wage: 1,
+                price: 1,
+            }))
+            .collect(),
+    });
+    let steam = Technology::SteamPower as u32;
+    config.research = Some(ResearchConfig {
+        labs: [1u64, 4, 5, 6]
+            .into_iter()
+            .map(|i| ResearchLab {
+                owner: 101 + i,
+                researcher: i + 1,
+                discovered: steam,
+                mastered: steam,
+                permitted: steam,
+                adopted: steam,
+                methods: vec![ProductionMethod::SteamMilling],
+                projects: Vec::new(),
+                adoption: AdoptionPolicy::Manual,
+                production_requirements: 0,
+                consent: ResearchConsent::Granted,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let scenario = Scenario::new(config)?;
+    let device = support::device(64)?;
+    let mut initial = Simulation::new(scenario.clone(), device.clone())?.download()?;
+    for i in 80..87 {
+        initial.set(Field::Demand, i, 100_000);
+    }
+    let mut sim =
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+    sim.advance()?;
+    let opening_week = sim.download()?;
+    assert_eq!(opening_week.get(Field::ActiveMethod, 86), 0);
+    for _ in 1..3 {
+        sim.advance()?;
+    }
+    let mut sim = Simulation::from_checkpoint(sim.checkpoint()?, device)?;
+    for _ in 3..7 {
+        sim.advance()?;
+    }
+    let state = sim.download()?;
+    let count = state.actors.len();
+    let fuel_used = |firm| state.values[(USED_FIELDS + Good::Coal as usize - 1) * count + firm];
+    assert!(
+        fuel_used(86) > 0,
+        "the unfueled mill must purchase coal and run on steam"
+    );
+    let rated = [2_000, 2_000, 10_000, 24_000, 32_000, 32_000];
+    for (i, kg) in rated.into_iter().enumerate() {
+        let firm = 80 + i;
+        assert_eq!(state.get(Field::Produced, firm), kg, "mill {i}");
+        assert_eq!(
+            state.values[USED_FIELDS * state.actors.len() + firm],
+            kg * 5 / 4
+        );
+        let expected = match i {
+            4 | 5 => ProductionMethod::SteamMilling as u64,
+            _ => 0,
+        };
+        assert_eq!(state.get(Field::ActiveMethod, firm), expected);
+        assert_eq!(fuel_used(firm), if expected > 0 { kg * 5 / 4 } else { 0 });
+    }
+    Ok(())
+}

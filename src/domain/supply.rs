@@ -1,12 +1,12 @@
 use super::{
     ActorRows, Economy, Field, Good, ScenarioConfig, State, calendar,
-    enterprise::{Distributor, HouseholdProduction},
+    enterprise::{HouseholdProduction, MerchantSite},
     food, railway,
     scenario::{generated_firm_identity, generated_good},
 };
 use crate::arithmetic::add;
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct SupplierCacheLayout {
     pub extra_words: usize,
@@ -153,23 +153,28 @@ impl StartingFarm {
 pub(super) struct StartingProduction {
     pub capacities: [u32; Good::COUNT],
     daily: [u64; Good::COUNT],
-    grain_per_dealer: u64,
+    distributor_daily: [u64; Good::COUNT],
+    store_ids: BTreeSet<u64>,
+    general_warehouses: usize,
+    store_shelves: [u64; Good::COUNT],
+    warehouse_shelves: [u64; Good::COUNT],
     stocks: [u64; Good::COUNT],
 }
 
 impl StartingProduction {
-    pub fn new(config: &ScenarioConfig, retailers: &BTreeMap<u64, Distributor>) -> Self {
+    pub fn new(config: &ScenarioConfig, merchants: &BTreeMap<u64, MerchantSite>) -> Self {
         let mut firm_counts = [0u32; Good::COUNT];
         for firm in 0..config.firms as usize {
-            if !retailers.contains_key(&(generated_firm_identity(config, firm))) {
+            if !merchants.contains_key(&(generated_firm_identity(config, firm))) {
                 firm_counts[generated_good(config, firm) as usize - 1] += 1;
             }
         }
         let demand = StartingDemand::new(config);
-        let grain_dealers = retailers
-            .values()
-            .filter(|store| store.good == Good::Grain)
-            .count() as u64;
+        let mut distributor_counts = [0u64; Good::COUNT];
+        for store in &config.distributors {
+            distributor_counts[store.good as usize - 1] += 1;
+        }
+        let grain_dealers = distributor_counts[Good::Grain as usize - 1];
         let household_grain = match grain_dealers {
             0 => 0,
             _ => demand.household_grain,
@@ -183,10 +188,16 @@ impl StartingProduction {
             .div_ceil(u64::from(firm_counts[good as usize - 1].max(1)))
             .max(1)
         });
-        let grain_per_dealer = match household_grain {
-            0 => daily[Good::Grain as usize - 1],
-            _ => household_grain.div_ceil(grain_dealers),
-        };
+        let distributor_daily = Good::ALL.map(|good| {
+            let index = good as usize - 1;
+            match (good, household_grain, config.version) {
+                (Good::Grain, 1.., _) => household_grain.div_ceil(grain_dealers),
+                (_, _, 7..) => demand.daily[index]
+                    .div_ceil(distributor_counts[index].max(1))
+                    .max(1),
+                _ => daily[index],
+            }
+        });
         let production = Good::ALL.map(|good| {
             match good {
                 Good::Grain => demand
@@ -231,22 +242,57 @@ impl StartingProduction {
                     )
             }
         });
+        let general_warehouses = config
+            .distributors
+            .iter()
+            .filter(|site| site.good != Good::Grain)
+            .count();
+        let shelves = |count: usize| {
+            demand.household.map(|units| match count {
+                0 => 0,
+                _ => units.div_ceil(count as u64),
+            })
+        };
         Self {
+            store_ids: config.stores.iter().map(|site| site.firm).collect(),
+            store_shelves: shelves(config.stores.len()),
+            general_warehouses,
+            warehouse_shelves: shelves(if general_warehouses > 0 {
+                general_warehouses
+            } else {
+                config.distributors.len()
+            }),
             capacities,
             daily,
-            grain_per_dealer,
+            distributor_daily,
             stocks,
         }
     }
 
-    pub fn daily(&self, good: Good, retailer: Option<&Distributor>) -> u64 {
-        match (good, retailer) {
-            (Good::Grain, Some(_)) => self.grain_per_dealer,
-            _ => self.daily[good as usize - 1],
+    pub fn daily(&self, good: Good, merchant: Option<&MerchantSite>) -> u64 {
+        match merchant {
+            Some(site) if self.store_ids.contains(&site.firm) => {
+                self.store_shelves[good as usize - 1].max(1)
+            }
+            Some(_) => self.distributor_daily[good as usize - 1],
+            None => self.daily[good as usize - 1],
         }
     }
 
-    pub fn retail_capacity(&self, config: &ScenarioConfig, store: &Distributor) -> u32 {
+    pub fn shelf_demand(&self, config: &ScenarioConfig, site: &MerchantSite) -> [u64; Good::COUNT] {
+        match (
+            config.separate_stores(),
+            self.store_ids.contains(&site.firm),
+        ) {
+            (true, true) => self.store_shelves,
+            (true, false) if site.good != Good::Grain || self.general_warehouses == 0 => {
+                self.warehouse_shelves
+            }
+            _ => [0; Good::COUNT],
+        }
+    }
+
+    pub fn merchant_capacity(&self, config: &ScenarioConfig, store: &MerchantSite) -> u32 {
         let days = match (store.good, config.household_production) {
             (Good::Grain, HouseholdProduction::Available { harvest_days, .. })
                 if config.version >= 5 =>
@@ -263,11 +309,12 @@ impl StartingProduction {
     pub fn working_cash(
         &self,
         config: &ScenarioConfig,
-        retailer: Option<&Distributor>,
+        merchant: Option<&MerchantSite>,
     ) -> Result<u64> {
-        match retailer {
+        match merchant {
             Some(store) if store.good == Good::Grain && config.version >= 5 => {
-                let stock = u128::from(self.grain_per_dealer) * u128::from(store.reserve_days);
+                let stock = u128::from(self.distributor_daily[Good::Grain as usize - 1])
+                    * u128::from(store.reserve_days);
                 Ok(config
                     .firm_cash
                     .max(u64::try_from(stock * u128::from(config.prices[0]))?))
@@ -281,20 +328,27 @@ impl StartingProduction {
         config: &ScenarioConfig,
         reserves: &'a StartingReserves,
         output: Good,
-        retailer: Option<&Distributor>,
+        merchant: Option<&MerchantSite>,
     ) -> impl Iterator<Item = StartingStock> + use<'a> {
         let slot = output as usize - 1;
-        let daily = self.daily(output, retailer);
+        let daily = self.daily(output, merchant);
         let economy = config.economy;
         let construction_stock = config.version < 6;
-        let units = match retailer {
+        let units = match merchant {
             Some(store) => daily * u64::from(config.buffer_days.min(store.reserve_days)),
             None => self.stocks[slot],
         };
-        let inputs = match retailer {
+        let inputs = match merchant {
             Some(_) => [None; 2],
             None => output.inputs(),
         };
+        let shelves = merchant
+            .map(|site| {
+                let days = config.buffer_days.min(site.reserve_days);
+                self.shelf_demand(config, site)
+                    .map(|daily| daily * u64::from(days))
+            })
+            .unwrap_or([0; Good::COUNT]);
         std::iter::once(StartingStock {
             good: output,
             units,
@@ -306,11 +360,20 @@ impl StartingProduction {
                 Economy::Industrial => reserves.inputs(output, daily),
             },
         }))
+        .chain(
+            Good::ALL
+                .into_iter()
+                .zip(shelves)
+                .filter_map(move |(good, units)| {
+                    (good != output && units > 0).then_some(StartingStock { good, units })
+                }),
+        )
         .filter(move |stock| construction_stock || stock.good != Good::Construction)
     }
 }
 
 pub(super) struct StartingDemand {
+    household: [u64; Good::COUNT],
     pub daily: [u64; Good::COUNT],
     food: u64,
     household_grain: u64,
@@ -382,16 +445,17 @@ impl StartingDemand {
             policy.inputs(Good::Flour, baking_flour)
         });
         let mut demand = Self {
+            household: [0; Good::COUNT],
             daily: [0; Good::COUNT],
             food,
             household_grain,
             calibration: config.food,
         };
-        demand.include(Good::Bread, food.saturating_sub(harvest));
-        demand.include(Good::Flour, baking_flour);
+        demand.household_order(Good::Bread, food.saturating_sub(harvest));
+        demand.household_order(Good::Flour, baking_flour);
         let population = households * u64::from(members);
-        demand.include(Good::Wood, population);
-        demand.include(Good::Coal, population);
+        demand.household_order(Good::Wood, population);
+        demand.household_order(Good::Coal, population);
         if config.rent.is_some() {
             demand.daily[Good::Housing as usize - 1] = households;
             demand.include(
@@ -407,7 +471,7 @@ impl StartingDemand {
                     Some(_) => households.div_ceil(10),
                     None => households,
                 };
-                demand.include(
+                demand.household_order(
                     good,
                     customers.div_ceil(u64::from(good.consumption_interval())),
                 );
@@ -424,6 +488,11 @@ impl StartingDemand {
             (_, Good::Grain | Good::Flour | Good::Bread) => bread,
             _ => self.daily[good as usize - 1],
         }
+    }
+
+    fn household_order(&mut self, good: Good, units: u64) {
+        self.household[good as usize - 1] += units;
+        self.include(good, units);
     }
 
     fn include(&mut self, good: Good, quantity: u64) {

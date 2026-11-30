@@ -40,8 +40,7 @@ impl Simulation {
             trace,
             count: self.metadata.actors.len(),
         };
-        let mixed = phase == Phase::ProvisionPurchase
-            && !self.scenario.config().railway.companies.is_empty();
+        let mixed = phase == Phase::ProvisionPurchase;
         if mixed {
             self.market_result(evidence)?;
         }
@@ -138,7 +137,7 @@ impl ReferenceRound {
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
         evidence.events += counters.completed as usize;
         parameters.status_start = 4 * self.count as u32;
-        if self.records_feedback(simulation) {
+        if simulation.records_market_feedback(self.market) {
             simulation.feedback_operation(RecordFeedback, self.count, &parameters);
         }
         if let Trace::Record = self.trace {
@@ -223,23 +222,13 @@ impl ReferenceRound {
                 self.trace,
             )?,
         };
-        if let (1.., true) = (result.events, self.records_feedback(simulation)) {
+        if let (1.., true) = (
+            result.events,
+            simulation.records_market_feedback(self.market),
+        ) {
             parameters.status_start = result.status_start as u32;
             simulation.feedback_operation(RecordFeedback, batch.count, &parameters);
         }
         Ok(result)
-    }
-
-    fn records_feedback(&self, simulation: &Simulation) -> bool {
-        matches!(
-            (
-                self.market,
-                simulation.matching_round + 1 == simulation.matching_rounds(self.market)
-            ),
-            (
-                Market::Input(_) | Market::Consumer(_) | Market::Household,
-                true
-            )
-        )
     }
 }

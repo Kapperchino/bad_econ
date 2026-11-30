@@ -200,7 +200,7 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
                 {
                     assert_eq!(
                         expected.proposal[ProposalLayout::ACTOR],
-                        probe.state.actors.len() as u32 - 8
+                        probe.state.actors.len() as u32 - 9
                     );
                 }
                 for workgroup in [32, 256] {
@@ -256,7 +256,8 @@ impl GpuPass<DeliveryFloorInput> for CompareDeliveryFloor {
                 trip,
                 buyer_access: access,
             }
-            .days(&input.config);
+            .quote(&input.config)
+            .days;
             if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
                 input.findings[3usize].fetch_add(1);
             }

@@ -122,6 +122,7 @@ impl ObservationSnapshot {
                 snapshot.rent_arrears =
                     add(snapshot.rent_arrears, state.get(Field::RentArrears, i))?;
                 snapshot.cash = add(snapshot.cash, state.get(Field::RentPending, i))?;
+                snapshot.cash = add(snapshot.cash, state.get(Field::DeliveryEscrow, i))?;
                 let reserve = state.get(Field::PayrollReserve, i);
                 let tax = state.get(Field::TaxTreasury, i);
                 let charge = state.get(Field::ChargeTreasury, i);
@@ -234,7 +235,7 @@ impl ObservationSnapshot {
                             snapshot.maximum_wage =
                                 snapshot.maximum_wage.max(state.get(Field::Wage, i));
                             let dealer = state.get(Field::EnterpriseModel, i)
-                                == enterprise::EnterpriseModel::Distributor as u64;
+                                != enterprise::EnterpriseModel::Producer as u64;
                             for good in Good::ALL {
                                 let primary = good as u32 == kind;
                                 let stocked = state.get(Field::inventory(good), i) > 0
@@ -274,8 +275,11 @@ impl ObservationSnapshot {
                 })?;
                 match add(in_ring, state.get(Field::RoadFreight, i))?
                     == state.get(Field::Transit, i)
-                    && freight_due == state.get(Field::CartagePayable, i)
-                {
+                    && freight_due
+                        == add(
+                            state.get(Field::CartagePayable, i),
+                            state.get(Field::DeliveryEscrow, i),
+                        )? {
                     true => Ok(()),
                     false => Err(anyhow!(
                         "transit ownership audit failed for {}",
