@@ -297,6 +297,17 @@ struct DistributorSearch {
 
 #[cube]
 impl DistributorSearch {
+    fn radius(&self, config: &EconomyConfig, stock: Ticks) -> u32 {
+        if comptime!(matches!(
+            config.commercial_networks,
+            CommercialNetworks::Enabled
+        )) {
+            select(equal(self.sold, stock), self.distance, config.search_radius)
+        } else {
+            self.distance
+        }
+    }
+
     fn visit(
         &mut self,
         economy: &EconomyView<'_>,
@@ -307,14 +318,7 @@ impl DistributorSearch {
     ) -> bool {
         let bid = Bid::load(bids, firms, index);
         let config = economy.ledger.config;
-        let radius = if comptime!(matches!(
-            config.commercial_networks,
-            CommercialNetworks::Enabled
-        )) {
-            config.search_radius
-        } else {
-            self.distance
-        };
+        let radius = self.radius(config, offer.stock);
         let dx = max(offer.x, bid.x) - min(offer.x, bid.x);
         let within = dx <= radius;
         let distance = dx + max(offer.y, bid.y) - min(offer.y, bid.y);
@@ -444,7 +448,7 @@ impl Ask {
             let mut above = height - offset;
             self.visit_row(&mut search, economy, firms, bids, row);
             let last = (config.map_size - 1) / height;
-            let mut radius = config.search_radius;
+            let mut radius = search.radius(config, self.stock);
             while (lower > 0 && below <= radius) || (upper < last && above <= radius) {
                 if lower > 0 && below <= radius {
                     lower -= 1;
@@ -456,14 +460,7 @@ impl Ask {
                     above += height;
                     self.visit_row(&mut search, economy, firms, bids, upper);
                 }
-                if comptime!(matches!(
-                    config.commercial_networks,
-                    CommercialNetworks::Disabled
-                        | CommercialNetworks::Relationships
-                        | CommercialNetworks::Information
-                )) {
-                    radius = search.distance;
-                }
+                radius = search.radius(config, self.stock);
             }
         }
         search.buyer
@@ -559,6 +556,80 @@ mod tests {
     };
     use crate::simulation::Simulation;
     use anyhow::Result;
+
+    #[cube(launch)]
+    fn choose_distributor(
+        state: &mut [u32],
+        actors: &[u32],
+        config: EconomyConfig,
+        bids: &[u32],
+        firms: u32,
+        stocks: &[u32],
+        buyers: &mut [u32],
+    ) {
+        let slot = ABSOLUTE_POS;
+        if slot < stocks.len() {
+            let economy = EconomyView::new(state, actors, &config);
+            let ask = Ask {
+                seller: 0u32,
+                x: 100u32,
+                y: 31u32,
+                price: 1u32,
+                stock: ticks(stocks[slot], 0),
+                rotation: 0u32,
+            };
+            buyers[slot] = ask.best_bid(&economy, firms, bids, firms);
+        }
+    }
+
+    #[test]
+    fn partial_bids_keep_distant_buyers_and_full_bids_preserve_distance_ties_on_gpu() -> Result<()>
+    {
+        let mut config = Scenario::baseline(100, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Enabled;
+        config.map_size = 1024;
+        config.search_radius = 100;
+        let device = crate::simulation::tests::device(64)?;
+        let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
+        let mut orders = vec![
+            (7u32, 100u32, 30u32, 1u32),
+            (6, 103, 31, 4),
+            (2, 100, 34, 4),
+            (1, 100, 66, 8),
+        ];
+        orders.extend((8..22).map(|id| (id, 190 + id, 31, 0)));
+        orders.sort_by_key(|&(_, x, y, _)| (y / 32, x));
+        let firms = orders.len();
+        let mut bids = vec![0; BID_COLUMNS * firms + BID_BORDER_WORDS];
+        let borders = BID_COLUMNS * firms + BID_BORDERS;
+        for (slot, (buyer, x, y, quantity)) in orders.into_iter().enumerate() {
+            let at = BID_FIELDS * firms + slot * BID_WORDS;
+            bids[at..at + BID_WORDS]
+                .copy_from_slice(&[buyer, x, y, 10_000, quantity, 0, 100_000, 0]);
+            bids[borders + (y / 32) as usize + 1] += 1;
+        }
+        for row in 1..BID_BORDERS {
+            bids[borders + row] += bids[borders + row - 1];
+        }
+        let stocks = device.tensor(&[1, 4, 5, 9]);
+        let buyers = device.empty(4);
+        choose_distributor::launch(
+            &device.client,
+            device.count(4),
+            CubeDim::new_1d(device.workgroup),
+            simulation.state.buffer_arg(),
+            simulation.actors.buffer_arg(),
+            simulation.config.launch(),
+            device.tensor(&bids).buffer_arg(),
+            firms as u32,
+            stocks.buffer_arg(),
+            buyers.buffer_arg(),
+        );
+        assert_eq!(device.read(&buyers)?, [7, 2, 1, 1]);
+        Ok(())
+    }
 
     #[test]
     fn producer_bid_compaction_preserves_the_first_wholesalers_terms_on_gpu() -> Result<()> {

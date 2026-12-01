@@ -2,6 +2,66 @@ use super::*;
 use crate::domain::{ActorRows, State, enterprise::EnterpriseModel};
 use std::sync::Arc;
 
+#[cube]
+pub(super) fn region_offsets(config: &EconomyConfig) -> usize {
+    active_brokers(config) + 2 * ceildiv(config.brokers, 32) as usize
+}
+
+#[cube]
+pub(super) fn members(config: &EconomyConfig) -> usize {
+    region_offsets(config) + comptime!(REGIONS + 1)
+}
+
+#[cube]
+pub(super) fn index(input: &SearchInput) {
+    let config = &input.config;
+    if CUBE_POS == 0 && config.brokers > 0 {
+        let brokers = &config.commercial().brokers;
+        let masks = active_brokers(config);
+        let words = ceildiv(config.brokers, 32);
+        let ranks = masks + words as usize;
+        let list = members(config);
+        let mut total = 0u32;
+        let mut block = 0u32;
+        while block < words {
+            let word = block + UNIT_POS;
+            let mut mask = 0u32;
+            if word < words {
+                mask = brokers[masks + word as usize].load();
+            }
+            let count = mask.count_ones();
+            let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan));
+            let mut rank = total + scan.inclusive - count;
+            if word < words {
+                brokers[ranks + word as usize].store(rank);
+            }
+            while mask != 0 {
+                let slot = word * 32 + mask.trailing_zeros();
+                brokers[list + rank as usize].store(broker_at(config, slot));
+                mask &= mask - 1;
+                rank += 1;
+            }
+            total += scan.total;
+            block += CUBE_DIM;
+            sync_cube();
+        }
+        sync_storage();
+        let mut region = UNIT_POS;
+        while region <= comptime!(REGIONS as u32) {
+            let end = brokers[(config.actors - config.first_firm + region) as usize].load();
+            let mut offset = total;
+            if end < config.brokers {
+                let word = (end / 32) as usize;
+                let mask = brokers[masks + word].load();
+                offset =
+                    brokers[ranks + word].load() + (mask & ((1u32 << (end % 32)) - 1)).count_ones();
+            }
+            brokers[region_offsets(config) + region as usize].store(offset);
+            region += CUBE_DIM;
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::simulation) struct BrokerDirectory {
     pub actors: Arc<[u32]>,
@@ -83,8 +143,12 @@ impl BrokerDirectory {
             + REGIONS
             + 1
             + self.actors.len() * (1 + BROKER_WORDS)
-            + self.actors.len().div_ceil(32);
-        let buffer = device.tensor(&vec![0; length]);
+            + 2 * self.actors.len().div_ceil(32)
+            + REGIONS
+            + 1
+            + self.actors.len();
+        let buffer = device.empty(length);
+        device.clear(&buffer);
         self.write_members(device, &buffer, first, firms);
         buffer
     }

@@ -248,31 +248,31 @@ pub(in crate::simulation::economy) fn demand(
                 let built = economy.ledger.number(Field::RailBuilt, firm);
                 let mut units = 0;
                 let mut next = 0;
-                for edge in 0..config.railway.segment_count {
-                    let base = edge as usize * SEGMENT_WORDS;
-                    let own = config.railway.segments[base + 2] == company;
-                    let ordinal = config.railway.segments[base + 4];
-                    let length = ceildiv(
-                        config.railway.segments[base + 3],
-                        config.railway.length_unit,
-                    );
-                    units += select(own && ordinal < built, length, 0);
-                    next += select(own && ordinal == built, length, 0);
+                let tracks = &config.railway.segments;
+                let edges =
+                    config.railway.segment_count as usize * SEGMENT_WORDS + company as usize;
+                for slot in tracks[edges]..tracks[edges + 1] {
+                    let base = tracks[slot as usize] as usize * SEGMENT_WORDS;
+                    let ordinal = tracks[base + 4];
+                    let length = ceildiv(tracks[base + 3], config.railway.length_unit);
+                    units += select(ordinal < built, length, 0);
+                    next += select(ordinal == built, length, 0);
                 }
                 let expanding = enterprises::expands(&*economy, firm);
-                for region in 0..config.railway.region_count {
-                    if config.railway.regions[region as usize * REGION_WORDS] == company {
-                        let capacity = RegionalCapacity::new(&config.railway, region);
-                        let level = capacity.level(&economy.ledger);
-                        let demand =
-                            capacity.value(&economy.ledger, comptime!(RailCapacityField::Demand));
-                        units += max(level, 1) - 1;
-                        let upgrade = expanding
-                            && level > 0
-                            && level < 1000
-                            && lt(times32(level, config.railway.units_per_level), demand);
-                        next += u32::cast_from(upgrade);
-                    }
+                let regions = &config.railway.regions;
+                let owned = config.railway.region_count as usize * REGION_WORDS + company as usize;
+                for slot in regions[owned]..regions[owned + 1] {
+                    let region = regions[slot as usize];
+                    let capacity = RegionalCapacity::new(&config.railway, region);
+                    let level = capacity.level(&economy.ledger);
+                    let demand =
+                        capacity.value(&economy.ledger, comptime!(RailCapacityField::Demand));
+                    units += max(level, 1) - 1;
+                    let upgrade = expanding
+                        && level > 0
+                        && level < 1000
+                        && lt(times32(level, config.railway.units_per_level), demand);
+                    next += u32::cast_from(upgrade);
                 }
                 for index in 0..3u32 {
                     if good == material(index) {

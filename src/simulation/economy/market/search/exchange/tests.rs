@@ -6,6 +6,52 @@ use crate::domain::{
     enterprise::MerchantSite,
 };
 
+#[cube(launch)]
+fn quote_quantities(inputs: &[u32], amounts: &mut [u32]) {
+    let slot = ABSOLUTE_POS;
+    if slot < amounts.len() {
+        let row = slot * 6;
+        let cash = ticks(inputs[row + 3], inputs[row + 4]);
+        let stock = ticks(inputs[row + 5], 0);
+        amounts[slot] = funded_quantity(inputs[row], inputs[row + 1], inputs[row + 2], cash, stock)
+            .extract(LOW_WORD);
+    }
+}
+
+#[test]
+fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> anyhow::Result<()> {
+    let device = crate::simulation::tests::device(64)?;
+    let mut inputs = Vec::new();
+    let mut expected = Vec::new();
+    for (ask, rate, budget, cash, stock) in [
+        (1u32, 150u32, 1u32, 7u64, 100u32),
+        (1, 150, 1, 8, 100),
+        (117, 35, 123, 0, 20),
+        (117, 35, 123, 100_000, 20),
+        (100, 0, 103, 102, 10),
+        (5_000_000, 100, 6_000_000, 4_000_000, 10),
+        (980, 150, 1000, u64::from(u32::MAX) * 10, u32::MAX),
+        (1_000_000_000, 150, 1_100_000_000, u64::MAX / 500, u32::MAX),
+        (100, 1500, 101, 50_000, 1000),
+    ] {
+        inputs.extend([ask, rate, budget, cash as u32, (cash >> 32) as u32, stock]);
+        let scale = u128::from(POLICY_SCALE);
+        let price = u128::from(budget) * scale + u128::from(ask) * u128::from(rate);
+        let affordable = ((u128::from(cash) + 1) * scale - 1) / price;
+        expected.push(affordable.min(u128::from(stock)) as u32);
+    }
+    let output = device.empty(expected.len());
+    quote_quantities::launch(
+        &device.client,
+        device.count(expected.len()),
+        CubeDim::new_1d(device.workgroup),
+        device.tensor(&inputs).buffer_arg(),
+        output.buffer_arg(),
+    );
+    assert_eq!(device.read(&output)?, expected);
+    Ok(())
+}
+
 fn tools_market() -> anyhow::Result<Scenario> {
     let mut settings = Scenario::baseline(1, 42, Experiment::Baseline)?
         .config()

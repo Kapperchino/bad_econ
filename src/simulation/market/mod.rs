@@ -270,12 +270,29 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
+        self.clear_device_market(
+            market,
+            phase,
+            trace,
+            evidence,
+            submission::MarketBuyers::All,
+        )
+    }
+
+    fn clear_device_market(
+        &mut self,
+        market: Market,
+        phase: Phase,
+        trace: Trace,
+        evidence: &mut PhaseEvidence,
+        buyers: submission::MarketBuyers,
+    ) -> Result<MatchingState> {
         let started = Instant::now();
         let profile = MarketProfile::new(&self.device, self.day + 1, market);
         let mut round = MarketRound::new(self, market, phase, trace, &profile)?;
         round.initialize(self);
         round.parameters.clock = round.clock(self, self.market_replay);
-        let submission = round.submit(self)?;
+        let submission = round.submit(self, buyers)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(self, submission.activity)?;
         round.finish_commercial(self)?;

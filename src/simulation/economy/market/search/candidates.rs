@@ -559,33 +559,47 @@ impl OfferRequest {
         target: ScoringTarget,
     ) -> Candidate {
         let config = economy.ledger.config;
-        let mut price = OfferPrice {
-            quoted: supply.quote,
-            budget: supply.quote,
-            seller_fare: 0,
-            days: 0,
-        };
-        if !market_is_purchase_for_household(
-            &economy.actors,
-            self.buyer,
-            comptime!(parameters.market),
-        ) && comptime!(!matches!(
-            parameters.market,
-            MarketFlag::Labor | MarketFlag::Input(InputMarket::Construction)
-        )) && self.trip <= config.search_radius
-        {
-            let shipment = cartage::TransportQuote::new(
-                economy,
-                &railway::DeliveryRequest {
-                    buyer: self.buyer,
-                    seller: self.seller,
-                    trip: self.trip,
-                    buyer_access: self.buyer_access,
-                },
-            );
-            price.replace(&OfferPrice::delivered(supply.quote, &shipment, 0));
+        let mut offer = Candidate::empty();
+        offer.trip = self.trip;
+        let accessible = self.trip <= config.search_radius
+            && (!comptime!(matches!(parameters.market, MarketFlag::Input(_)))
+                || input_counterparty(
+                    economy,
+                    parameters,
+                    self.buyer,
+                    self.seller,
+                    supply.quote,
+                    self.trip,
+                ));
+        if accessible {
+            let mut price = OfferPrice {
+                quoted: supply.quote,
+                budget: supply.quote,
+                seller_fare: 0,
+                days: 0,
+            };
+            if !market_is_purchase_for_household(
+                &economy.actors,
+                self.buyer,
+                comptime!(parameters.market),
+            ) && comptime!(!matches!(
+                parameters.market,
+                MarketFlag::Labor | MarketFlag::Input(InputMarket::Construction)
+            )) {
+                let shipment = cartage::TransportQuote::new(
+                    economy,
+                    &railway::DeliveryRequest {
+                        buyer: self.buyer,
+                        seller: self.seller,
+                        trip: self.trip,
+                        buyer_access: self.buyer_access,
+                    },
+                );
+                price.replace(&OfferPrice::delivered(supply.quote, &shipment, 0));
+            }
+            offer.replace(self.with_price(economy, control, parameters, supply, &price, target));
         }
-        self.with_price(economy, control, parameters, supply, &price, target)
+        offer
     }
 
     pub(super) fn with_broker_price(
@@ -595,6 +609,7 @@ impl OfferRequest {
         parameters: &EconomyParameters,
         supply: &index::Supply,
         price: &OfferPrice,
+        input_target: Ticks,
     ) -> Candidate {
         self.with_price(
             economy,
@@ -603,8 +618,8 @@ impl OfferRequest {
             supply,
             price,
             ScoringTarget {
-                quantity: self.demand.wanted,
-                basis: TargetBasis::Wanted,
+                quantity: input_target,
+                basis: TargetBasis::Calculated,
             },
         )
     }
@@ -633,148 +648,136 @@ impl OfferRequest {
         let empty_score = ticks(u32::MAX, u32::MAX);
         let mut score = zero();
         let mut amount = zero();
-        let mut accessible = dist <= config.search_radius;
-        if comptime!(matches!(market, MarketFlag::Input(_))) {
-            accessible =
-                accessible && input_counterparty(economy, parameters, id, firm, supply.quote, dist);
-        }
-        if accessible {
-            let mut wage = economy.ledger.number(Field::Wage, firm);
-            let quote = supply.quote;
-            let mut inspect = true;
-            if comptime!(market != MarketFlag::Labor) {
-                let cash = purchasing_power;
-                inspect = !lt(cash, ticks(max(price.budget, 1), 0))
-                    && (!supply.offered
-                        || pricing::FirmPricing::new(firm, parameters.traded_good(), control)
-                            .offers_at_fare(economy, id, quote, price.seller_fare));
-                if !inspect {
-                    seen_supply = seen_supply || supply.offered;
-                }
+        let mut wage = economy.ledger.number(Field::Wage, firm);
+        let quote = supply.quote;
+        let mut inspect = true;
+        if comptime!(market != MarketFlag::Labor) {
+            let cash = purchasing_power;
+            inspect = !lt(cash, ticks(max(price.budget, 1), 0))
+                && (!supply.offered
+                    || pricing::FirmPricing::new(firm, parameters.traded_good(), control)
+                        .offers_at_fare(economy, id, quote, price.seller_fare));
+            if !inspect {
+                seen_supply = seen_supply || supply.offered;
             }
-            if inspect {
-                eligible = true;
-                let quote = price.quoted;
-                let budget_price = price.budget;
-                score = ticks(quote + price.days * config.delivery_penalty, 0u32);
-                amount = ticks(1u32, 0u32);
-                if comptime!(market == MarketFlag::Labor) {
-                    if comptime!(config.bargaining.enabled == Feature::Enabled) {
-                        let members = employment::payroll_members(&economy.actors, config, id);
-                        let negotiation = negotiate(
-                            NegotiationRequest {
-                                prior_gross: divide(
-                                    economy.ledger.value(Field::GrossIncome, id),
-                                    members,
-                                ),
-                                household_cash: divide(
-                                    economy.ledger.value(Field::Cash, id),
-                                    members,
-                                ),
-                                funded_per_packet: divide(
-                                    economy.ledger.value(Field::Cash, firm),
-                                    max(economy.ledger.number(Field::Slots, firm), 1),
-                                ),
-                                candidate_wage: wage,
-                                payable_minutes: economy.ledger.number(Field::LaborMinutes, firm),
-                            },
-                            config,
-                            control,
-                        );
-                        eligible = eligible
-                            && negotiation.status == comptime!(NegotiationStatus::Agreed as u32);
-                        wage = negotiation.wage.extract(LOW_WORD);
-                        amount = negotiation.wage;
-                    }
-                    let team = employment::team(&economy.ledger, id);
-                    let slots = economy.ledger.number(Field::Slots, firm);
-                    let shifts = min(slots, team);
-                    if comptime!(config.cohorts == Feature::Enabled) {
-                        amount = ticks(amount.extract(LOW_WORD), shifts);
-                    }
-                    let duration = economy.ledger.number(Field::LaborMinutes, firm)
-                        + ceildiv(dist, config.commute_speed) * COMMUTE_LEGS;
+        }
+        if inspect {
+            eligible = true;
+            let quote = price.quoted;
+            let budget_price = price.budget;
+            score = ticks(quote + price.days * config.delivery_penalty, 0u32);
+            amount = ticks(1u32, 0u32);
+            if comptime!(market == MarketFlag::Labor) {
+                if comptime!(config.bargaining.enabled == Feature::Enabled) {
+                    let members = employment::payroll_members(&economy.actors, config, id);
+                    let negotiation = negotiate(
+                        NegotiationRequest {
+                            prior_gross: divide(
+                                economy.ledger.value(Field::GrossIncome, id),
+                                members,
+                            ),
+                            household_cash: divide(economy.ledger.value(Field::Cash, id), members),
+                            funded_per_packet: divide(
+                                economy.ledger.value(Field::Cash, firm),
+                                max(economy.ledger.number(Field::Slots, firm), 1),
+                            ),
+                            candidate_wage: wage,
+                            payable_minutes: economy.ledger.number(Field::LaborMinutes, firm),
+                        },
+                        config,
+                        control,
+                    );
                     eligible = eligible
-                        && slots > 0
-                        && economy.ledger.number(Field::Time, id) / team >= duration;
-                    score = divide(
-                        times32(
-                            wage * economy.ledger.number(Field::LaborMinutes, firm),
-                            POLICY_SCALE,
-                        ),
-                        duration,
-                    );
-                    if comptime!(config.home_mode == Feature::Enabled) {
-                        let conditions = 500
-                            + economy.ledger.number(Field::EquipmentCondition, firm) / 2
-                            + economy.ledger.number(Field::SafetyProvision, firm) / 4;
-                        score = ratio(score, conditions, 1000).record(control);
-                        let need = economy.ledger.number(Field::FoodNeed, id);
-                        let bread = economy.ledger.number(Field::Bread, id);
-                        let missing = max(need, bread) - bread;
-                        let flour = food::HomeKitchen::new(&economy.ledger, id)
-                            .flour_for_bread(control, ticks(missing, 0));
-                        let minutes = times(flour, config.home.baking_minutes).record(control);
-                        let time = economy.ledger.number(Field::Time, id);
-                        let committed = duration * shifts;
-                        let remaining = max(time, committed) - committed
-                            + economy.ledger.number(Field::HomeTime, id);
-                        let self_provision = food::HomeKitchen::available(&economy.ledger, id)
-                            && missing > 0
-                            && !lt(economy.ledger.value(Field::Flour, id), flour);
-                        let paid = times32(
-                            wage,
-                            economy.ledger.number(Field::LaborMinutes, firm) * shifts,
-                        );
-                        let food_cost =
-                            times32(missing, economy.ledger.number(Field::FoodPrice, id));
-                        eligible = eligible
-                            && !(self_provision
-                                && lt(ticks(remaining, 0), minutes)
-                                && lt(paid, food_cost));
-                    }
-                    let incumbent = economy.ledger.number(Field::Job, id) == firm + 1;
-                    let doubled = plus(score, score).record(control);
-                    score = ticks(
-                        doubled.extract(LOW_WORD) | u32::cast_from(incumbent),
-                        doubled.extract(HIGH_WORD),
-                    );
-                } else {
-                    eligible = accepts_input_quote(economy, control, parameters, id, quote);
-                    let offered = supply.offered;
-                    let stocked = minimum(wanted, supply.available);
-                    let payment = times(stocked, max(budget_price, 1u32));
-                    let funded = payment.faults.is_empty() && !lt(purchasing_power, payment.value);
-                    let mut affordable = stocked;
-                    if !offered || !funded {
-                        affordable =
-                            minimum(wanted, divide(purchasing_power, max(budget_price, 1u32)));
-                    }
-                    seen_supply = seen_supply || (eligible && offered);
-                    let known_producer = supply.producer;
-                    if eligible
-                        && firm != id
-                        && known_producer
-                        && !offered
-                        && quote > 0
-                        && !equal(affordable, zero())
-                        && lt(score, empty_score)
-                    {
-                        empty_seller = firm;
-                        empty_quantity = affordable;
-                    }
-                    amount = minimum(affordable, supply.available);
-                    let usable = firm != id && offered && quote > 0 && !equal(amount, zero());
-                    margin_rejected = !eligible && usable;
-                    eligible = eligible && usable;
-                    let mut expected = amount;
-                    if exchange::commercial_input(config, parameters, id) {
-                        let risk = exchange::congestion::risk(config, id, firm);
-                        expected = exchange::congestion::expected(amount, risk);
-                        score = exchange::congestion::risk_price(score, risk);
-                    }
-                    score = target.score(economy, parameters, id, expected, score);
+                        && negotiation.status == comptime!(NegotiationStatus::Agreed as u32);
+                    wage = negotiation.wage.extract(LOW_WORD);
+                    amount = negotiation.wage;
                 }
+                let team = employment::team(&economy.ledger, id);
+                let slots = economy.ledger.number(Field::Slots, firm);
+                let shifts = min(slots, team);
+                if comptime!(config.cohorts == Feature::Enabled) {
+                    amount = ticks(amount.extract(LOW_WORD), shifts);
+                }
+                let duration = economy.ledger.number(Field::LaborMinutes, firm)
+                    + ceildiv(dist, config.commute_speed) * COMMUTE_LEGS;
+                eligible = eligible
+                    && slots > 0
+                    && economy.ledger.number(Field::Time, id) / team >= duration;
+                score = divide(
+                    times32(
+                        wage * economy.ledger.number(Field::LaborMinutes, firm),
+                        POLICY_SCALE,
+                    ),
+                    duration,
+                );
+                if comptime!(config.home_mode == Feature::Enabled) {
+                    let conditions = 500
+                        + economy.ledger.number(Field::EquipmentCondition, firm) / 2
+                        + economy.ledger.number(Field::SafetyProvision, firm) / 4;
+                    score = ratio(score, conditions, 1000).record(control);
+                    let need = economy.ledger.number(Field::FoodNeed, id);
+                    let bread = economy.ledger.number(Field::Bread, id);
+                    let missing = max(need, bread) - bread;
+                    let flour = food::HomeKitchen::new(&economy.ledger, id)
+                        .flour_for_bread(control, ticks(missing, 0));
+                    let minutes = times(flour, config.home.baking_minutes).record(control);
+                    let time = economy.ledger.number(Field::Time, id);
+                    let committed = duration * shifts;
+                    let remaining = max(time, committed) - committed
+                        + economy.ledger.number(Field::HomeTime, id);
+                    let self_provision = food::HomeKitchen::available(&economy.ledger, id)
+                        && missing > 0
+                        && !lt(economy.ledger.value(Field::Flour, id), flour);
+                    let paid = times32(
+                        wage,
+                        economy.ledger.number(Field::LaborMinutes, firm) * shifts,
+                    );
+                    let food_cost = times32(missing, economy.ledger.number(Field::FoodPrice, id));
+                    eligible = eligible
+                        && !(self_provision
+                            && lt(ticks(remaining, 0), minutes)
+                            && lt(paid, food_cost));
+                }
+                let incumbent = economy.ledger.number(Field::Job, id) == firm + 1;
+                let doubled = plus(score, score).record(control);
+                score = ticks(
+                    doubled.extract(LOW_WORD) | u32::cast_from(incumbent),
+                    doubled.extract(HIGH_WORD),
+                );
+            } else {
+                eligible = accepts_input_quote(economy, control, parameters, id, quote);
+                let offered = supply.offered;
+                let stocked = minimum(wanted, supply.available);
+                let payment = times(stocked, max(budget_price, 1u32));
+                let funded = payment.faults.is_empty() && !lt(purchasing_power, payment.value);
+                let mut affordable = stocked;
+                if !offered || !funded {
+                    affordable = minimum(wanted, divide(purchasing_power, max(budget_price, 1u32)));
+                }
+                seen_supply = seen_supply || (eligible && offered);
+                let known_producer = supply.producer;
+                if eligible
+                    && firm != id
+                    && known_producer
+                    && !offered
+                    && quote > 0
+                    && !equal(affordable, zero())
+                    && lt(score, empty_score)
+                {
+                    empty_seller = firm;
+                    empty_quantity = affordable;
+                }
+                amount = minimum(affordable, supply.available);
+                let usable = firm != id && offered && quote > 0 && !equal(amount, zero());
+                margin_rejected = !eligible && usable;
+                eligible = eligible && usable;
+                let mut expected = amount;
+                if exchange::commercial_input(config, parameters, id) {
+                    let risk = exchange::congestion::risk(config, id, firm);
+                    expected = exchange::congestion::expected(amount, risk);
+                    score = exchange::congestion::risk_price(score, risk);
+                }
+                score = target.score(economy, parameters, id, expected, score);
             }
         }
         let empty = empty_seller != NO_ACTOR;

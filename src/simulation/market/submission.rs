@@ -22,6 +22,19 @@ use anyhow::Result;
 
 const DIRECT_INPUT_TILE: usize = 256;
 
+pub(super) enum MarketBuyers {
+    All,
+    SellerRetries(usize),
+}
+
+fn input_capacity(orders: usize, actors: usize) -> usize {
+    match orders {
+        1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
+        1..=INPUT_TILE => INPUT_TILE,
+        _ => orders.next_power_of_two().min(actors),
+    }
+}
+
 pub(super) struct MarketSubmission {
     pub(super) sort_source: u32,
     pub(super) activity: Option<InputActivity>,
@@ -108,8 +121,16 @@ impl MarketRound<'_> {
         }
     }
 
-    pub(super) fn submit(self, simulation: &mut Simulation) -> Result<MarketSubmission> {
-        let key = self.graph_key(simulation);
+    pub(super) fn submit(
+        self,
+        simulation: &mut Simulation,
+        buyers: MarketBuyers,
+    ) -> Result<MarketSubmission> {
+        let mut key = self.graph_key(simulation);
+        if let (GraphScope::SingleInput, MarketBuyers::SellerRetries(count)) = (key.scope, buyers) {
+            let capacity = input_capacity(count, self.count);
+            key.scope = GraphScope::SellerRecovery { capacity };
+        }
         match key.scope {
             GraphScope::SingleInput => {
                 let round = Self {
@@ -130,6 +151,19 @@ impl MarketRound<'_> {
                         }
                         _ => round.prepare_and_settle(simulation),
                     })?;
+                Ok(MarketSubmission {
+                    sort_source,
+                    activity: None,
+                })
+            }
+            GraphScope::SellerRecovery { capacity } => {
+                let round = Self {
+                    resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
+                    ..self
+                };
+                let sort_source = round.run_graph(simulation, key, |simulation| {
+                    round.prepare_bounded_input(simulation, capacity, key.routing)
+                })?;
                 Ok(MarketSubmission {
                     sort_source,
                     activity: None,
@@ -309,11 +343,7 @@ impl MarketRound<'_> {
         let sort_source = match (count, self.parameters.clock) {
             (0, _) => 0,
             (_, MarketClock::Device) => {
-                let capacity = match count {
-                    1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
-                    1..=INPUT_TILE => INPUT_TILE,
-                    _ => count.next_power_of_two().min(self.count),
-                };
+                let capacity = input_capacity(count, self.count);
                 let routing = orders.routing;
                 self.run_graph(
                     simulation,

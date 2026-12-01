@@ -1,5 +1,28 @@
 # Commercial network GPU measurements
 
+## Whole-day latency for one million people
+
+On an Apple M5 Pro using Metal, the industrial economy advanced a day in **119.9 ms median**, down from **299.0 ms** at `12fd493`. This is a **2.49× speedup**. A 10× speedup against the same baseline would require **29.9 ms**.
+
+| Duration (ms) | Baseline | Optimized |
+| --- | ---: | ---: |
+| Whole day, median | 299.0 | 119.9 |
+| Whole day, p95 | 319.7 | 129.5 |
+| Provision purchases, median | 270.7 | 98.7 |
+| Audit, median | 18.2 | 12.8 |
+
+The runs used seed 42, full brokerage, 10,000 initial firms, and worker and farmer cohorts of 10, giving 114,820 initial population accounts. The harness ran a separate preflight, warmed up the measured simulation for four days, and timed days 5–104 with a device synchronization after each day. The p95 is the 95th ordered observation. Both runs closed with state hash `965bf7d399079cd603c60716b2cc278df353e6b214fdf75e21325794696d7f14` and matched on event counts and frontier depth for every measured phase.
+
+The largest saving came from producer orders. Once a bid covers the seller's stock, the search uses its distance as the radius and still inspects equally distant buyers for the seeded tie-break. Partial bids keep the full search radius. In a separate day-10 GPU profile, producer orders across all rounds fell from 163.6 ms to 6.2 ms. The optimized market also indexes brokers with active listings by region, publishes each listing's price and stock once per round, and sizes seller-retry settlement from the observed queue. Railway companies look up their own segments and regions when calculating material demand.
+
+The median time outside provision purchases was 20.0 ms, calculated by subtracting provisioning from each measured day before taking the median. At that cost, reaching the whole-day target would leave about 10 ms for all provisioning.
+
+```sh
+cargo run --locked --release --example gpu_throughput -- \
+  --sizes 1000000 --seed 42 --workgroup 64 --warmup 4 --days 100 \
+  --output target/million-person-latency.json
+```
+
 ## Supplier coordination and economic output
 
 The quantity profile follows each input buyer through all rounds for one good. It adds accepted shipments, including goods committed to transit, and counts a buyer as satisfied when those shipments reach its observed demand. A retry for the outstanding balance counts toward the original order. For each good, device time includes producer orders, maintenance, search and settlement. Shared daily maintenance appears separately in the daily totals.

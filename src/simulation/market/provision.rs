@@ -129,7 +129,13 @@ impl ProvisionMarket {
             let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
                 simulation.matching_round = rounds;
-                simulation.device_market(market, Phase::ProvisionPurchase, trace, evidence)?;
+                simulation.clear_device_market(
+                    market,
+                    Phase::ProvisionPurchase,
+                    trace,
+                    evidence,
+                    super::submission::MarketBuyers::SellerRetries(buyers),
+                )?;
             }
             if let Some(start) = start {
                 let after = simulation.market_graphs.counts();

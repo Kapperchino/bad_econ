@@ -118,7 +118,9 @@ const BROKER_HEADER: usize = BrokerField::SecondDirty as usize + 1;
 const MASKS: usize = 2 * Good::COUNT;
 const ZONE_WORDS: usize = 3;
 const CUSTOMER_SHARDS: usize = 4;
-const LIVE_WORDS: usize = BROKER_HEADER + ZONE_WORDS * CUSTOMER_ZONES * CUSTOMER_SHARDS;
+const QUOTE_START: usize = BROKER_HEADER + ZONE_WORDS * CUSTOMER_ZONES * CUSTOMER_SHARDS;
+const QUOTE_WORDS: usize = 3;
+const LIVE_WORDS: usize = QUOTE_START + LISTINGS * QUOTE_WORDS;
 const BROKER_WORDS: usize = LIVE_WORDS + Good::COUNT * CACHE_WORDS;
 
 pub(in crate::simulation) fn words(
@@ -194,8 +196,8 @@ fn active_brokers(config: &EconomyConfig) -> usize {
 
 #[cube]
 fn broker_row(config: &EconomyConfig, actor: u32) -> usize {
-    active_brokers(config)
-        + ceildiv(config.brokers, 32) as usize
+    directory::members(config)
+        + config.brokers as usize
         + broker_slot(config, actor) as usize * comptime!(LIVE_WORDS)
 }
 
@@ -327,6 +329,50 @@ fn commission(ask: u32, amount: Ticks, rate: u32) -> Ticks {
 }
 
 #[cube]
+fn funded_quantity(ask: u32, rate: u32, budget: u32, cash: Ticks, total: Ticks) -> Ticks {
+    let scale = comptime!(POLICY_SCALE as u64);
+    let funds = native(cash);
+    let unit = u64::cast_from(budget) * scale + u64::cast_from(ask) * u64::cast_from(rate);
+    if budget > 0
+        && rate <= comptime!(POLICY_SCALE)
+        && unit <= u64::cast_from(u32::MAX) * scale
+        && funds <= (u64::MAX - (scale - 1)) / scale
+    {
+        let available = funds * scale + (scale - 1);
+        let units = if unit > available {
+            u64::new(0)
+        } else if available <= u64::cast_from(u32::MAX) {
+            u64::cast_from(available as u32 / unit as u32)
+        } else {
+            available / unit
+        };
+        let quantity = min(native(total), units);
+        ticks(quantity as u32, (quantity >> 32) as u32)
+    } else {
+        let maximum_fee = (u64::cast_from(ask) * u64::cast_from(rate)
+            + comptime!(POLICY_SCALE as u64 - 1))
+            / comptime!(POLICY_SCALE as u64);
+        let estimated = min(
+            u64::cast_from(u32::MAX),
+            u64::cast_from(budget) + maximum_fee,
+        ) as u32;
+        let bounded = minimum(total, divide(cash, max(estimated, 1)));
+        let mut lower = native(bounded);
+        let mut upper = native(minimum(total, divide(cash, max(budget, 1))));
+        while lower < upper {
+            let amount = lower + (upper - lower + 1) / 2;
+            let count = ticks(amount as u32, (amount >> 32) as u32);
+            let cost = times(count, budget);
+            let sum = plus(cost.value, commission(ask, count, rate));
+            let funded = cost.faults.is_empty() && sum.faults.is_empty() && !lt(cash, sum.value);
+            lower = select(funded, amount, lower);
+            upper = select(funded, upper, amount - 1);
+        }
+        ticks(lower as u32, (lower >> 32) as u32)
+    }
+}
+
+#[cube]
 fn unit_fee(fee: Ticks, amount: Ticks) -> u32 {
     let denominator = max(native(amount), 1u64);
     u32::cast_from(native(fee) / denominator)
@@ -453,8 +499,8 @@ pub(super) enum Propagation {
 #[cube]
 fn route_book(config: &EconomyConfig, broker: u32, good: u32) -> usize {
     let slots = config.brokers as usize;
-    active_brokers(config)
-        + ceildiv(config.brokers, 32) as usize
+    directory::members(config)
+        + config.brokers as usize
         + slots * comptime!(LIVE_WORDS)
         + ((good - 1) as usize * slots + broker_slot(config, broker) as usize)
             * comptime!(CACHE_WORDS)
@@ -517,6 +563,21 @@ impl Listing {
                 read(config, self.seller, comptime!(Column::LiveStockHigh)),
             );
         }
+    }
+
+    fn publish_terms(&self, config: &EconomyConfig, row: usize, slot: u32) {
+        let at = row + comptime!(QUOTE_START) + slot as usize * comptime!(QUOTE_WORDS);
+        let terms = &config.commercial().brokers;
+        terms[at].store(self.ask);
+        terms[at + 1].store(self.stock.extract(LOW_WORD));
+        terms[at + 2].store(self.stock.extract(HIGH_WORD));
+    }
+
+    fn load_terms(&mut self, config: &EconomyConfig, row: usize, slot: u32) {
+        let at = row + comptime!(QUOTE_START) + slot as usize * comptime!(QUOTE_WORDS);
+        let terms = &config.commercial().brokers;
+        self.ask = terms[at].load();
+        self.stock = ticks(terms[at + 1].load(), terms[at + 2].load());
     }
 
     fn precedes(&self, cost: u64, other: &Listing, other_cost: u64) -> bool {
@@ -614,54 +675,55 @@ impl Listing {
                 purchasing_power: buyer.demand.purchasing_power,
             },
         };
-        let shipment = cartage::TransportQuote::new(
+        let mut offer = Candidate::empty();
+        if candidates::input_counterparty(
             economy,
-            &railway::DeliveryRequest {
-                buyer: buyer.id,
-                seller: self.seller,
-                trip,
-                buyer_access: buyer.access,
-            },
-        );
-        let budget = shipment.budget_price(self.ask);
-        let maximum_fee = (u64::cast_from(self.ask) * u64::cast_from(rate)
-            + comptime!(POLICY_SCALE as u64 - 1))
-            / comptime!(POLICY_SCALE as u64);
-        let estimated = min(
-            u64::cast_from(u32::MAX),
-            u64::cast_from(budget) + maximum_fee,
-        ) as u32;
-        let bounded = minimum(
-            total,
-            divide(buyer.demand.purchasing_power, max(estimated, 1)),
-        );
-        let mut lower = native(bounded);
-        let mut upper = native(minimum(
-            total,
-            divide(buyer.demand.purchasing_power, max(budget, 1)),
-        ));
-        while lower < upper {
-            let amount = lower + (upper - lower + 1) / 2;
-            let count = ticks(amount as u32, (amount >> 32) as u32);
-            let cost = times(count, budget);
-            let sum = plus(cost.value, commission(self.ask, count, rate));
-            let funded = cost.faults.is_empty()
-                && sum.faults.is_empty()
-                && !lt(buyer.demand.purchasing_power, sum.value);
-            lower = select(funded, amount, lower);
-            upper = select(funded, upper, amount - 1);
+            parameters,
+            buyer.id,
+            self.seller,
+            self.ask,
+            trip,
+        ) {
+            let shipment = cartage::TransportQuote::new(
+                economy,
+                &railway::DeliveryRequest {
+                    buyer: buyer.id,
+                    seller: self.seller,
+                    trip,
+                    buyer_access: buyer.access,
+                },
+            );
+            let budget = shipment.budget_price(self.ask);
+            let amount =
+                funded_quantity(self.ask, rate, budget, buyer.demand.purchasing_power, total);
+            let fee = if rate <= comptime!(POLICY_SCALE) {
+                select(
+                    equal(amount, zero()),
+                    0,
+                    divide_fixed(times32(self.ask, rate), comptime!(POLICY_SCALE))
+                        .extract(LOW_WORD),
+                )
+            } else {
+                unit_fee(commission(self.ask, amount, rate), amount)
+            };
+            let supply = index::Supply {
+                quote: self.ask,
+                available: amount,
+                offered: !equal(amount, zero()),
+                producer: true,
+            };
+            let mut price = candidates::OfferPrice::delivered(self.ask, &shipment, fee);
+            price.budget = budget;
+            offer.replace(request.with_broker_price(
+                economy,
+                control,
+                parameters,
+                &supply,
+                &price,
+                buyer.input_target,
+            ));
         }
-        let amount = ticks(lower as u32, (lower >> 32) as u32);
-        let fee = unit_fee(commission(self.ask, amount, rate), amount);
-        let supply = index::Supply {
-            quote: self.ask,
-            available: amount,
-            offered: !equal(amount, zero()),
-            producer: true,
-        };
-        let mut price = candidates::OfferPrice::delivered(self.ask, &shipment, fee);
-        price.budget = budget;
-        request.with_broker_price(economy, control, parameters, &supply, &price)
+        offer
     }
 }
 
@@ -1186,11 +1248,20 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
                 [broker_field(config, broker, comptime!(BrokerField::Listings))]
             .fetch_or(config.commercial().brokers[book + comptime!(CACHE_MASK)].load());
         }
-        if comptime!(pass == Propagation::Third)
-            && broker_value(config, broker, comptime!(BrokerField::Listings)) != 0
-        {
-            config.commercial().brokers[active_brokers(config) + (index / 32) as usize]
-                .fetch_or(1u32 << (index % 32));
+        if comptime!(pass == Propagation::Third) {
+            let row = broker_row(config, broker);
+            let mut mask = broker_value(config, broker, comptime!(BrokerField::Listings));
+            if mask != 0 {
+                config.commercial().brokers[active_brokers(config) + (index / 32) as usize]
+                    .fetch_or(1u32 << (index % 32));
+            }
+            while mask != 0 {
+                let slot = mask.trailing_zeros();
+                mask &= mask - 1;
+                let mut listing = Listing::at(config, broker, good, slot);
+                listing.resolve(&economy, good);
+                listing.publish_terms(config, row, slot);
+            }
         }
     }
 }
@@ -1246,7 +1317,7 @@ impl RequestChoice {
                 mask &= mask - 1;
                 let good = parameters.traded_good();
                 let mut listing = Listing::at(config, broker, good, slot);
-                listing.resolve(economy, good);
+                listing.load_terms(config, row, slot);
                 let trip = economy.actors.distance(buyer.id, listing.seller);
                 let maximum = minimum(wanted, listing.stock);
                 let shortage = positive(buyer.input_target, maximum);
@@ -1578,6 +1649,12 @@ fn reliable_quote(config: &EconomyConfig, buyer: u32, wanted: Ticks) -> bool {
 pub(super) fn enqueue(input: &mut SearchInput) {
     let mut slot = ABSOLUTE_POS as u32;
     let config = &input.config;
+    if comptime!(matches!(
+        config.commercial_networks,
+        CommercialNetworks::Enabled | CommercialNetworks::Information
+    )) {
+        directory::index(&*input);
+    }
     let count = input.control[SEARCHES_WORD].load();
     while slot < count {
         let actor = input.searches[slot as usize];
@@ -1719,35 +1796,29 @@ pub(super) fn discover(input: &mut SearchInput) {
             }
         } else {
             for row_y in max(y, 1) - 1..min(y + 2, side) {
-                for column in max(x, 1) - 1..min(x + 2, side) {
-                    let cell = (row_y * side + column) as usize;
-                    let start = config.commercial().brokers
-                        [(config.actors - config.first_firm) as usize + cell]
+                let first = (row_y * side + max(x, 1) - 1) as usize;
+                let past = (row_y * side + min(x + 2, side)) as usize;
+                let offsets = directory::region_offsets(config);
+                let start = config.commercial().brokers[offsets + first].load();
+                let end = config.commercial().brokers[offsets + past].load();
+                let mut slot = start + UNIT_POS;
+                while slot < end {
+                    let broker = config.commercial().brokers
+                        [directory::members(config) + slot as usize]
                         .load();
-                    let end = config.commercial().brokers
-                        [(config.actors - config.first_firm) as usize + cell + 1]
-                        .load();
-                    for word in start / 32..ceildiv(end, 32) {
-                        let mask = config.commercial().brokers
-                            [active_brokers(config) + word as usize]
-                            .load();
-                        let index = word * 32 + UNIT_POS;
-                        if index >= start && index < end && mask & (1u32 << UNIT_POS) != 0 {
-                            let broker = config.commercial().brokers
-                                [directory_base(config) + index as usize]
-                                .load();
-                            if broker != known && (!retry || broker != held) {
-                                best.visit(
-                                    &economy,
-                                    &input.control,
-                                    &input.parameters,
-                                    &buyer,
-                                    broker,
-                                    comptime!(input.program.commercial_metrics),
-                                );
-                            }
-                        }
+                    let available = !retry
+                        || broker_value(config, broker, comptime!(BrokerField::QuotedUnits)) > 0;
+                    if available && broker != known && (!retry || broker != held) {
+                        best.visit(
+                            &economy,
+                            &input.control,
+                            &input.parameters,
+                            &buyer,
+                            broker,
+                            comptime!(input.program.commercial_metrics),
+                        );
                     }
+                    slot += CUBE_DIM;
                 }
             }
         }

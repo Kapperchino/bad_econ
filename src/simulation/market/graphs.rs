@@ -51,6 +51,9 @@ pub(super) enum GraphScope {
         provisioning: super::Provisioning,
     },
     SingleInput,
+    SellerRecovery {
+        capacity: usize,
+    },
     InputContinuation {
         capacity: usize,
     },

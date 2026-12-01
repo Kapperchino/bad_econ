@@ -1,4 +1,4 @@
-use super::{Device, ROUTE_WORDS, SEGMENT_WORDS, UNREACHABLE};
+use super::{Device, REGION_WORDS, ROUTE_WORDS, SEGMENT_WORDS, UNREACHABLE};
 use crate::domain::{
     Position,
     railway::{RailGeography, RailwayConfig, RouteStorage},
@@ -32,7 +32,7 @@ impl NetworkTopology {
         let mut incident_segments = vec![Vec::new(); stations.len()];
         let mut ordinals = vec![0; config.companies.len()];
         let mut first_segments = vec![u32::MAX; geography.regions.len()];
-        let segments = config
+        let mut segments = config
             .segments
             .iter()
             .enumerate()
@@ -76,7 +76,7 @@ impl NetworkTopology {
                 ]
             })
             .collect::<Vec<_>>();
-        let regions = geography
+        let mut regions = geography
             .regions
             .iter()
             .enumerate()
@@ -88,6 +88,9 @@ impl NetworkTopology {
                 ]
             })
             .collect::<Vec<_>>();
+        let companies = config.companies.len();
+        Self::index_by_company(&mut segments, SEGMENT_WORDS, 2, companies);
+        Self::index_by_company(&mut regions, REGION_WORDS, 0, companies);
         Self {
             segments,
             segment_regions,
@@ -95,6 +98,20 @@ impl NetworkTopology {
             station_companies,
             incident_segments,
         }
+    }
+
+    fn index_by_company(records: &mut Vec<u32>, width: usize, owner: usize, companies: usize) {
+        let mut members = vec![Vec::new(); companies];
+        for (id, record) in records.chunks_exact(width).enumerate() {
+            members[record[owner] as usize].push(id as u32);
+        }
+        let first = records.len() + companies + 1;
+        records.push(first as u32);
+        records.extend(members.iter().scan(first, |offset, group| {
+            *offset += group.len();
+            Some(*offset as u32)
+        }));
+        records.extend(members.into_iter().flatten());
     }
 
     pub(super) fn route_tables(
@@ -110,7 +127,9 @@ impl NetworkTopology {
             .map(|companies| companies.len())
             .sum::<usize>();
         let mut offsets = Vec::with_capacity(
-            2 * (stations + 1) + carriers + 2 * (self.segments.len() / SEGMENT_WORDS),
+            2 * (stations + 1)
+                + carriers
+                + self.incident_segments.iter().map(Vec::len).sum::<usize>(),
         );
         offsets.push(stations as u32 + 1);
         offsets.extend(

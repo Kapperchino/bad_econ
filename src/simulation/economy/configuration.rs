@@ -490,7 +490,8 @@ impl Configuration {
         match size == old {
             true => self.portfolios.clone(),
             false => {
-                let grown = device.tensor(&vec![0; (2 * size).max(1)]);
+                let grown = device.empty((2 * size).max(1));
+                device.clear(&grown);
                 if size > 0 && old > 0 {
                     let homes = self.first_firm as usize * HOUSEHOLD_FLOW_WORDS;
                     for version in 0..2 {
