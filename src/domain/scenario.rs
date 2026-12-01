@@ -209,6 +209,15 @@ impl Scenario {
     pub fn memory_estimate(&self) -> u64 {
         let actors = self.actors() as u64;
         let batch = u64::from(self.config.batch_size).min(actors);
+        let route_books = match self.config.commercial_networks {
+            enterprise::CommercialNetworks::Enabled
+            | enterprise::CommercialNetworks::Information => {
+                self.config.distributors.len()
+                    * Good::COUNT
+                    * super::commerce::listings::CACHE_WORDS
+            }
+            _ => 0,
+        };
         self.state_len() as u64 * 8 * 2
             + (self.state_len() as u64 * 2).div_ceil(512) * 8
             + self
@@ -243,7 +252,11 @@ impl Scenario {
                 (self.actors() - self.population_rows()).next_multiple_of(256) as u64
                     * super::commerce::PORTFOLIO_WORDS as u64
                     * 8
+                    + self.population_rows() as u64
+                        * super::commerce::HOUSEHOLD_FLOW_WORDS as u64
+                        * 8
             }
+            + route_books as u64 * 4
             + actors * SupplierCacheLayout::new(&self.initial_actors).extra_words as u64 * 4
             + actors * 4
             + u64::from(calendar::DAYS_PER_YEAR) * 4

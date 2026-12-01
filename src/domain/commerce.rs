@@ -23,7 +23,25 @@ pub(crate) const FAILED_GOOD: usize = QUIET_DAYS + 1;
 pub(crate) const FAILED_PEER: usize = FAILED_GOOD + 1;
 pub(crate) const FAILED_DAY: usize = FAILED_PEER + 1;
 pub(crate) const SUPPLY_SHORTFALLS: usize = FAILED_DAY + 1;
-pub(crate) const PORTFOLIO_WORDS: usize = SUPPLY_SHORTFALLS + Good::COUNT;
+pub(crate) const V39_PORTFOLIO_WORDS: usize = SUPPLY_SHORTFALLS + Good::COUNT;
+pub(crate) const SUPPLIER_FLOW: usize = V39_PORTFOLIO_WORDS;
+pub(crate) const FLOW_WORDS: usize = 5;
+pub(crate) const HOUSEHOLD_FLOW_WORDS: usize = 2 * FLOW_WORDS;
+pub(crate) const PORTFOLIO_WORDS: usize = SUPPLIER_FLOW + FLOW_WORDS * Good::COUNT;
+
+pub(crate) mod listings {
+    pub(crate) const DIRECT_LISTINGS: usize = 4;
+    pub(crate) const LISTING_WORDS: usize = 5;
+    pub(crate) const STORED_LISTINGS: usize = 4 * DIRECT_LISTINGS;
+    pub(crate) const CUSTOMER_ZONES: usize = 4;
+    pub(crate) const DEPENDENCIES: usize = STORED_LISTINGS * LISTING_WORDS;
+    pub(crate) const PARTNER_DEPS: usize = DEPENDENCIES + 12;
+    pub(crate) const SITE_DEPS: usize = PARTNER_DEPS + 4 * 3;
+    pub(crate) const SUPPLIER_DEPS: usize = 6;
+    pub(crate) const ZONE_DEPS: usize = SITE_DEPS + DIRECT_LISTINGS * SUPPLIER_DEPS;
+    pub(crate) const CACHE_MASK: usize = ZONE_DEPS + CUSTOMER_ZONES * 6;
+    pub(crate) const CACHE_WORDS: usize = CACHE_MASK + 1;
+}
 
 pub(crate) fn migrate(values: &[u64], actors: usize, first_firm: usize, base: usize) -> Vec<u32> {
     let mut history = vec![0; (actors - first_firm) * PORTFOLIO_WORDS];

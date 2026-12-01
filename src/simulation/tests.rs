@@ -856,6 +856,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
 
 #[test]
 fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()> {
+    use crate::domain::commerce::{FLOW_WORDS, HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
     let mut config = Scenario::industrial(300, 42, Experiment::Baseline)?
         .config()
         .clone();
@@ -866,6 +867,12 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
     let scenario = Scenario::new(config)?;
     let mut initial = Simulation::new(scenario.clone(), device(64)?)?.download()?;
     initial.day = 120;
+    let homes = scenario.population_rows();
+    let tail = (initial.actors.len() - homes) * PORTFOLIO_WORDS;
+    initial
+        .commercial_history
+        .resize(tail + homes * HOUSEHOLD_FLOW_WORDS, 0);
+    initial.commercial_history[tail..tail + FLOW_WORDS].copy_from_slice(&[120, 20, 0, 10, 0]);
     let arrival = initial
         .actors
         .at(scenario.config().households as usize + 2)
@@ -981,7 +988,15 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         enterprise::enter(&mut expected, &scenario, &requests)?;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
         reference.replace(scenario.clone(), expected)?;
-        assert_eq!(gpu.download()?, reference.download()?, "growth {day}");
+        let grown = gpu.download()?;
+        if day == 0 {
+            let tail = (grown.actors.len() - homes) * PORTFOLIO_WORDS;
+            assert_eq!(
+                grown.commercial_history[tail..tail + FLOW_WORDS],
+                [120, 20, 0, 10, 0]
+            );
+        }
+        assert_eq!(grown, reference.download()?, "growth {day}");
         assert_eq!(gpu.snapshot, reference.snapshot, "growth {day}");
         gpu.copy_audited(CopyDirection::Save)?;
         gpu.advance()?;

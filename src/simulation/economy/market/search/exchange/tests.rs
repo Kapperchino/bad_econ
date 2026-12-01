@@ -67,6 +67,57 @@ fn tools_market() -> anyhow::Result<Scenario> {
 }
 
 #[test]
+fn closing_probe_caps_competing_buyers_and_distinguishes_unaffordable_stock_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::economy::market::search::diagnostics::Procurement;
+    let device = crate::simulation::tests::device(64)?;
+    for (extra, scarcity) in [(0, 15), (30, 0)] {
+        let mut settings = tools_market()?.config().clone();
+        for firm in &mut settings.population.as_mut().unwrap().firms {
+            let stock = match firm.identity {
+                6 => {
+                    firm.price = settings.maximum_price;
+                    extra
+                }
+                7 => 25,
+                _ => 0,
+            };
+            firm.inventories[Good::Tools as usize - 1] = stock;
+        }
+        let scenario = Scenario::new(settings)?;
+        let buyers = [
+            scenario.index_of(11).unwrap(),
+            scenario.index_of(12).unwrap(),
+        ];
+        let actors = scenario.actors();
+        let sim = Simulation::new(scenario, device.clone())?;
+        let mut requests = vec![0; 5 * actors];
+        for (slot, buyer) in buyers.into_iter().enumerate() {
+            requests[slot] = buyer as u32;
+            requests[actors + buyer] = 20;
+            requests[3 * actors + buyer] = 5_000;
+        }
+        device.write(&sim.searches.requests, &requests);
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(&sim.control, SEARCHES_WORD, 1),
+            &[2],
+        );
+        let params = sim.parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            0,
+            actors,
+        )?;
+        let profile = Procurement::new(&sim);
+        profile.record(&sim, &params);
+        let report = profile.report(&sim, Good::Tools)?;
+        assert_eq!(report.scarcity_lower_bound, scarcity);
+        assert_eq!(report.sampled_alternative_units, 25);
+    }
+    Ok(())
+}
+
+#[test]
 fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gpu()
 -> anyhow::Result<()> {
     let device = crate::simulation::tests::device(64)?;
@@ -128,10 +179,11 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         let config = &simulation.config;
         let ids = &config.broker_directory.actors;
         let slot = ids.iter().position(|&actor| actor == hub as u32).unwrap();
-        let row = config.broker_table.meta.num_elements() - (ids.len() - slot) * BROKER_WORDS;
+        let row = config.broker_table.meta.num_elements() - ids.len() * Good::COUNT * CACHE_WORDS;
         let words = device.read_range(
             &config.broker_table,
-            row + LISTING_START + DIRECT_LISTINGS * LISTING_WORDS,
+            row + ((Good::Tools as usize - 1) * ids.len() + slot) * CACHE_WORDS
+                + DIRECT_LISTINGS * LISTING_WORDS,
             DIRECT_LISTINGS * LISTING_WORDS,
         )?;
         let mut suppliers: Vec<_> = words
@@ -146,6 +198,80 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         .map(|id| scenario.index_of(id).unwrap());
         assert_eq!(suppliers, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes_on_gpu()
+-> anyhow::Result<()> {
+    use crate::simulation::gpu::tensor::word_slice;
+    let scenario = tools_market()?;
+    let mut seed = scenario.initial()?;
+    let first = scenario.population_rows();
+    let source = scenario.index_of(7).unwrap();
+    let origin = scenario.index_of(8).unwrap();
+    let relay = scenario.index_of(9).unwrap();
+    let hub = scenario.index_of(10).unwrap();
+    let good = Good::Tools as u32;
+    seed.commercial_history = vec![0; (seed.actors.len() - first) * PORTFOLIO_WORDS];
+    for (owner, peer, key) in [
+        (origin, source, good),
+        (relay, origin, good + Good::COUNT as u32),
+        (hub, relay, good + Good::COUNT as u32),
+    ] {
+        seed.set(Field::RetailOpen, owner, 100);
+        let at = (owner - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+        seed.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+            key,
+            peer as u32,
+            0,
+            100,
+            0,
+            0,
+            0,
+        ]);
+    }
+    let device = crate::simulation::tests::device(64)?;
+    let sim = Simulation::from_state(scenario, seed, device.clone())?;
+    let update = || -> anyhow::Result<()> {
+        for stage in [
+            SearchStage::ResetExchangeQuotes,
+            SearchStage::BuildExchangeQuotes,
+            SearchStage::ShareExchangeListings,
+            SearchStage::ForwardExchangeListings,
+            SearchStage::ExtendExchangeListings,
+        ] {
+            profile_stage(&sim, stage)?;
+        }
+        Ok(())
+    };
+    let field = |actor, field: BrokerField| {
+        device
+            .read_range(
+                &sim.config.broker_table,
+                broker_offset(&sim.config, actor as u32) + field as usize,
+                1,
+            )
+            .map(|v| v[0])
+    };
+    update()?;
+    let listed = field(hub, BrokerField::Listings)?;
+    assert_ne!(listed, 0);
+    update()?;
+    assert_eq!(field(hub, BrokerField::RebuiltPasses)?, 0);
+    assert_eq!(field(hub, BrokerField::Listings)?, listed);
+    let stock = word_slice(
+        &sim.state,
+        2 * (Good::Tools as usize * sim.config.state_stride as usize + source),
+        2,
+    );
+    device.write(&stock, &[0, 0]);
+    update()?;
+    assert!(field(hub, BrokerField::RebuiltPasses)? > 0);
+    assert_eq!(field(hub, BrokerField::Listings)?, 0);
+    device.write(&stock, &[50, 0]);
+    update()?;
+    assert_eq!(field(hub, BrokerField::Listings)?, listed);
     Ok(())
 }
 
@@ -356,6 +482,13 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
             - 1]
             > 0
     );
+    let flow = (seller - first) * PORTFOLIO_WORDS
+        + crate::domain::commerce::SUPPLIER_FLOW
+        + (good as usize - 1) * crate::domain::commerce::FLOW_WORDS;
+    assert_eq!(
+        &state.commercial_history[flow + 1..flow + 5],
+        &[40, 0, 25, 0]
+    );
     let missing = simulation.device.read_range(
         &simulation.work.feedback,
         CONTROL_WORDS + seller * TICK_WORDS,
@@ -442,6 +575,165 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
                 .iter()
                 .any(|r| r.supplier == 2 && r.trade_volume >= 20)
         );
+    }
+    Ok(())
+}
+
+#[cube(launch)]
+fn submit_profiled_quote(
+    config: EconomyConfig,
+    parameters: EconomyParameters,
+    control: &[Atomic<u32>],
+    buyer: u32,
+    broker: u32,
+) {
+    mark(
+        &config,
+        &parameters,
+        control,
+        buyer,
+        broker,
+        comptime!(SearchBuyers::Prepared),
+        comptime!(Feature::Disabled),
+    );
+}
+
+#[test]
+fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu()
+-> anyhow::Result<()> {
+    use crate::domain::commerce::{EXPECTED_FEES, FLOW_WORDS, REQUESTED_UNITS, SUPPLIER_FLOW};
+    let device = crate::simulation::tests::device(64)?;
+    let scenario = tools_market()?;
+    let buyer = scenario.index_of(11).unwrap();
+    let broker = scenario.index_of(10).unwrap();
+    let seller = scenario.index_of(7).unwrap();
+    let backup = scenario.index_of(6).unwrap();
+    let first = scenario.population_rows();
+    let good = Good::Tools as u32;
+    for spare in [0, 100] {
+        let mut settings = scenario.config().clone();
+        for firm in &mut settings.population.as_mut().unwrap().firms {
+            match firm.identity {
+                2..=5 => firm.inventories[good as usize - 1] = 0,
+                6 => firm.inventories[good as usize - 1] = spare,
+                12 => firm.cash = 0,
+                _ => (),
+            }
+        }
+        let scenario = Scenario::new(settings)?;
+        let mut state = scenario.initial()?;
+        state.set(Field::RetailOpen, broker, 100);
+        state.commercial_history = vec![0; (state.actors.len() - first) * PORTFOLIO_WORDS];
+        let row = |actor| (actor - first) * PORTFOLIO_WORDS;
+        for (owner, peer, key) in [
+            (broker, seller, good),
+            (buyer, broker, good + Good::COUNT as u32),
+        ] {
+            let at = row(owner) + PORTFOLIO_HEADER;
+            state.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+                key,
+                peer as u32,
+                0,
+                100,
+                0,
+                10000,
+                0,
+            ]);
+        }
+        let flow = row(seller) + SUPPLIER_FLOW + (good as usize - 1) * FLOW_WORDS;
+        state.commercial_history[flow..flow + FLOW_WORDS].copy_from_slice(&[0, 200, 0, 100, 0]);
+        let sim = Simulation::from_state(scenario.clone(), state, device.clone())?;
+        device.write(&sim.searches.requests, &[buyer as u32]);
+        let requests = &sim.searches.requests;
+        let put = |col, value| {
+            device.write(
+                &crate::simulation::gpu::tensor::word_slice(
+                    requests,
+                    col * sim.config.actors as usize + buyer,
+                    1,
+                ),
+                &[value],
+            )
+        };
+        put(1, 20);
+        put(2, 0);
+        put(3, 10000);
+        put(4, 0);
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(&sim.control, SEARCHES_WORD, 1),
+            &[1],
+        );
+        for stage in [
+            SearchStage::ResetExchangeQuotes,
+            SearchStage::BuildExchangeQuotes,
+            SearchStage::ShareExchangeListings,
+            SearchStage::ForwardExchangeListings,
+            SearchStage::ExtendExchangeListings,
+            SearchStage::RequestBroker,
+            SearchStage::QueueBrokerDiscovery,
+        ] {
+            profile_stage(&sim, stage)?;
+        }
+        let at = exchange_base(&sim.config) + HEADER + (buyer - first) * FIRM_WORDS;
+        let offer = device.read_range(&sim.config.price_table, at, FIRM_HEADER)?;
+        assert_eq!(offer[Column::QuantityLow as usize], 20);
+        assert_eq!(offer[Column::Risk as usize], 500);
+        assert_eq!(
+            offer[Column::DiscoveryPlan as usize],
+            DiscoveryPlan::Fill as u32
+        );
+        let params = sim.parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            0,
+            sim.config.actors as usize,
+        )?;
+        submit_profiled_quote::launch(
+            &device.client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(1),
+            sim.config.commercial_launch(),
+            params.launch(),
+            sim.control.buffer_arg(),
+            buyer as u32,
+            broker as u32,
+        );
+        let forecast = device.read_range(
+            &sim.config.portfolios,
+            row(broker) + REQUESTED_UNITS,
+            EXPECTED_FEES + 2 - REQUESTED_UNITS,
+        )?;
+        assert_eq!(forecast[0], 20);
+        assert_eq!(forecast[EXPECTED_FEES - REQUESTED_UNITS], 40);
+        let confidence = crate::simulation::gpu::tensor::word_slice(
+            &sim.config.price_table,
+            at + Column::Risk as usize,
+            2,
+        );
+        device.write(&confidence, &[0, 1]);
+        profile_stage(&sim, SearchStage::QueueBrokerDiscovery)?;
+        assert_eq!(
+            device.read_range(
+                &sim.config.price_table,
+                at + Column::DiscoveryPlan as usize,
+                1
+            )?,
+            [DiscoveryPlan::Fill as u32]
+        );
+        let mut sim = sim;
+        sim.device_market(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            crate::simulation::Trace::Discard,
+            &mut PhaseEvidence::default(),
+        )?;
+        let state = sim.download()?;
+        assert_eq!(state.get(Field::Transit, buyer), 20);
+        if spare > 0 {
+            assert_eq!(state.get(Field::Sales, backup), 20);
+        } else {
+            assert_eq!(state.get(Field::Sales, seller), 20);
+        }
     }
     Ok(())
 }
@@ -623,10 +915,14 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
 }
 
 fn profile_stage(simulation: &Simulation, stage: SearchStage) -> anyhow::Result<()> {
+    profile_good(simulation, stage, Good::Tools)
+}
+
+fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyhow::Result<()> {
     let config = &simulation.config;
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
-        Market::Input(Good::Tools),
+        Market::Input(good),
         0,
         config.actors as usize,
     )?;
@@ -653,6 +949,47 @@ fn profile_stage(simulation: &Simulation, stage: SearchStage) -> anyhow::Result<
     Ok(())
 }
 
+#[test]
+fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() -> anyhow::Result<()>
+{
+    use crate::domain::commerce::{FLOW_WORDS, HOUSEHOLD_FLOW_WORDS};
+    use crate::simulation::CopyDirection;
+
+    let mut settings = tools_market()?.config().clone();
+    settings.population.as_mut().unwrap().households[0].inventories[Good::Bread as usize - 1] = 100;
+    let scenario = Scenario::new(settings)?;
+    let mut opening = scenario.initial()?;
+    let homes = scenario.population_rows();
+    let firms = opening.actors.len() - homes;
+    let tail = firms * PORTFOLIO_WORDS;
+    opening.commercial_history = vec![0; tail + homes * HOUSEHOLD_FLOW_WORDS];
+    opening.commercial_history[tail + FLOW_WORDS..tail + HOUSEHOLD_FLOW_WORDS]
+        .copy_from_slice(&[0, 40, 0, 20, 0]);
+    let device = crate::simulation::tests::device(64)?;
+    let mut sim = Simulation::from_state(scenario, opening.clone(), device.clone())?;
+    sim.day = 1;
+    profile_good(&sim, SearchStage::ResetExchangeQuotes, Good::Bread)?;
+    let updated = sim.download()?.commercial_history;
+    assert_eq!(&updated[tail + FLOW_WORDS..], &[1, 20, 0, 10, 0]);
+    let risk = exchange_base(&sim.config)
+        + HEADER
+        + (FIRM_WORDS + 1) * firms.next_multiple_of(256)
+        + firms.next_multiple_of(256) / 32;
+    assert_eq!(device.read_range(&sim.config.price_table, risk, 1)?, [500]);
+    let checkpoint = sim.checkpoint()?;
+    let mut restored = Simulation::from_checkpoint(checkpoint, device)?;
+    assert_eq!(
+        restored.download()?.commercial_history,
+        opening.commercial_history
+    );
+    sim.copy_audited(CopyDirection::Restore)?;
+    assert_eq!(
+        sim.download()?.commercial_history,
+        opening.commercial_history
+    );
+    Ok(())
+}
+
 fn exchange_base(config: &Configuration) -> usize {
     use crate::domain::wholesale;
     wholesale::TRIP_FARES
@@ -663,7 +1000,7 @@ fn exchange_base(config: &Configuration) -> usize {
 fn broker_offset(config: &Configuration, broker: u32) -> usize {
     let members = &config.broker_directory.actors;
     let slot = members.iter().position(|id| *id == broker).unwrap();
-    config.broker_table.meta.num_elements() - (members.len() - slot) * BROKER_WORDS
+    config.broker_table.meta.num_elements() - members.len() * BROKER_WORDS + slot * LIVE_WORDS
 }
 
 #[test]
@@ -786,6 +1123,8 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
             (Column::PriceTarget, 10),
             (Column::FallbackHigh, if index == 0 { 0 } else { u32::MAX }),
             (Column::UnitScore, 1),
+            (Column::Risk, 0),
+            (Column::PriceTargetHigh, 0),
         ] {
             put(buyer, col, value);
         }
@@ -1029,19 +1368,21 @@ fn previous_commercial_checkpoints_restore_relationships_and_open_empty_cost_acc
     let seller = scenario.index_of(4).unwrap();
     let initial = scenario.initial()?;
     let document = serde_json::to_value(Checkpoint::new(&scenario, &initial)?)?;
-    for (version, stride) in [(36, 5), (37, 7), (38, 7)] {
+    for (version, stride) in [(36, 5), (37, 7), (38, 7), (39, 7)] {
         let mut previous = initial.clone();
         let words = match version {
             38 => crate::domain::commerce::V38_PORTFOLIO_WORDS,
+            39 => crate::domain::commerce::V39_PORTFOLIO_WORDS,
             _ => PORTFOLIO_HEADER + PORTFOLIO_SLOTS * stride,
         };
         previous.commercial_history = vec![0; words * (previous.actors.len() - first)];
         let row = words * (buyer - first);
         previous.commercial_history[row] = 37;
         let mut trailer = [0; PORTFOLIO_WORDS - TURNOVER];
-        if version == 38 {
+        if version >= 38 {
             trailer[..4].copy_from_slice(&[90, 1, 37, 0]);
-            previous.commercial_history[row + TURNOVER..row + words].copy_from_slice(&trailer[..4]);
+            previous.commercial_history[row + TURNOVER..row + TURNOVER + 4]
+                .copy_from_slice(&trailer[..4]);
         }
         let slot = row + PORTFOLIO_HEADER + 31 * stride;
         previous.commercial_history[slot..slot + stride]

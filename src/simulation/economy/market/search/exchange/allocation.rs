@@ -751,7 +751,8 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         device.write(&region, &rows);
         for broker in brokers {
             let count = config.broker_directory.actors.len();
-            let offset = config.broker_table.meta.num_elements() - (count - broker) * BROKER_WORDS;
+            let offset = config.broker_table.meta.num_elements() - count * BROKER_WORDS
+                + broker * LIVE_WORDS;
             let mut fields = [0; BROKER_HEADER];
             fields[BrokerField::Capacity as usize] = capacities[broker];
             fields[BrokerField::LaborMinutes as usize] = 1;

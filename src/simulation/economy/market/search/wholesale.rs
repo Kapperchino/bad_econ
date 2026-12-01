@@ -1026,7 +1026,18 @@ pub(in crate::simulation::economy) fn consider(
                 buyer,
                 Good::Grain as u32,
             )) + penalty * u64::cast_from(maximum_days);
+            let mut reliable = true;
+            if exchange::commercial_input(config, parameters, buyer) {
+                reliable = !lt(
+                    exchange::congestion::expected(
+                        proposal.quantity,
+                        exchange::congestion::risk(config, buyer, proposal.peer),
+                    ),
+                    wanted,
+                );
+            }
             complete = published
+                && reliable
                 && (seller == NO_ACTOR
                     || (maximum_score <= u64::cast_from(u32::MAX)
                         && native(*score) <= u64::cast_from(quote.delivered) + penalty));

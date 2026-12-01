@@ -84,7 +84,7 @@ impl BrokerDirectory {
             + 1
             + self.actors.len() * (1 + BROKER_WORDS)
             + self.actors.len().div_ceil(32);
-        let buffer = device.empty(length);
+        let buffer = device.tensor(&vec![0; length]);
         self.write_members(device, &buffer, first, firms);
         buffer
     }

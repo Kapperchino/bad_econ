@@ -185,6 +185,7 @@ impl Simulation {
             migrations,
             #[cfg(test)]
             registry_execution: RegistryExecution::Gpu,
+            procurement_profile: None,
             matching_round: 0,
             provisioning: Provisioning::Standard,
         };

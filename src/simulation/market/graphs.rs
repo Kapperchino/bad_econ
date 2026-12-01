@@ -159,6 +159,10 @@ impl Bindings {
 }
 
 impl MarketGraphs {
+    pub(super) fn counts(&self) -> [usize; 2] {
+        [self.records, self.replays]
+    }
+
     pub(in crate::simulation) fn report(&self, day: u64) {
         if std::env::var_os("BAD_ECON_PROFILE_GRAPHS").is_some() {
             eprintln!(

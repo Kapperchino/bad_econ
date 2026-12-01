@@ -9,6 +9,7 @@ use crate::simulation::{
 mod bread;
 mod candidates;
 mod demand;
+pub(in crate::simulation) mod diagnostics;
 mod matching;
 use matching::record_purchase;
 mod prepare;
@@ -336,7 +337,7 @@ impl GpuPass<SearchInput> for Search {
                     wholesale::refresh_offers(&mut input);
                     input.list_input_offers();
                 }
-                SearchStage::ResetExchangeQuotes => exchange::reset(&input),
+                SearchStage::ResetExchangeQuotes => exchange::reset(&mut input),
                 SearchStage::BuildExchangeQuotes => exchange::list(&mut input),
                 SearchStage::ShareExchangeListings => {
                     exchange::share(&mut input, comptime!(exchange::Propagation::First))

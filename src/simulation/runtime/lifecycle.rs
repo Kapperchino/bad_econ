@@ -285,6 +285,7 @@ impl Simulation {
                 self.day,
             )?;
         }
+        let previous_output = self.snapshot.produced;
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
         if profiling_day(self.day + 1) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
@@ -293,6 +294,19 @@ impl Simulation {
                 self.day + 1,
                 started.elapsed().as_secs_f64() * 1000.0
             );
+        }
+        if self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") {
+            for good in crate::domain::Good::ALL {
+                let i = good as usize - 1;
+                let produced = self.snapshot.produced[i]
+                    .checked_sub(previous_output[i])
+                    .ok_or_else(|| anyhow::anyhow!("cumulative output decreased for {good:?}"))?;
+                eprintln!(
+                    "OUTPUT day={} good={good:?} produced={produced} reference_price={}",
+                    self.day + 1,
+                    self.scenario.initial_price(good)
+                );
+            }
         }
         self.day = add(self.day, 1)?;
         self.snapshot.day = self.day;
@@ -321,12 +335,43 @@ impl Simulation {
                 &parameters,
             );
         }
+        let mut local = parameters;
+        let firms = (self.config.actors - self.config.first_firm) as usize;
+        let loss = (phase == Phase::Proposal
+            && firms > 0
+            && self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL"))
+        .then(|| self.device.empty(2 * firms));
+        if loss.is_some() {
+            local.commercial_metrics = economy::configuration::Feature::Enabled;
+        }
         self.economy(
             EconomyStage::Local,
             self.metadata.actors.len(),
-            &parameters,
-            &self.work.proposals,
+            &local,
+            loss.as_ref().unwrap_or(&self.work.proposals),
         );
+        if let Some(loss) = loss {
+            let words = self.device.read(&loss)?;
+            self.readback_bytes += (size_of_val(words.as_slice())) as u64;
+            let mut totals = [0u128; crate::domain::Good::COUNT];
+            for (index, row) in words.chunks_exact(2).enumerate() {
+                let good = self
+                    .actors()
+                    .at(self.config.first_firm as usize + index)
+                    .kind;
+                if good > 0 {
+                    totals[good as usize - 1] +=
+                        u128::from(u64::from(row[0]) | (u64::from(row[1]) << 32));
+                }
+            }
+            for good in crate::domain::Good::ALL {
+                eprintln!(
+                    "INPUT_LIMIT day={} good={good:?} output_units={}",
+                    self.day + 1,
+                    totals[good as usize - 1]
+                );
+            }
+        }
         if let (Phase::WorkPayment, Some(_)) = (phase, self.scenario.config().rent) {
             self.economy(
                 EconomyStage::FirmRent,

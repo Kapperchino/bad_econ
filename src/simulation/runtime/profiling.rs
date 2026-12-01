@@ -278,3 +278,32 @@ pub(in crate::simulation) fn profiling_day(day: u64) -> bool {
     })
     .contains(&day)
 }
+
+impl crate::simulation::Simulation {
+    pub fn benchmark_day(&mut self) -> Result<()> {
+        let timed = self.market_profiling("BAD_ECON_PROFILE_DAY_SPAN");
+        let previous = self.snapshot.produced;
+        let window = timed
+            .then(|| self.device.client.profile_start())
+            .transpose()?;
+        let result = self.advance();
+        if let Some(window) = window {
+            let duration = self.device.client.profile_end(window)?;
+            let method = duration.timing_method();
+            let elapsed = pollster::block_on(duration.resolve())
+                .ok_or_else(|| anyhow::anyhow!("benchmark day timing unavailable"))?;
+            let mut output = 0u128;
+            for good in crate::domain::Good::ALL {
+                let i = good as usize - 1;
+                output += u128::from(self.snapshot.produced[i].saturating_sub(previous[i]))
+                    * u128::from(self.scenario.initial_price(good));
+            }
+            eprintln!(
+                "DAY_SPAN day={} timing={method} ns={} output={output}",
+                self.snapshot.day,
+                elapsed.duration().as_nanos()
+            );
+        }
+        result
+    }
+}

@@ -355,7 +355,7 @@ impl Simulation {
             && matches!(market, Market::Input(_))
     }
 
-    fn market_profiling(&self, setting: &str) -> bool {
+    pub(in crate::simulation) fn market_profiling(&self, setting: &str) -> bool {
         profiling_day(self.day + 1) && std::env::var_os(setting).is_some()
     }
 
@@ -679,6 +679,9 @@ impl<'a> MarketRound<'a> {
             }
         }
         if matches!(self.profile, MarketProfile::Commercial(_)) {
+            if let Some(profile) = &simulation.procurement_profile {
+                profile.record(simulation, &self.parameters);
+            }
             let volume = simulation
                 .config
                 .commercial_orders

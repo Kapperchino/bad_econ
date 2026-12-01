@@ -386,7 +386,9 @@ impl<'a> OrderSearch<'a> {
         self.round
             .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
         if listings {
-            self.launch(simulation, LocateBrokerCustomers);
+            if self.round.index == 0 {
+                self.launch(simulation, LocateBrokerCustomers);
+            }
             self.launch(simulation, ShareExchangeListings);
             self.launch(simulation, ForwardExchangeListings);
             self.launch(simulation, ExtendExchangeListings);
@@ -685,9 +687,14 @@ impl<'a> OrderSearch<'a> {
             (PrepareSelected, _) => {
                 orders::dispatch(dispatches, orders::PREPARATION_DISPATCH, groups)
             }
-            (ResetExchangeQuotes, _) => device
-                .count((count - simulation.config.first_firm as usize).max(256))
-                .into(),
+            (ResetExchangeQuotes, _) => {
+                let homes = simulation.config.first_firm as usize;
+                let slots = match self.round.market {
+                    Market::Input(Good::Grain | Good::Bread) => (count - homes).max(homes),
+                    _ => count - homes,
+                };
+                device.count(slots.max(256)).into()
+            }
             (
                 BuildExchangeQuotes
                 | ShareExchangeListings

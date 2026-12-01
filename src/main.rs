@@ -299,7 +299,7 @@ fn benchmark(scenario: Scenario, args: &Cli) -> Result<()> {
         let readback_before = simulation.readback_bytes;
         for _ in 0..args.days {
             let day_start = Instant::now();
-            simulation.advance()?;
+            simulation.benchmark_day()?;
             simulation.device.sync()?;
             let day_seconds = day_start.elapsed().as_secs_f64();
             first_day_seconds.get_or_insert(day_seconds);

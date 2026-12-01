@@ -402,23 +402,33 @@ impl Configuration {
     fn portfolio_size(
         networks: crate::domain::enterprise::CommercialNetworks,
         firms: usize,
+        households: usize,
     ) -> usize {
-        match networks {
-            crate::domain::enterprise::CommercialNetworks::Relationships
-            | crate::domain::enterprise::CommercialNetworks::Information
-            | crate::domain::enterprise::CommercialNetworks::Enabled => {
-                firms.next_multiple_of(256) * crate::domain::commerce::PORTFOLIO_WORDS
+        use crate::domain::commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
+        match networks.is_disabled() {
+            true => 0,
+            false => {
+                firms.next_multiple_of(256) * PORTFOLIO_WORDS + households * HOUSEHOLD_FLOW_WORDS
             }
-            crate::domain::enterprise::CommercialNetworks::Disabled => 0,
         }
     }
 
+    #[cfg(test)]
     pub(in crate::simulation) fn portfolio_buffer(
         &self,
         direction: crate::simulation::CopyDirection,
     ) -> Option<burn_wgpu::CubeTensor> {
         let firms = (self.actors - self.first_firm) as usize;
-        let size = Self::portfolio_size(self.commercial_networks, firms);
+        self.commercial_buffer(direction).map(|buffer| {
+            tensor::word_slice(&buffer, 0, firms * crate::domain::commerce::PORTFOLIO_WORDS)
+        })
+    }
+
+    pub(in crate::simulation) fn commercial_buffer(
+        &self,
+        direction: crate::simulation::CopyDirection,
+    ) -> Option<burn_wgpu::CubeTensor> {
+        let size = self.portfolios.meta.num_elements() / 2;
         (size > 0).then(|| {
             tensor::word_slice(
                 &self.portfolios,
@@ -426,39 +436,80 @@ impl Configuration {
                     crate::simulation::CopyDirection::Save => 0,
                     crate::simulation::CopyDirection::Restore => size,
                 },
-                firms * crate::domain::commerce::PORTFOLIO_WORDS,
+                size,
             )
         })
     }
 
-    fn create_portfolios(device: &Device, size: usize, state: &State) -> burn_wgpu::CubeTensor {
+    pub(in crate::simulation) fn commercial_history(
+        &self,
+        device: &Device,
+        direction: crate::simulation::CopyDirection,
+    ) -> anyhow::Result<Vec<u32>> {
+        use crate::domain::commerce::PORTFOLIO_WORDS;
+        let firms = (self.actors - self.first_firm) as usize;
+        let mut words = self
+            .commercial_buffer(direction)
+            .map(|buffer| device.read(&buffer))
+            .transpose()?
+            .unwrap_or_default();
+        if !words.is_empty() {
+            let tail = firms.next_multiple_of(256) * PORTFOLIO_WORDS;
+            if words[tail..].iter().all(|&word| word == 0) {
+                words.truncate(firms * PORTFOLIO_WORDS);
+            } else {
+                words.drain(firms * PORTFOLIO_WORDS..tail);
+            }
+        }
+        Ok(words)
+    }
+
+    fn create_portfolios(
+        device: &Device,
+        size: usize,
+        state: &State,
+        firms: usize,
+    ) -> burn_wgpu::CubeTensor {
+        use crate::domain::commerce::PORTFOLIO_WORDS;
         let mut words = vec![0; (2 * size).max(1)];
-        let count = state.commercial_history.len().min(size);
-        for offset in [0, size] {
-            words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
+        if size > 0 {
+            let count = state.commercial_history.len().min(firms * PORTFOLIO_WORDS);
+            let tail = firms.next_multiple_of(256) * PORTFOLIO_WORDS;
+            let homes = &state.commercial_history[count..];
+            for offset in [0, size] {
+                words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
+                words[offset + tail..offset + tail + homes.len()].copy_from_slice(homes);
+            }
         }
         device.tensor(&words)
     }
 
-    fn grown_portfolios(
-        &self,
-        device: &Device,
-        size: usize,
-        state: &State,
-    ) -> burn_wgpu::CubeTensor {
+    fn grown_portfolios(&self, device: &Device, size: usize) -> burn_wgpu::CubeTensor {
+        use crate::domain::commerce::HOUSEHOLD_FLOW_WORDS;
         let old = self.portfolios.meta.num_elements() / 2;
         match size == old {
             true => self.portfolios.clone(),
             false => {
-                let grown = Self::create_portfolios(device, size, state);
-                let count = old.min(size);
-                if count > 0 {
+                let grown = device.tensor(&vec![0; (2 * size).max(1)]);
+                if size > 0 && old > 0 {
+                    let homes = self.first_firm as usize * HOUSEHOLD_FLOW_WORDS;
                     for version in 0..2 {
-                        tensor::copy_contiguous(
-                            device,
-                            &tensor::word_slice(&self.portfolios, version * old, count),
-                            &tensor::word_slice(&grown, version * size, count),
-                        );
+                        for (start, dest, count) in [
+                            (0, 0, old.min(size) - homes),
+                            (old - homes, size - homes, homes),
+                        ] {
+                            if count > 0 {
+                                tensor::copy_contiguous(
+                                    device,
+                                    &tensor::word_slice(
+                                        &self.portfolios,
+                                        version * old + start,
+                                        count,
+                                    ),
+                                    &tensor::word_slice(&grown, version * size + dest, count),
+                                );
+                            }
+                        }
                     }
                 }
                 grown
@@ -469,7 +520,11 @@ impl Configuration {
     fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> burn_wgpu::CubeTensor {
         let config = scenario.config();
         let prices = crate::domain::wholesale::price_table(config);
-        let exchange = super::market::search::exchange::words(config.commercial_networks, firms);
+        let exchange = super::market::search::exchange::words(
+            config.commercial_networks,
+            firms,
+            scenario.population_rows(),
+        );
         let start = prices.len() + crate::domain::wholesale::quote_words(firms);
         let table = device.empty(start + exchange);
         device.write(&table, &prices);
@@ -502,8 +557,13 @@ impl Configuration {
             Self::price_buffer(device, scenario, firms),
             Self::create_portfolios(
                 device,
-                Self::portfolio_size(scenario.config().commercial_networks, firms),
+                Self::portfolio_size(
+                    scenario.config().commercial_networks,
+                    firms,
+                    scenario.population_rows(),
+                ),
                 state,
+                firms,
             ),
             directory.buffer(device, scenario.population_rows(), firms),
             directory,
@@ -654,8 +714,11 @@ impl Configuration {
             },
             self.grown_portfolios(
                 device,
-                Self::portfolio_size(config.commercial_networks, firms),
-                state,
+                Self::portfolio_size(
+                    config.commercial_networks,
+                    firms,
+                    scenario.population_rows(),
+                ),
             ),
             match firms == old_firms && directory == self.broker_directory {
                 true => self.broker_table.clone(),

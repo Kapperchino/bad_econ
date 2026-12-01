@@ -5,6 +5,12 @@ use crate::simulation::economy::*;
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
 #[derive(CubeType)]
+struct ProducerShifts {
+    funded: Ticks,
+    stocked: Ticks,
+}
+
+#[derive(CubeType)]
 pub(super) struct ActorDay<'a> {
     actor: u32,
     day: u32,
@@ -25,12 +31,14 @@ impl<'a> ActorDay<'a> {
         &self,
         economy: &mut EconomyView<'_>,
         stores: &[u32],
+        proposals: &mut [u32],
         #[comptime] phase: Phase,
+        #[comptime] metrics: Feature,
     ) {
         if self.actor < economy.ledger.config.actors {
             match comptime!(phase) {
                 Phase::Opening => self.open_day(&mut economy.ledger),
-                Phase::Proposal => self.plan_production(economy),
+                Phase::Proposal => self.plan_production(economy, proposals, metrics),
                 Phase::WorkPayment => self.finish_work(economy, stores),
                 Phase::PhysicalClose => self.close_production(economy),
                 Phase::AccountsDecisions => self.update_accounts(economy),
@@ -72,7 +80,12 @@ impl<'a> ActorDay<'a> {
         ledger.set_number(Field::ResearchMinutes, id, 0u32);
     }
 
-    fn plan_production(&self, economy: &mut EconomyView<'_>) {
+    fn plan_production(
+        &self,
+        economy: &mut EconomyView<'_>,
+        proposals: &mut [u32],
+        #[comptime] metrics: Feature,
+    ) {
         let id = self.actor;
         let control = self.control;
         let day = self.day;
@@ -80,6 +93,11 @@ impl<'a> ActorDay<'a> {
         let kind = economy.actors.kind(id);
         let previous_plan = economy.ledger.number(Field::Plan, id);
         let previous_vacancies = economy.ledger.number(Field::Slots, id);
+        if comptime!(metrics == Feature::Enabled) && id >= config.first_firm {
+            let at = 2 * (id - config.first_firm) as usize;
+            proposals[at] = 0;
+            proposals[at + 1] = 0;
+        }
         if !kind.is(comptime!(ActorKind::Household)) {
             let cash = economy.ledger.value(Field::Cash, id);
             let rent = economy.ledger.value(Field::RentalIncome, id);
@@ -102,7 +120,21 @@ impl<'a> ActorDay<'a> {
             let planned = if pricing::merchant(&economy.ledger, id) {
                 market::distribution::plan_shifts(economy, control, id, day)
             } else {
-                self.producer_shifts(economy)
+                let plan = self.producer_shifts(economy);
+                if comptime!(metrics == Feature::Enabled)
+                    && economy.ledger.number(Field::EnterpriseStatus, id)
+                        == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32)
+                {
+                    let lost = times(
+                        minus(plan.funded, plan.stocked),
+                        economy.ledger.number(Field::OutputTicks, id),
+                    )
+                    .value;
+                    let at = 2 * (id - config.first_firm) as usize;
+                    proposals[at] = lost.extract(LOW_WORD);
+                    proposals[at + 1] = lost.extract(HIGH_WORD);
+                }
+                plan.stocked
             };
             let status = economy.ledger.number(Field::EnterpriseStatus, id);
             let planned = select(
@@ -124,7 +156,7 @@ impl<'a> ActorDay<'a> {
         );
     }
 
-    fn producer_shifts(&self, economy: &mut EconomyView<'_>) -> Ticks {
+    fn producer_shifts(&self, economy: &mut EconomyView<'_>) -> ProducerShifts {
         let id = self.actor;
         let control = self.control;
         let day = self.day;
@@ -168,6 +200,7 @@ impl<'a> ActorDay<'a> {
             maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
             ticks(milling::shift_limit(&*economy, id, day), 0u32),
         );
+        let before_inputs = planned;
         for input in 0u32..2 {
             let good = economy
                 .ledger
@@ -190,7 +223,10 @@ impl<'a> ActorDay<'a> {
             day,
         )
         .funded_shifts(&budget);
-        minimum(planned, funded)
+        ProducerShifts {
+            funded: minimum(before_inputs, funded),
+            stocked: minimum(planned, funded),
+        }
     }
 
     fn finish_work(&self, economy: &mut EconomyView<'_>, stores: &[u32]) {

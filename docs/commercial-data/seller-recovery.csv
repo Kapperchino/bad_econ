@@ -1,0 +1,2 @@
+mode,day,whole_day_device_ms,device_ns_per_constant_price_tick,retry_readbacks,retry_readback_ms,empty_readbacks,empty_readback_ms,followup_markets,followup_host_ms,primary_graph_records,primary_graph_replays,followup_graph_records,followup_graph_replays
+enabled,101,300.791917,0.617128,14,33.363749,2,6.084875,12,3.206585,1,12,1,10

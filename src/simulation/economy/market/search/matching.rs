@@ -112,7 +112,17 @@ impl SearchInput {
                             .proposal
                             .input_score(&*economy, parameters, id, wanted);
                     }
-                    y = side;
+                    let mut complete = true;
+                    if exchange::commercial_input(config, parameters, id) {
+                        complete = !lt(
+                            exchange::congestion::expected(
+                                selection.proposal.quantity,
+                                exchange::congestion::risk(config, id, selection.proposal.peer),
+                            ),
+                            wanted,
+                        );
+                    }
+                    y = select(complete, side, y);
                 }
             }
             let mut broker = u32::new(comptime!(i64::from(u32::MAX)));

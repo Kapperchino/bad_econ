@@ -91,6 +91,7 @@ pub struct Simulation {
     migrations: registry::MigrationRegistry,
     #[cfg(test)]
     registry_execution: RegistryExecution,
+    procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
     matching_round: usize,
     provisioning: Provisioning,
 }

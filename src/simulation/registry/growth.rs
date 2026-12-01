@@ -252,6 +252,7 @@ impl Simulation {
             migrations: plan.migrations,
             #[cfg(test)]
             registry_execution: self.registry_execution,
+            procurement_profile: None,
             matching_round: self.matching_round,
             provisioning: self.provisioning,
         };

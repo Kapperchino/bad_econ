@@ -73,6 +73,14 @@ impl ProvisionMarket {
     ) -> Result<()> {
         let market = self.market;
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
+        use economy::market::search::diagnostics::Procurement;
+        simulation.procurement_profile = match market {
+            Market::Input(_) if simulation.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") => {
+                Some(Procurement::new(simulation))
+            }
+            _ => None,
+        };
+        let initial_graphs = simulation.market_graphs.counts();
         (0..rounds).try_fold(MatchingState::Searching, |state, round| {
             match (state, self.provisioning, market, round + 1 == rounds) {
                 (MatchingState::Searching, _, _, _)
@@ -100,10 +108,36 @@ impl ProvisionMarket {
                 market,
                 rounds,
             );
-            if recovery.prepare(simulation)? > 0 {
+            let measure = recovery == economy::market::search::exchange::SellerRecovery::Collect
+                && simulation.market_profiling("BAD_ECON_PROFILE_RECOVERY");
+            let graphs = simulation.market_graphs.counts();
+            let buyers = recovery.prepare(simulation)?;
+            let start = measure.then(std::time::Instant::now);
+            if buyers > 0 {
                 simulation.matching_round = rounds;
                 simulation.device_market(market, Phase::ProvisionPurchase, trace, evidence)?;
             }
+            if let Some(start) = start {
+                let after = simulation.market_graphs.counts();
+                eprintln!(
+                    "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={} graph_records={} graph_replays={} primary_records={} primary_replays={}",
+                    simulation.day + 1,
+                    if buyers > 0 {
+                        start.elapsed().as_nanos()
+                    } else {
+                        0
+                    },
+                    after[0] - graphs[0],
+                    after[1] - graphs[1],
+                    graphs[0] - initial_graphs[0],
+                    graphs[1] - initial_graphs[1]
+                );
+            }
+        }
+        if let (Some(profile), Market::Input(good)) =
+            (simulation.procurement_profile.take(), market)
+        {
+            simulation.readback_bytes += profile.report(simulation, good)?.readback_bytes;
         }
         Ok(())
     }

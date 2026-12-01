@@ -34,14 +34,14 @@ impl MarketProposal {
             let shipment = cartage::TransportQuote::new(economy, &request);
             quote = shipment.buyer_price(quote) + shipment.route.days * config.delivery_penalty;
         }
-        search::supply_score(
-            economy,
-            parameters,
-            buyer,
-            wanted,
-            self.quantity,
-            ticks(quote, 0),
-        )
+        let mut expected = self.quantity;
+        let mut price = ticks(quote, 0);
+        if search::exchange::commercial_input(config, parameters, buyer) {
+            let risk = search::exchange::congestion::risk(config, buyer, self.peer);
+            expected = search::exchange::congestion::expected(expected, risk);
+            price = search::exchange::congestion::risk_price(price, risk);
+        }
+        search::supply_score(economy, parameters, buyer, wanted, expected, price)
     }
 
     pub fn payment(

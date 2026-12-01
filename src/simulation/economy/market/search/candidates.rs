@@ -765,7 +765,13 @@ impl OfferRequest {
                         && offered
                         && quote > 0u32
                         && !equal(amount, ticks(0u32, 0u32));
-                    score = target.score(economy, parameters, id, amount, score);
+                    let mut expected = amount;
+                    if exchange::commercial_input(config, parameters, id) {
+                        let risk = exchange::congestion::risk(config, id, firm);
+                        expected = exchange::congestion::expected(amount, risk);
+                        score = exchange::congestion::risk_price(score, risk);
+                    }
+                    score = target.score(economy, parameters, id, expected, score);
                 }
             }
         }

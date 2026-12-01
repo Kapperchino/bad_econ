@@ -54,12 +54,7 @@ impl Simulation {
             },
             values,
             research,
-            commercial_history: self
-                .config
-                .portfolio_buffer(direction)
-                .map(|buffer| self.device.read(&buffer))
-                .transpose()?
-                .unwrap_or_default(),
+            commercial_history: self.config.commercial_history(&self.device, direction)?,
             ..self.metadata.clone()
         })
     }
@@ -95,8 +90,8 @@ impl Simulation {
             }
         }
         if let (Some(live), Some(audited)) = (
-            self.config.portfolio_buffer(CopyDirection::Save),
-            self.config.portfolio_buffer(CopyDirection::Restore),
+            self.config.commercial_buffer(CopyDirection::Save),
+            self.config.commercial_buffer(CopyDirection::Restore),
         ) {
             match direction {
                 CopyDirection::Save => tensor::copy_contiguous(&self.device, &live, &audited),

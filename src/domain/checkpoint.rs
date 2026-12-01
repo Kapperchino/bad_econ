@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 39;
+const CHECKPOINT_VERSION: u32 = 40;
 const LEGACY_USED_FIELDS: usize = Field::MaintenanceWork as usize;
 const LEGACY_FIELD_GAP: usize = USED_FIELDS - LEGACY_USED_FIELDS;
 
@@ -41,6 +41,14 @@ impl Checkpoint {
     }
     pub fn restore(&self) -> Result<Restored> {
         let scenario = Scenario::new(self.scenario.clone())?;
+        let firms = self
+            .state
+            .actors
+            .len()
+            .saturating_sub(scenario.population_rows());
+        let portfolios = firms * super::commerce::PORTFOLIO_WORDS;
+        let with_households =
+            portfolios + scenario.population_rows() * super::commerce::HOUSEHOLD_FLOW_WORDS;
         let valid = [
             self.version == CHECKPOINT_VERSION,
             self.profile == PROFILE,
@@ -49,13 +57,8 @@ impl Checkpoint {
             self.state.actors.len() >= scenario.actors(),
             self.state.commercial_history.is_empty()
                 || (!self.scenario.commercial_networks.is_disabled()
-                    && self.state.commercial_history.len()
-                        == self
-                            .state
-                            .actors
-                            .len()
-                            .saturating_sub(scenario.population_rows())
-                            * super::commerce::PORTFOLIO_WORDS),
+                    && [portfolios, with_households]
+                        .contains(&self.state.commercial_history.len())),
             self.checksum == Self::checksum(&self.scenario, &self.state)?,
         ];
         match valid.into_iter().all(std::convert::identity) {
@@ -89,7 +92,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             .get("version")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(23..=38) => (),
+            Some(23..=39) => (),
             Some(version) if version == u64::from(CHECKPOINT_VERSION) => (),
             _ => Err(anyhow!(
                 "unsupported checkpoint format: expected 23 through {CHECKPOINT_VERSION}"
@@ -288,11 +291,12 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             current.version = CHECKPOINT_VERSION;
             current.checksum = Self::checksum(&current.scenario, state)?;
         }
-        if matches!(current.version, 36..=38) {
+        if matches!(current.version, 36..=39) {
             let stride = match current.version {
                 36 => super::commerce::LEGACY_PORTFOLIO_WORDS,
                 37 => super::commerce::V37_PORTFOLIO_WORDS,
-                _ => super::commerce::V38_PORTFOLIO_WORDS,
+                38 => super::commerce::V38_PORTFOLIO_WORDS,
+                _ => super::commerce::V39_PORTFOLIO_WORDS,
             };
             let scenario = Scenario::new(current.scenario.clone())?;
             let state = &mut current.state;
