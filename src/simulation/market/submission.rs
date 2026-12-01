@@ -173,11 +173,17 @@ impl MarketRound<'_> {
                     super::CheckoutQueue::Bitmap => self.prepare_and_settle(simulation)?,
                     super::CheckoutQueue::Tile => self.checkout_tile(simulation),
                 };
-                if simulation.records_market_feedback(self.market) {
-                    round.record_feedback_from(
-                        simulation,
-                        crate::simulation::economy::market::orders::FeedbackSource::UnfilledCheckout,
-                    );
+                use crate::simulation::economy::market::orders::FeedbackSource;
+                let source = match (
+                    simulation.records_market_feedback(self.market),
+                    simulation.observes_staple_requests(self.market),
+                ) {
+                    (true, _) => Some(FeedbackSource::UnfilledCheckout),
+                    (false, true) => Some(FeedbackSource::ObserveStaples),
+                    (false, false) => None,
+                };
+                if let Some(source) = source {
+                    round.record_feedback_from(simulation, source);
                 }
             }
             Ok(round.parameters.sort_source)

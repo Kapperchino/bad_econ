@@ -2,6 +2,7 @@ use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
+        market::staple_feedback,
         phases::production_profile::{PRODUCTION_PROFILE, ProducerPlanRecord},
         policy::{self, MATCHING_ROUNDS},
     },
@@ -57,6 +58,36 @@ impl std::fmt::Display for ClaimCapacityDemand {
 }
 
 impl std::error::Error for ClaimCapacityDemand {}
+
+#[derive(Debug)]
+pub(in crate::simulation) struct StapleCapacityDemand;
+
+impl std::fmt::Display for StapleCapacityDemand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("seller demand observation journal needs more records")
+    }
+}
+
+impl std::error::Error for StapleCapacityDemand {}
+
+#[derive(Clone, Copy)]
+enum DayReplay {
+    Freight(u64),
+    StapleObservations,
+}
+
+impl DayReplay {
+    fn from_error(error: &anyhow::Error) -> Option<Self> {
+        error
+            .downcast_ref::<ClaimCapacityDemand>()
+            .map(|demand| Self::Freight(demand.records.get()))
+            .or_else(|| {
+                error
+                    .downcast_ref::<StapleCapacityDemand>()
+                    .map(|_| Self::StapleObservations)
+            })
+    }
+}
 
 impl Simulation {
     pub(in crate::simulation) fn clear_control(&self) {
@@ -336,7 +367,14 @@ impl Simulation {
         if let Phase::Opening = phase {
             self.feedback_operation(
                 EconomyStage::ClearFeedback,
-                CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS,
+                match self.config.separate_stores {
+                    economy::configuration::Feature::Enabled => {
+                        staple_feedback::fixed_words(self.metadata.actors.len())
+                    }
+                    economy::configuration::Feature::Disabled => {
+                        CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS
+                    }
+                },
                 &parameters,
             );
         }
@@ -421,16 +459,13 @@ impl Simulation {
     fn advance_with_replay(&mut self) -> Result<()> {
         let previous_status = self.status.clone();
         let mut result = self.run_day();
-        while let Some(demand) = result
-            .as_ref()
-            .err()
-            .and_then(|error| error.downcast_ref::<ClaimCapacityDemand>())
-        {
-            settlement::reserve_claims_for_replay(
-                &self.device,
-                &mut self.config,
-                demand.records.get(),
-            )
+        while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
+            match replay {
+                DayReplay::Freight(records) => {
+                    settlement::reserve_claims_for_replay(&self.device, &mut self.config, records)
+                }
+                DayReplay::StapleObservations => self.grow_staple_observations(),
+            }
             .inspect_err(|error| {
                 self.status = RuntimeState::Fault {
                     last_audited_day: self.audited_day,
@@ -442,6 +477,27 @@ impl Simulation {
             result = self.run_day();
         }
         result
+    }
+
+    fn grow_staple_observations(&mut self) -> Result<()> {
+        let actors = self.metadata.actors.len();
+        let fixed = staple_feedback::fixed_words(actors) + actors + 1;
+        let current = self.work.feedback.meta.num_elements();
+        let words = current
+            .checked_add(current - fixed)
+            .filter(|&words| words <= u32::MAX as usize)
+            .context("seller demand observation address space exhausted")?;
+        let bytes = (words * WORD_BYTES) as u64;
+        let reserved = self.device.reclaim_memory(bytes)?.bytes_reserved;
+        match reserved.saturating_add(bytes) <= self.device.memory_budget.bytes() {
+            true => {
+                self.work.feedback = self.device.empty(words);
+                Ok(())
+            }
+            false => Err(anyhow!(
+                "seller demand observations exceed the device memory budget"
+            )),
+        }
     }
 
     fn run_day(&mut self) -> Result<()> {

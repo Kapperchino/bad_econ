@@ -248,6 +248,7 @@ pub(super) fn place(input: &mut SearchInput) {
                 wanted: order.wanted,
                 purchasing_power: order.purchasing_power,
             };
+            demand.store(&mut input.searches, actors, buyer);
             let proposal = pickup(input, buyer, &demand);
             proposal.store(&mut input.proposals, buyer);
             if proposal.peer != NO_ACTOR {

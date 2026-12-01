@@ -34,6 +34,14 @@ pub(in crate::simulation::economy) fn retail_field(
 }
 
 #[cube]
+pub(super) fn batch_pay(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+    times32(
+        ledger.number(Field::Wage, firm),
+        ledger.number(Field::LaborMinutes, firm),
+    )
+}
+
+#[cube]
 pub(in crate::simulation::economy) fn cost_field(
     config: &EconomyConfig,
     output: u32,
@@ -151,6 +159,14 @@ impl ProductOrders {
     }
 }
 
+#[cube]
+pub(super) fn secondary_coverage(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    min(
+        ledger.config.coverage,
+        ledger.number(Field::StockCoverage, firm),
+    )
+}
+
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct MerchantCoverage {
     primary: u32,
@@ -176,7 +192,7 @@ impl MerchantCoverage {
         };
         MerchantCoverage {
             primary: reserve,
-            secondary: min(config.coverage, reserve),
+            secondary: secondary_coverage(ledger, firm),
             harvest,
             delivery: config.ring,
         }
@@ -267,50 +283,58 @@ impl<'a> FirmPricing<'a> {
     ) -> bool {
         let delivery = railway::DeliveryRequest::new(economy, buyer, self.firm, trip);
         let quote = cartage::TransportQuote::new(economy, &delivery);
-        self.offers_at_fare(economy, price, quote.payment.seller_rate)
+        self.offers_at_fare(economy, buyer, price, quote.payment.seller_rate)
     }
 
     pub(in crate::simulation::economy) fn offers_at_fare(
         &self,
         economy: &EconomyView<'_>,
+        buyer: u32,
         price: u32,
         fare: u32,
     ) -> bool {
         let ledger = &economy.ledger;
         let config = ledger.config;
-        let mut offered = true;
-        if comptime!(
+        let kind = economy.actors.kind(self.firm);
+        let clearance = super::distribution::FlourClearance::new(
+            ledger,
+            self.firm,
+            kind.output(),
+            self.good,
+            price,
+        )
+        .marked_down;
+        let ordinary = comptime!(
             config.economy == crate::domain::Economy::Industrial
                 && config.home_mode == Feature::Enabled
         ) && fare > 0
             && config.price_response > 0
-            && self.good != comptime!(Good::Construction as u32)
-        {
+            && self.good != comptime!(Good::Construction as u32);
+        let seller_fare = if clearance {
+            let trip = economy.actors.distance(buyer, self.firm);
+            let road = cartage::FreightPayment::new(economy, buyer, self.firm, trip).seller_rate;
+            max(fare, road)
+        } else {
+            fare
+        };
+        let mut offered = true;
+        if seller_fare > 0 && (clearance || ordinary) {
             let output = max(ledger.number(Field::OutputTicks, self.firm), 1);
             let mut cost = zero();
-            if !economy
-                .actors
-                .kind(self.firm)
-                .is(comptime!(ActorKind::Household))
-            {
-                cost = if merchant(ledger, self.firm)
-                    && self.good != economy.actors.kind(self.firm).output()
-                {
-                    let payroll = times32(
-                        ledger.number(Field::Wage, self.firm),
-                        ledger.number(Field::LaborMinutes, self.firm),
-                    );
-                    let basis = ledger.number_at(
-                        cost_field(config, economy.actors.kind(self.firm).output(), self.good),
-                        self.firm,
-                    );
+            if !kind.is(comptime!(ActorKind::Household)) {
+                cost = if clearance {
+                    batch_pay(ledger, self.firm)
+                } else if merchant(ledger, self.firm) && self.good != kind.output() {
+                    let payroll = batch_pay(ledger, self.firm);
+                    let basis =
+                        ledger.number_at(cost_field(config, kind.output(), self.good), self.firm);
                     plus(payroll, times32(output, basis)).record(self.control)
                 } else {
                     self.packet_cost(ledger)
                 };
             }
-            let net = max(price, fare) - fare;
-            offered = price >= fare && !lt(times32(net, output), cost);
+            let net = max(price, seller_fare) - seller_fare;
+            offered = price >= seller_fare && !lt(times32(net, output), cost);
         }
         offered
     }

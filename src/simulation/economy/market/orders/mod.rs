@@ -38,6 +38,7 @@ pub(in crate::simulation) enum FeedbackSource {
     Constructed,
     Searches,
     UnfilledCheckout,
+    ObserveStaples,
 }
 
 #[cube]
@@ -794,9 +795,15 @@ fn latch_feedback(
     #[comptime] requested: FeedbackSource,
 ) {
     let source = match comptime!(requested) {
-        FeedbackSource::Constructed | FeedbackSource::UnfilledCheckout => {
-            u32::new(comptime!(FeedbackSource::Constructed as i64))
+        FeedbackSource::Constructed => u32::new(comptime!(FeedbackSource::Constructed as i64)),
+        FeedbackSource::ObserveStaples => {
+            u32::new(comptime!(FeedbackSource::ObserveStaples as i64))
         }
+        FeedbackSource::UnfilledCheckout => select(
+            control[BREAD_FILLED_WORD].load() == 0,
+            comptime!(FeedbackSource::Constructed as u32),
+            comptime!(FeedbackSource::ObserveStaples as u32),
+        ),
         FeedbackSource::Searches => select(
             control[WIDE_ORDERS_WORD].load() == 0,
             comptime!(FeedbackSource::Searches as u32),
@@ -805,15 +812,10 @@ fn latch_feedback(
     };
     feedback[CONSTRUCTED_EVENTS_WORD].store(control[FAULT_WORD].load());
     feedback[FEEDBACK_SOURCE_WORD].store(source);
-    let mut count = select(
+    let count = select(
         source == comptime!(FeedbackSource::Searches as u32),
         control[SEARCHES_WORD].load(),
         control[CONSTRUCTED_EVENTS_WORD].load(),
     );
-    if comptime!(requested == FeedbackSource::UnfilledCheckout)
-        && control[BREAD_FILLED_WORD].load() != 0
-    {
-        count = 0;
-    }
     feedback[FEEDBACK_EVENTS_WORD].store(count);
 }

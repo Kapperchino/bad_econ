@@ -159,13 +159,7 @@ impl EconomyInput {
                     }
                 }
                 EconomyStage::RecordFeedback => feedback::record_feedback(
-                    &mut economy.ledger,
-                    &*spatial,
-                    proposals,
-                    bundles,
-                    control,
-                    parameters,
-                    id,
+                    economy, &*spatial, proposals, bundles, control, parameters, id,
                 ),
                 EconomyStage::ApplyFeedback => {
                     feedback::apply_feedback(&mut economy.ledger, control, id)

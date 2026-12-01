@@ -121,10 +121,8 @@ impl Simulation {
         count: usize,
         parameters: &EconomyParameters,
     ) {
-        let spatial = match (stage, parameters.empty_orders) {
-            (EconomyStage::RecordFeedback, parameters::EmptyOrderMode::FeedbackOnly) => {
-                &self.searches.requests
-            }
+        let spatial = match stage {
+            EconomyStage::RecordFeedback => &self.searches.requests,
             _ => &self.spatial,
         };
         let buffers = EconomyBuffers {

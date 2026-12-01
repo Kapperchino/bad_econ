@@ -25,7 +25,9 @@ pub(in crate::simulation::economy) fn reserve(
     }
     if pricing::merchant(&economy.ledger, actor) {
         let available = market::search::exchange::capacity(&economy.ledger, actor);
-        held = positive(economy.ledger.value_at(good, actor), available);
+        let stock = economy.ledger.value_at(good, actor);
+        let protected = market::distribution::flour_reserve(economy, actor, good);
+        held = maximum(positive(stock, available), protected);
     }
     held
 }

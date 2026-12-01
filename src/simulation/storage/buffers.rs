@@ -4,7 +4,7 @@ use crate::simulation::{
     economy::{
         self, EconomyStage,
         configuration::{Configuration, Feature},
-        market::orders,
+        market::{orders, staple_feedback},
         parameters::{EconomyParameters, SchedulerParameters},
     },
     scheduler::{self, SchedulerStage},
@@ -39,7 +39,7 @@ struct BufferSizes {
 }
 
 impl BufferSizes {
-    fn for_actors(actors: usize, batch_limit: u32) -> Self {
+    fn for_actors(actors: usize, batch_limit: u32, stores: Feature) -> Self {
         let batch = actors.min(batch_limit as usize);
         let mut sizes = Self {
             proposals: actors * ProposalLayout::WORDS,
@@ -47,7 +47,10 @@ impl BufferSizes {
                 * SummaryLayout::WORDS)
                 .max(actors.div_ceil(WORD_BITS as usize)),
             scratch: orders::scratch_words(actors),
-            feedback: CONTROL_WORDS + actors * TICK_WORDS,
+            feedback: match stores {
+                Feature::Enabled => staple_feedback::initial_words(actors),
+                Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
+            },
             #[cfg(test)]
             links: batch * LinkLayout::WORDS_PER_EVENT,
         };
@@ -62,8 +65,13 @@ impl BufferSizes {
 }
 
 impl PhaseBuffers {
-    pub(in crate::simulation) fn new(device: &Device, actors: usize, batch_limit: u32) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit);
+    pub(in crate::simulation) fn new(
+        device: &Device,
+        actors: usize,
+        batch_limit: u32,
+        stores: Feature,
+    ) -> Self {
+        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
         Self {
             events: device.empty(sizes.events),
             scratch: device.empty(sizes.scratch),
@@ -79,15 +87,19 @@ impl PhaseBuffers {
         device: &Device,
         actors: usize,
         batch_limit: u32,
+        stores: Feature,
     ) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit);
+        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
         Self {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
             events: device.resize_scratch(&self.events, sizes.events),
             scratch: device.resize_scratch(&self.scratch, sizes.scratch),
             #[cfg(test)]
             links: device.empty(sizes.links),
-            feedback: device.resize_scratch(&self.feedback, sizes.feedback),
+            feedback: device.resize_scratch(
+                &self.feedback,
+                sizes.feedback.max(self.feedback.meta.num_elements()),
+            ),
         }
     }
 }

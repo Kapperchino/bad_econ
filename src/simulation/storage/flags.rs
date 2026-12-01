@@ -118,6 +118,7 @@ bitflags::bitflags! {
         const RESEARCH_MISMATCH = 1 << 7;
         const PROPERTY_CAPACITY = 1 << 8;
         const CLAIM_CAPACITY = 1 << 9;
+        const STAPLE_OBSERVATION_CAPACITY = 1 << 10;
     }
 }
 impl FaultFlags {

@@ -647,7 +647,7 @@ impl OfferRequest {
                 inspect = !lt(cash, ticks(max(price.budget, 1), 0))
                     && (!supply.offered
                         || pricing::FirmPricing::new(firm, parameters.traded_good(), control)
-                            .offers_at_fare(economy, quote, price.seller_fare));
+                            .offers_at_fare(economy, id, quote, price.seller_fare));
                 if !inspect {
                     seen_supply = seen_supply || supply.offered;
                 }

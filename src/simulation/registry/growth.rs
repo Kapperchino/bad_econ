@@ -197,6 +197,12 @@ impl Simulation {
         let audit = economy::accounting::audit::AuditBuffers::new(&self.device, &metadata.actors);
         checkpoint("Miscellaneous");
         let searches = self.searches.resized(&self.device, &metadata.actors);
+        let work = self.work.resized(
+            &self.device,
+            count,
+            self.scenario.config().batch_size,
+            config.separate_stores,
+        );
         let mut next = Self {
             scenario: self.scenario.clone(),
             device: self.device.clone(),
@@ -224,9 +230,7 @@ impl Simulation {
             actors,
             config,
             spatial,
-            work: self
-                .work
-                .resized(&self.device, count, self.scenario.config().batch_size),
+            work,
             searches,
             market_sort: economy::market::sorting::MarketSort::default(),
             market_graphs: graphs::MarketGraphs::default(),
