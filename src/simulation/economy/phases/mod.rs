@@ -1,13 +1,20 @@
 pub(in crate::simulation) mod opening;
+pub(in crate::simulation) mod production_profile;
 
 use crate::simulation::economy::*;
+use production_profile::ProducerPlanRecord;
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
 #[derive(CubeType)]
 struct ProducerShifts {
+    capacity: u32,
+    demand: Ticks,
     funded: Ticks,
+    with_inputs: Ticks,
     stocked: Ticks,
+    payroll_cash: Ticks,
+    shift_payroll: u32,
 }
 
 #[derive(CubeType)]
@@ -94,9 +101,10 @@ impl<'a> ActorDay<'a> {
         let previous_plan = economy.ledger.number(Field::Plan, id);
         let previous_vacancies = economy.ledger.number(Field::Slots, id);
         if comptime!(metrics == Feature::Enabled) && id >= config.first_firm {
-            let at = 2 * (id - config.first_firm) as usize;
-            proposals[at] = 0;
-            proposals[at + 1] = 0;
+            let at = (id - config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
+            for word in 0..comptime!(ProducerPlanRecord::WORDS) {
+                proposals[at + word] = 0;
+            }
         }
         if !kind.is(comptime!(ActorKind::Household)) {
             let cash = economy.ledger.value(Field::Cash, id);
@@ -121,18 +129,8 @@ impl<'a> ActorDay<'a> {
                 market::distribution::plan_shifts(economy, control, id, day)
             } else {
                 let plan = self.producer_shifts(economy);
-                if comptime!(metrics == Feature::Enabled)
-                    && economy.ledger.number(Field::EnterpriseStatus, id)
-                        == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32)
-                {
-                    let lost = times(
-                        minus(plan.funded, plan.stocked),
-                        economy.ledger.number(Field::OutputTicks, id),
-                    )
-                    .value;
-                    let at = 2 * (id - config.first_firm) as usize;
-                    proposals[at] = lost.extract(LOW_WORD);
-                    proposals[at + 1] = lost.extract(HIGH_WORD);
+                if comptime!(metrics == Feature::Enabled) {
+                    self.record_producer_plan(&*economy, proposals, &plan);
                 }
                 plan.stocked
             };
@@ -196,9 +194,10 @@ impl<'a> ActorDay<'a> {
             .record(control),
             economy.ledger.number(Field::OutputTicks, id),
         );
+        let capacity = milling::shift_limit(&*economy, id, day);
         let mut planned = minimum(
             maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
-            ticks(milling::shift_limit(&*economy, id, day), 0u32),
+            ticks(capacity, 0u32),
         );
         let before_inputs = planned;
         for input in 0u32..2 {
@@ -224,8 +223,78 @@ impl<'a> ActorDay<'a> {
         )
         .funded_shifts(&budget);
         ProducerShifts {
+            capacity,
+            demand: before_inputs,
             funded: minimum(before_inputs, funded),
+            with_inputs: planned,
             stocked: minimum(planned, funded),
+            payroll_cash: budget.cash,
+            shift_payroll: budget.pay,
+        }
+    }
+
+    fn record_producer_plan(
+        &self,
+        economy: &EconomyView<'_>,
+        proposals: &mut [u32],
+        plan: &ProducerShifts,
+    ) {
+        use crate::domain::enterprise::EnterpriseState;
+        let id = self.actor;
+        let ledger = &economy.ledger;
+        let status = ledger.number(Field::EnterpriseStatus, id);
+        let output = ledger.number(Field::OutputTicks, id);
+        let start = (id - ledger.config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
+        if status == comptime!(EnterpriseState::Operating as u32) {
+            let lost = times(minus(plan.funded, plan.stocked), output).value;
+            write_tick_words(
+                proposals,
+                start + comptime!(ProducerPlanRecord::INPUT_LOSS),
+                lost,
+            );
+        }
+        if economy.actors.kind(id).output() == comptime!(Good::Bread as u32) {
+            proposals[start + comptime!(ProducerPlanRecord::BAKERY_STATUS)] = status + 1;
+            proposals[start + comptime!(ProducerPlanRecord::OUTPUT_PER_SHIFT)] = output;
+            proposals[start + comptime!(ProducerPlanRecord::CAPACITY_SHIFTS)] = plan.capacity;
+            proposals[start + comptime!(ProducerPlanRecord::DEMAND_SHIFTS)] =
+                plan.demand.extract(LOW_WORD);
+            proposals[start + comptime!(ProducerPlanRecord::FUNDED_SHIFTS)] =
+                plan.funded.extract(LOW_WORD);
+            proposals[start + comptime!(ProducerPlanRecord::INPUT_SHIFTS)] =
+                plan.with_inputs.extract(LOW_WORD);
+            proposals[start + comptime!(ProducerPlanRecord::STOCKED_SHIFTS)] =
+                plan.stocked.extract(LOW_WORD);
+            proposals[start + comptime!(ProducerPlanRecord::SHIFT_PAYROLL)] = plan.shift_payroll;
+            proposals[start + comptime!(ProducerPlanRecord::ACTIVE_METHOD)] =
+                ledger.number(Field::ActiveMethod, id);
+            proposals[start + comptime!(ProducerPlanRecord::EQUIPPED)] = u32::cast_from(
+                !equal(ledger.value(Field::Tools, id), zero())
+                    || ledger.number(Field::InstalledCapital, id) > 0,
+            );
+            write_tick_words(
+                proposals,
+                start + comptime!(ProducerPlanRecord::FLOUR_STOCK),
+                ledger.value(Field::Flour, id),
+            );
+            write_tick_words(
+                proposals,
+                start + comptime!(ProducerPlanRecord::FLOUR_TRANSIT),
+                ledger.value_at(
+                    comptime!(TRANSIT_FIELDS as u32 + Good::Flour as u32 - 1),
+                    id,
+                ),
+            );
+            write_tick_words(
+                proposals,
+                start + comptime!(ProducerPlanRecord::OPENING_CASH),
+                ledger.value(Field::BusinessOpeningCash, id),
+            );
+            write_tick_words(
+                proposals,
+                start + comptime!(ProducerPlanRecord::CASH_AFTER_RENT),
+                plan.payroll_cash,
+            );
         }
     }
 

@@ -2,6 +2,7 @@ use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
+        phases::production_profile::{PRODUCTION_PROFILE, ProducerPlanRecord},
         policy::{self, MATCHING_ROUNDS},
     },
     finance,
@@ -215,6 +216,9 @@ impl Simulation {
             Phase::Audit => self.audit_day(),
             _ => self.local(phase),
         }?;
+        if phase == Phase::PhysicalClose {
+            self.profile_staple_household_nutrition()?;
+        }
         self.demography.after(self.gpu(), phase, self.day)?;
         if matches!(
             phase,
@@ -308,6 +312,7 @@ impl Simulation {
                 );
             }
         }
+        self.report_staple_supply()?;
         self.day = add(self.day, 1)?;
         self.snapshot.day = self.day;
         self.snapshot.weather = self.scenario.weather(self.day);
@@ -339,8 +344,9 @@ impl Simulation {
         let firms = (self.config.actors - self.config.first_firm) as usize;
         let loss = (phase == Phase::Proposal
             && firms > 0
-            && self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL"))
-        .then(|| self.device.empty(2 * firms));
+            && (self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL")
+                || self.market_profiling(PRODUCTION_PROFILE)))
+        .then(|| self.device.empty(ProducerPlanRecord::WORDS * firms));
         if loss.is_some() {
             local.commercial_metrics = economy::configuration::Feature::Enabled;
         }
@@ -351,26 +357,10 @@ impl Simulation {
             loss.as_ref().unwrap_or(&self.work.proposals),
         );
         if let Some(loss) = loss {
-            let words = self.device.read(&loss)?;
-            self.readback_bytes += (size_of_val(words.as_slice())) as u64;
-            let mut totals = [0u128; crate::domain::Good::COUNT];
-            for (index, row) in words.chunks_exact(2).enumerate() {
-                let good = self
-                    .actors()
-                    .at(self.config.first_firm as usize + index)
-                    .kind;
-                if good > 0 {
-                    totals[good as usize - 1] +=
-                        u128::from(u64::from(row[0]) | (u64::from(row[1]) << 32));
-                }
-            }
-            for good in crate::domain::Good::ALL {
-                eprintln!(
-                    "INPUT_LIMIT day={} good={good:?} output_units={}",
-                    self.day + 1,
-                    totals[good as usize - 1]
-                );
-            }
+            self.report_producer_plans(&loss)?;
+        }
+        if let Phase::PhysicalClose = phase {
+            self.report_bakery_production()?;
         }
         if let (Phase::WorkPayment, Some(_)) = (phase, self.scenario.config().rent) {
             self.economy(

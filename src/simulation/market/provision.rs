@@ -6,6 +6,7 @@ use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
+        market::staple_households::{HouseholdMarketOpen, STAPLE_HOUSEHOLDS_PROFILE},
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
@@ -72,6 +73,11 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
+        if market == Market::Input(Good::Flour)
+            && simulation.market_profiling("BAD_ECON_PROFILE_STAPLE_PROCUREMENT")
+        {
+            simulation.report_bakery_flour_demand()?;
+        }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
         use economy::market::search::diagnostics::Procurement;
         simulation.procurement_profile = match market {
@@ -146,6 +152,10 @@ impl ProvisionMarket {
 impl Simulation {
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         self.matching_round = 0;
+        let profile = self
+            .market_profiling(STAPLE_HOUSEHOLDS_PROFILE)
+            .then(|| HouseholdMarketOpen::capture(self))
+            .transpose()?;
         let mut matching = MatchingState::Searching;
         while !matches!(matching, MatchingState::Exhausted) {
             matching = match matching {
@@ -163,6 +173,9 @@ impl Simulation {
                     state
                 }
             };
+        }
+        if let Some(profile) = profile {
+            profile.report(self)?;
         }
         Ok(())
     }

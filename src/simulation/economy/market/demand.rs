@@ -229,30 +229,8 @@ impl PurchaseRequest {
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_mode == Feature::Enabled)
         {
-            let horizon = config.coverage + config.ring;
-            let packets = divide(
-                plus(
-                    times(economy.ledger.value(Field::Demand, id), horizon).record(control),
-                    ticks(economy.ledger.number(Field::OutputTicks, id) - 1, 0),
-                )
-                .record(control),
-                max(economy.ledger.number(Field::OutputTicks, id), 1),
-            );
-            let capacity = times32(economy.actors.capacity(id), horizon);
-            let profitable = comptime!(config.economy != crate::domain::Economy::Industrial)
-                || config.price_response == 0
-                || pricing.covers_batch(&economy.ledger);
-            wanted = times(
-                minimum(
-                    maximum(
-                        select(profitable, packets, zero()),
-                        trial_packet(&economy.ledger, id, k.output()),
-                    ),
-                    capacity,
-                ),
-                economy.ledger.number(Field::InputTicks, id),
-            )
-            .record(control);
+            wanted = ProducerReplenishment::new(&*economy, control, id, k.output())
+                .units(comptime!(ReplenishmentMargin::Apply));
         }
         if k.is(comptime!(ActorKind::Household))
             && (good == comptime!(Good::Grain as u32) || good == comptime!(Good::Flour as u32))
@@ -323,6 +301,68 @@ impl PurchaseRequest {
         let rail = railway::demand(economy, id, good);
         self.search = search || !equal(rail, zero());
         self.wanted = maximum(wanted, rail);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReplenishmentMargin {
+    Apply,
+    Ignore,
+}
+
+#[derive(CubeType)]
+pub(super) struct ProducerReplenishment<'a> {
+    forecast: Ticks,
+    trial: Ticks,
+    capacity: Ticks,
+    input: u32,
+    profitable: bool,
+    control: &'a [Atomic<u32>],
+}
+
+#[cube]
+impl<'a> ProducerReplenishment<'a> {
+    pub(super) fn new(
+        economy: &EconomyView<'_>,
+        control: &'a [Atomic<u32>],
+        id: u32,
+        output_good: u32,
+    ) -> Self {
+        let ledger = &economy.ledger;
+        let config = ledger.config;
+        let horizon = config.coverage + config.ring;
+        let output = ledger.number(Field::OutputTicks, id);
+        let forecast = divide(
+            plus(
+                times(ledger.value(Field::Demand, id), horizon).record(control),
+                ticks(output - 1, 0),
+            )
+            .record(control),
+            max(output, 1),
+        );
+        ProducerReplenishment::<'a> {
+            forecast,
+            trial: trial_packet(ledger, id, output_good),
+            capacity: times32(economy.actors.capacity(id), horizon),
+            input: ledger.number(Field::InputTicks, id),
+            profitable: comptime!(config.economy != crate::domain::Economy::Industrial)
+                || config.price_response == 0
+                || pricing::FirmPricing::new(id, output_good, control).covers_batch(ledger),
+            control,
+        }
+    }
+
+    pub(super) fn units(&self, #[comptime] margin: ReplenishmentMargin) -> Ticks {
+        let forecast = select(
+            comptime!(matches!(margin, ReplenishmentMargin::Ignore)) || self.profitable,
+            self.forecast,
+            zero(),
+        );
+        times(
+            minimum(maximum(forecast, self.trial), self.capacity),
+            self.input,
+        )
+        .record(self.control)
     }
 }
 

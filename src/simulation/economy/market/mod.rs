@@ -8,6 +8,8 @@ pub(in crate::simulation::economy) mod pricing;
 pub(in crate::simulation::economy) mod proposals;
 pub(in crate::simulation) mod search;
 pub(in crate::simulation) mod sorting;
+pub(in crate::simulation) mod staple_households;
+mod staple_procurement;
 
 use crate::simulation::economy::*;
 
