@@ -412,6 +412,95 @@ fn cooperative_market_search_only_reports_faults_from_the_visited_prefix_on_gpu(
 }
 
 #[test]
+fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Result<()> {
+    let mut probe = SearchProbe::new(SupplyCase::Capped, 121, Market::Input(Good::Flour))?;
+    let simulation = &probe.simulation;
+    let device = &simulation.device;
+    let count = probe.state.actors.len();
+    let map = simulation.config.map_size;
+    let mut actors = device.read(&simulation.actors)?;
+    for seller in 1..count {
+        let index = seller as u32;
+        actors[ActorLayout::X * count + seller] = index * 17 % map;
+        actors[ActorLayout::Y * count + seller] = index * 97 % map;
+        probe.state.set(Field::Flour, seller, 1 + seller as u64);
+        probe
+            .state
+            .set(Field::Price, seller, 1 + (seller % 11) as u64);
+    }
+    device.write(&simulation.actors, &actors);
+    device.write(
+        &simulation.state,
+        bytemuck::cast_slice(&encode(&probe.state.values)),
+    );
+    let buyers = 192;
+    let mut control = vec![0; simulation.control.meta.num_elements()];
+    control[SEARCHES_WORD] = buyers as u32;
+    device.write(&simulation.control, &control);
+    let mut requests = vec![0; simulation.searches.requests.meta.num_elements()];
+    for buyer in 1..=buyers {
+        requests[buyer - 1] = buyer as u32;
+        requests[count + buyer] = count as u32;
+        requests[3 * count + buyer] = 100_000;
+    }
+    device.write(&simulation.searches.requests, &requests);
+    let empty = vec![NO_ACTOR; count * ProposalLayout::WORDS];
+    let search = |groups, scan| -> Result<Vec<u32>> {
+        device.write(&simulation.work.proposals, &empty);
+        device.clear(&simulation.searches.successes);
+        MarketSearch::launch(
+            device,
+            CubeCount::Static(groups, 1, 1),
+            CubeDim::new_1d(32),
+            SearchInputLaunch {
+                state: simulation.state.buffer_arg(),
+                actors: simulation.actors.buffer_arg(),
+                config: simulation.config.commercial_launch(),
+                spatial: simulation.spatial.buffer_arg(),
+                proposals: simulation.work.proposals.buffer_arg(),
+                searches: simulation.searches.requests.buffer_arg(),
+                successes: simulation.searches.successes.buffer_arg(),
+                scratch: simulation.work.scratch.buffer_arg(),
+                control: simulation.control.buffer_arg(),
+                parameters: EconomyParameters {
+                    scan,
+                    ..probe.parameters
+                }
+                .launch(),
+                status_reset: StatusReset::Full,
+                program: SearchStage::Search.program(&simulation.config),
+            },
+        );
+        device.read_range(
+            &simulation.work.proposals,
+            ProposalLayout::WORDS,
+            buyers * ProposalLayout::WORDS,
+        )
+    };
+    let expected = search(8, ScanMode::Shared)?;
+    for (buyer, proposal) in (1..=buyers).zip(expected.chunks_exact(ProposalLayout::WORDS)) {
+        let seller = proposal[ProposalLayout::ACTOR] as usize;
+        assert!(seller < count && seller != buyer);
+        let distance =
+            |field: usize| actors[field * count + buyer].abs_diff(actors[field * count + seller]);
+        assert_eq!(
+            proposal[ProposalLayout::DISTANCE],
+            distance(ActorLayout::X) + distance(ActorLayout::Y)
+        );
+        assert_eq!(proposal[ProposalLayout::QUANTITY_LOW], 1 + seller as u32);
+        assert_eq!(proposal[ProposalLayout::QUANTITY_HIGH], 0);
+    }
+    for groups in [4, 8, 16, 32] {
+        assert_eq!(
+            search(groups, ScanMode::new(device))?,
+            expected,
+            "{groups} workgroups"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() -> Result<()> {
     use crate::domain::enterprise::EnterpriseModel;
     let mut probe = SearchProbe::new(SupplyCase::DistantStock, 0, Market::Input(Good::Steel))?;

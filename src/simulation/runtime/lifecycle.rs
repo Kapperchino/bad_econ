@@ -456,6 +456,9 @@ impl Simulation {
 
     fn run_day(&mut self) -> Result<()> {
         self.timings.clear();
+        let day = self.day + 1;
+        let profile_hashes = self.market_profiling("BAD_ECON_PROFILE_PHASE_HASHES");
+        let mut phase_hashes = Vec::new();
         let checks = match (&self.finance, self.freight_execution, self.market_execution) {
             (
                 None,
@@ -473,8 +476,15 @@ impl Simulation {
                 events: evidence.events,
                 frontier_depth: evidence.frontier_depth,
             });
+            if profile_hashes {
+                phase_hashes.push((phase, self.download()?.digest()));
+            }
             Ok(())
-        })
+        })?;
+        for (phase, hash) in phase_hashes {
+            eprintln!("PHASE_HASH day={day} phase={phase:?} hash={hash}");
+        }
+        Ok(())
     }
 
     pub fn command(&mut self, command: SimulationCommand) -> Result<()> {

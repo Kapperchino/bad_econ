@@ -12,8 +12,9 @@ pub(in crate::simulation) const MAILBOX_START: usize =
 const BID_ROWS: u32 = 32;
 const BID_BORDERS: usize = BID_ROWS as usize + 1;
 const BID_WORDS: usize = 8;
-const BID_FIELDS: usize = 6;
+const BID_FIELDS: usize = 5;
 const BID_COLUMNS: usize = BID_FIELDS + BID_WORDS;
+const BID_BORDER_WORDS: usize = 2 * BID_BORDERS;
 
 #[derive(CubeType)]
 struct Bid {
@@ -82,7 +83,9 @@ impl CommercialOrders {
             (position.y / height, position.x, firm)
         });
         let count = firms.len();
-        let mut bids = vec![0; BID_COLUMNS * count + 2 * BID_BORDERS];
+        let prefix = BID_COLUMNS * count + BID_BORDER_WORDS;
+        let layout = parallel::ScanHierarchy::new(prefix, count, device.workgroup, 1);
+        let mut bids = vec![0; layout.end];
         let borders = &mut bids[BID_COLUMNS * count..][..BID_BORDERS];
         for &firm in &firms {
             let row = actors.at(firm).position.y / height;
@@ -133,7 +136,12 @@ impl CommercialOrders {
                 parameters.launch(),
                 round,
             );
-            parallel::scan(device, &self.bids, 0, self.count);
+            parallel::scan(
+                device,
+                &self.bids,
+                BID_COLUMNS * self.count + BID_BORDER_WORDS,
+                self.count,
+            );
             index_bids::launch(
                 &device.client,
                 device.count(self.count.max(BID_BORDERS)),
@@ -224,13 +232,14 @@ fn publish_bids(
                 }
             }
         }
-        let record = 5 * slot + firms.len();
+        let record = comptime!(BID_FIELDS) * slot;
         bids[record] = unit_price;
         bids[record + 1] = quantity.extract(LOW_WORD);
         bids[record + 2] = quantity.extract(HIGH_WORD);
         bids[record + 3] = budget.extract(LOW_WORD);
         bids[record + 4] = budget.extract(HIGH_WORD);
-        bids[slot] = u32::cast_from(!equal(budget, zero()));
+        let prefix = comptime!(BID_COLUMNS) * firms.len() + comptime!(BID_BORDER_WORDS);
+        bids[prefix + slot] = u32::cast_from(!equal(budget, zero()));
         let mailbox = comptime!(MAILBOX_START) + firm as usize;
         inbox[mailbox] = 0;
         inbox[mailbox + config.actors as usize] = 0;
@@ -241,15 +250,16 @@ fn publish_bids(
 fn index_bids(actors: &[u32], firms: &[u32], bids: &mut [u32]) {
     let count = firms.len() as u32;
     let slot = ABSOLUTE_POS as u32;
+    let prefix = count as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS);
     if slot < comptime!(BID_BORDERS as u32) {
         let border = count as usize * comptime!(BID_COLUMNS) + slot as usize;
         let end = bids[border];
         bids[border + comptime!(BID_BORDERS)] =
-            select(end > 0, bids[(max(end, 1) - 1) as usize], 0);
+            select(end > 0, bids[prefix + (max(end, 1) - 1) as usize], 0);
     }
     if slot < count {
-        let end = bids[slot as usize];
-        let start = select(slot > 0, bids[(max(slot, 1) - 1) as usize], 0);
+        let end = bids[prefix + slot as usize];
+        let start = select(slot > 0, bids[prefix + (max(slot, 1) - 1) as usize], 0);
         if end > start {
             let buyers = ActorTable::new(actors);
             let buyer = firms[slot as usize];
@@ -258,7 +268,7 @@ fn index_bids(actors: &[u32], firms: &[u32], bids: &mut [u32]) {
             bids[record] = buyer;
             bids[record + 1] = buyers.x(buyer);
             bids[record + 2] = buyers.y(buyer);
-            let terms = (count + 5 * slot) as usize;
+            let terms = comptime!(BID_FIELDS) * slot as usize;
             #[unroll]
             for word in 0..5 {
                 bids[record + 3 + word] = bids[terms + word];
@@ -474,7 +484,8 @@ fn submit_surplus(
 ) {
     parameters.refresh(&mut config);
     let seller = first_seller + ABSOLUTE_POS as u32;
-    let count = bids[(firms - 1) as usize];
+    let prefix = firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS);
+    let count = bids[prefix + (firms - 1) as usize];
     if seller < config.actors && count > 0 {
         let mut economy = EconomyView::new(state, actors, &config);
         let output = economy.actors.kind(seller).output();
@@ -537,4 +548,92 @@ pub(in crate::simulation::economy) fn sender(
     let urgent = config.market_table[mailbox + config.actors as usize];
     let offer = select(urgent > 0, urgent, config.market_table[mailbox]);
     select(offer == 0, NO_ACTOR, (u32::MAX - offer) ^ rotation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        Experiment, FirmSeed, HouseholdSeed, Population, Position, Scenario, Technique,
+        enterprise::MerchantSite,
+    };
+    use crate::simulation::Simulation;
+    use anyhow::Result;
+
+    #[test]
+    fn producer_bid_compaction_preserves_the_first_wholesalers_terms_on_gpu() -> Result<()> {
+        let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Enabled;
+        let device = crate::simulation::tests::device(64)?;
+        config.firms = device.workgroup + 1;
+        let site = Position { x: 500, y: 500 };
+        let technique = Technique::new(60, 1, 10)?;
+        let quote = 137;
+        config.population = Some(Population {
+            households: vec![HouseholdSeed {
+                identity: 1,
+                position: site,
+                cash: 1000,
+                inventories: [0; Good::COUNT],
+                fatigue: 0,
+            }],
+            firms: (2..2 + u64::from(config.firms))
+                .map(|identity| {
+                    let mut inventories = [0; Good::COUNT];
+                    inventories[Good::Tools as usize - 1] = 100 * u64::from(identity == 3);
+                    FirmSeed {
+                        identity,
+                        position: site,
+                        owner: 1,
+                        good: Good::Tools,
+                        cash: 1_000_000,
+                        inventories,
+                        capacity: 1,
+                        technique,
+                        wage: 1,
+                        price: if identity == 2 { quote } else { 80 },
+                    }
+                })
+                .collect(),
+        });
+        config.distributors = vec![MerchantSite {
+            firm: 2,
+            good: Good::Tools,
+            handling_minutes: 60,
+            units_per_shift: 1,
+            reserve_days: 3,
+            margin_per_mille: 100,
+        }];
+        let scenario = Scenario::new(config)?;
+        let buyer = scenario.index_of(2).expect("seeded distributor");
+        let seller = scenario.index_of(3).expect("seeded producer");
+        let simulation = Simulation::new(scenario, device.clone())?;
+        let count = simulation.scenario.actors();
+        let parameters = simulation.parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            0,
+            count,
+        )?;
+        let orders = &simulation.config.producer_orders;
+        orders.collect(
+            simulation.gpu(),
+            &simulation.spatial,
+            &simulation.control,
+            &parameters,
+            BidRound::Open,
+            SellerDirectory::Firms,
+        );
+        let bid = device.read_range(&orders.bids, BID_FIELDS * orders.count, BID_WORDS)?;
+        assert_eq!(&bid[..4], &[buyer as u32, site.x, site.y, quote]);
+        assert!(bid[4] > 0 && bid[6] > 0);
+        let offer = device.read_range(&simulation.config.market_table, MAILBOX_START + buyer, 1)?;
+        assert_eq!(
+            offer,
+            [u32::MAX - (seller as u32 ^ parameters.settlement_rotation)]
+        );
+        Ok(())
+    }
 }

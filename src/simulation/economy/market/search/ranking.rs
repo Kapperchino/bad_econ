@@ -39,7 +39,7 @@ pub(super) fn group_winner(rank: CandidateRank, #[comptime] mode: parallel::Scan
                 scores[PLANE_POS as usize] = local.score;
                 lanes[PLANE_POS as usize] = local.lane;
             }
-            sync_cube();
+            sync_storage();
             let mut best = u64::new(-1);
             for plane in 0..ceildiv(CUBE_DIM, PLANE_DIM) {
                 let score = scores[plane as usize];
@@ -88,6 +88,16 @@ pub(super) fn plane_winner(rank: CandidateRank) -> RankedLane {
         )),
         score: u64::cast_from(minimum_low) | (u64::cast_from(minimum_high) << 32),
     }
+}
+
+#[cube]
+fn select_plane_proposal(proposal: &mut MarketProposal, offer: &Candidate, firm: u32, winner: u32) {
+    proposal.peer = plane_shuffle(firm, winner);
+    proposal.quantity = ticks(
+        plane_shuffle(offer.quantity.extract(LOW_WORD), winner),
+        plane_shuffle(offer.quantity.extract(HIGH_WORD), winner),
+    );
+    proposal.trip = plane_shuffle(offer.trip, winner);
 }
 
 #[derive(CubeType)]
@@ -205,6 +215,7 @@ impl MatchSelection {
         &mut self,
         candidates: &CandidateTile,
         offer: &Candidate,
+        firm: u32,
         parameters: &EconomyParameters,
         control: &[Atomic<u32>],
         window: &CandidateWindow,
@@ -235,29 +246,31 @@ impl MatchSelection {
         let winner = plane_winner(CandidateRank {
             active: eligible * included,
             score: order,
-        })
-        .lane;
+        });
         let fallback = plane_winner(CandidateRank {
             active: u32::cast_from(offer.empty) * included,
             score,
-        })
-        .lane;
-        if winner != NO_ACTOR {
-            let slot = winner as usize;
-            let score = candidates.score[slot];
+        });
+        if winner.lane != NO_ACTOR {
+            let mut value = winner.score;
+            if comptime!(parameters.market == MarketFlag::Labor) {
+                value = !value;
+            }
+            let score = ticks(value as u32, (value >> 32) as u32);
             let mut improves = lt(score, self.score);
             if comptime!(parameters.market == MarketFlag::Labor) {
                 improves = lt(self.score, score);
             }
             if improves || self.proposal.peer == NO_ACTOR {
-                self.choose(candidates, slot);
+                select_plane_proposal(&mut self.proposal, offer, firm, winner.lane);
+                self.score = score;
             }
         }
-        if fallback != NO_ACTOR {
-            let slot = fallback as usize;
-            let score = candidates.score[slot];
+        if fallback.lane != NO_ACTOR {
+            let score = ticks(fallback.score as u32, (fallback.score >> 32) as u32);
             if lt(score, self.fallback_score) {
-                self.remember_empty(candidates, slot);
+                select_plane_proposal(&mut self.fallback, offer, firm, fallback.lane);
+                self.fallback_score = score;
             }
         }
         self.considered += total;

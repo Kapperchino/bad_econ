@@ -299,8 +299,10 @@ impl SearchInput {
                                             && supply.offered,
                                     );
                                 }
-                                selection.seen_supply =
-                                    parallel::reduce::<u32>(offered, comptime!(Reduction::Sum)) > 0;
+                                let visible =
+                                    parallel::reduce::<u32>(offered, comptime!(Reduction::Sum));
+                                sync_cube();
+                                selection.seen_supply = visible > 0;
                                 offset += CUBE_DIM;
                             }
                         }
@@ -333,7 +335,11 @@ impl SearchInput {
                                 ));
                             }
                             candidates.store(lane, &offer, firm);
-                            sync_cube();
+                            if comptime!(source == index::SupplySource::Index) {
+                                sync_storage();
+                            } else {
+                                sync_cube();
+                            }
                             let mut cooperative = false;
                             if comptime!(source == index::SupplySource::Index) {
                                 cooperative = CUBE_DIM >= 32;
@@ -356,6 +362,7 @@ impl SearchInput {
                                     selection.rank_plane(
                                         &candidates,
                                         &offer,
+                                        firm,
                                         parameters,
                                         control,
                                         &window,
