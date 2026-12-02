@@ -7,7 +7,7 @@ use crate::simulation::{
         policy::{self, MATCHING_ROUNDS},
     },
     finance,
-    market::{FreightExecution, graphs},
+    market::FreightExecution,
     profiling_day,
     registry::RegistryAudit,
     settlement,
@@ -347,7 +347,6 @@ impl Simulation {
         self.day = add(self.day, 1)?;
         self.snapshot.day = self.day;
         self.snapshot.weather = self.scenario.weather(self.day);
-        self.market_graphs.report(self.day);
         self.commit_enterprises(RegistryAudit::Validated)?;
         Ok(())
     }
@@ -360,9 +359,21 @@ impl Simulation {
         if matches!(phase, Phase::Proposal | Phase::AccountsDecisions) {
             let quotes = (self.config.actors - self.config.first_firm) as usize
                 * economy::REPLACEMENT_QUOTES;
-            for stage in [EconomyStage::InputQuotes, EconomyStage::ApplyInputQuotes] {
-                self.economy(stage, quotes, &parameters, &self.work.scratch);
-            }
+            let hardware = &self.device.client.properties().hardware;
+            let (stage, threads) = match (hardware.plane_size_min, hardware.plane_size_max) {
+                (32, 32) => (
+                    EconomyStage::InputQuotePlanes,
+                    quotes * economy::SEARCH_PLANE as usize,
+                ),
+                _ => (EconomyStage::InputQuotes, quotes),
+            };
+            self.economy(stage, threads, &parameters, &self.work.scratch);
+            self.economy(
+                EconomyStage::ApplyInputQuotes,
+                quotes,
+                &parameters,
+                &self.work.scratch,
+            );
         }
         if let Phase::Opening = phase {
             self.feedback_operation(
@@ -473,7 +484,6 @@ impl Simulation {
                 };
             })?;
             self.status = previous_status.clone();
-            self.market_graphs = graphs::MarketGraphs::default();
             result = self.run_day();
         }
         result

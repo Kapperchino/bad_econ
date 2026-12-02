@@ -88,6 +88,25 @@ impl EconomyInput {
                 EconomyStage::IndexStores => {
                     market::distribution::index_stores(&economy.ledger, bundles, id)
                 }
+                EconomyStage::InputQuotePlanes => {
+                    let quote = id / comptime!(pricing::SEARCH_PLANE);
+                    let buyer =
+                        config.first_firm + quote / comptime!(pricing::REPLACEMENT_QUOTES as u32);
+                    let input = quote % comptime!(pricing::REPLACEMENT_QUOTES as u32);
+                    if buyer < config.actors {
+                        let price =
+                            pricing::ReplacementMarket::new(&*spatial, control, parameters.day)
+                                .replacement(
+                                    &*economy,
+                                    buyer,
+                                    input,
+                                    comptime!(pricing::SearchLanes::Plane),
+                                );
+                        if UNIT_POS_PLANE == 0 {
+                            proposals[quote as usize] = price;
+                        }
+                    }
+                }
                 EconomyStage::InputQuotes | EconomyStage::ApplyInputQuotes => {
                     let buyer =
                         config.first_firm + id / comptime!(pricing::REPLACEMENT_QUOTES as u32);
@@ -96,7 +115,12 @@ impl EconomyInput {
                         if comptime!(self.stage == EconomyStage::InputQuotes) {
                             proposals[id as usize] =
                                 pricing::ReplacementMarket::new(&*spatial, control, parameters.day)
-                                    .replacement(&*economy, buyer, input);
+                                    .replacement(
+                                        &*economy,
+                                        buyer,
+                                        input,
+                                        comptime!(pricing::SearchLanes::Single),
+                                    );
                         } else {
                             let quote = proposals[id as usize];
                             if quote > 0 {

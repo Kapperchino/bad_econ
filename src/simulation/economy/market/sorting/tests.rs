@@ -6,6 +6,7 @@ use crate::{
         storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, FAULT_WORD, MarketFlag},
     },
 };
+use anyhow::Result;
 
 struct SortBuffers {
     scratch: CubeTensor,
@@ -102,8 +103,6 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
             households: capacity as u32 - 257,
         },
     ] {
-        let mut nibble_cache = MarketSort::Unrecorded;
-        let mut byte_cache = MarketSort::Unrecorded;
         for scan in [parallel::ScanMode::new(&device), parallel::ScanMode::Shared] {
             for fault in [Fault::Clear, Fault::Latched, Fault::Pending] {
                 for active in [0, 1, 257, capacity - 1] {
@@ -117,7 +116,7 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
                     byte.reset_keys(&device, &case, keys);
                     let dispatches = device.read(&byte.dispatches)?;
                     let parameters = case.parameters();
-                    let nibble_source = nibble_cache.run_radix(
+                    let nibble_source = sort_radix(
                         &device,
                         &nibble.scratch,
                         &nibble.control,
@@ -125,8 +124,8 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
                         &parameters,
                         keys,
                         Radix::Nibble,
-                    )? as usize;
-                    let byte_source = byte_cache.run_radix(
+                    ) as usize;
+                    let byte_source = sort_radix(
                         &device,
                         &byte.scratch,
                         &byte.control,
@@ -134,7 +133,7 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
                         &parameters,
                         keys,
                         Radix::Byte,
-                    )? as usize;
+                    ) as usize;
                     assert_eq!(device.read(&byte.dispatches)?, dispatches);
                     assert_eq!(device.read(&byte.control)?, device.read(&nibble.control)?);
                     let nibble_words = device.read(&nibble.scratch)?;
@@ -174,12 +173,11 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
 }
 
 #[test]
-fn actor_and_firm_sort_graphs_survive_alternating_keyspaces_on_gpu() -> Result<()> {
+fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
     let device = crate::simulation::tests::device(64)?;
     let households = 4099;
     let capacity = households + 257;
     let buffers = SortBuffers::new(&device, capacity);
-    let mut cache = MarketSort::Unrecorded;
     for keys in [
         SortKeys::Actors,
         SortKeys::Firms {
@@ -201,14 +199,14 @@ fn actor_and_firm_sort_graphs_survive_alternating_keyspaces_on_gpu() -> Result<(
             *key = households as u32 + *key % 257;
         }
         device.write(&buffers.scratch, &input);
-        let source = cache.run_keys(
+        let source = sort_keys(
             &device,
             &buffers.scratch,
             &buffers.control,
             &buffers.dispatches,
             &case.parameters(),
             keys,
-        )? as usize;
+        ) as usize;
         let words = device.read(&buffers.scratch)?;
         let mut order = (0..case.active).collect::<Vec<_>>();
         order.sort_by_key(|&index| input[index]);
@@ -220,17 +218,6 @@ fn actor_and_firm_sort_graphs_survive_alternating_keyspaces_on_gpu() -> Result<(
             words[source + capacity..source + capacity + case.active],
             order.iter().map(|&index| index as u32).collect::<Vec<_>>()
         );
-    }
-    match cache {
-        MarketSort::Recorded(cache) => {
-            for graph in [cache.actors, cache.firms] {
-                match graph {
-                    SortGraph::Recorded(recorded) => assert_eq!(recorded.replays, 1),
-                    SortGraph::Unrecorded => panic!("both keyspaces should remain recorded"),
-                }
-            }
-        }
-        _ => panic!("sort graphs should remain cached"),
     }
     Ok(())
 }
@@ -258,13 +245,7 @@ impl SortCase {
         }
     }
 
-    fn check(
-        &self,
-        device: &Device,
-        cache: &mut MarketSort,
-        actual: &SortBuffers,
-        expected: &SortBuffers,
-    ) -> Result<()> {
+    fn check(&self, device: &Device, actual: &SortBuffers, expected: &SortBuffers) -> Result<()> {
         let input = actual.reset(device, self);
         expected.reset(device, self);
         let parameters = self.parameters();
@@ -276,13 +257,14 @@ impl SortCase {
             &parameters,
             parallel::HistogramScan::Complete,
         );
-        let source = cache.run(
+        let source = sort_keys(
             device,
             &actual.scratch,
             &actual.control,
             &actual.dispatches,
             &parameters,
-        )? as usize;
+            SortKeys::Actors,
+        ) as usize;
         assert_eq!(
             device.read(&actual.control)?,
             device.read(&expected.control)?
@@ -322,13 +304,12 @@ impl SortCase {
 }
 
 #[test]
-fn graph_sort_preserves_first_use_replay_dynamic_counts_and_faults_on_gpu() -> Result<()> {
+fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
     for workgroup in [32, 256] {
         let device = crate::simulation::tests::device(workgroup)?;
         let capacity = 65554;
         let actual = SortBuffers::new(&device, capacity);
         let expected = SortBuffers::new(&device, capacity);
-        let mut cache = MarketSort::default();
         for scan in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for active in [65537, 0, 1, 33, 257, capacity] {
                 SortCase {
@@ -337,7 +318,7 @@ fn graph_sort_preserves_first_use_replay_dynamic_counts_and_faults_on_gpu() -> R
                     scan,
                     fault: Fault::Clear,
                 }
-                .check(&device, &mut cache, &actual, &expected)?;
+                .check(&device, &actual, &expected)?;
             }
             for fault in [Fault::Latched, Fault::Pending] {
                 for active in [0, 257] {
@@ -347,57 +328,11 @@ fn graph_sort_preserves_first_use_replay_dynamic_counts_and_faults_on_gpu() -> R
                         scan,
                         fault,
                     }
-                    .check(&device, &mut cache, &actual, &expected)?;
+                    .check(&device, &actual, &expected)?;
                 }
             }
         }
     }
-    Ok(())
-}
-
-#[test]
-fn graph_sort_rebuilds_after_buffer_layout_device_workgroup_thread_and_stream_changes_on_gpu()
--> Result<()> {
-    let mut cache = MarketSort::default();
-    for base in [Device::headless(64)?, Device::headless(128)?] {
-        let actual = SortBuffers::new(&base, 8193);
-        let expected = SortBuffers::new(&base, 8193);
-        for workgroup in [64, 128] {
-            let mut device = base.clone();
-            device.workgroup = workgroup;
-            for capacity in [8193, 1025, 8193] {
-                SortCase {
-                    capacity,
-                    active: capacity - 17,
-                    scan: parallel::ScanMode::new(&device),
-                    fault: Fault::Clear,
-                }
-                .check(&device, &mut cache, &actual, &expected)?;
-            }
-        }
-    }
-    let device = Device::headless(64)?;
-    let actual = SortBuffers::new(&device, 1025);
-    let expected = SortBuffers::new(&device, 1025);
-    let case = SortCase {
-        capacity: 1025,
-        active: 193,
-        scan: parallel::ScanMode::new(&device),
-        fault: Fault::Clear,
-    };
-    case.check(&device, &mut cache, &actual, &expected)?;
-    device.sync()?;
-    let stream = StreamId::current();
-    std::thread::spawn(move || {
-        stream.executes(|| case.check(&device, &mut cache, &actual, &expected))?;
-        StreamId::allocate().executes(|| {
-            let actual = SortBuffers::new(&device, case.capacity);
-            let expected = SortBuffers::new(&device, case.capacity);
-            case.check(&device, &mut cache, &actual, &expected)
-        })
-    })
-    .join()
-    .expect("sort thread completed")?;
     Ok(())
 }
 

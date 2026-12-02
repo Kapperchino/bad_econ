@@ -1,4 +1,4 @@
-use super::{MarketRound, graphs::Preparation};
+use super::{MarketRound, scope::Preparation};
 use crate::{
     domain::{Good, Market},
     simulation::{

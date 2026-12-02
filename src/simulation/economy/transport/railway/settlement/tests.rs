@@ -83,17 +83,9 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
         &entries.transitions,
     )?
     .expect("entry transition");
-    let buffers = reused
-        .config
-        .railway
-        .freight
-        .graph_buffers()
-        .map(Clone::clone);
+    let buffers = reused.config.railway.freight.buffers().map(Clone::clone);
     reused.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)?;
-    for (before, after) in buffers
-        .iter()
-        .zip(reused.config.railway.freight.graph_buffers())
-    {
+    for (before, after) in buffers.iter().zip(reused.config.railway.freight.buffers()) {
         assert!(crate::simulation::gpu::tensor::same_buffer(before, after));
     }
     reused.copy_audited(crate::simulation::CopyDirection::Save)?;

@@ -358,6 +358,7 @@ impl Relationship {
         day: u32,
         quantity: Ticks,
         value: Ticks,
+        #[comptime] lanes: pricing::SearchLanes,
     ) -> bool {
         let mut existing = u32::new(u32::MAX as i64);
         let mut weakest = u32::new(0);
@@ -401,28 +402,58 @@ impl Relationship {
             }
         }
         if existing == u32::MAX && same < comptime!(RELATIONSHIPS_PER_GOOD) {
-            let mut slot = 0u32;
-            while slot < comptime!(PORTFOLIO_SLOTS as u32) && !equal(weakest_importance, zero()) {
-                let relation = Self::load(
-                    config,
-                    buyer,
-                    day,
-                    slot,
-                    0,
-                    comptime!(PortfolioUse::Eviction),
-                );
-                if lt(relation.importance, weakest_importance) {
-                    weakest = slot;
-                    weakest_importance = relation.importance;
+            match comptime!(lanes) {
+                pricing::SearchLanes::Single => {
+                    let mut slot = 0u32;
+                    while slot < comptime!(PORTFOLIO_SLOTS as u32)
+                        && !equal(weakest_importance, zero())
+                    {
+                        let relation = Self::load(
+                            config,
+                            buyer,
+                            day,
+                            slot,
+                            0,
+                            comptime!(PortfolioUse::Eviction),
+                        );
+                        if lt(relation.importance, weakest_importance) {
+                            weakest = slot;
+                            weakest_importance = relation.importance;
+                        }
+                        slot += 1;
+                    }
                 }
-                slot += 1;
+                pricing::SearchLanes::Plane => {
+                    let relation = Self::load(
+                        config,
+                        buyer,
+                        day,
+                        UNIT_POS_PLANE,
+                        0,
+                        comptime!(PortfolioUse::Eviction),
+                    );
+                    let high = relation.importance.extract(HIGH_WORD);
+                    let low = relation.importance.extract(LOW_WORD);
+                    let best_high = plane_min(high);
+                    let best_low = plane_min(select(high == best_high, low, u32::MAX));
+                    weakest = plane_min(select(
+                        high == best_high && low == best_low,
+                        UNIT_POS_PLANE,
+                        u32::MAX,
+                    ));
+                    weakest_importance = ticks(best_low, best_high);
+                }
             }
         }
         let full_good = same >= comptime!(RELATIONSHIPS_PER_GOOD);
         let full = existing != u32::MAX;
         let replace = select(full_good, weakest_same, weakest);
         let threshold = select(full_good, same_importance, weakest_importance);
-        if full || !lt(value, threshold) {
+        let mut writer = true;
+        if comptime!(lanes == pricing::SearchLanes::Plane) {
+            writer = UNIT_POS_PLANE == 0;
+        }
+        if (full || !lt(value, threshold)) && writer {
             let at = portfolio(config, buyer)
                 + comptime!(PORTFOLIO_HEADER)
                 + select(full, existing, replace) as usize * comptime!(RELATIONSHIP_WORDS);
@@ -462,7 +493,12 @@ pub(super) fn record_broker(
     day: u32,
     quantity: Ticks,
     value: Ticks,
+    #[comptime] lanes: pricing::SearchLanes,
 ) {
+    let mut writer = true;
+    if comptime!(lanes == pricing::SearchLanes::Plane) {
+        writer = UNIT_POS_PLANE == 0;
+    }
     if Relationship::record(
         config,
         buyer,
@@ -471,7 +507,9 @@ pub(super) fn record_broker(
         day,
         quantity,
         value,
+        comptime!(lanes),
     ) && comptime!(config.commercial_networks == CommercialNetworks::Enabled)
+        && writer
     {
         config.commercial().portfolios[portfolio(config, broker) + 3].fetch_add(1);
     }

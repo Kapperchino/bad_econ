@@ -94,7 +94,6 @@ impl ProvisionMarket {
             }
             _ => None,
         };
-        let initial_graphs = simulation.market_graphs.counts();
         (0..rounds).try_fold(MatchingState::Searching, |state, round| {
             match (state, self.provisioning, market, round + 1 == rounds) {
                 (MatchingState::Searching, _, _, _)
@@ -124,7 +123,6 @@ impl ProvisionMarket {
             );
             let measure = recovery == economy::market::search::exchange::SellerRecovery::Collect
                 && simulation.market_profiling("BAD_ECON_PROFILE_RECOVERY");
-            let graphs = simulation.market_graphs.counts();
             let buyers = recovery.prepare(simulation)?;
             let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
@@ -138,19 +136,13 @@ impl ProvisionMarket {
                 )?;
             }
             if let Some(start) = start {
-                let after = simulation.market_graphs.counts();
                 eprintln!(
-                    "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={} graph_records={} graph_replays={} primary_records={} primary_replays={}",
+                    "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={}",
                     simulation.day + 1,
-                    if buyers > 0 {
-                        start.elapsed().as_nanos()
-                    } else {
-                        0
+                    match buyers {
+                        0 => 0,
+                        _ => start.elapsed().as_nanos(),
                     },
-                    after[0] - graphs[0],
-                    after[1] - graphs[1],
-                    graphs[0] - initial_graphs[0],
-                    graphs[1] - initial_graphs[1]
                 );
             }
         }
@@ -1103,6 +1095,96 @@ mod seller_feedback_canary {
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;
         assert!(replayed == original);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod continuation {
+    use crate::domain::{Experiment, Field, Good, Phase, Scenario};
+    use crate::simulation::{
+        FreightActivity, FreightExecution, Simulation, Trace,
+        economy::{
+            market::{orders, search::INPUT_RAIL_WORD},
+            transport::railway::RouteAvailability,
+        },
+        encode,
+        gpu::tensor,
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
+    };
+    use anyhow::Result;
+
+    #[test]
+    fn exhausted_grain_continuations_keep_candidates_and_final_feedback_empty_on_gpu() -> Result<()>
+    {
+        let device = crate::simulation::tests::device(64)?;
+        let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
+        let mut simulation = Simulation::new(scenario, device.clone())?;
+        simulation
+            .config
+            .railway
+            .replace_route_availability(RouteAvailability::Dormant);
+        simulation.freight_execution = FreightExecution::Buffered;
+        let before = simulation.download()?;
+        let capacity = before.actors.len();
+        let mut control = vec![0; simulation.control.meta.num_elements()];
+        control[orders::PREPARATION_ACTORS_WORD] = capacity as u32;
+        control[INPUT_RAIL_WORD] = 1;
+        device.write(&simulation.control, &control);
+        let feedback = vec![0; simulation.work.feedback.meta.num_elements()];
+        device.write(&simulation.work.feedback, &feedback);
+        for round in 1..simulation.config.grain_rounds {
+            simulation.matching_round = round as usize;
+            simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
+        }
+        let control = device.read(&simulation.control)?;
+        assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 0);
+        assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
+        assert_eq!(control[INPUT_RAIL_WORD], 0);
+        let actual = device.read(&simulation.work.feedback)?;
+        assert_eq!(actual[orders::FEEDBACK_EVENTS_WORD], 0);
+        assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
+        assert_eq!(simulation.download()?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn dormant_rail_markets_match_full_freight_searches_and_accounts_on_gpu() -> Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
+        let mut actual = Simulation::new(scenario.clone(), device.clone())?;
+        let mut expected = Simulation::new(scenario, device)?;
+        expected.freight_activity = FreightActivity::Unconditional;
+        for _ in 0..2 {
+            for phase in Phase::ALL {
+                if let Phase::ProvisionPurchase = phase {
+                    for simulation in [&mut actual, &mut expected] {
+                        let mut state = simulation.download()?;
+                        let firms = state.actors.firm_indices().collect::<Vec<_>>();
+                        for firm in firms {
+                            state.set(Field::RailOperating, firm, 0);
+                        }
+                        simulation.device.write(
+                            &simulation.state,
+                            bytemuck::cast_slice(&encode(&tensor::state_values(
+                                &state.values,
+                                state.actors.len(),
+                                simulation.config.state_stride as usize,
+                            ))),
+                        );
+                    }
+                }
+                actual.phase(phase, Trace::Discard)?;
+                expected.phase(phase, Trace::Discard)?;
+                assert_eq!(
+                    actual.config.railway.route_availability(),
+                    RouteAvailability::Available,
+                );
+                assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
+            }
+            assert_eq!(actual.freight_activity, FreightActivity::Dormant);
+            assert_eq!(actual.snapshot, expected.snapshot);
+        }
         Ok(())
     }
 }

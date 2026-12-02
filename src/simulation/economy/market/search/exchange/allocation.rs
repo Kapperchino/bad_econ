@@ -1,7 +1,7 @@
 use super::*;
 use crate::simulation::{
     Device, DeviceEconomy,
-    economy::market::sorting::{MarketSort, SortKeys},
+    economy::market::sorting::{self, SortKeys},
     parallel::{self, ScanHierarchy},
 };
 use burn_wgpu::CubeTensor;
@@ -38,17 +38,6 @@ impl BrokerOrders {
             ),
             dispatches: orders::SearchBuffers::dispatch_buffer(device),
         }
-    }
-
-    pub(in crate::simulation) fn buffers(&self) -> impl Iterator<Item = &CubeTensor> + Clone {
-        [
-            &self.scratch,
-            &self.prefixes,
-            &self.control,
-            &self.dispatches,
-            &self.amount_dispatches,
-        ]
-        .into_iter()
     }
 
     pub(in crate::simulation) fn discovery_dispatch(
@@ -158,7 +147,7 @@ impl BrokerOrders {
                 parameters.launch(),
             );
             orders::prepare_dispatch(device, &self.control, &self.dispatches, firms);
-            let source = MarketSort::encode_keys(
+            let source = sorting::sort_keys(
                 device,
                 &self.scratch,
                 &self.control,

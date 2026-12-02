@@ -30,7 +30,6 @@ use economy::{market::orders, settlement::scheduler, transport::railway::settlem
 use enterprise::{management, ownership};
 use gpu::tensor;
 pub use gpu::{device::Device, memory::MemoryBudget, pass, system};
-use market::graphs::MarketGraphs;
 use market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning};
 use parallel::reduction;
 use registry::RegistryAudit;
@@ -70,8 +69,6 @@ pub struct Simulation {
     spatial: CubeTensor,
     work: buffers::PhaseBuffers,
     searches: orders::SearchBuffers,
-    market_sort: economy::market::sorting::MarketSort,
-    market_graphs: MarketGraphs,
     market_replay: MarketReplay,
     freight_activity: FreightActivity,
     freight_execution: FreightExecution,

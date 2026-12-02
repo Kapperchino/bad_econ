@@ -1,9 +1,9 @@
 mod freight;
-pub(super) mod graphs;
 mod preparation;
 mod provision;
 #[cfg(test)]
 mod reference;
+pub(super) mod scope;
 mod settlement;
 mod submission;
 
@@ -29,8 +29,6 @@ use crate::{
     },
 };
 use anyhow::Result;
-use burn_wgpu::CubeTensor;
-use graphs::MarketProgram;
 use std::time::Instant;
 
 pub(super) use freight::{FreightActivity, FreightExecution};
@@ -51,17 +49,22 @@ pub(super) enum MarketReplay {
 }
 
 impl MarketReplay {
-    fn clock(self, program: MarketProgram) -> MarketClock {
-        match (self, program) {
-            (Self::Reusable, _)
-            | (
+    fn clock(self, market: Market) -> MarketClock {
+        match (self, market) {
+            (Self::Reusable, _) => MarketClock::Device,
+            (
                 Self::RegistryGrowth,
-                MarketProgram::Consumer(_)
-                | MarketProgram::HouseholdGoods
-                | MarketProgram::Input
-                | MarketProgram::InfrastructureInput,
-            ) => MarketClock::Device,
-            _ => MarketClock::Scalars,
+                Market::Consumer(
+                    Good::Bread
+                    | Good::Coal
+                    | Good::Wood
+                    | Good::LuxuryClothes
+                    | Good::LuxuryFurniture,
+                )
+                | Market::Input(Good::Grain | Good::Flour | Good::Bread | Good::Construction),
+            ) => MarketClock::Scalars,
+            (Self::RegistryGrowth, Market::Consumer(_) | Market::Input(_)) => MarketClock::Device,
+            (Self::RegistryGrowth, _) => MarketClock::Scalars,
         }
     }
 }
@@ -244,23 +247,6 @@ impl Simulation {
                 .original_market(market, phase, trace, evidence)
                 .map(|_| MatchingState::Searching),
         }
-    }
-
-    pub(super) fn market_graph_buffers(&self) -> impl Iterator<Item = &CubeTensor> + Clone {
-        [
-            &self.state,
-            &self.actors,
-            &self.spatial,
-            &self.work.proposals,
-            &self.work.scratch,
-            &self.work.feedback,
-            &self.control,
-            &self.searches.requests,
-            &self.searches.successes,
-            &self.searches.dispatches,
-        ]
-        .into_iter()
-        .chain(self.config.graph_buffers())
     }
 
     pub(super) fn device_market(

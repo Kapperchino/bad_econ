@@ -6,7 +6,6 @@ use crate::{
         DeviceEconomy, MarketReplay, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
-        market::graphs,
         runtime::profiling,
         storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
@@ -78,8 +77,6 @@ impl Simulation {
         registry_audit: RegistryAudit,
     ) -> Result<()> {
         let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
-        self.market_graphs = graphs::MarketGraphs::default();
-        checkpoint("ReleaseGraphs");
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
@@ -232,8 +229,6 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_sort: economy::market::sorting::MarketSort::default(),
-            market_graphs: graphs::MarketGraphs::default(),
             market_replay: match self.device.cube {
                 cubecl::Device::Metal(_) => MarketReplay::Reusable,
                 _ => MarketReplay::RegistryGrowth,

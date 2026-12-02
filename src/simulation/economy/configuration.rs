@@ -379,26 +379,6 @@ pub struct Configuration {
     pub industrial_expansion: u32,
 }
 impl Configuration {
-    pub(in crate::simulation) fn graph_buffers(
-        &self,
-    ) -> impl Iterator<Item = &burn_wgpu::CubeTensor> + Clone {
-        [
-            self.market_opening.buffer(),
-            &self.market_table,
-            &self.price_table,
-            &self.portfolios,
-            &self.broker_table,
-            &self.property_regions,
-            &self.grain_farms,
-            &self.rental_accounts,
-            &self.cartage_accounts,
-        ]
-        .into_iter()
-        .chain(self.commercial_orders.buffers())
-        .chain(self.producer_orders.graph_buffers())
-        .chain(self.railway.graph_buffers())
-    }
-
     fn portfolio_size(
         networks: crate::domain::enterprise::CommercialNetworks,
         firms: usize,

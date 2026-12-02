@@ -8,9 +8,7 @@ use crate::simulation::{
     finance,
     gpu::tensor,
     management,
-    market::{
-        FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning, graphs,
-    },
+    market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning},
     orders, ownership, registry, research,
     storage::{buffers::PhaseBuffers, layout::*},
 };
@@ -169,8 +167,6 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_sort: economy::market::sorting::MarketSort::default(),
-            market_graphs: graphs::MarketGraphs::default(),
             market_replay: MarketReplay::Reusable,
             freight_activity: FreightActivity::Active,
             freight_execution: FreightExecution::Synchronous,

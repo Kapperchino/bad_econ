@@ -2,20 +2,13 @@ use super::orders;
 use crate::simulation::{
     Device,
     economy::parameters::EconomyParameters,
-    gpu::tensor::same_buffer,
     parallel,
     pass::GpuPass,
     storage::words::ceildiv,
     system::{AsBufferArg, System, gpu_passes},
 };
-use anyhow::Result;
-use burn::tensor::StreamId;
 use burn_wgpu::CubeTensor;
-use cubecl::{
-    client::Graph,
-    config::{CubeClRuntimeConfig, RuntimeConfig, profiling::ProfilingLogLevel},
-    prelude::*,
-};
+use cubecl::prelude::*;
 
 #[cfg(test)]
 mod tests;
@@ -93,72 +86,19 @@ impl SortKeys {
     }
 }
 
-pub(in crate::simulation) enum MarketSort {
-    Profiled,
-    Unrecorded,
-    Recorded(Box<SortCache>),
-}
-
-impl Default for MarketSort {
-    fn default() -> Self {
-        match CubeClRuntimeConfig::get().profiling.logger.level {
-            ProfilingLogLevel::Basic | ProfilingLogLevel::Medium | ProfilingLogLevel::Full => {
-                Self::Profiled
-            }
-            _ => Self::Unrecorded,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in crate::simulation) struct SortCache {
-    actors: SortGraph,
-    firms: SortGraph,
-}
-
-#[derive(Default)]
-enum SortGraph {
-    #[default]
-    Unrecorded,
-    Recorded(Box<RecordedSort>),
-}
-
-struct RecordedSort {
-    graph: Graph,
-    plan: SortPlan,
-    workgroup: u32,
-    thread: std::thread::ThreadId,
-    stream: StreamId,
-    scratch: CubeTensor,
-    control: CubeTensor,
-    dispatches: CubeTensor,
-    #[cfg(test)]
-    replays: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct SortPlan {
     count: u32,
     source: u32,
-    active: u32,
-    discovery: crate::simulation::economy::parameters::Discovery,
-    scan: parallel::ScanMode,
     keys: SortKeys,
     radix: Radix,
 }
 
 impl SortPlan {
-    fn new(parameters: &EconomyParameters, keys: SortKeys) -> Self {
-        Self::with_radix(parameters, keys, Radix::for_count(parameters.count))
-    }
-
     fn with_radix(parameters: &EconomyParameters, keys: SortKeys, radix: Radix) -> Self {
         Self {
             count: parameters.count,
             source: parameters.sort_source,
-            active: parameters.sort_count,
-            discovery: parameters.discovery,
-            scan: parameters.scan,
             keys,
             radix,
         }
@@ -169,107 +109,6 @@ impl SortPlan {
             0 => self.source,
             _ => 2 * self.count - self.source,
         }
-    }
-}
-
-impl RecordedSort {
-    fn compatible(
-        &self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        plan: SortPlan,
-    ) -> bool {
-        [
-            (self.plan, self.workgroup, self.thread, self.stream)
-                == (
-                    plan,
-                    device.workgroup,
-                    std::thread::current().id(),
-                    StreamId::current(),
-                ),
-            self.scratch.handle.service == device.client.service_id(),
-            same_buffer(&self.scratch, scratch),
-            same_buffer(&self.control, control),
-            same_buffer(&self.dispatches, dispatches),
-        ]
-        .into_iter()
-        .all(std::convert::identity)
-    }
-}
-
-impl SortCache {
-    fn run(
-        &mut self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-        keys: SortKeys,
-        radix: Radix,
-    ) -> Result<()> {
-        let graph = match keys {
-            SortKeys::Actors => &mut self.actors,
-            SortKeys::Firms { .. } => &mut self.firms,
-        };
-        graph.run(
-            device, scratch, control, dispatches, parameters, keys, radix,
-        )
-    }
-}
-
-impl SortGraph {
-    fn run(
-        &mut self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-        keys: SortKeys,
-        radix: Radix,
-    ) -> Result<()> {
-        let plan = SortPlan::with_radix(parameters, keys, radix);
-        let histogram = parallel::HistogramScan::BlockLocal;
-        match self {
-            Self::Recorded(recorded)
-                if recorded.compatible(device, scratch, control, dispatches, plan) =>
-            {
-                unsafe { recorded.graph.replay() }?;
-                #[cfg(test)]
-                {
-                    recorded.replays += 1;
-                }
-            }
-            _ => {
-                *self = Self::Unrecorded;
-                let client = &device.client;
-                client.graph_prepare()?;
-                encode_keys(
-                    device, scratch, control, dispatches, parameters, histogram, keys, radix,
-                );
-                client.start_capture()?;
-                encode_keys(
-                    device, scratch, control, dispatches, parameters, histogram, keys, radix,
-                );
-                let graph = client.stop_capture()?;
-                *self = Self::Recorded(Box::new(RecordedSort {
-                    graph,
-                    plan,
-                    workgroup: device.workgroup,
-                    thread: std::thread::current().id(),
-                    stream: StreamId::current(),
-                    scratch: scratch.clone(),
-                    control: control.clone(),
-                    dispatches: dispatches.clone(),
-                    #[cfg(test)]
-                    replays: 0,
-                }));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -486,104 +325,45 @@ fn merge_lanes(key: u64, lane: u32, width: u32, stride: u32) -> u64 {
     key
 }
 
-impl MarketSort {
-    pub fn encode_keys(
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-        keys: SortKeys,
-    ) -> u32 {
-        encode_keys(
-            device,
-            scratch,
-            control,
-            dispatches,
-            parameters,
-            parallel::HistogramScan::BlockLocal,
-            keys,
-            Radix::for_count(parameters.count),
-        );
-        SortPlan::new(parameters, keys).output()
-    }
+pub(in crate::simulation) fn sort_keys(
+    device: &Device,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
+    parameters: &EconomyParameters,
+    keys: SortKeys,
+) -> u32 {
+    sort_radix(
+        device,
+        scratch,
+        control,
+        dispatches,
+        parameters,
+        keys,
+        Radix::for_count(parameters.count),
+    )
+}
 
-    #[cfg(test)]
-    pub fn run(
-        &mut self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-    ) -> Result<u32> {
-        self.run_keys(
-            device,
-            scratch,
-            control,
-            dispatches,
-            parameters,
-            SortKeys::Actors,
-        )
-    }
-
-    pub fn run_keys(
-        &mut self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-        keys: SortKeys,
-    ) -> Result<u32> {
-        self.run_radix(
-            device,
-            scratch,
-            control,
-            dispatches,
-            parameters,
-            keys,
-            Radix::for_count(parameters.count),
-        )
-    }
-
-    fn run_radix(
-        &mut self,
-        device: &Device,
-        scratch: &CubeTensor,
-        control: &CubeTensor,
-        dispatches: &CubeTensor,
-        parameters: &EconomyParameters,
-        keys: SortKeys,
-        radix: Radix,
-    ) -> Result<u32> {
-        let plan = SortPlan::with_radix(parameters, keys, radix);
-        match self {
-            Self::Profiled => encode_keys(
-                device,
-                scratch,
-                control,
-                dispatches,
-                parameters,
-                parallel::HistogramScan::BlockLocal,
-                keys,
-                radix,
-            ),
-            Self::Recorded(cache) => {
-                cache.run(
-                    device, scratch, control, dispatches, parameters, keys, radix,
-                )?;
-            }
-            Self::Unrecorded => {
-                let mut cache = Box::<SortCache>::default();
-                cache.run(
-                    device, scratch, control, dispatches, parameters, keys, radix,
-                )?;
-                *self = Self::Recorded(cache);
-            }
-        }
-        Ok(plan.output())
-    }
+fn sort_radix(
+    device: &Device,
+    scratch: &CubeTensor,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
+    parameters: &EconomyParameters,
+    keys: SortKeys,
+    radix: Radix,
+) -> u32 {
+    encode_keys(
+        device,
+        scratch,
+        control,
+        dispatches,
+        parameters,
+        parallel::HistogramScan::BlockLocal,
+        keys,
+        radix,
+    );
+    SortPlan::with_radix(parameters, keys, radix).output()
 }
 
 #[cfg(test)]

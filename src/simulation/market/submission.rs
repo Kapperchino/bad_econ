@@ -1,4 +1,4 @@
-use super::graphs::{GraphScope, MarketKey, Preparation};
+use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
 use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
             EconomyStage,
             market::{
                 search::{INPUT_RAIL_WORD, OrderCollection},
-                sorting::{INPUT_TILE, MarketSort},
+                sorting::INPUT_TILE,
             },
             parameters::MarketClock,
             transport::railway::RouteAvailability,
@@ -40,6 +40,15 @@ pub(super) struct MarketSubmission {
     pub(super) activity: Option<InputActivity>,
 }
 
+impl MarketSubmission {
+    fn settled(sort_source: u32) -> Self {
+        Self {
+            sort_source,
+            activity: None,
+        }
+    }
+}
+
 pub(super) struct InputActivity {
     pub(super) orders: InputOrders,
     pub(super) candidates: usize,
@@ -56,7 +65,6 @@ impl MarketRound<'_> {
             self.count,
             self.profile,
             self.timing,
-            &simulation.market_sort,
             &simulation.device.cube,
         ) {
             (
@@ -64,27 +72,18 @@ impl MarketRound<'_> {
                 4096..,
                 MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
-                MarketSort::Profiled,
-                _,
-            ) => MarketClock::Scalars,
-            (
-                Trace::Discard,
-                4096..,
-                MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
-                StageTiming::Disabled,
-                _,
                 cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),
             ) if !self.has_unallocated_freight(simulation)
                 && std::env::var_os("BAD_ECON_PROFILE_SUPPLY").is_none() =>
             {
-                replay.clock(self.market.into())
+                replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
         }
     }
 
-    fn graph_key(&self, simulation: &Simulation) -> MarketKey {
-        let scope = match (
+    fn scope(&self, simulation: &Simulation) -> SubmissionScope {
+        match (
             self.market,
             self.trace,
             simulation.freight_execution,
@@ -101,23 +100,10 @@ impl MarketRound<'_> {
                 simulation.matching_rounds(self.market),
                 self.parameters.clock,
             ) {
-                (1, MarketClock::Device) => GraphScope::SingleInput,
-                _ => GraphScope::PrepareOrders,
+                (1, MarketClock::Device) => SubmissionScope::SingleInput,
+                _ => SubmissionScope::PrepareOrders,
             },
-            (Market::Household, _, _, _, _) if self.pools_checkout(simulation) => {
-                GraphScope::PooledCheckout
-            }
-            _ => GraphScope::FullMarket,
-        };
-        MarketKey {
-            scope,
-            market: self.market.into(),
-            phase: self.parameters.phase,
-            routing: simulation.config.railway.route_availability(),
-            freight: simulation.freight_execution,
-            preparation: Preparation::new(self.market, self.index),
-            consumer_reserves: self.consumer_reserves(simulation),
-            commercial_metrics: self.parameters.commercial_metrics,
+            _ => SubmissionScope::FullMarket,
         }
     }
 
@@ -126,71 +112,49 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
-        let mut key = self.graph_key(simulation);
-        key.scope = match (key.scope, buyers, key.routing) {
-            (GraphScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
-                GraphScope::SellerRecovery {
+        let routing = simulation.config.railway.route_availability();
+        let scope = match (self.scope(simulation), buyers, routing) {
+            (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
+                SubmissionScope::SellerRecovery {
                     capacity: input_capacity(count, self.count),
                 }
             }
-            (GraphScope::SingleInput, MarketBuyers::All, RouteAvailability::Available) => {
-                GraphScope::PrepareSingleInput
+            (SubmissionScope::SingleInput, MarketBuyers::All, RouteAvailability::Available) => {
+                SubmissionScope::PrepareOrders
             }
             (scope, _, _) => scope,
         };
-        match key.scope {
-            GraphScope::SingleInput => {
+        match scope {
+            SubmissionScope::SingleInput => {
                 let round = Self {
                     resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
                     ..self
                 };
-                let sort_source =
-                    round.run_graph(simulation, key, |simulation| match round.count {
-                        4096..=262_144 => {
-                            round.prepare_orders(simulation, OrderCollection::InputQueue)?;
-                            round.settle_orders(
-                                simulation,
-                                SettlementOrders::InputQueue(InputOrders {
-                                    count: self.count,
-                                    routing: key.routing,
-                                }),
-                            )
-                        }
-                        _ => round.prepare_and_settle(simulation),
-                    })?;
-                Ok(MarketSubmission {
-                    sort_source,
-                    activity: None,
-                })
+                match round.count {
+                    4096..=262_144 => {
+                        round.prepare_orders(simulation, OrderCollection::InputQueue)?;
+                        round.settle_orders(
+                            simulation,
+                            SettlementOrders::InputQueue(InputOrders {
+                                count: self.count,
+                                routing,
+                            }),
+                        )
+                    }
+                    _ => round.prepare_and_settle(simulation),
+                }
+                .map(MarketSubmission::settled)
             }
-            GraphScope::SellerRecovery { capacity } => {
-                let round = Self {
-                    resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
-                    ..self
-                };
-                let sort_source = round.run_graph(simulation, key, |simulation| {
-                    round.prepare_bounded_input(simulation, capacity, key.routing)
-                })?;
-                Ok(MarketSubmission {
-                    sort_source,
-                    activity: None,
-                })
+            SubmissionScope::SellerRecovery { capacity } => Self {
+                resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
+                ..self
             }
-            GraphScope::PrepareOrders | GraphScope::PrepareSingleInput => {
-                self.submit_sparse_input(simulation, key)
-            }
-            _ => {
-                let sort_source = match self.parameters.clock {
-                    MarketClock::Scalars => self.prepare_and_settle(simulation)?,
-                    MarketClock::Device => self.run_graph(simulation, key, |simulation| {
-                        self.prepare_and_settle(simulation)
-                    })?,
-                };
-                Ok(MarketSubmission {
-                    sort_source,
-                    activity: None,
-                })
-            }
+            .prepare_bounded_input(simulation, capacity, routing)
+            .map(MarketSubmission::settled),
+            SubmissionScope::PrepareOrders => self.submit_sparse_input(simulation),
+            SubmissionScope::FullMarket => self
+                .prepare_and_settle(simulation)
+                .map(MarketSubmission::settled),
         }
     }
 
@@ -199,38 +163,27 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         queue: super::CheckoutQueue,
     ) -> Result<()> {
-        let key = MarketKey {
-            scope: GraphScope::CheckoutContinuation {
-                queue,
-                capacity: self.parameters.sort_count as usize,
-                provisioning: simulation.provisioning,
-            },
-            ..self.graph_key(simulation)
-        };
-        self.run_graph(simulation, key, |simulation| {
-            let mut round = self;
-            for _ in 0..crate::simulation::economy::configuration::CHECKOUT_BATCH_ROUNDS {
-                crate::simulation::economy::market::MarketStart::ContinueCheckout
-                    .launch(simulation.market_buffers(), &round.parameters);
-                round.parameters.sort_source = match queue {
-                    super::CheckoutQueue::Bitmap => self.prepare_and_settle(simulation)?,
-                    super::CheckoutQueue::Tile => self.checkout_tile(simulation),
-                };
-                use crate::simulation::economy::market::orders::FeedbackSource;
-                let source = match (
-                    simulation.records_market_feedback(self.market),
-                    simulation.observes_staple_requests(self.market),
-                ) {
-                    (true, _) => Some(FeedbackSource::UnfilledCheckout),
-                    (false, true) => Some(FeedbackSource::ObserveStaples),
-                    (false, false) => None,
-                };
-                if let Some(source) = source {
-                    round.record_feedback_from(simulation, source);
-                }
+        let mut round = self;
+        for _ in 0..crate::simulation::economy::configuration::CHECKOUT_BATCH_ROUNDS {
+            crate::simulation::economy::market::MarketStart::ContinueCheckout
+                .launch(simulation.market_buffers(), &round.parameters);
+            round.parameters.sort_source = match queue {
+                super::CheckoutQueue::Bitmap => self.prepare_and_settle(simulation)?,
+                super::CheckoutQueue::Tile => self.checkout_tile(simulation),
+            };
+            use crate::simulation::economy::market::orders::FeedbackSource;
+            let source = match (
+                simulation.records_market_feedback(self.market),
+                simulation.observes_staple_requests(self.market),
+            ) {
+                (true, _) => Some(FeedbackSource::UnfilledCheckout),
+                (false, true) => Some(FeedbackSource::ObserveStaples),
+                (false, false) => None,
+            };
+            if let Some(source) = source {
+                round.record_feedback_from(simulation, source);
             }
-            Ok(round.parameters.sort_source)
-        })?;
+        }
         Ok(())
     }
 
@@ -239,30 +192,28 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         capacity: usize,
     ) -> Result<u32> {
-        let key = MarketKey {
-            scope: GraphScope::InputContinuation { capacity },
-            ..self.graph_key(simulation)
-        };
-        self.run_graph(simulation, key, |simulation| {
-            if let Some(sellers) = super::SellerDirectory::for_market(
-                simulation.config.commercial_networks,
-                self.market,
-                simulation.config.home_mode,
-            ) {
-                let window = self.profile.start(&simulation.device);
-                simulation.config.producer_orders.collect(
-                    simulation.gpu(),
-                    &simulation.spatial,
-                    &simulation.control,
-                    &self.parameters,
-                    super::BidRound::Continue,
-                    sellers,
-                );
-                self.profile
-                    .end(&simulation.device, window, "COMMERCIAL", "ProducerOrders");
-            }
-            self.prepare_bounded_input(simulation, capacity, key.routing)
-        })
+        if let Some(sellers) = super::SellerDirectory::for_market(
+            simulation.config.commercial_networks,
+            self.market,
+            simulation.config.home_mode,
+        ) {
+            let window = self.profile.start(&simulation.device);
+            simulation.config.producer_orders.collect(
+                simulation.gpu(),
+                &simulation.spatial,
+                &simulation.control,
+                &self.parameters,
+                super::BidRound::Continue,
+                sellers,
+            );
+            self.profile
+                .end(&simulation.device, window, "COMMERCIAL", "ProducerOrders");
+        }
+        self.prepare_bounded_input(
+            simulation,
+            capacity,
+            simulation.config.railway.route_availability(),
+        )
     }
 
     fn prepare_bounded_input(
@@ -296,81 +247,24 @@ impl MarketRound<'_> {
         }
     }
 
-    fn run_graph(
-        self,
-        simulation: &mut Simulation,
-        key: MarketKey,
-        mut encode: impl FnMut(&mut Simulation) -> Result<u32>,
-    ) -> Result<u32> {
-        match self.profile {
-            MarketProfile::Disabled => {
-                let mut graphs = std::mem::take(&mut simulation.market_graphs);
-                let result = graphs.run(simulation, key, encode);
-                if let (Ok(source), GraphScope::FullMarket, RouteAvailability::Dormant, true) = (
-                    &result,
-                    key.scope,
-                    key.routing,
-                    simulation.market_has_freight(self.market),
-                ) {
-                    graphs.prepare(
-                        MarketKey {
-                            routing: RouteAvailability::Available,
-                            ..key
-                        },
-                        *source,
-                    );
-                }
-                simulation.market_graphs = graphs;
-                result
-            }
-            _ => encode(simulation),
-        }
-    }
-
     fn prepare_and_settle(self, simulation: &mut Simulation) -> Result<u32> {
         self.prepare_orders(simulation, self.order_collection(simulation))?;
         self.settle_orders(simulation, SettlementOrders::FullMarket)
     }
 
-    fn submit_sparse_input(
-        self,
-        simulation: &mut Simulation,
-        key: MarketKey,
-    ) -> Result<MarketSubmission> {
-        match self.parameters.clock {
-            MarketClock::Scalars => self.prepare_orders(simulation, OrderCollection::InputTile)?,
-            MarketClock::Device => {
-                self.run_graph(simulation, key, |simulation| {
-                    self.prepare_orders(simulation, OrderCollection::InputTile)?;
-                    Ok(0)
-                })?;
-            }
-        }
+    fn submit_sparse_input(self, simulation: &mut Simulation) -> Result<MarketSubmission> {
+        self.prepare_orders(simulation, OrderCollection::InputTile)?;
         let activity = simulation.observe_input_orders()?;
         let orders = activity.orders;
-        let count = orders.count;
-        let sort_source = match (count, self.parameters.clock) {
+        let sort_source = match (orders.count, self.parameters.clock) {
             (0, _) => 0,
-            (_, MarketClock::Device) => {
-                let capacity = input_capacity(count, self.count);
-                let routing = orders.routing;
-                self.run_graph(
-                    simulation,
-                    MarketKey {
-                        scope: GraphScope::SettleInput { routing, capacity },
-                        ..key
-                    },
-                    |simulation| {
-                        self.settle_sparse_input(
-                            simulation,
-                            InputOrders {
-                                count: capacity,
-                                routing,
-                            },
-                        )
-                    },
-                )?
-            }
+            (count, MarketClock::Device) => self.settle_sparse_input(
+                simulation,
+                InputOrders {
+                    count: input_capacity(count, self.count),
+                    routing: orders.routing,
+                },
+            )?,
             (_, MarketClock::Scalars) => self.settle_sparse_input(simulation, orders)?,
         };
         Ok(MarketSubmission {

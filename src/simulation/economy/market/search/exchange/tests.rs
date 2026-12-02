@@ -64,6 +64,7 @@ fn settle_portfolio(config: EconomyConfig, buyer: u32, trades: &[u32]) {
             90,
             ticks(1, 0),
             ticks(trades[row * 3 + 2], 0),
+            comptime!(pricing::SearchLanes::Single),
         );
     }
 }

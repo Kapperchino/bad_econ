@@ -55,6 +55,8 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Dxgi"], optional = true }
 
 [patch.crates-io]
+cubecl-common = { path = "vendor/cubecl-common" }
+cubecl-metal = { path = "vendor/cubecl-metal" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
 
 [profile.dev]

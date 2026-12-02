@@ -585,6 +585,14 @@ pub(in crate::simulation::economy) fn stocked<L: ReadLedger>(
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum SearchLanes {
+    Single,
+    Plane,
+}
+
+pub(in crate::simulation) const SEARCH_PLANE: u32 = 32;
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum QuoteSource {
     FromLedger,
     Indexed,
@@ -800,6 +808,7 @@ impl<'a> ReplacementMarket<'a> {
         economy: &EconomyView<'_>,
         buyer: u32,
         input: u32,
+        #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let ledger = &economy.ledger;
         let output = economy.actors.kind(buyer).output();
@@ -826,7 +835,13 @@ impl<'a> ReplacementMarket<'a> {
             let orders = !equal(ledger.value(Field::Sales, buyer), zero())
                 || !equal(ledger.value(Field::Unfilled, buyer), zero());
             if !stocked || orders {
-                quote = self.quote(economy, buyer, good, comptime!(QuoteSource::FromLedger));
+                quote = self.quote(
+                    economy,
+                    buyer,
+                    good,
+                    comptime!(QuoteSource::FromLedger),
+                    comptime!(lanes),
+                );
             }
         }
         quote
@@ -838,6 +853,7 @@ impl<'a> ReplacementMarket<'a> {
         buyer: u32,
         good: u32,
         #[comptime] quotes: QuoteSource,
+        #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let spatial = self.spatial;
         let control = self.control;
@@ -849,10 +865,20 @@ impl<'a> ReplacementMarket<'a> {
         if config.railway.has_routes() {
             buyer_access = config.railway.access[buyer as usize * 2 + 1];
         }
+        let mut lane = 0u32;
+        if comptime!(lanes == SearchLanes::Plane) {
+            lane = UNIT_POS_PLANE;
+        }
+        let step = comptime!(match lanes {
+            SearchLanes::Single => 1u32,
+            SearchLanes::Plane => SEARCH_PLANE,
+        });
         let columns = search::SearchAxis::around(economy.actors.x(buyer), config);
         let rows = search::SearchAxis::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
         let mut best = ticks(u32::MAX, u32::MAX);
+        let mut order = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut visited = 0u32;
         let mut row = rows.first;
         while row <= rows.last {
             let mut column = columns.first;
@@ -861,7 +887,7 @@ impl<'a> ReplacementMarket<'a> {
                 let begin = spatial[(segment + cell) as usize];
                 let length = spatial[(segment + cell + 1) as usize] - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer);
-                let mut sample = samples.next(spatial, 0, comptime!(quotes));
+                let mut sample = samples.next(spatial, lane, comptime!(quotes));
                 while sample < samples.count() {
                     let rotated = samples.member(sample);
                     let seller = spatial[(segment + cells + 1 + begin + rotated) as usize];
@@ -907,15 +933,31 @@ impl<'a> ReplacementMarket<'a> {
                             if lt(score, best) {
                                 quote = delivered;
                                 best = score;
+                                order = visited + sample;
                             }
                         }
                     }
-                    sample = samples.next(spatial, sample + 1, comptime!(quotes));
+                    sample = samples.next(spatial, sample + step, comptime!(quotes));
                 }
+                visited += comptime!(HOUSEHOLD_SEARCH_SAMPLES);
                 column += 1;
             }
             row += 1;
         }
-        quote
+        match comptime!(lanes) {
+            SearchLanes::Single => quote,
+            SearchLanes::Plane => {
+                let high = best.extract(HIGH_WORD);
+                let low = best.extract(LOW_WORD);
+                let best_high = plane_min(high);
+                let best_low = plane_min(select(high == best_high, low, u32::MAX));
+                let first = plane_min(select(
+                    high == best_high && low == best_low,
+                    order,
+                    u32::MAX,
+                ));
+                plane_min(select(order == first, quote, u32::MAX))
+            }
+        }
     }
 }

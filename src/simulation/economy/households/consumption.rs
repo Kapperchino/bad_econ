@@ -163,6 +163,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 household,
                 good,
                 comptime!(quotes),
+                comptime!(pricing::SearchLanes::Single),
             );
             let price = select(quote > 0, quote, config.maximum_price);
             let interval = config.market_table[good as usize - 1];

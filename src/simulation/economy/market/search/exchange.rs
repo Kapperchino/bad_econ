@@ -2875,11 +2875,22 @@ pub(in crate::simulation) fn finish(
     let device = &simulation.device;
     let dim = CubeDim::new_1d(device.workgroup);
     let brokers = simulation.config.broker_directory.actors.len();
-    let groups = CubeCount::Static(
-        parameters.count.div_ceil(device.workgroup).clamp(1, 64),
-        1,
-        1,
-    );
+    let hardware = &device.client.properties().hardware;
+    let (lanes, groups) = match (
+        hardware.plane_size_min,
+        hardware.plane_size_max,
+        parameters.market,
+    ) {
+        (32, 32, MarketFlag::Input(InputMarket::Other)) => (
+            pricing::SearchLanes::Plane,
+            parameters.count.div_ceil(device.workgroup).clamp(1, 1024),
+        ),
+        _ => (
+            pricing::SearchLanes::Single,
+            parameters.count.div_ceil(device.workgroup).clamp(1, 64),
+        ),
+    };
+    let groups = CubeCount::Static(groups, 1, 1);
     let window = profile.start(device);
     complete::launch(
         &device.client,
@@ -2895,6 +2906,7 @@ pub(in crate::simulation) fn finish(
         simulation.searches.requests.buffer_arg(),
         recovery,
         metrics,
+        lanes,
     );
     profile.end(device, window, "BROKER", "SettleOrdersAndRelationships");
     let window = profile.start(device);
@@ -2923,14 +2935,27 @@ fn complete(
     searches: &mut [u32],
     #[comptime] recovery: SellerRecovery,
     #[comptime] metrics: configuration::Feature,
+    #[comptime] lanes: pricing::SearchLanes,
 ) {
     parameters.refresh(&mut config);
     if comptime!(recovery == SellerRecovery::Collect) && ABSOLUTE_POS == 0 {
         config.price_table[base(&config) + comptime!(SELLER_SOURCE)].store(parameters.sort_source);
     }
-    let mut slot = ABSOLUTE_POS as u32;
+    let width = comptime!(match lanes {
+        pricing::SearchLanes::Single => 1u32,
+        pricing::SearchLanes::Plane => pricing::SEARCH_PLANE,
+    });
+    let mut lead = true;
+    if comptime!(lanes == pricing::SearchLanes::Plane) {
+        lead = UNIT_POS_PLANE == 0;
+    }
+    let mut slot = ABSOLUTE_POS as u32 / width;
     let count = control[CONSTRUCTED_EVENTS_WORD].load();
-    while slot < count && control[FAULT_WORD].load() == 0 {
+    let mut clear = control[FAULT_WORD].load() == 0;
+    if comptime!(lanes == pricing::SearchLanes::Plane) {
+        clear = plane_all(clear);
+    }
+    while slot < count && clear {
         let buyer = scratch[(parameters.sort_source + parameters.count + slot) as usize];
         if buyer >= config.first_firm && buyer < config.actors {
             let status = KernelEventStatus::load(scratch, 4 * parameters.count + buyer);
@@ -2944,7 +2969,8 @@ fn complete(
                 ),
                 zero(),
             );
-            if seller < config.actors
+            if lead
+                && seller < config.actors
                 && (seller >= config.first_firm
                     || congestion::household_good(parameters.traded_good()))
             {
@@ -2958,7 +2984,7 @@ fn complete(
                     control,
                 );
             }
-            if read(&config, buyer, comptime!(Column::Shortfall)) != 0 {
+            if lead && read(&config, buyer, comptime!(Column::Shortfall)) != 0 {
                 if comptime!(recovery == SellerRecovery::Collect) {
                     let retry =
                         config.price_table[base(&config) + comptime!(SELLER_RETRIES)].fetch_add(1);
@@ -2994,9 +3020,10 @@ fn complete(
                     parameters.day,
                     amount,
                     value,
+                    comptime!(lanes),
                 );
                 let broker = read(&config, buyer, comptime!(Column::Matched));
-                if comptime!(metrics == configuration::Feature::Enabled) {
+                if comptime!(metrics == configuration::Feature::Enabled) && lead {
                     let known = select(
                         broker < config.actors,
                         broker == read(&config, buyer, comptime!(Column::KnownVenue)),
@@ -3018,10 +3045,12 @@ fn complete(
                         parameters.day,
                         amount,
                         value,
+                        comptime!(lanes),
                     );
                 }
                 if comptime!(config.commercial_networks == CommercialNetworks::Enabled)
                     && broker < config.actors
+                    && lead
                 {
                     let row = broker_row(&config, broker);
                     config.commercial().brokers[row + comptime!(BrokerField::Customers as usize)]
@@ -3074,7 +3103,11 @@ fn complete(
                 }
             }
         }
-        slot += (CUBE_COUNT as u32) * CUBE_DIM;
+        slot += (CUBE_COUNT as u32) * CUBE_DIM / width;
+        clear = control[FAULT_WORD].load() == 0;
+        if comptime!(lanes == pricing::SearchLanes::Plane) {
+            clear = plane_all(clear);
+        }
     }
 }
 

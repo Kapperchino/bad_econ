@@ -5,7 +5,6 @@ use crate::simulation::{
     economy::{self, configuration, transport::railway::Network},
     enterprise::{management, ownership},
     gpu::tensor,
-    market::graphs,
     runtime::profiling,
 };
 use anyhow::{Context, Result, anyhow};
@@ -129,7 +128,6 @@ impl SettlementRuntimes {
         }
         if let Some(railway) = self.railway {
             simulation.config.railway = railway;
-            simulation.market_graphs = graphs::MarketGraphs::default();
         }
     }
 }

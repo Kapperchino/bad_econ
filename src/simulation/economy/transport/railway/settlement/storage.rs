@@ -57,7 +57,8 @@ impl Buffers {
         capacity * CLAIM_RECORD_WORDS + resources + 1
     }
 
-    pub(in crate::simulation) fn graph_buffers(&self) -> [&CubeTensor; 7] {
+    #[cfg(test)]
+    pub(in crate::simulation) fn buffers(&self) -> [&CubeTensor; 7] {
         [
             &self.resources,
             &self.accounts,

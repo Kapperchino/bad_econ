@@ -232,24 +232,6 @@ impl Network {
         std::mem::replace(&mut self.availability, availability)
     }
 
-    pub(in crate::simulation) fn graph_buffers(&self) -> impl Iterator<Item = &CubeTensor> + Clone {
-        [
-            &self.stations,
-            &self.access,
-            &self.companies,
-            &self.station_companies,
-            &self.access_rights,
-            &self.segments,
-            &self.materials,
-            &self.routes,
-            &self.quotes,
-            &self.regions,
-            &self.segment_regions,
-        ]
-        .into_iter()
-        .chain(self.freight.graph_buffers())
-    }
-
     pub fn new(
         device: &Device,
         scenario: &crate::domain::Scenario,

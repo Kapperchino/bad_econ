@@ -2,7 +2,7 @@ pub(super) mod accounting;
 pub(super) mod configuration;
 pub(super) mod households;
 pub(super) mod market;
-pub(in crate::simulation) use market::pricing::REPLACEMENT_QUOTES;
+pub(in crate::simulation) use market::pricing::{REPLACEMENT_QUOTES, SEARCH_PLANE};
 pub(super) mod parameters;
 pub(super) mod phases;
 pub(super) mod policy;
@@ -96,6 +96,7 @@ pub enum EconomyStage {
     GroupRadixLocal,
     GroupRadixScatter,
     InputQuotes,
+    InputQuotePlanes,
     ApplyInputQuotes,
     IndexStores,
     RetailOrders,

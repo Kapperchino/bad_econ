@@ -8,7 +8,7 @@ use crate::{
             configuration::Feature,
             market::{
                 orders,
-                sorting::{self, INPUT_TILE, MarketSort, SortKeys},
+                sorting::{self, INPUT_TILE, SortKeys},
             },
             parameters::{EconomyParameters, MarketClock},
             settlement::batch::{
@@ -61,7 +61,7 @@ impl MarketRound<'_> {
         };
         self.parameters.sort_source = match orders {
             SettlementOrders::InputQueue(input) => self.sort_input_queue(simulation, input.count),
-            _ => self.sort_orders(simulation, observed, limit)?,
+            _ => self.sort_orders(simulation, observed, limit),
         };
         if let Some(execution) = freight {
             self.launch_freight(simulation, FreightStage::Snapshot, execution);
@@ -117,12 +117,7 @@ impl MarketRound<'_> {
         Ok(self.parameters.sort_source)
     }
 
-    fn sort_orders(
-        &self,
-        simulation: &mut Simulation,
-        observed: Option<usize>,
-        limit: usize,
-    ) -> Result<u32> {
+    fn sort_orders(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
         let window = self.profile.start(&simulation.device);
         let sort_keys = SortKeys::for_market(
             self.market,
@@ -147,31 +142,29 @@ impl MarketRound<'_> {
                 self.sort_input_tile(simulation);
                 0
             }
-            (_, MarketClock::Device, _) | (_, _, MarketProfile::Enabled(_)) => {
-                MarketSort::encode_keys(
-                    &simulation.device,
-                    &simulation.work.scratch,
-                    &simulation.control,
-                    &simulation.searches.dispatches,
-                    &EconomyParameters {
-                        sort_count: limit as u32,
-                        ..self.parameters
-                    },
-                    sort_keys,
-                )
-            }
-            (_, MarketClock::Scalars, _) => simulation.market_sort.run_keys(
+            (_, MarketClock::Device, _) | (_, _, MarketProfile::Enabled(_)) => sorting::sort_keys(
+                &simulation.device,
+                &simulation.work.scratch,
+                &simulation.control,
+                &simulation.searches.dispatches,
+                &EconomyParameters {
+                    sort_count: limit as u32,
+                    ..self.parameters
+                },
+                sort_keys,
+            ),
+            (_, MarketClock::Scalars, _) => sorting::sort_keys(
                 &simulation.device,
                 &simulation.work.scratch,
                 &simulation.control,
                 &simulation.searches.dispatches,
                 &self.parameters,
                 sort_keys,
-            )?,
+            ),
         };
         self.profile
             .end(&simulation.device, window, "SORT", EconomyStage::GroupSort);
-        Ok(source)
+        source
     }
 
     pub(super) fn sort_input_tile(&self, simulation: &Simulation) {
