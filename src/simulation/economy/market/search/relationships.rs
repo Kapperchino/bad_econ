@@ -368,31 +368,54 @@ impl Relationship {
         let mut current = zero();
         let mut previous_value = zero();
         let mut returning = false;
-        for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
-            let relation = Self::load(
-                config,
-                buyer,
-                day,
-                slot,
-                0,
-                comptime!(PortfolioUse::Eviction),
-            );
-            if relation.code == key {
-                same += 1;
-                if relation.peer == peer {
-                    existing = slot;
-                    current = relation.volume;
-                    previous_value = relation.importance;
-                    returning = relation.last_trade < day;
-                }
-                if lt(relation.importance, same_importance) {
-                    weakest_same = slot;
-                    same_importance = relation.importance;
+        let mut members = exchange::record_slots(config, buyer, key);
+        let row = portfolio(config, buyer) + comptime!(PORTFOLIO_HEADER);
+        while members != 0 {
+            let slot = members.trailing_zeros();
+            members &= members - 1;
+            let tag = config.commercial().portfolios
+                [row + slot as usize * comptime!(RELATIONSHIP_WORDS)]
+            .load();
+            if tag == key {
+                let relation = Self::load(
+                    config,
+                    buyer,
+                    day,
+                    slot,
+                    0,
+                    comptime!(PortfolioUse::Eviction),
+                );
+                if relation.code == key {
+                    same += 1;
+                    if relation.peer == peer {
+                        existing = slot;
+                        current = relation.volume;
+                        previous_value = relation.importance;
+                        returning = relation.last_trade < day;
+                    }
+                    if lt(relation.importance, same_importance) {
+                        weakest_same = slot;
+                        same_importance = relation.importance;
+                    }
                 }
             }
-            if lt(relation.importance, weakest_importance) {
-                weakest = slot;
-                weakest_importance = relation.importance;
+        }
+        if existing == u32::MAX && same < comptime!(RELATIONSHIPS_PER_GOOD) {
+            let mut slot = 0u32;
+            while slot < comptime!(PORTFOLIO_SLOTS as u32) && !equal(weakest_importance, zero()) {
+                let relation = Self::load(
+                    config,
+                    buyer,
+                    day,
+                    slot,
+                    0,
+                    comptime!(PortfolioUse::Eviction),
+                );
+                if lt(relation.importance, weakest_importance) {
+                    weakest = slot;
+                    weakest_importance = relation.importance;
+                }
+                slot += 1;
             }
         }
         let full_good = same >= comptime!(RELATIONSHIPS_PER_GOOD);

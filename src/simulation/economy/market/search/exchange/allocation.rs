@@ -565,6 +565,48 @@ fn group_requests(
 }
 
 #[cube]
+fn allocate_plane(
+    config: &EconomyConfig,
+    scratch: &[u32],
+    parameters: &EconomyParameters,
+    broker: u32,
+    start: u32,
+    count: u32,
+    labor: &BrokerLabor,
+) {
+    if PLANE_POS == 0 {
+        let lane = UNIT_POS_PLANE;
+        let rotation = parameters.settlement_rotation;
+        let mut key = u32::new(u32::MAX as i64);
+        if lane < count {
+            key = scratch[(start + lane) as usize] - rotation;
+        }
+        let mut span = 2u32;
+        while span / 2 < count {
+            let mut step = span / 2;
+            while step > 0 {
+                let peer = plane_shuffle_xor(key, step);
+                let ascending = (lane & span == 0) == (lane & step == 0);
+                key = select(ascending, min(key, peer), max(key, peer));
+                step /= 2;
+            }
+            span *= 2;
+        }
+        let buyer = key + rotation;
+        let mut wanted = 0u32;
+        if lane < count {
+            wanted = read(config, buyer, comptime!(Column::RequestQuantity));
+        }
+        let low = plane_exclusive_sum(wanted & 0xffff);
+        let high = plane_exclusive_sum(wanted >> 16);
+        let before = (u64::cast_from(high) << 16) + u64::cast_from(low);
+        if lane < count {
+            apply(config, buyer, broker, labor.grant(before, lane, wanted));
+        }
+    }
+}
+
+#[cube]
 fn allocate_tile(
     config: &EconomyConfig,
     scratch: &[u32],
@@ -627,9 +669,11 @@ fn allocate_groups(
         let start = broker_value(&config, broker, comptime!(BrokerField::RetryStart));
         let count = broker_value(&config, broker, comptime!(BrokerField::RequestCount));
         let labor = BrokerLabor::load(&config, broker);
-        if comptime!(buyers == SearchBuyers::Prepared)
-            && count <= min(CUBE_DIM, comptime!(SMALL_BATCH))
+        if comptime!(parameters.scan == parallel::ScanMode::Plane)
+            && count <= min(CUBE_DIM, PLANE_DIM)
         {
+            allocate_plane(&config, scratch, &parameters, broker, start, count, &labor);
+        } else if count <= min(CUBE_DIM, comptime!(SMALL_BATCH)) {
             allocate_tile(&config, scratch, &parameters, broker, start, count, &labor);
         } else {
             let mut low = 0u32;
@@ -711,21 +755,21 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let region = crate::simulation::gpu::tensor::word_slice(
         &config.price_table,
         base + HEADER,
-        firms * FIRM_WORDS,
+        firms.next_multiple_of(FIRM_LANES) * FIRM_WORDS,
     );
     let mut rows = device.read(&region)?;
     let brokers = [0usize, 1];
     let wanted = 4_000_000_000u32;
     let capacities = [wanted + 45, wanted + 47];
     for buyer in 2..firms {
-        let row = &mut rows[buyer * FIRM_WORDS..][..FIRM_WORDS];
-        row[Column::Matched as usize] = config.broker_directory.actors[buyer % 2];
-        row[Column::Ask as usize] = 80;
-        row[Column::PriceTarget as usize] = wanted;
-        row[Column::UnitScore as usize] = 82;
-        row[Column::RequestQuantity as usize] = wanted;
-        row[Column::Ordinal as usize] = ((buyer - 2) / 2) as u32;
-        row[Column::RequestNext as usize] = row[Column::Ordinal as usize];
+        let at = |column: Column| firm_word(buyer, column as usize);
+        rows[at(Column::Matched)] = config.broker_directory.actors[buyer % 2];
+        rows[at(Column::Ask)] = 80;
+        rows[at(Column::PriceTarget)] = wanted;
+        rows[at(Column::UnitScore)] = 82;
+        rows[at(Column::RequestQuantity)] = wanted;
+        rows[at(Column::Ordinal)] = ((buyer - 2) / 2) as u32;
+        rows[at(Column::RequestNext)] = rows[at(Column::Ordinal)];
     }
     device.write(&region, &rows);
     let mut parameters = simulation.parameters(
@@ -734,7 +778,6 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         0,
         first + firms,
     )?;
-    parameters.settlement_rotation = (first + 69) as u32;
     let padding = crate::simulation::gpu::tensor::word_slice(
         &config.commercial_orders.prefixes,
         2 * firms - 2,
@@ -747,7 +790,13 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         (82, Some(SearchBuyers::Prepared)),
         (firms, Some(SearchBuyers::BrokerRetries)),
         (82, Some(SearchBuyers::BrokerRetries)),
+        (63, Some(SearchBuyers::Prepared)),
+        (66, Some(SearchBuyers::Prepared)),
+        (63, Some(SearchBuyers::BrokerRetries)),
+        (66, Some(SearchBuyers::BrokerRetries)),
     ] {
+        let rotation = 69.min(active_end - 3);
+        parameters.settlement_rotation = (first + rotation) as u32;
         device.write(&region, &rows);
         for broker in brokers {
             let count = config.broker_directory.actors.len();
@@ -770,7 +819,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         device.write(&padding, &[12345]);
         let mut mask = vec![0; firms.div_ceil(32)];
         for buyer in 2..active_end {
-            let priority = (buyer + firms - 69) % firms;
+            let priority = (buyer + firms - rotation) % firms;
             mask[priority / 32] |= 1u32 << (priority % 32);
         }
         device.write(
@@ -813,10 +862,10 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         }
         let allocated = device.read(&region)?;
         let mut remaining = capacities.map(|units| units - 15);
-        for buyer in (69..active_end).chain(2..69) {
+        for buyer in (rotation..active_end).chain(2..rotation) {
             let amount = wanted.min(remaining[buyer % 2].saturating_sub(1));
             assert_eq!(
-                allocated[buyer * FIRM_WORDS + Column::QuantityLow as usize],
+                allocated[firm_word(buyer, Column::QuantityLow as usize)],
                 amount,
                 "buyer {buyer}"
             );

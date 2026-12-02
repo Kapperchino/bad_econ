@@ -15,19 +15,11 @@ pub struct CheckedTicks {
 #[cube]
 impl CheckedTicks {
     pub fn ceiling_ratio(value: Ticks, numerator: u32, denominator: u32) -> Self {
-        let floor = ratio(value, numerator, denominator);
-        let remainder = minus(value, times(divide(value, denominator), denominator).value);
-        let scaled_remainder = times32(remainder.extract(LOW_WORD), numerator);
-        let fraction = minus(
-            scaled_remainder,
-            times(divide(scaled_remainder, denominator), denominator).value,
-        );
-        let mut rounded = plus(
-            floor.value,
-            ticks(u32::cast_from(!equal(fraction, zero())), 0),
-        );
-        rounded.faults.insert(floor.faults);
-        rounded
+        TickDivisor {
+            value: denominator,
+            method: DivisionMethod::Restoring,
+        }
+        .scaled(value, numerator, comptime!(Rounding::Ceiling))
     }
 
     pub fn accumulate(self, faults: &mut KernelFaults) -> Ticks {
@@ -184,6 +176,12 @@ enum DivisionMethod {
     Limbs,
 }
 
+#[derive(Clone, Copy)]
+enum Rounding {
+    Floor,
+    Ceiling,
+}
+
 #[derive(CubeType)]
 struct TickDivisor {
     value: u32,
@@ -224,15 +222,33 @@ impl TickDivisor {
     }
 
     fn ratio(&self, value: Ticks, numerator: u32) -> CheckedTicks {
-        let quotient = self.quotient(value);
-        let remainder = minus(value, times(quotient, self.value).value);
-        let whole = times(quotient, numerator);
-        let fraction = self.quotient(times32(remainder.extract(LOW_WORD), numerator));
-        let result = plus(whole.value, fraction);
-        CheckedTicks {
-            value: result.value,
-            faults: whole.faults.union(result.faults),
+        self.scaled(value, numerator, comptime!(Rounding::Floor))
+    }
+
+    fn scaled(&self, value: Ticks, numerator: u32, #[comptime] rounding: Rounding) -> CheckedTicks {
+        let product = times(value, numerator);
+        let mut fraction = product.value;
+        let mut whole = zero();
+        let mut faults = KernelFaults::none();
+        if !product.faults.is_empty() || self.value == 0 {
+            let quotient = self.quotient(value);
+            let remainder = minus(value, times(quotient, self.value).value);
+            whole = times(quotient, numerator).accumulate(&mut faults);
+            fraction = times32(remainder.extract(LOW_WORD), numerator);
         }
+        let partial = self.quotient(fraction);
+        let mut result = plus(whole, partial);
+        result.faults.insert(faults);
+        if comptime!(matches!(rounding, Rounding::Ceiling)) {
+            let remainder = minus(fraction, times(partial, self.value).value);
+            let rounded = plus(
+                result.value,
+                ticks(u32::cast_from(!equal(remainder, zero())), 0),
+            );
+            result.value = rounded.value;
+            result.faults.insert(rounded.faults);
+        }
+        result
     }
 }
 

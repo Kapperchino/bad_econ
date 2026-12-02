@@ -52,6 +52,75 @@ fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> any
     Ok(())
 }
 
+#[cube(launch)]
+fn settle_portfolio(config: EconomyConfig, buyer: u32, trades: &[u32]) {
+    refresh_topology(&config, buyer);
+    for row in 0..trades.len() / 3 {
+        Relationship::record(
+            &config,
+            buyer,
+            trades[row * 3 + 1],
+            trades[row * 3],
+            90,
+            ticks(1, 0),
+            ticks(trades[row * 3 + 2], 0),
+        );
+    }
+}
+
+#[test]
+fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu()
+-> anyhow::Result<()> {
+    let scenario = tools_market()?;
+    let first = scenario.population_rows();
+    let buyer = scenario.index_of(11).unwrap();
+    let peers = [2, 3, 4, 5, 6].map(|id| scenario.index_of(id).unwrap() as u32);
+    let mut opening = scenario.initial()?;
+    opening.day = 90;
+    let tools = Good::Tools as u32;
+    let bread = Good::Bread as u32;
+    let start = (buyer - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+    let at = |slot: usize| start + slot * RELATIONSHIP_WORDS;
+    opening.commercial_history = vec![0; (opening.actors.len() - first) * PORTFOLIO_WORDS];
+    for (slot, key, peer, day, weight) in [
+        (0, Good::Cloth as u32, peers[0], 0, 500),
+        (2, tools, peers[0], 90, 50),
+        (3, tools, peers[1], 90, 50),
+        (4, tools, peers[2], 90, 80),
+        (31, tools, peers[3], 90, 100),
+    ] {
+        opening.commercial_history[at(slot)..at(slot + 1)]
+            .copy_from_slice(&[key, peer, day, 1, 0, weight, 0]);
+    }
+    let mut expected = opening.commercial_history[start..at(PORTFOLIO_SLOTS)].to_vec();
+    for (slot, words) in [
+        (31, [tools, peers[3], 90, 2, 0, 101, 0]),
+        (2, [tools, peers[4], 90, 1, 0, 50, 0]),
+        (0, [bread, peers[4], 90, 2, 0, 7, 0]),
+    ] {
+        expected[slot * RELATIONSHIP_WORDS..(slot + 1) * RELATIONSHIP_WORDS]
+            .copy_from_slice(&words);
+    }
+    let device = crate::simulation::tests::device(64)?;
+    let simulation = Simulation::from_state(scenario, opening, device.clone())?;
+    let trades = device.tensor(&[
+        tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
+    ]);
+    settle_portfolio::launch(
+        &device.client,
+        CubeCount::Static(1, 1, 1),
+        CubeDim::new_1d(1),
+        simulation.config.commercial_launch(),
+        buyer as u32,
+        trades.buffer_arg(),
+    );
+    assert_eq!(
+        device.read_range(&simulation.config.portfolios, start, expected.len())?,
+        expected
+    );
+    Ok(())
+}
+
 fn tools_market() -> anyhow::Result<Scenario> {
     let mut settings = Scenario::baseline(1, 42, Experiment::Baseline)?
         .config()
@@ -226,15 +295,15 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         let ids = &config.broker_directory.actors;
         let slot = ids.iter().position(|&actor| actor == hub as u32).unwrap();
         let row = config.broker_table.meta.num_elements() - ids.len() * Good::COUNT * CACHE_WORDS;
+        let first = row + (Good::Tools as usize - 1) * ids.len() * CACHE_WORDS;
         let words = device.read_range(
             &config.broker_table,
-            row + ((Good::Tools as usize - 1) * ids.len() + slot) * CACHE_WORDS
-                + DIRECT_LISTINGS * LISTING_WORDS,
-            DIRECT_LISTINGS * LISTING_WORDS,
+            first + ids.len() * DIRECT_LISTINGS * LISTING_WORDS,
+            ids.len() * DIRECT_LISTINGS * LISTING_WORDS,
         )?;
         let mut suppliers: Vec<_> = words
-            .chunks_exact(LISTING_WORDS)
-            .map(|listing| listing[0] as usize)
+            .chunks_exact(ids.len() * LISTING_WORDS)
+            .map(|listing| listing[slot] as usize)
             .collect();
         suppliers.sort_unstable();
         let expected = match member {
@@ -720,14 +789,16 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         ] {
             profile_stage(&sim, stage)?;
         }
-        let at = exchange_base(&sim.config) + HEADER + (buyer - first) * FIRM_WORDS;
-        let offer = device.read_range(&sim.config.price_table, at, FIRM_HEADER)?;
-        assert_eq!(offer[Column::QuantityLow as usize], 20);
-        assert_eq!(offer[Column::Risk as usize], 500);
-        assert_eq!(
-            offer[Column::DiscoveryPlan as usize],
-            DiscoveryPlan::Fill as u32
-        );
+        let offer = |column| {
+            device.read_range(
+                &sim.config.price_table,
+                exchange_field(&sim.config, buyer, column),
+                1,
+            )
+        };
+        assert_eq!(offer(Column::QuantityLow)?, [20]);
+        assert_eq!(offer(Column::Risk)?, [500]);
+        assert_eq!(offer(Column::DiscoveryPlan)?, [DiscoveryPlan::Fill as u32]);
         let params = sim.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
@@ -751,21 +822,18 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         )?;
         assert_eq!(forecast[0], 20);
         assert_eq!(forecast[EXPECTED_FEES - REQUESTED_UNITS], 40);
-        let confidence = crate::simulation::gpu::tensor::word_slice(
-            &sim.config.price_table,
-            at + Column::Risk as usize,
-            2,
-        );
-        device.write(&confidence, &[0, 1]);
+        for (column, value) in [(Column::Risk, 0), (Column::Proven, 1)] {
+            device.write(
+                &crate::simulation::gpu::tensor::word_slice(
+                    &sim.config.price_table,
+                    exchange_field(&sim.config, buyer, column),
+                    1,
+                ),
+                &[value],
+            );
+        }
         profile_stage(&sim, SearchStage::QueueBrokerDiscovery)?;
-        assert_eq!(
-            device.read_range(
-                &sim.config.price_table,
-                at + Column::DiscoveryPlan as usize,
-                1
-            )?,
-            [DiscoveryPlan::Fill as u32]
-        );
+        assert_eq!(offer(Column::DiscoveryPlan)?, [DiscoveryPlan::Fill as u32]);
         let mut sim = sim;
         sim.device_market(
             Market::Input(Good::Tools),
@@ -874,7 +942,11 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
         [8, 9, 10].map(|id| history[(scenario.index_of(id).unwrap() - first) * PORTFOLIO_WORDS]);
     assert_eq!(rates, [22, 22, 57]);
     let slot = device.read_range(&directory, broker - first, 1)?[0] as usize;
-    let members = device.read_range(&directory, count - first + REGIONS + 1 + slot, 1)?;
+    let members = device.read_range(
+        &directory,
+        broker_map_words(count - first) + REGIONS + 1 + slot,
+        1,
+    )?;
     assert_eq!(members, [broker as u32]);
     Ok(())
 }
@@ -1043,6 +1115,10 @@ fn exchange_base(config: &Configuration) -> usize {
         + wholesale::quote_words((config.actors - config.first_firm) as usize)
 }
 
+fn exchange_field(config: &Configuration, actor: usize, column: Column) -> usize {
+    exchange_base(config) + HEADER + firm_word(actor - config.first_firm as usize, column as usize)
+}
+
 fn broker_offset(config: &Configuration, broker: u32) -> usize {
     let members = &config.broker_directory.actors;
     let slot = members.iter().position(|id| *id == broker).unwrap();
@@ -1136,10 +1212,13 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     let config = &simulation.config;
     profile_stage(&simulation, SearchStage::ResetExchangeQuotes)?;
     profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
-    let at = |id| exchange_base(config) + HEADER + (id - config.first_firm) as usize * FIRM_WORDS;
     let put = |buyer, column: Column, value| {
         device.write(
-            &word_slice(&config.price_table, at(buyer) + column as usize, 1),
+            &word_slice(
+                &config.price_table,
+                exchange_field(config, buyer as usize, column),
+                1,
+            ),
             &[value],
         )
     };
@@ -1187,12 +1266,24 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     broker_put(brokers[1], BrokerField::ReservedOrders, 2);
     profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
     for (index, buyer) in buyers.into_iter().enumerate() {
-        let releases = device.read_range(
-            &config.price_table,
-            at(buyer) + Column::EarlyRelease as usize,
-            3,
-        )?;
-        assert_eq!(releases, [[3, 0, 0], [0, 0, 6], [0, 4, 0]][index]);
+        let expected = [[3, 0, 0], [0, 0, 6], [0, 4, 0]][index];
+        for (column, value) in [
+            Column::EarlyRelease,
+            Column::FreshRelease,
+            Column::HeldRelease,
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(
+                device.read_range(
+                    &config.price_table,
+                    exchange_field(config, buyer as usize, column),
+                    1
+                )?,
+                [value]
+            );
+        }
     }
     profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
     let reserved = simulation.download()?;
@@ -1299,13 +1390,10 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
         initial.set(Field::Cash, seller, funds);
         let simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
         let config = &simulation.config;
-        let at = exchange_base(config) + HEADER + (buyer - config.first_firm as usize) * FIRM_WORDS;
-        let seller_row =
-            exchange_base(config) + HEADER + (seller - config.first_firm as usize) * FIRM_WORDS;
         device.write(
             &word_slice(
                 &config.price_table,
-                seller_row + Column::Administration as usize,
+                exchange_field(config, seller, Column::Administration),
                 1,
             ),
             &[0],
@@ -1316,7 +1404,11 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
             (Column::SellerDecision, 0),
         ] {
             device.write(
-                &word_slice(&config.price_table, at + column as usize, 1),
+                &word_slice(
+                    &config.price_table,
+                    exchange_field(config, buyer, column),
+                    1,
+                ),
                 &[value],
             );
         }
@@ -1353,7 +1445,11 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
             prior as u32,
         );
         assert_eq!(
-            device.read_range(&config.price_table, at + Column::SellerDecision as usize, 1)?,
+            device.read_range(
+                &config.price_table,
+                exchange_field(config, buyer, Column::SellerDecision),
+                1
+            )?,
             [expected]
         );
     }

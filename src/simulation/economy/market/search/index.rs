@@ -7,9 +7,10 @@ pub(super) const HOUSEHOLD_X_FIELD: u32 = 8;
 pub(super) const HOUSEHOLD_Y_FIELD: u32 = 9;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum SupplySource {
+pub(in crate::simulation) enum SupplySource {
     State,
     Listed,
+    Exchange,
     Grain,
     Index,
 }
@@ -54,7 +55,9 @@ impl Supply {
         actor: u32,
         #[comptime] source: SupplySource,
     ) -> Self {
-        if comptime!(
+        if comptime!(source == SupplySource::Exchange) {
+            exchange::congestion::supply(economy, actor, parameters.traded_good())
+        } else if comptime!(
             source != SupplySource::State
                 || matches!(
                     parameters.market,

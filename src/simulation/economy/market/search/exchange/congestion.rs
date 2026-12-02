@@ -108,6 +108,38 @@ pub(super) fn refresh_household(
 }
 
 #[cube]
+pub(in crate::simulation::economy::market::search) fn supply(
+    economy: &EconomyView<'_>,
+    seller: u32,
+    good: u32,
+) -> index::Supply {
+    let config = economy.ledger.config;
+    let mut supply = index::Supply {
+        quote: 0u32,
+        available: zero(),
+        offered: false,
+        producer: false,
+    };
+    if seller < config.first_firm {
+        let local = index::Supply::new(economy, seller, good);
+        supply.quote = local.quote;
+        supply.available = local.available;
+        supply.offered = local.offered;
+        supply.producer = local.producer;
+    } else {
+        let flags = read(config, seller, comptime!(Column::LiveFlags));
+        supply.quote = read(config, seller, comptime!(Column::LiveAsk));
+        supply.available = ticks(
+            read(config, seller, comptime!(Column::LiveStockLow)),
+            read(config, seller, comptime!(Column::LiveStockHigh)),
+        );
+        supply.offered = flags & 1 != 0;
+        supply.producer = flags & 2 != 0;
+    }
+    supply
+}
+
+#[cube]
 pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters, seller: u32) {
     let config = economy.ledger.config;
     let good = parameters.traded_good();
@@ -121,14 +153,20 @@ pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters,
     write(
         config,
         seller,
-        stock.extract(LOW_WORD),
+        supply.available.extract(LOW_WORD),
         comptime!(Column::LiveStockLow),
     );
     write(
         config,
         seller,
-        stock.extract(HIGH_WORD),
+        supply.available.extract(HIGH_WORD),
         comptime!(Column::LiveStockHigh),
+    );
+    write(
+        config,
+        seller,
+        u32::cast_from(supply.offered) | u32::cast_from(supply.producer) << 1,
+        comptime!(Column::LiveFlags),
     );
     let book = relationships::portfolio(config, seller);
     let date = words[book + comptime!(FAILED_DAY)].load();
@@ -163,7 +201,20 @@ pub(in crate::simulation::economy) fn risk(config: &EconomyConfig, buyer: u32, s
 
 #[cube]
 pub(in crate::simulation::economy) fn expected(amount: Ticks, risk: u32) -> Ticks {
-    ratio_fixed(amount, 1000 - min(risk, 1000), 1000u32).value
+    let retention = 1000 - min(risk, 1000);
+    let mut result = amount;
+    if risk > 0 {
+        let units = amount.extract(LOW_WORD);
+        if amount.extract(HIGH_WORD) == 0 {
+            result = ticks(
+                (units / 1000) * retention + ((units % 1000) * retention) / 1000,
+                0,
+            );
+        } else {
+            result = ratio_fixed(amount, retention, 1000u32).value;
+        }
+    }
+    result
 }
 
 #[cube]

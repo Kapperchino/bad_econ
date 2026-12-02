@@ -223,10 +223,22 @@ impl<'a> OrderSearch<'a> {
             && matches!(simulation.device.cube, Device::Metal(_))
     }
 
-    fn lists_input_offers(&self, simulation: &Simulation) -> bool {
-        matches!(self.round.market, Market::Input(good) if !matches!(good, Good::Bread | Good::Grain | Good::Flour))
+    fn input_offers(&self, simulation: &Simulation) -> Option<search::SupplySource> {
+        let listed = matches!(self.round.market, Market::Input(good) if !matches!(good, Good::Bread | Good::Grain | Good::Flour))
             && self.round.count >= 4096
-            && matches!(simulation.device.cube, Device::Metal(_))
+            && matches!(simulation.device.cube, Device::Metal(_));
+        match listed {
+            true if self.round.parameters.discovery.indexed()
+                && search::exchange::applies(
+                    simulation.config.commercial_networks,
+                    self.round.market,
+                ) =>
+            {
+                Some(search::SupplySource::Exchange)
+            }
+            true => Some(search::SupplySource::Listed),
+            false => None,
+        }
     }
 
     fn caches_staple_shops(&self, simulation: &Simulation) -> bool {
@@ -317,7 +329,7 @@ impl<'a> OrderSearch<'a> {
                 self.launch(simulation, SearchStage::QuoteMasks);
             }
         }
-        if self.lists_input_offers(simulation) {
+        if self.input_offers(simulation) == Some(search::SupplySource::Listed) {
             self.launch(simulation, SearchStage::ListInputOffers);
         }
         if self.indexes_bread(simulation) {
@@ -409,7 +421,7 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, RoadCandidates);
         }
         let stage = match (self.round.market, grain) {
-            _ if self.lists_input_offers(simulation) => SearchInputOffers,
+            _ if self.input_offers(simulation).is_some() => SearchInputOffers,
             _ if self.indexes_bread(simulation) => SearchBreadOffers,
             (Market::Household, _) => SearchBreadPool,
             (Market::Consumer(_), _) => SearchSpatialFuel,
@@ -524,6 +536,17 @@ impl<'a> OrderSearch<'a> {
 
     fn dispatch(&self, simulation: &Simulation, stage: SearchStage) {
         use SearchStage::*;
+        let hardware = &simulation.device.client.properties().hardware;
+        let stage = match (
+            stage,
+            &simulation.device.cube,
+            self.round.parameters.scan,
+            hardware.plane_size_min,
+            hardware.plane_size_max,
+        ) {
+            (RequestBroker, Device::Metal(_), ScanMode::Plane, 32, 32) => RequestBrokerPlane,
+            _ => stage,
+        };
         let dispatch_stage = match stage {
             ScanBrokerRelationships => RequestBroker,
             ScanRegionalBrokers => DiscoverBrokers,
@@ -533,7 +556,7 @@ impl<'a> OrderSearch<'a> {
             (PrepareSelected | SortOrderTiles | RefreshBreadOffers, Device::Metal(_)) => 256,
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
-                | FillBreadOrders | DiscoverBrokers | DiscoverRetryBrokers,
+                | FillBreadOrders | RequestBrokerPlane | DiscoverBrokers | DiscoverRetryBrokers,
                 _,
             ) => 32,
             (SearchIndexed | EmptySort | FilterBuyers | Prepare | PrepareCandidates, _) => 256,
@@ -552,6 +575,11 @@ impl<'a> OrderSearch<'a> {
             crate::simulation::runtime::profiling::MarketProfile::Frozen
         ) {
             program.allocation_reference = Feature::Enabled;
+        }
+        if matches!(stage, ResetExchangeQuotes | SearchInputOffers) {
+            program.input_offers = self
+                .input_offers(simulation)
+                .unwrap_or(search::SupplySource::Listed);
         }
         program.buyers = self.buyers;
         program.quote_source = self.quote_source(simulation);
@@ -710,7 +738,6 @@ impl<'a> OrderSearch<'a> {
                 | RequestBroker
                 | QueueBrokerDiscovery
                 | QueueBrokerShortfalls
-                | DiscoverRetryBrokers
                 | PublishBrokerOrders,
                 Device::Metal(_),
             ) => CubeCount::Static(groups.clamp(1, 32) as u32, 1, 1).into(),
@@ -722,12 +749,19 @@ impl<'a> OrderSearch<'a> {
                 | PublishBrokerOrders,
                 _,
             ) => orders::dispatch(dispatches, orders::SEARCH_COMPACT_DISPATCH, groups),
-            (DiscoverBrokers, Device::Metal(_)) => CubeCount::Static(
-                (count - simulation.config.first_firm as usize).clamp(1, 256) as u32,
-                1,
-                1,
-            )
-            .into(),
+            (RequestBrokerPlane, _)
+            | (DiscoverBrokers | DiscoverRetryBrokers, Device::Metal(_)) => {
+                let limit = match (stage, self.round.market) {
+                    (DiscoverBrokers, Market::Input(Good::Grain | Good::Flour)) => 4096,
+                    (
+                        DiscoverBrokers,
+                        Market::Input(Good::Bread | Good::Tools | Good::Locomotives),
+                    ) => 1024,
+                    _ => 256,
+                };
+                let firms = count - simulation.config.first_firm as usize;
+                CubeCount::Static(firms.clamp(1, limit) as u32, 1, 1).into()
+            }
             (DiscoverBrokers | DiscoverRetryBrokers, _) => simulation
                 .config
                 .commercial_orders

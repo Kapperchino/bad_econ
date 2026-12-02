@@ -4,8 +4,8 @@ use super::{ranking::MatchSelection, *};
 impl SearchInput {
     pub(super) fn match_suppliers(&mut self) {
         let source = comptime!(match self.program.stage {
-            SearchStage::SearchStapleFirms | SearchStage::SearchInputOffers =>
-                index::SupplySource::Listed,
+            SearchStage::SearchStapleFirms => index::SupplySource::Listed,
+            SearchStage::SearchInputOffers => self.program.input_offers,
             SearchStage::SearchIndexed => index::SupplySource::Index,
             SearchStage::SearchGrain => index::SupplySource::Grain,
             _ => index::SupplySource::State,

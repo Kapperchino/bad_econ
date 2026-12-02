@@ -185,6 +185,8 @@ impl Simulation {
                     &self.device,
                     rows,
                     self.config.map_size,
+                    self.config.commercial_networks,
+                    &self.config.broker_directory,
                 )
             });
         let spatial = match plan.transition {

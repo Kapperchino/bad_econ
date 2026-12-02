@@ -140,6 +140,20 @@ impl CandidateTile {
             relevant = !(lt(supply.available, buyer.input_target)
                 && lt(supply.available, selection.proposal.quantity));
         }
+        if comptime!(
+            matches!(
+                source,
+                index::SupplySource::Listed | index::SupplySource::Exchange
+            ) && matches!(parameters.market, MarketFlag::Input(_))
+        ) && !household
+            && selection.proposal.peer != NO_ACTOR
+        {
+            let target = buyer.input_target;
+            let shortage = positive(target, supply.available);
+            relevant = supply.offered
+                && (target.extract(HIGH_WORD) != 0
+                    || shortage.extract(LOW_WORD) <= selection.score.extract(HIGH_WORD));
+        }
         let mut trip = 0u32;
         if relevant {
             trip = economy.actors.distance(buyer.id, firm);

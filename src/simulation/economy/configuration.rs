@@ -696,6 +696,8 @@ impl Configuration {
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
+        let same_broker_map = super::market::search::exchange::broker_map_words(firms)
+            == super::market::search::exchange::broker_map_words(old_firms);
         let same_prices = self.map_size == config.map_size
             && self.search_radius == config.search_radius
             && self.shipment_speed == config.shipment_speed
@@ -721,7 +723,7 @@ impl Configuration {
                     scenario.population_rows(),
                 ),
             ),
-            match firms == old_firms && directory == self.broker_directory {
+            match same_broker_map && directory == self.broker_directory {
                 true => self.broker_table.clone(),
                 false => directory.buffer(device, scenario.population_rows(), firms),
             },
@@ -877,6 +879,8 @@ impl Configuration {
                 device,
                 &state.actors,
                 config.map_size,
+                config.commercial_networks,
+                &broker_directory,
             ),
             grain_farms: device.tensor(
                 &state

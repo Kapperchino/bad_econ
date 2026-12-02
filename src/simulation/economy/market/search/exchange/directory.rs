@@ -3,6 +3,11 @@ use crate::domain::{ActorRows, State, enterprise::EnterpriseModel};
 use std::sync::Arc;
 
 #[cube]
+pub(in crate::simulation) fn broker_map_words(firms: usize) -> usize {
+    (firms + 255) / 256 * 256
+}
+
+#[cube]
 pub(super) fn region_offsets(config: &EconomyConfig) -> usize {
     active_brokers(config) + 2 * ceildiv(config.brokers, 32) as usize
 }
@@ -13,13 +18,18 @@ pub(super) fn members(config: &EconomyConfig) -> usize {
 }
 
 #[cube]
+pub(super) fn masks(config: &EconomyConfig) -> usize {
+    members(config) + config.brokers as usize
+}
+
+#[cube]
 pub(super) fn index(input: &SearchInput) {
     let config = &input.config;
     if CUBE_POS == 0 && config.brokers > 0 {
         let brokers = &config.commercial().brokers;
-        let masks = active_brokers(config);
+        let active = active_brokers(config);
         let words = ceildiv(config.brokers, 32);
-        let ranks = masks + words as usize;
+        let ranks = active + words as usize;
         let list = members(config);
         let mut total = 0u32;
         let mut block = 0u32;
@@ -27,7 +37,7 @@ pub(super) fn index(input: &SearchInput) {
             let word = block + UNIT_POS;
             let mut mask = 0u32;
             if word < words {
-                mask = brokers[masks + word as usize].load();
+                mask = brokers[active + word as usize].load();
             }
             let count = mask.count_ones();
             let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan));
@@ -37,7 +47,13 @@ pub(super) fn index(input: &SearchInput) {
             }
             while mask != 0 {
                 let slot = word * 32 + mask.trailing_zeros();
-                brokers[list + rank as usize].store(broker_at(config, slot));
+                let broker = broker_at(config, slot);
+                brokers[list + rank as usize].store(broker);
+                brokers[masks(config) + rank as usize].store(broker_value(
+                    config,
+                    broker,
+                    comptime!(BrokerField::EligibleListings),
+                ));
                 mask &= mask - 1;
                 rank += 1;
             }
@@ -48,11 +64,13 @@ pub(super) fn index(input: &SearchInput) {
         sync_storage();
         let mut region = UNIT_POS;
         while region <= comptime!(REGIONS as u32) {
-            let end = brokers[(config.actors - config.first_firm + region) as usize].load();
+            let end = brokers
+                [broker_map_words((config.actors - config.first_firm) as usize) + region as usize]
+                .load();
             let mut offset = total;
             if end < config.brokers {
                 let word = (end / 32) as usize;
-                let mask = brokers[masks + word].load();
+                let mask = brokers[active + word].load();
                 offset =
                     brokers[ranks + word].load() + (mask & ((1u32 << (end % 32)) - 1)).count_ones();
             }
@@ -139,14 +157,14 @@ impl BrokerDirectory {
         first: usize,
         firms: usize,
     ) -> burn_wgpu::CubeTensor {
-        let length = firms
+        let length = broker_map_words(firms)
             + REGIONS
             + 1
             + self.actors.len() * (1 + BROKER_WORDS)
             + 2 * self.actors.len().div_ceil(32)
             + REGIONS
             + 1
-            + self.actors.len();
+            + 2 * self.actors.len();
         let buffer = device.empty(length);
         device.clear(&buffer);
         self.write_members(device, &buffer, first, firms);
@@ -160,9 +178,10 @@ impl BrokerDirectory {
         first: usize,
         firms: usize,
     ) {
-        let directory = firms + REGIONS + 1;
+        let regions = broker_map_words(firms);
+        let directory = regions + REGIONS + 1;
         let mut words = vec![u32::MAX; directory + self.actors.len()];
-        words[firms..directory].copy_from_slice(&self.starts);
+        words[regions..directory].copy_from_slice(&self.starts);
         words[directory..].copy_from_slice(&self.actors);
         for (slot, &actor) in self.actors.iter().enumerate() {
             words[actor as usize - first] = slot as u32;

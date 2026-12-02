@@ -75,16 +75,30 @@ pub(in crate::simulation) struct CommercialOrders {
 }
 
 impl CommercialOrders {
-    pub fn new(device: &Device, actors: &ActorRows, map_size: u32) -> Self {
+    pub fn new(
+        device: &Device,
+        actors: &ActorRows,
+        map_size: u32,
+        networks: CommercialNetworks,
+        brokers: &market::search::exchange::BrokerDirectory,
+    ) -> Self {
         let height = map_size.div_ceil(BID_ROWS);
-        let mut firms = actors.firm_indices().collect::<Vec<_>>();
+        let mut firms: Vec<_> = match networks {
+            CommercialNetworks::Enabled | CommercialNetworks::Information => {
+                brokers.actors.iter().map(|&id| id as usize).collect()
+            }
+            CommercialNetworks::Disabled | CommercialNetworks::Relationships => {
+                actors.firm_indices().collect()
+            }
+        };
         firms.sort_by_cached_key(|&firm| {
             let position = actors.at(firm).position;
             (position.y / height, position.x, firm)
         });
         let count = firms.len();
         let prefix = BID_COLUMNS * count + BID_BORDER_WORDS;
-        let layout = parallel::ScanHierarchy::new(prefix, count, device.workgroup, 1);
+        let blocks = count.div_ceil(device.workgroup as usize);
+        let layout = parallel::ScanHierarchy::new(prefix + count, blocks, device.workgroup, 1);
         let mut bids = vec![0; layout.end];
         let borders = &mut bids[BID_COLUMNS * count..][..BID_BORDERS];
         for &firm in &firms {
@@ -139,8 +153,8 @@ impl CommercialOrders {
             parallel::scan(
                 device,
                 &self.bids,
-                BID_COLUMNS * self.count + BID_BORDER_WORDS,
-                self.count,
+                (BID_COLUMNS + 1) * self.count + BID_BORDER_WORDS,
+                self.count.div_ceil(device.workgroup as usize),
             );
             index_bids::launch(
                 &device.client,
@@ -187,6 +201,7 @@ fn publish_bids(
 ) {
     parameters.refresh(&mut config);
     let slot = ABSOLUTE_POS;
+    let mut active = 0u32;
     if slot < firms.len() {
         let firm = firms[slot];
         let mut economy = EconomyView::new(state, actors, &config);
@@ -232,18 +247,41 @@ fn publish_bids(
                 }
             }
         }
-        let record = comptime!(BID_FIELDS) * slot;
-        bids[record] = unit_price;
-        bids[record + 1] = quantity.extract(LOW_WORD);
-        bids[record + 2] = quantity.extract(HIGH_WORD);
-        bids[record + 3] = budget.extract(LOW_WORD);
-        bids[record + 4] = budget.extract(HIGH_WORD);
-        let prefix = comptime!(BID_COLUMNS) * firms.len() + comptime!(BID_BORDER_WORDS);
-        bids[prefix + slot] = u32::cast_from(!equal(budget, zero()));
+        active = u32::cast_from(!equal(budget, zero()));
+        if active > 0 {
+            let record = comptime!(BID_FIELDS) * slot;
+            bids[record] = unit_price;
+            bids[record + 1] = quantity.extract(LOW_WORD);
+            bids[record + 2] = quantity.extract(HIGH_WORD);
+            bids[record + 3] = budget.extract(LOW_WORD);
+            bids[record + 4] = budget.extract(HIGH_WORD);
+        }
         let mailbox = comptime!(MAILBOX_START) + firm as usize;
         inbox[mailbox] = 0;
         inbox[mailbox + config.actors as usize] = 0;
     }
+    let prefix = comptime!(BID_COLUMNS) * firms.len() + comptime!(BID_BORDER_WORDS);
+    let rank = parallel::scan_prefix(active, comptime!(parameters.scan));
+    if slot < firms.len() {
+        bids[prefix + slot] = rank.inclusive;
+    }
+    if UNIT_POS == 0 && CUBE_POS < ceildiv(firms.len() as u32, CUBE_DIM) as usize {
+        bids[prefix + firms.len() + CUBE_POS] = rank.total;
+    }
+}
+
+#[cube]
+fn bid_prefix(bids: &[u32], prefix: usize, firms: u32, end: u32) -> u32 {
+    let mut total = 0u32;
+    if end > 0 {
+        let slot = end - 1;
+        total = bids[prefix + slot as usize];
+        let block = slot / CUBE_DIM;
+        if block > 0 {
+            total += bids[prefix + firms as usize + block as usize - 1];
+        }
+    }
+    total
 }
 
 #[cube(launch)]
@@ -254,13 +292,13 @@ fn index_bids(actors: &[u32], firms: &[u32], bids: &mut [u32]) {
     if slot < comptime!(BID_BORDERS as u32) {
         let border = count as usize * comptime!(BID_COLUMNS) + slot as usize;
         let end = bids[border];
-        bids[border + comptime!(BID_BORDERS)] =
-            select(end > 0, bids[prefix + (max(end, 1) - 1) as usize], 0);
+        bids[border + comptime!(BID_BORDERS)] = bid_prefix(&*bids, prefix, count, end);
     }
     if slot < count {
         let end = bids[prefix + slot as usize];
-        let start = select(slot > 0, bids[prefix + (max(slot, 1) - 1) as usize], 0);
+        let start = select(UNIT_POS > 0, bids[prefix + (max(slot, 1) - 1) as usize], 0);
         if end > start {
+            let start = bid_prefix(&*bids, prefix, count, slot + 1) - 1;
             let buyers = ActorTable::new(actors);
             let buyer = firms[slot as usize];
             let record =
@@ -481,8 +519,7 @@ fn submit_surplus(
 ) {
     parameters.refresh(&mut config);
     let seller = first_seller + ABSOLUTE_POS as u32;
-    let prefix = firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS);
-    let count = bids[prefix + (firms - 1) as usize];
+    let count = bids[firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS - 1)];
     if seller < config.actors && count > 0 {
         let mut economy = EconomyView::new(state, actors, &config);
         let output = economy.actors.kind(seller).output();

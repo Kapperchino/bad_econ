@@ -127,10 +127,17 @@ impl MarketRound<'_> {
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
         let mut key = self.graph_key(simulation);
-        if let (GraphScope::SingleInput, MarketBuyers::SellerRetries(count)) = (key.scope, buyers) {
-            let capacity = input_capacity(count, self.count);
-            key.scope = GraphScope::SellerRecovery { capacity };
-        }
+        key.scope = match (key.scope, buyers, key.routing) {
+            (GraphScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
+                GraphScope::SellerRecovery {
+                    capacity: input_capacity(count, self.count),
+                }
+            }
+            (GraphScope::SingleInput, MarketBuyers::All, RouteAvailability::Available) => {
+                GraphScope::PrepareSingleInput
+            }
+            (scope, _, _) => scope,
+        };
         match key.scope {
             GraphScope::SingleInput => {
                 let round = Self {
@@ -169,7 +176,9 @@ impl MarketRound<'_> {
                     activity: None,
                 })
             }
-            GraphScope::PrepareOrders => self.submit_sparse_input(simulation, key),
+            GraphScope::PrepareOrders | GraphScope::PrepareSingleInput => {
+                self.submit_sparse_input(simulation, key)
+            }
             _ => {
                 let sort_source = match self.parameters.clock {
                     MarketClock::Scalars => self.prepare_and_settle(simulation)?,

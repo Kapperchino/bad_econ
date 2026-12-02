@@ -32,6 +32,7 @@ pub(in crate::simulation) mod grain;
 mod index;
 pub(super) mod local;
 pub(in crate::simulation::economy) mod relationships;
+pub(in crate::simulation) use index::SupplySource;
 pub(in crate::simulation) use local::LOCAL_SIDE;
 mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
@@ -92,6 +93,7 @@ pub(in crate::simulation) enum SearchStage {
     ForwardExchangeListings,
     ExtendExchangeListings,
     RequestBroker,
+    RequestBrokerPlane,
     QueueBrokerDiscovery,
     DiscoverBrokers,
     QueueBrokerShortfalls,
@@ -166,6 +168,7 @@ pub(in crate::simulation) struct SearchProgram {
     pub(in crate::simulation) directory: ShopDirectory,
     pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
+    pub(in crate::simulation) input_offers: SupplySource,
     pub(in crate::simulation) allocation_reference: Feature,
     pub(in crate::simulation) commercial_metrics: configuration::Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
@@ -207,6 +210,7 @@ impl SearchStage {
             directory: ShopDirectory::Build,
             local_shops: Feature::Disabled,
             quote_source: QuoteSource::FromLedger,
+            input_offers: SupplySource::Listed,
             allocation_reference: Feature::Disabled,
             commercial_metrics: configuration::Feature::Disabled,
             consumer_reserves: ConsumerReserves::Ledger,
@@ -337,7 +341,12 @@ impl GpuPass<SearchInput> for Search {
                     wholesale::refresh_offers(&mut input);
                     input.list_input_offers();
                 }
-                SearchStage::ResetExchangeQuotes => exchange::reset(&mut input),
+                SearchStage::ResetExchangeQuotes => {
+                    if comptime!(input.program.input_offers == SupplySource::Exchange) {
+                        wholesale::refresh_offers(&mut input);
+                    }
+                    exchange::reset(&mut input);
+                }
                 SearchStage::BuildExchangeQuotes => exchange::list(&mut input),
                 SearchStage::ShareExchangeListings => {
                     exchange::share(&mut input, comptime!(exchange::Propagation::First))
@@ -349,9 +358,9 @@ impl GpuPass<SearchInput> for Search {
                     exchange::share(&mut input, comptime!(exchange::Propagation::Third))
                 }
                 SearchStage::LocateBrokerCustomers => exchange::locate_customers(&input),
-                SearchStage::RequestBroker | SearchStage::ScanBrokerRelationships => {
-                    exchange::request(&mut input)
-                }
+                SearchStage::RequestBroker
+                | SearchStage::RequestBrokerPlane
+                | SearchStage::ScanBrokerRelationships => exchange::request(&mut input),
                 SearchStage::QueueBrokerDiscovery => exchange::enqueue(&mut input),
                 SearchStage::QueueBrokerShortfalls => exchange::queue_shortfalls(&input),
                 SearchStage::RetryBrokerCapacity => exchange::retry_capacity(&input),
