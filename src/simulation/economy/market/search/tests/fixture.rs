@@ -129,11 +129,11 @@ impl SearchProbe {
                 normal_day_minutes: 1440,
                 work_cost_per_minute: 0,
                 desired_wage: 1000,
-                mandate: 500,
-                withdrawal: 0,
-                alternatives: 0,
-                concentration: 0,
-                replacements: 0,
+                mandate: crate::domain::PerMille::literal(500),
+                withdrawal: crate::domain::PerMille::ZERO,
+                alternatives: crate::domain::PerMille::ZERO,
+                concentration: crate::domain::PerMille::ZERO,
+                replacements: crate::domain::PerMille::ZERO,
             });
         }
         let scenario = Scenario::new(config)?;

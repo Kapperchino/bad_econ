@@ -312,7 +312,7 @@ impl DemographyRuntime {
                 retirement_age: config.retirement_age_years * DAYS_PER_YEAR,
                 births: config.annual_births_per_million_fertile_women,
                 spacing: config.birth_spacing_days,
-                work_food: config.work_food_per_mille,
+                work_food: config.work_food_per_mille.get(),
                 reference_minutes: mortality.reference_work_minutes_per_year,
                 famine: mortality.famine_daily_ppm_at_thirty_days,
                 recovery: mortality.exposure_recovery_per_day,

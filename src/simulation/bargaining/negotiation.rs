@@ -41,11 +41,11 @@ impl BargainingConfig {
                 normal_day_minutes: policy.normal_day_minutes,
                 work_cost_per_minute: policy.work_cost_per_minute,
                 desired_wage: policy.desired_wage,
-                mandate: policy.mandate,
-                withdrawal: policy.withdrawal,
-                alternatives: policy.alternatives,
-                concentration: policy.concentration,
-                replacements: policy.replacements,
+                mandate: policy.mandate.get(),
+                withdrawal: policy.withdrawal.get(),
+                alternatives: policy.alternatives.get(),
+                concentration: policy.concentration.get(),
+                replacements: policy.replacements.get(),
             },
         }
     }

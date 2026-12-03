@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         enterprise::{HouseholdProduction, Ownership, OwnershipShare},
@@ -14,7 +15,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         .config()
         .clone();
     config.firms = 6;
-    config.entrepreneurship.interested_per_mille = 1000;
+    config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     config.household_production = HouseholdProduction::industrial();
     config.land_access = Some(enterprise::LandAccess {
         total_plots: 1,
@@ -28,7 +29,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.distribution_rate = 0;
     config.forecast_weight = 0;
-    config.behavior.price_response = 0;
+    config.behavior.price_response = PerMille::ZERO;
     config.prices = [10, 15, 45];
     config.population = Some(Population {
         households: (1..=252)
@@ -102,7 +103,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         handling_minutes: 60,
         units_per_shift: 100,
         reserve_days: 3,
-        margin_per_mille: 250,
+        margin_per_mille: PerMille::literal(250),
     }];
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;

@@ -1049,7 +1049,7 @@ mod tests {
             handling_minutes: 60,
             units_per_shift: 1,
             reserve_days: 3,
-            margin_per_mille: 100,
+            margin_per_mille: crate::domain::PerMille::literal(100),
         }];
         let scenario = Scenario::new(config)?;
         let buyer = scenario.index_of(2).expect("seeded distributor");

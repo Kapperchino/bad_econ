@@ -1,4 +1,5 @@
-use super::{Actor, ActorKind, Field, Good, Position, Scenario, ScenarioConfig, State};
+use super::policy::policy_document;
+use super::{Actor, ActorKind, Field, Good, PerMille, Position, Scenario, ScenarioConfig, State};
 use crate::arithmetic::add;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -72,36 +73,38 @@ impl Technique {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct BehaviorPolicy {
-    pub work_fatigue: u32,
-    pub rest_recovery: u32,
-    pub wage_increment: u32,
-    pub price_response: u32,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "BehaviorDocument")]
+    pub struct BehaviorPolicy from #[serde(deny_unknown_fields)] BehaviorDocument {
+        pub work_fatigue: PerMille,
+        pub rest_recovery: PerMille,
+        pub wage_increment: u32,
+        pub price_response: PerMille,
+    }
 }
 impl Default for BehaviorPolicy {
     fn default() -> Self {
         Self {
-            work_fatigue: 10,
-            rest_recovery: 20,
+            work_fatigue: PerMille::literal(10),
+            rest_recovery: PerMille::literal(20),
             wage_increment: 1,
-            price_response: 1000,
+            price_response: PerMille::WHOLE,
         }
     }
 }
-impl BehaviorPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
-        let scaled = [
-            policy.work_fatigue,
-            policy.rest_recovery,
-            policy.price_response,
-        ];
-        match scaled.into_iter().all(|value| value <= 1000) && policy.wage_increment <= 10_000 {
+impl TryFrom<BehaviorDocument> for BehaviorPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: BehaviorDocument) -> Result<Self> {
+        let policy = document.policy();
+        match policy.wage_increment <= 10_000 {
             true => Ok(policy),
             false => Err(anyhow!("behavior policy exceeds fixed-point bounds")),
         }
     }
+}
+impl BehaviorPolicy {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

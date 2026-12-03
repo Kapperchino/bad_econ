@@ -22,7 +22,7 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
     let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
         .config()
         .clone();
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     config.commute_speed = 1;
     config.delivery_penalty = 10_000;
     config.household_liquidity = HouseholdLiquidity::Uniform;
@@ -195,7 +195,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
     let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
         .config()
         .clone();
-    config.entrepreneurship.interested_per_mille = 1000;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::WHOLE;
     config.household_liquidity = HouseholdLiquidity::Uniform;
     config.household_cash = 1_000_000;
     let scenario = Scenario::new(config)?;

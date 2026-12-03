@@ -48,7 +48,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     let mut config = Scenario::baseline(3, 91, Experiment::Baseline)?
         .config()
         .clone();
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     config.distribution_rate = 0;
     config.household_production = enterprise::HouseholdProduction::industrial();
     config.population = Some(Population {

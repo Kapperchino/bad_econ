@@ -843,8 +843,8 @@ impl Configuration {
             lanes: LaneTable::single(device),
             heating_per_person: crate::domain::calendar::Weather::on_day(state.day)
                 .heating_units_per_person,
-            small_business_expansion: config.expansion.small_business_per_mille,
-            industrial_expansion: config.expansion.industrial_per_mille,
+            small_business_expansion: config.expansion.small_business_per_mille.get(),
+            industrial_expansion: config.expansion.industrial_per_mille.get(),
             cartage_accounts: cartage.accounts,
             cartage_firms: cartage.firms,
             rental_accounts: device.tensor(&rentals.words()),
@@ -973,16 +973,16 @@ impl Configuration {
             reserve_low: config.reserve as u32,
             reserve_high: (config.reserve >> WORD_BITS) as u32,
             spatial_side: config.map_size.div_ceil(config.search_radius),
-            work_fatigue: config.behavior.work_fatigue,
-            rest_recovery: config.behavior.rest_recovery,
+            work_fatigue: config.behavior.work_fatigue.get(),
+            rest_recovery: config.behavior.rest_recovery.get(),
             wage_increment: config.behavior.wage_increment,
             starting_wage: config.wage,
-            price_response: config.behavior.price_response,
+            price_response: config.behavior.price_response.get(),
             household_policy: Feature::from(config.household_policy.as_ref()),
             fatigue_response: config
                 .household_policy
                 .as_ref()
-                .map_or(0, |policy| policy.fatigue_response),
+                .map_or(0, |policy| policy.fatigue_response.get()),
             rest_minutes: config
                 .household_policy
                 .as_ref()

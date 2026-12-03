@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{railway::*, *},
     simulation::Simulation,
@@ -15,12 +16,12 @@ fn network() -> Result<ScenarioConfig> {
     config.coverage = 2;
     config.forecast_weight = 0;
     config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.behavior = BehaviorPolicy {
-        work_fatigue: 0,
-        rest_recovery: 0,
+        work_fatigue: PerMille::ZERO,
+        rest_recovery: PerMille::ZERO,
         wage_increment: 0,
-        price_response: 0,
+        price_response: PerMille::ZERO,
     };
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];
@@ -390,7 +391,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
         handling_minutes: 5,
         units_per_shift: 24,
         reserve_days: 3,
-        margin_per_mille: 250,
+        margin_per_mille: PerMille::literal(250),
     });
     let scenario = Scenario::new(config)?;
     let mut state = scenario.initial()?;

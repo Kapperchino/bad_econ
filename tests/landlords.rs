@@ -1,6 +1,7 @@
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         property::{ProjectStatus, PropertyConfig, PropertyRegion, PropertySnapshot},
@@ -16,15 +17,15 @@ fn rentals() -> Result<ScenarioConfig> {
     config.economy = Economy::Industrial;
     config.firms = 3;
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 1000,
-        industrial_per_mille: 1000,
+        small_business_per_mille: PerMille::WHOLE,
+        industrial_per_mille: PerMille::WHOLE,
     };
     config.prices = [1; 3];
     config.coverage = 2;
     config.forecast_weight = 0;
     config.distribution_rate = 0;
-    config.behavior.price_response = 0;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.behavior.price_response = PerMille::ZERO;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.rent = Some(RentPolicy {
         household_daily: 10,
         firm_daily: 10,
@@ -107,8 +108,8 @@ fn region(plots: u32) -> PropertyConfig {
 fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()> {
     let mut config = rentals()?;
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 0,
-        industrial_per_mille: 0,
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
     };
     config.distribution_rate = 1000;
     config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
@@ -172,8 +173,8 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
 fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> Result<()> {
     let mut config = rentals()?;
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 0,
-        industrial_per_mille: 0,
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
     };
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].technique = Technique::new(60, 1, 1)?;

@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         enterprise::{EnterpriseState, HouseholdProduction, LandAccess, LandGrant},
@@ -19,15 +20,15 @@ fn development() -> Result<ScenarioConfig> {
     config.economy = Economy::Industrial;
     config.firms = 4;
     config.household_production = HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.coverage = 2;
     config.forecast_weight = 0;
     config.distribution_rate = 0;
     config.behavior = BehaviorPolicy {
-        work_fatigue: 0,
-        rest_recovery: 0,
+        work_fatigue: PerMille::ZERO,
+        rest_recovery: PerMille::ZERO,
         wage_increment: 0,
-        price_response: 0,
+        price_response: PerMille::ZERO,
     };
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];

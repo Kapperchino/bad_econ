@@ -1,3 +1,4 @@
+use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::domain::{
     BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, PayrollPolicy,
     Population, RentPolicy, ResourceMap, bargaining, company, demography, enterprise, finance,
@@ -5,8 +6,6 @@ use crate::domain::{
 };
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-
-pub const SCENARIO_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 pub enum Experiment {
@@ -31,7 +30,7 @@ macro_rules! scenario_config {
 scenario_config! {
     #[serde(default)]
     pub economy: Economy,
-    pub version: u32,
+    pub version: ScenarioVersion,
     pub seed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people: Option<u32>,
@@ -139,7 +138,7 @@ impl ScenarioConfig {
 
     pub fn separate_stores(&self) -> bool {
         !self.stores.is_empty()
-            || (self.version >= 8
+            || (self.version.supports(ScenarioFeature::SeparateStores)
                 && (self.economy == Economy::Industrial || !self.distributors.is_empty()))
     }
 
@@ -155,14 +154,11 @@ impl ScenarioConfig {
             config.demography.initial_household_members = 1;
         }
         config.minimum_price = 1;
-        config.food = config.food.map(food::FoodPolicy::new).transpose()?;
         config.property = config
             .property
             .take()
             .map(|property| property::PropertyConfig::new(property, config.map_size))
             .transpose()?;
-        config.entrepreneurship = enterprise::EntrepreneurshipPolicy::new(config.entrepreneurship)?;
-        config.expansion = enterprise::ExpansionPolicy::new(config.expansion)?;
         config.companies = config
             .companies
             .into_iter()
@@ -173,46 +169,17 @@ impl ScenarioConfig {
             .into_iter()
             .map(enterprise::Ownership::new)
             .collect::<Result<Vec<_>>>()?;
-        config.distributors = config
-            .distributors
-            .into_iter()
-            .map(enterprise::MerchantSite::new)
-            .collect::<Result<Vec<_>>>()?;
-        config.stores = config
-            .stores
-            .into_iter()
-            .map(enterprise::MerchantSite::new)
-            .collect::<Result<_>>()?;
-        config.land_access = config
-            .land_access
-            .map(enterprise::LandAccess::new)
-            .transpose()?;
-        for setting in &mut config.working_conditions {
-            setting.conditions = enterprise::WorkingConditions::new(setting.conditions)?;
-        }
-        config.demography = demography::DemographicPolicy::new(config.demography)?;
-        config.household_production =
-            enterprise::HouseholdProduction::new(config.household_production)?;
-        config.bargaining = config
-            .bargaining
-            .take()
-            .map(bargaining::BargainingPolicy::new)
-            .transpose()?;
         config.household_policy = config
             .household_policy
             .take()
             .map(|policy| HouseholdPolicy::new(policy, config.reserved_minutes))
             .transpose()?;
-        config.payroll = config.payroll.take().map(PayrollPolicy::new).transpose()?;
-        config.rent = config.rent.map(RentPolicy::new).transpose()?;
-        config.behavior = BehaviorPolicy::new(config.behavior)?;
         config.population = config
             .population
             .take()
             .map(|population| Population::new(population, &config))
             .transpose()?;
         let bounds = [
-            (2..=SCENARIO_VERSION).contains(&config.version),
             match config.people {
                 Some(people) => (1..=1_000_000_000).contains(&people),
                 None => ScenarioConfig::HOUSEHOLDS.contains(&config.households),
@@ -268,7 +235,7 @@ impl ScenarioConfig {
         };
         let mut config = Self {
             economy: Economy::Agrarian,
-            version: SCENARIO_VERSION,
+            version: ScenarioVersion::CURRENT,
             seed,
             people: None,
             cohort_sizes: CohortSizes::default(),

@@ -1,6 +1,7 @@
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
 use bad_econ::domain::*;
 
 fn scenario() -> Result<Scenario> {
@@ -9,10 +10,10 @@ fn scenario() -> Result<Scenario> {
         .clone();
     config.distribution_rate = 0;
     config.behavior = BehaviorPolicy {
-        work_fatigue: 13,
-        rest_recovery: 17,
+        work_fatigue: PerMille::literal(13),
+        rest_recovery: PerMille::literal(17),
         wage_increment: 0,
-        price_response: 0,
+        price_response: PerMille::ZERO,
     };
     config.resources = ResourceMap::Explicit {
         regions: vec![ResourceRegion::new(
@@ -187,11 +188,11 @@ fn negotiated_cohort_shifts_pay_each_hire_on_gpu() -> Result<()> {
         normal_day_minutes: 480,
         work_cost_per_minute: 0,
         desired_wage: 1,
-        mandate: 0,
-        withdrawal: 0,
-        alternatives: 0,
-        concentration: 0,
-        replacements: 0,
+        mandate: PerMille::ZERO,
+        withdrawal: PerMille::ZERO,
+        alternatives: PerMille::ZERO,
+        concentration: PerMille::ZERO,
+        replacements: PerMille::ZERO,
     }))
 }
 
@@ -206,8 +207,8 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
     )?;
     let mut config = scenario.config().clone();
     config.buffer_days = 1;
-    config.behavior.work_fatigue = 48;
-    config.behavior.rest_recovery = 2;
+    config.behavior.work_fatigue = PerMille::literal(48);
+    config.behavior.rest_recovery = PerMille::literal(2);
     config.bargaining = bargaining;
     config.payroll = Some(PayrollPolicy {
         base_rate: 0,
@@ -388,7 +389,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
     .config()
     .clone();
     config.household_production = enterprise::HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = 1000;
+    config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];
     let position = Position { x: 500, y: 500 };

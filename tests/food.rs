@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{demography::*, enterprise::HouseholdProduction, food::FoodPolicy, *},
     simulation::Simulation,
@@ -12,7 +13,7 @@ fn diet_config() -> Result<ScenarioConfig> {
     config.food = Some(FoodPolicy::default());
     config.prices = FoodPolicy::PRICES;
     config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.behavior.wage_increment = 0;
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.people = (1..=3)
@@ -126,7 +127,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let mut config = diet_config()?;
         config.economy = economy;
         config.household_production = HouseholdProduction::industrial();
-        config.behavior.price_response = 0;
+        config.behavior.price_response = PerMille::ZERO;
         config.coverage = 8;
         let population = config.population.as_mut().unwrap();
         for household in &mut population.households {

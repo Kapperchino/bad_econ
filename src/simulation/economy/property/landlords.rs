@@ -440,8 +440,8 @@ mod tests {
             .config()
             .clone();
         policy.expansion = ExpansionPolicy {
-            small_business_per_mille: 0,
-            industrial_per_mille: 0,
+            small_business_per_mille: crate::domain::PerMille::ZERO,
+            industrial_per_mille: crate::domain::PerMille::ZERO,
         };
         let scenario = Scenario::new(policy)?;
         let mut initial = scenario.initial()?;

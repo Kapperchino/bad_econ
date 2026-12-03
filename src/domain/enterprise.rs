@@ -1,6 +1,7 @@
 use super::Good;
 use super::codes::{OrderedCode, StateCode, word_codes};
-use super::{Field, State};
+use super::policy::policy_document;
+use super::{Field, PerMille, State};
 use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -76,40 +77,45 @@ impl BusinessScale {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ExpansionPolicy {
-    pub small_business_per_mille: u32,
-    pub industrial_per_mille: u32,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "ExpansionDocument")]
+    pub struct ExpansionPolicy from #[serde(deny_unknown_fields)] ExpansionDocument {
+        pub small_business_per_mille: PerMille,
+        pub industrial_per_mille: PerMille,
+    }
 }
 
 impl Default for ExpansionPolicy {
     fn default() -> Self {
         Self {
-            small_business_per_mille: 400,
-            industrial_per_mille: 800,
+            small_business_per_mille: PerMille::literal(400),
+            industrial_per_mille: PerMille::literal(800),
         }
     }
 }
 
-impl ExpansionPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
-        match policy.small_business_per_mille <= policy.industrial_per_mille
-            && policy.industrial_per_mille <= 1000
-        {
+impl TryFrom<ExpansionDocument> for ExpansionPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: ExpansionDocument) -> Result<Self> {
+        let policy = document.policy();
+        match policy.small_business_per_mille <= policy.industrial_per_mille {
             true => Ok(policy),
             false => Err(anyhow!(
                 "expansion probabilities require 0 <= small business <= industrial <= 1000"
             )),
         }
     }
+}
 
+impl ExpansionPolicy {
     pub fn disposition(self, seed: u64, owner: u64, scale: BusinessScale) -> ExpansionDisposition {
         let threshold = match scale {
             BusinessScale::SmallBusiness => self.small_business_per_mille,
             BusinessScale::Industrial => self.industrial_per_mille,
         };
-        match Self::draw(seed, owner) < threshold {
+        match Self::draw(seed, owner) < threshold.get() {
             true => ExpansionDisposition::Expand,
             false => ExpansionDisposition::Maintain,
         }
@@ -123,13 +129,13 @@ impl ExpansionPolicy {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EntrepreneurshipPolicy {
-    pub interested_per_mille: u32,
+    pub interested_per_mille: PerMille,
 }
 
 impl Default for EntrepreneurshipPolicy {
     fn default() -> Self {
         Self {
-            interested_per_mille: 80,
+            interested_per_mille: PerMille::literal(80),
         }
     }
 }
@@ -137,13 +143,6 @@ impl Default for EntrepreneurshipPolicy {
 impl EntrepreneurshipPolicy {
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn new(policy: Self) -> Result<Self> {
-        match policy.interested_per_mille <= 1000 {
-            true => Ok(policy),
-            false => Err(anyhow!("entrepreneurial interest must lie in 0..=1000")),
-        }
     }
 
     pub fn interest(self, seed: u64, household: u64) -> EntrepreneurialInterest {
@@ -173,6 +172,7 @@ impl StateCode for EnterpriseState {
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "HouseholdProductionDocument")]
 pub enum HouseholdProduction {
     #[default]
     Unavailable,
@@ -198,28 +198,53 @@ impl HouseholdProduction {
             annual_yield_per_plot: 730,
         }
     }
-    pub fn new(policy: Self) -> Result<Self> {
-        let valid = match policy {
-            Self::Unavailable => true,
-            Self::Available {
+}
+
+#[derive(Deserialize)]
+enum HouseholdProductionDocument {
+    Unavailable,
+    Available {
+        milling_minutes: u32,
+        baking_minutes: u32,
+        cultivation_minutes: u32,
+        harvest_start: u32,
+        harvest_days: u32,
+        annual_yield_per_plot: u32,
+    },
+}
+
+impl TryFrom<HouseholdProductionDocument> for HouseholdProduction {
+    type Error = anyhow::Error;
+
+    fn try_from(document: HouseholdProductionDocument) -> Result<Self> {
+        match document {
+            HouseholdProductionDocument::Unavailable => Ok(Self::Unavailable),
+            HouseholdProductionDocument::Available {
                 milling_minutes,
                 baking_minutes,
                 cultivation_minutes,
                 harvest_start,
                 harvest_days,
                 annual_yield_per_plot,
-            } => {
-                [milling_minutes, baking_minutes, cultivation_minutes]
-                    .into_iter()
-                    .all(|minutes| (1..=480).contains(&minutes))
-                    && (1..=365).contains(&harvest_days)
-                    && harvest_start < 365
-                    && (1..=10_000).contains(&annual_yield_per_plot)
+            } if [milling_minutes, baking_minutes, cultivation_minutes]
+                .into_iter()
+                .all(|minutes| (1..=480).contains(&minutes))
+                && (1..=365).contains(&harvest_days)
+                && harvest_start < 365
+                && (1..=10_000).contains(&annual_yield_per_plot) =>
+            {
+                Ok(Self::Available {
+                    milling_minutes,
+                    baking_minutes,
+                    cultivation_minutes,
+                    harvest_start,
+                    harvest_days,
+                    annual_yield_per_plot,
+                })
             }
-        };
-        match valid {
-            true => Ok(policy),
-            false => Err(anyhow!("invalid household recipes or harvest season")),
+            HouseholdProductionDocument::Available { .. } => {
+                Err(anyhow!("invalid household recipes or harvest season"))
+            }
         }
     }
 }
@@ -259,18 +284,24 @@ impl Ownership {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LandAccess {
-    pub total_plots: u32,
-    pub allocations: Vec<LandGrant>,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "LandDocument")]
+    pub struct LandAccess from LandDocument {
+        pub total_plots: u32,
+        pub allocations: Vec<LandGrant>,
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LandGrant {
     pub household: u64,
     pub plots: u32,
 }
-impl LandAccess {
-    pub fn new(land: Self) -> Result<Self> {
+impl TryFrom<LandDocument> for LandAccess {
+    type Error = anyhow::Error;
+
+    fn try_from(document: LandDocument) -> Result<Self> {
+        let land = document.policy();
         let allocated = land
             .allocations
             .iter()
@@ -296,14 +327,21 @@ impl LandAccess {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkingConditions {
-    pub equipment_condition: u32,
-    pub safety_provision: u32,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "ConditionsDocument")]
+    pub struct WorkingConditions from ConditionsDocument {
+        pub equipment_condition: PerMille,
+        pub safety_provision: u32,
+    }
 }
-impl WorkingConditions {
-    pub fn new(conditions: Self) -> Result<Self> {
-        match conditions.equipment_condition <= 1000 && conditions.safety_provision <= 900 {
+
+impl TryFrom<ConditionsDocument> for WorkingConditions {
+    type Error = anyhow::Error;
+
+    fn try_from(document: ConditionsDocument) -> Result<Self> {
+        let conditions = document.policy();
+        match conditions.safety_provision <= 900 {
             true => Ok(conditions),
             false => Err(anyhow!("working conditions exceed per-mille bounds")),
         }
@@ -364,20 +402,25 @@ impl CommercialNetworks {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct MerchantSite {
-    pub firm: u64,
-    pub good: Good,
-    pub handling_minutes: u32,
-    pub units_per_shift: u32,
-    pub reserve_days: u32,
-    pub margin_per_mille: u32,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "MerchantDocument")]
+    pub struct MerchantSite from #[serde(deny_unknown_fields)] MerchantDocument {
+        pub firm: u64,
+        pub good: Good,
+        pub handling_minutes: u32,
+        pub units_per_shift: u32,
+        pub reserve_days: u32,
+        pub margin_per_mille: PerMille,
+    }
 }
 pub type Distributor = MerchantSite;
 
-impl MerchantSite {
-    pub fn new(merchant: Self) -> Result<Self> {
+impl TryFrom<MerchantDocument> for MerchantSite {
+    type Error = anyhow::Error;
+
+    fn try_from(document: MerchantDocument) -> Result<Self> {
+        let merchant = document.policy();
         match (1..=480).contains(&merchant.handling_minutes)
             && (1..=100).contains(&merchant.units_per_shift)
             && (1..=match merchant.good.is_crop() {
@@ -385,7 +428,6 @@ impl MerchantSite {
                 true => super::calendar::DAYS_PER_YEAR,
             })
                 .contains(&merchant.reserve_days)
-            && merchant.margin_per_mille <= 1000
         {
             true => Ok(merchant),
             false => Err(anyhow!(

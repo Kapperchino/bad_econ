@@ -1,4 +1,5 @@
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         Experiment, FirmSeed, Good, HouseholdSeed, Population, Position, ResourceMap,
@@ -14,7 +15,7 @@ pub(super) fn merchant_site(firm: u64, good: Good) -> enterprise::MerchantSite {
         handling_minutes: 1,
         units_per_shift: 24,
         reserve_days: 3,
-        margin_per_mille: 100,
+        margin_per_mille: PerMille::literal(100),
     }
 }
 
@@ -33,7 +34,7 @@ impl WoodFirms {
         config.distribution_rate = 0;
         config.forecast_weight = 0;
         config.coverage = 30;
-        config.behavior.work_fatigue = 0;
+        config.behavior.work_fatigue = PerMille::ZERO;
         config.behavior.wage_increment = 0;
         config.resources = ResourceMap::Explicit {
             regions: vec![ResourceRegion::new(
@@ -137,7 +138,7 @@ pub(crate) fn add_bread_shops(
             handling_minutes: 1,
             units_per_shift: 1,
             reserve_days: 1,
-            margin_per_mille: 250,
+            margin_per_mille: PerMille::literal(250),
         });
     }
     config.firms = population.firms.len() as u32;

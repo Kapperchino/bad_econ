@@ -1,4 +1,5 @@
 use super::support;
+use bad_econ::domain::PerMille;
 
 use anyhow::Result;
 use bad_econ::{
@@ -16,10 +17,10 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     config.forecast_weight = 0;
     config.distribution_rate = 0;
     config.behavior = BehaviorPolicy {
-        work_fatigue: 0,
-        rest_recovery: 0,
+        work_fatigue: PerMille::ZERO,
+        rest_recovery: PerMille::ZERO,
         wage_increment: 0,
-        price_response: 0,
+        price_response: PerMille::ZERO,
     };
     let position = Position { x: 0, y: 0 };
     let mut inventory = [0; Good::COUNT];
@@ -186,9 +187,9 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     config.firms = 8;
     config.forecast_weight = 0;
     config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.behavior.wage_increment = 0;
-    config.behavior.price_response = 0;
+    config.behavior.price_response = PerMille::ZERO;
     let position = Position { x: 500, y: 500 };
     let capacities = [1, 19, 20, 50, 20, 50, 20];
     let mut inventory = Good::food([200_000, 0, 0]);

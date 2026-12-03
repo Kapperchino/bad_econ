@@ -1,6 +1,7 @@
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::*,
     simulation::{Simulation, Trace},
@@ -10,10 +11,10 @@ fn economy() -> Result<Scenario> {
     let mut config = Scenario::industrial(100, 42, Experiment::Concentrated)?
         .config()
         .clone();
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 0,
-        industrial_per_mille: 0,
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
     };
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];

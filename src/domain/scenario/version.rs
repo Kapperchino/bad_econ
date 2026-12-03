@@ -1,0 +1,62 @@
+use anyhow::{Result, anyhow};
+use serde::{Deserialize, Serialize};
+
+pub const SCENARIO_VERSION: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScenarioFeature {
+    HouseholdMilling,
+    GrainDealers,
+    ConstructionSupply,
+    DistributorDemand,
+    SeparateStores,
+}
+
+impl ScenarioFeature {
+    const fn introduced(self) -> u32 {
+        match self {
+            Self::HouseholdMilling => 3,
+            Self::GrainDealers => 5,
+            Self::ConstructionSupply => 6,
+            Self::DistributorDemand => 7,
+            Self::SeparateStores => 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct ScenarioVersion(u32);
+
+impl ScenarioVersion {
+    pub const OLDEST: u32 = 2;
+    pub const CURRENT: Self = Self(SCENARIO_VERSION);
+
+    pub const fn number(self) -> u32 {
+        self.0
+    }
+
+    pub const fn supports(self, feature: ScenarioFeature) -> bool {
+        self.0 >= feature.introduced()
+    }
+}
+
+impl TryFrom<u32> for ScenarioVersion {
+    type Error = anyhow::Error;
+
+    fn try_from(version: u32) -> Result<Self> {
+        match (Self::OLDEST..=SCENARIO_VERSION).contains(&version) {
+            true => Ok(Self(version)),
+            false => Err(anyhow!(
+                "scenario version {version} outside {}..={SCENARIO_VERSION}",
+                Self::OLDEST
+            )),
+        }
+    }
+}
+
+impl From<ScenarioVersion> for u32 {
+    fn from(version: ScenarioVersion) -> Self {
+        version.0
+    }
+}

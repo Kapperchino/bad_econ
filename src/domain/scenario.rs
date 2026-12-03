@@ -2,6 +2,7 @@ mod config;
 mod generation;
 mod opening;
 mod setup;
+mod version;
 
 use crate::{
     arithmetic::{DrawKey, DrawPurpose, hex},
@@ -13,9 +14,10 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, anyhow};
-pub use config::{Experiment, SCENARIO_VERSION, ScenarioConfig};
+pub use config::{Experiment, ScenarioConfig};
 pub(super) use generation::{generated_firm_identity, generated_good};
 use sha2::{Digest, Sha256};
+pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scenario {
@@ -493,7 +495,7 @@ impl Scenario {
                     },
                     (_, _, Some(site)) => self.source_actor(*site).position,
                     (_, Some(store), _)
-                        if config.version >= 5
+                        if config.version.supports(ScenarioFeature::GrainDealers)
                             && config.economy == Economy::Industrial
                             && store.good == Good::Grain =>
                     {
