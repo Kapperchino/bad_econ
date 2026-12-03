@@ -1,3 +1,4 @@
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
@@ -17,15 +18,8 @@ impl HouseholdLiquidity {
         let weight = match self {
             Self::Uniform => 1000,
             Self::PaycheckToPaycheck => {
-                let draw = crate::arithmetic::DrawKey {
-                    seed,
-                    day: 0,
-                    phase: 0,
-                    actor: household,
-                    purpose: 1,
-                    index: 0,
-                }
-                .draw();
+                let draw =
+                    DrawKey::opening(seed, household, DrawPurpose::HouseholdLiquidity).draw();
                 let variation = draw >> 32;
                 match draw % 100 {
                     0..=59 => 250 + variation % 751,

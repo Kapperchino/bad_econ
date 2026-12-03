@@ -1,4 +1,5 @@
-use super::{ActorRows, Good, company, demography, enterprise, industry, research};
+use super::codes::StateCode;
+use super::{ActorRows, AssignedRow, Good, company, demography, enterprise, industry, research};
 use crate::{
     arithmetic::{add, hex, mul},
     ledger::Coordinate,
@@ -13,7 +14,7 @@ pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
 #[repr(u32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetailAccount {
     Quote,
     Cost,
@@ -29,7 +30,7 @@ impl RetailAccount {
 }
 
 #[repr(u32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommercialAccount {
     BrokerageUnits,
     Commission,
@@ -56,6 +57,80 @@ pub struct BrokerageAccount {
 }
 
 pub const BASE_FIELDS: usize = PRODUCTION_FIELDS + Good::COUNT;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateColumn {
+    Field(Field),
+    Inventory(Good),
+    Used(Good),
+    Transit(Good),
+    Consumption(Good),
+    HouseholdOutput(Good),
+    Shipment {
+        good: Good,
+        slot: usize,
+        ring: usize,
+    },
+    Cartage {
+        good: Good,
+        days: usize,
+        ring: usize,
+    },
+    Retail {
+        account: RetailAccount,
+        good: Good,
+        fields: usize,
+    },
+    RetailHistory {
+        offset: usize,
+        fields: usize,
+    },
+    Commercial {
+        account: CommercialAccount,
+        fields: usize,
+    },
+    RailCapacity {
+        offset: usize,
+        ring: usize,
+    },
+}
+
+impl StateColumn {
+    pub const fn ring_end(ring: usize) -> usize {
+        BASE_FIELDS + 2 * ring * Good::COUNT
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Field(field) => field as usize,
+            Self::Inventory(good) => good as usize,
+            Self::Used(good) => USED_FIELDS + good.index(),
+            Self::Transit(good) => TRANSIT_FIELDS + good.index(),
+            Self::Consumption(good) => CONSUMPTION_FIELDS + good.index(),
+            Self::HouseholdOutput(good) => PRODUCTION_FIELDS + good.index(),
+            Self::Shipment { good, slot, ring } => BASE_FIELDS + good.index() * ring + slot,
+            Self::Cartage { good, days, ring } => {
+                BASE_FIELDS + (Good::COUNT + good.index()) * ring + days
+            }
+            Self::Retail {
+                account,
+                good,
+                fields,
+            } => fields - RetailAccount::FIELDS + account as usize * Good::COUNT + good.index(),
+            Self::RetailHistory { offset, fields } => fields - offset,
+            Self::Commercial { account, fields } => {
+                fields - RetailAccount::FIELDS - CommercialAccount::FIELDS + account as usize
+            }
+            Self::RailCapacity { offset, ring } => Self::ring_end(ring) + offset,
+        }
+    }
+}
+
+impl From<Field> for StateColumn {
+    fn from(field: Field) -> Self {
+        Self::Field(field)
+    }
+}
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -294,13 +369,11 @@ impl State {
         ring: usize,
         wage: u32,
     ) -> anyhow::Result<()> {
-        let good = Good::Construction as usize - 1;
         let count = self.actors.len();
         let rate = u64::from(wage * super::railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY);
         for actor in 0..count {
             let stock = self.get(Field::Construction, actor);
-            let transit_index = (TRANSIT_FIELDS + good) * count + actor;
-            let transit = self.values[transit_index];
+            let transit = self.get(StateColumn::Transit(Good::Construction), actor);
             if stock > 0 || transit > 0 {
                 let mut road = 0;
                 let mut payable = 0;
@@ -313,7 +386,7 @@ impl State {
                     payable = add(payable, mul(waiting, slot as u64 * rate)?)?;
                 }
                 self.set(Field::Construction, actor, 0);
-                self.values[transit_index] = 0;
+                self.set(StateColumn::Transit(Good::Construction), actor, 0);
                 self.set(
                     Field::Transit,
                     actor,
@@ -335,21 +408,23 @@ impl State {
                         .checked_sub(payable)
                         .context("legacy construction cartage fees exceed total fees")?,
                 );
-                let expired = &mut self.values[(CONSUMPTION_FIELDS + good) * count + actor];
-                *expired = add(*expired, add(stock, transit)?)?;
+                let expired = StateColumn::Consumption(Good::Construction);
+                self.set(
+                    expired,
+                    actor,
+                    add(self.get(expired, actor), add(stock, transit)?)?,
+                );
             }
         }
         Ok(())
     }
 
     pub fn brokerage(&self, scenario: &super::Scenario, broker: usize) -> Option<BrokerageAccount> {
-        let base = self.commercial_base(scenario, broker)?;
-        let count = self.actors.len();
+        let fields = self.commercial_fields(scenario, broker)?;
+        let account = |account| self.get(StateColumn::Commercial { account, fields }, broker);
         Some(BrokerageAccount {
-            units: self.values
-                [(base + CommercialAccount::BrokerageUnits as usize) * count + broker],
-            commission: self.values
-                [(base + CommercialAccount::Commission as usize) * count + broker],
+            units: account(CommercialAccount::BrokerageUnits),
+            commission: account(CommercialAccount::Commission),
         })
     }
 
@@ -427,13 +502,13 @@ impl State {
             .collect()
     }
 
-    fn commercial_base(&self, scenario: &super::Scenario, actor: usize) -> Option<usize> {
+    fn commercial_fields(&self, scenario: &super::Scenario, actor: usize) -> Option<usize> {
         match (
             scenario.config().commercial_networks,
             actor < self.actors.len(),
         ) {
-            (enterprise::CommercialNetworks::Enabled, true) if self.actors.at(actor).kind > 0 => {
-                Some(scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS)
+            (enterprise::CommercialNetworks::Enabled, true) if self.actors.is_firm(actor) => {
+                Some(scenario.fields())
             }
             _ => None,
         }
@@ -485,9 +560,7 @@ impl State {
         ring: usize,
         actor: usize,
     ) -> Coordinate {
-        Coordinate(
-            ((BASE_FIELDS + (good as usize - 1) * ring + slot) * self.actors.len() + actor) as u32,
-        )
+        self.coordinate(StateColumn::Shipment { good, slot, ring }, actor)
     }
     pub fn cartage_coordinate(
         &self,
@@ -496,23 +569,32 @@ impl State {
         ring: usize,
         actor: usize,
     ) -> Coordinate {
-        Coordinate(
-            ((BASE_FIELDS + (Good::COUNT + good as usize - 1) * ring + days) * self.actors.len()
-                + actor) as u32,
-        )
+        self.coordinate(StateColumn::Cartage { good, days, ring }, actor)
     }
-    pub fn coordinate(&self, field: Field, actor: usize) -> Coordinate {
-        Coordinate((field as usize * self.actors.len() + actor) as u32)
+    #[inline]
+    pub fn position(&self, column: impl Into<StateColumn>, actor: usize) -> usize {
+        column.into().index() * self.actors.len() + actor
     }
-    pub fn get(&self, field: Field, actor: usize) -> u64 {
-        self.values[self.coordinate(field, actor).0 as usize]
+    pub fn coordinate(&self, column: impl Into<StateColumn>, actor: usize) -> Coordinate {
+        Coordinate(self.position(column, actor) as u32)
     }
-    pub fn set(&mut self, field: Field, actor: usize, value: u64) {
-        let coordinate = self.coordinate(field, actor);
-        self.values[coordinate.0 as usize] = value;
+    #[inline]
+    pub fn get(&self, column: impl Into<StateColumn>, actor: usize) -> u64 {
+        self.values[self.position(column, actor)]
     }
-    pub fn ring_coordinate(&self, slot: usize, actor: usize) -> Coordinate {
-        Coordinate(((BASE_FIELDS + slot) * self.actors.len() + actor) as u32)
+    #[inline]
+    pub fn set(&mut self, column: impl Into<StateColumn>, actor: usize, value: u64) {
+        let position = self.position(column, actor);
+        self.values[position] = value;
+    }
+    pub fn code<E: StateCode>(&self, actor: usize) -> anyhow::Result<E> {
+        E::decode_wide(self.get(E::FIELD, actor))
+    }
+    pub fn set_code<E: StateCode>(&mut self, actor: usize, code: E) {
+        self.set(E::FIELD, actor, u64::from(code.word()));
+    }
+    pub fn assigned(&self, field: Field, actor: usize) -> AssignedRow {
+        AssignedRow::from(self.get(field, actor))
     }
     pub fn digest(&self) -> String {
         let mut hash = Sha256::new();
@@ -530,7 +612,7 @@ impl State {
             hash.update(actor.identity.to_le_bytes());
             hash.update(actor.position.x.to_le_bytes());
             hash.update(actor.position.y.to_le_bytes());
-            hash.update(actor.kind.to_le_bytes());
+            hash.update(u32::from(actor.kind).to_le_bytes());
             hash.update(actor.owner.to_le_bytes());
             hash.update(actor.capacity.to_le_bytes());
         });

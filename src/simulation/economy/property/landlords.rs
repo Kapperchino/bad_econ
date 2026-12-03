@@ -461,7 +461,7 @@ mod tests {
             .tenants
             .iter()
             .copied()
-            .filter(|&tenant| initial.actors.at(tenant).kind == 0)
+            .filter(|&tenant| initial.actors.kind(tenant).is_household())
             .collect::<Vec<_>>();
         for &tenant in &tenants {
             initial.set(Field::LandPlots, tenant, u64::from(tenant % 3 == 0));

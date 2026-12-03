@@ -1,6 +1,7 @@
+use super::codes::WordCode;
 use super::{
-    Actor, ActorRows, Field, Good, HousingState, ProductionMethod, Scenario, State, calendar,
-    diagnostics, enterprise, industry, landlords, property, railway,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, ProductionMethod,
+    Scenario, State, calendar, diagnostics, enterprise, industry, landlords, property, railway,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -117,16 +118,14 @@ impl Inspection {
         actor: Actor,
         value: impl Fn(Field) -> u64,
     ) -> Result<Self> {
-        let contract_employer = state.actors.assigned_identity(value(Field::Job));
-        let enterprise_model = match value(Field::EnterpriseModel) {
-            1 => enterprise::EnterpriseModel::Distributor,
-            2 => enterprise::EnterpriseModel::Store,
-            _ => enterprise::EnterpriseModel::Producer,
-        };
-        let production_method = ProductionMethod::from_index(value(Field::ActiveMethod))?;
+        let assigned = |field| AssignedRow::from(value(field));
+        let contract_employer = state.actors.assigned_identity(assigned(Field::Job));
+        let enterprise_model = enterprise::EnterpriseModel::try_from(value(Field::EnterpriseModel))
+            .unwrap_or_default();
+        let production_method = ProductionMethod::optional(value(Field::ActiveMethod))?;
         let flour_mill = match (enterprise_model, actor.kind) {
-            (enterprise::EnterpriseModel::Producer, kind)
-                if kind == Good::Flour as u32 && scenario.config().historical_mills() =>
+            (enterprise::EnterpriseModel::Producer, ActorKind::Firm(Good::Flour))
+                if scenario.config().historical_mills() =>
             {
                 Some(super::food::FlourMill::installed(
                     actor.capacity,
@@ -136,7 +135,7 @@ impl Inspection {
             _ => None,
         };
         Ok(Inspection {
-            railway_business: (actor.kind == Good::Railway as u32).then(|| {
+            railway_business: (actor.kind == ActorKind::Firm(Good::Railway)).then(|| {
                 railway::RailwayBusiness {
                     built_segments: value(Field::RailBuilt),
                     operating_segments: value(Field::RailOperating),
@@ -145,7 +144,7 @@ impl Inspection {
                     available_units: value(Field::Railway),
                 }
             }),
-            business_account: (actor.kind > 0).then(|| diagnostics::BusinessAccount {
+            business_account: actor.kind.is_firm().then(|| diagnostics::BusinessAccount {
                 opening_cash: value(Field::BusinessOpeningCash),
                 closing_cash: value(Field::BusinessClosingCash),
                 revenue: value(Field::BusinessRevenue),
@@ -163,16 +162,16 @@ impl Inspection {
             employee_charges: value(Field::ChargeTreasury),
             rent_collected: value(Field::RentTreasury),
             rent_arrears: value(Field::RentArrears),
-            landlord_identity: state.actors.assigned_identity(value(Field::Landlord)),
-            rental_business: (actor.kind == Good::Housing as u32).then(|| {
+            landlord_identity: state.actors.assigned_identity(assigned(Field::Landlord)),
+            rental_business: (actor.kind == ActorKind::Firm(Good::Housing)).then(|| {
                 landlords::RentalBusiness {
                     homes: value(Field::OccupiedPlots) * value(Field::OutputTicks),
                     income: value(Field::RentalIncome),
                 }
             }),
             housing_state: match actor.kind {
-                0 => Some(HousingState::from_index(value(Field::HousingStatus))?),
-                _ => None,
+                ActorKind::Household => Some(HousingState::try_from(value(Field::HousingStatus))?),
+                ActorKind::Firm(_) => None,
             },
             rent_overdue_days: value(Field::RentOverdueDays),
             inventory: Good::ALL.map(|good| value(Field::inventory(good))),
@@ -182,7 +181,7 @@ impl Inspection {
             contract_employer,
             employer: state
                 .actors
-                .assigned_identity(value(Field::Employer))
+                .assigned_identity(assigned(Field::Employer))
                 .or(contract_employer)
                 .unwrap_or(0),
             owner_identity: state.actors.at(actor.owner as usize).identity,
@@ -192,7 +191,7 @@ impl Inspection {
             heating_served: value(Field::HeatingServed),
             equipment_condition: value(Field::EquipmentCondition),
             safety_provision: value(Field::SafetyProvision),
-            business_scale: (actor.kind > 0).then(|| {
+            business_scale: actor.kind.is_firm().then(|| {
                 enterprise::BusinessScale::for_model(
                     &actor,
                     enterprise_model,
@@ -201,22 +200,22 @@ impl Inspection {
             }),
             enterprise_model,
             enterprise_state: match actor.kind {
-                0 => None,
-                _ => Some(enterprise::EnterpriseState::from_index(value(
+                ActorKind::Household => None,
+                ActorKind::Firm(_) => Some(enterprise::EnterpriseState::try_from(value(
                     Field::EnterpriseStatus,
                 ))?),
             },
             company_identity: match actor.kind {
-                0 => 0,
-                _ => state.company_identity(actor.identity),
+                ActorKind::Household => 0,
+                ActorKind::Firm(_) => state.company_identity(actor.identity),
             },
             company_sites: match actor.kind {
-                0 => Vec::new(),
-                _ => state.company_sites(actor.identity),
+                ActorKind::Household => Vec::new(),
+                ActorKind::Firm(_) => state.company_sites(actor.identity),
             },
             workers_per_plot: value(Field::WorkersPerPlot),
             scale_bonus_per_mille: match (actor.kind, flour_mill) {
-                (0, _) | (_, Some(_)) => 0,
+                (ActorKind::Household, _) | (_, Some(_)) => 0,
                 _ => {
                     industry::ProductionScale::for_plots(value(Field::OccupiedPlots))
                         .bonus_per_mille
@@ -229,7 +228,7 @@ impl Inspection {
             reserved_plots: value(Field::ReservedPlots),
             subsistence_plots: value(Field::LandPlots),
             displaced_plots: value(Field::DisplacedPlots),
-            project_status: property::ProjectStatus::from_index(value(Field::ProjectStatus))?,
+            project_status: property::ProjectStatus::try_from(value(Field::ProjectStatus))?,
             pending_capacity: value(Field::PendingCapacity),
             wage: value(Field::Wage),
             price: value(Field::Price),

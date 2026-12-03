@@ -259,7 +259,7 @@ pub(in crate::simulation) fn migrate(
             .filter_map(|&index| {
                 let actor = actors.at(index);
                 let included = match population {
-                    SpatialPopulation::MarketFirms => actor.kind > 0,
+                    SpatialPopulation::MarketFirms => actor.kind.is_firm(),
                     _ => true,
                 };
                 included.then_some(SpatialRecord {

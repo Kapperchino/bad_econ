@@ -1,4 +1,5 @@
-use super::{Good, State};
+use super::codes::word_codes;
+use super::{Field, Good, State};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -7,13 +8,25 @@ pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
 pub const EXPOSURE_SCALE: u32 = 1000;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DeathCause {
     Background = 1,
     Occupational = 2,
     Famine = 3,
     Cold = 4,
+}
+}
+
+impl DeathCause {
+    pub const fn field(self) -> Field {
+        match self {
+            Self::Background => Field::BackgroundDeaths,
+            Self::Occupational => Field::OccupationalDeaths,
+            Self::Famine => Field::FamineDeaths,
+            Self::Cold => Field::ColdDeaths,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,11 +35,12 @@ pub enum LivingState {
     Deceased { day: u64, cause: DeathCause },
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Sex {
-    Female,
-    Male,
+    Female = 0,
+    Male = 1,
+}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -207,7 +221,7 @@ impl DemographicPolicy {
             true => state
                 .actors
                 .iter()
-                .filter(|actor| actor.kind == 0)
+                .filter(|actor| actor.kind.is_household())
                 .map(|actor| actor.identity)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -238,7 +252,7 @@ impl DemographicPolicy {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| {
                 (
                     actor.identity,
@@ -285,25 +299,19 @@ impl DemographicPolicy {
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Occupation {
-    Farmer,
-    WageWorker,
-    Owner,
-    Unemployed,
-    Dependent,
-    OtherAdult,
+    Farmer = 0,
+    WageWorker = 1,
+    Owner = 2,
+    Unemployed = 3,
+    Dependent = 4,
+    OtherAdult = 5,
 }
+}
+
 impl Occupation {
-    pub const ALL: [Self; 6] = [
-        Self::Farmer,
-        Self::WageWorker,
-        Self::Owner,
-        Self::Unemployed,
-        Self::Dependent,
-        Self::OtherAdult,
-    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Farmer => "Farmers",
@@ -467,7 +475,9 @@ impl<'a> PersonRegistry<'a> {
             identities.insert(person.identity)
                 && person.identity > 0
                 && person.identity < state.next_identity
-                && actors.get(&person.household) == Some(&0)
+                && actors
+                    .get(&person.household)
+                    .is_some_and(|kind| kind.is_household())
                 && person.age_days <= 150 * DAYS_PER_YEAR
                 && person.fatigue <= 1000
                 && person.work_minutes <= 1440
@@ -475,7 +485,7 @@ impl<'a> PersonRegistry<'a> {
                 && person.cold_exposure <= 365_000
                 && person
                     .employer
-                    .is_none_or(|identity| actors.get(&identity).is_some_and(|&kind| kind > 0))
+                    .is_none_or(|identity| actors.get(&identity).is_some_and(|kind| kind.is_firm()))
                 && living_state
         });
         match valid
@@ -569,12 +579,7 @@ impl CohortPopulation {
                     }
                 }
                 LivingState::Deceased { cause, .. } => {
-                    let field = [
-                        BackgroundDeaths,
-                        OccupationalDeaths,
-                        FamineDeaths,
-                        ColdDeaths,
-                    ][cause as usize - 1];
+                    let field = cause.field();
                     state.set(field, row, state.get(field, row) + 1);
                 }
             }
@@ -601,15 +606,10 @@ impl CohortPopulation {
                 .into_iter()
                 .map(|field| u128::from(state.get(field, row)))
                 .sum::<u128>();
-            let deaths = [
-                BackgroundDeaths,
-                OccupationalDeaths,
-                FamineDeaths,
-                ColdDeaths,
-            ]
-            .into_iter()
-            .map(|field| u128::from(state.get(field, row)))
-            .sum::<u128>();
+            let deaths = DeathCause::ALL
+                .into_iter()
+                .map(|cause| u128::from(state.get(cause.field(), row)))
+                .sum::<u128>();
             let born = u128::from(state.get(CohortBirths, row));
             let valid = state.people.is_empty()
                 && living == u128::from(state.get(LivingMembers, row))
@@ -618,7 +618,7 @@ impl CohortPopulation {
                     .zip(FEMALE_FIELDS)
                     .all(|(age, female)| state.get(female, row) <= state.get(age, row))
                 && state.get(RecoveringMothers, row) <= state.get(FemaleYoungAdults, row)
-                && (actor.kind == 0 || living + deaths + born == 0)
+                && (actor.kind.is_household() || living + deaths + born == 0)
                 && state.get(CohortColdExposure, row) <= 365_000
                 && state.get(CohortFamineExposure, row) <= 365_000;
             if !valid {
@@ -652,7 +652,7 @@ impl CohortPopulation {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
         {
             let value = |field| state.get(field, row);
             let living = value(LivingMembers);
@@ -685,13 +685,8 @@ impl CohortPopulation {
             total.living += living;
             total.dependents += dependents;
             total.births += value(CohortBirths);
-            for (sum, field) in total.deaths.iter_mut().zip([
-                BackgroundDeaths,
-                OccupationalDeaths,
-                FamineDeaths,
-                ColdDeaths,
-            ]) {
-                *sum += value(field);
+            for (sum, cause) in total.deaths.iter_mut().zip(DeathCause::ALL) {
+                *sum += value(cause.field());
             }
             total.work_minutes += value(Hours) + value(HomeMinutes) + value(CartageMinutes);
             total.famine_exposure += living * value(CohortFamineExposure);

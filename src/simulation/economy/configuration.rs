@@ -1,5 +1,5 @@
 use super::{market::search::exchange::BrokerDirectory, transport::railway};
-use crate::domain::{Good, Scenario, State};
+use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::simulation::{
     Device, gpu::tensor, negotiation::BargainingConfig, parallel::ScanMode,
     storage::layout::WORD_BITS, system::AsBufferArg,
@@ -233,7 +233,7 @@ impl CartageAccounts {
         let mut carriers = state
             .actors
             .firm_indices()
-            .filter(|&row| state.actors.at(row).kind == Good::Railway as u32)
+            .filter(|&row| state.actors.kind(row) == ActorKind::Firm(Good::Railway))
             .map(|row| row as u32)
             .collect::<Vec<_>>();
         let cartage_firms = carriers.len() as u32;
@@ -242,7 +242,7 @@ impl CartageAccounts {
                 .actors
                 .iter()
                 .enumerate()
-                .filter(|(_, actor)| actor.kind == 0)
+                .filter(|(_, actor)| actor.kind.is_household())
                 .map(|(row, _)| row as u32),
         );
         Self {
@@ -706,10 +706,9 @@ impl Configuration {
         let started = std::time::Instant::now();
         let cartage = match changes {
             crate::domain::landlords::RentalChanges::Selected(_)
-                if state
-                    .actors
-                    .iter_from(previous.len())
-                    .all(|actor| actor.kind > 0 && actor.kind != Good::Railway as u32) =>
+                if state.actors.iter_from(previous.len()).all(|actor| {
+                    actor.kind.is_firm() && actor.kind != ActorKind::Firm(Good::Railway)
+                }) =>
             {
                 CartageAccounts {
                     accounts: self.cartage_accounts.clone(),
@@ -928,7 +927,7 @@ impl Configuration {
                 &state
                     .actors
                     .firm_indices()
-                    .filter(|&index| state.actors.at(index).kind == Good::Grain as u32)
+                    .filter(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Grain))
                     .map(|index| index as u32)
                     .chain([u32::MAX])
                     .collect::<Vec<_>>(),
@@ -1234,7 +1233,7 @@ mod tests {
             let housing = state
                 .actors
                 .iter()
-                .position(|actor| actor.kind == Good::Housing as u32)
+                .position(|actor| actor.kind == ActorKind::Firm(Good::Housing))
                 .unwrap();
             let changed = match change {
                 RentalChange::Migration => {
@@ -1247,7 +1246,7 @@ mod tests {
                     let firm = state
                         .actors
                         .iter()
-                        .position(|actor| actor.kind == Good::Bread as u32)
+                        .position(|actor| actor.kind == ActorKind::Firm(Good::Bread))
                         .unwrap();
                     let mut actor = state.actors.at(firm);
                     actor.owner = 2;
@@ -1262,7 +1261,7 @@ mod tests {
                     state.actors.extend([Actor {
                         identity: state.next_identity,
                         position: Position { x: 2, y: 2 },
-                        kind: kind as u32,
+                        kind: ActorKind::Firm(kind),
                         owner: 3,
                         capacity: 1,
                     }]);

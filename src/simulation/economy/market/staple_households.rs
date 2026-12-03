@@ -105,7 +105,7 @@ impl HouseholdMarketOpen {
             .iter()
             .zip(closed_purchases.chunks_exact(TICK_WORDS))
             .zip(sim.actors().iter())
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .try_fold(
                 HouseholdMarketTotals::default(),
                 |mut totals, ((order, closed), _)| {
@@ -196,7 +196,7 @@ impl Simulation {
                 .actors()
                 .iter()
                 .enumerate()
-                .filter(|(_, actor)| actor.kind == 0)
+                .filter(|(_, actor)| actor.kind.is_household())
                 .try_fold(NutritionTotals::default(), |mut totals, (row, _)| {
                     let at = row * TICK_WORDS;
                     let field = |words: &[u32]| amount(&words[at..at + TICK_WORDS]);

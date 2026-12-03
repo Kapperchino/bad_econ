@@ -1,24 +1,21 @@
+use super::Field;
+use super::codes::{StateCode, word_codes};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 pub const FIRM_RENT_GRACE_DAYS: u32 = 30;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum HousingState {
     #[default]
-    Housed,
-    Homeless,
+    Housed = 0,
+    Homeless = 1,
+}
 }
 
-impl HousingState {
-    pub fn from_index(index: u64) -> Result<Self> {
-        match index {
-            0 => Ok(Self::Housed),
-            1 => Ok(Self::Homeless),
-            _ => Err(anyhow!("unknown housing state {index}")),
-        }
-    }
+impl StateCode for HousingState {
+    const FIELD: Field = Field::HousingStatus;
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

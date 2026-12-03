@@ -564,7 +564,7 @@ pub(in crate::simulation) fn dispatch(
         day: day.into(),
         phase: Phase::ProvisionPurchase as u32,
         actor: 0,
-        purpose: 0x63617274,
+        purpose: crate::arithmetic::DrawPurpose::CartageRotation.word(),
         index: 0,
     }
     .draw() as u32;

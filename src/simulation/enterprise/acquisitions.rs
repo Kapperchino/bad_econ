@@ -1,7 +1,7 @@
 use crate::{
     arithmetic::add,
     domain::{
-        Field, Good, Scenario, State,
+        ActorKind, Field, Good, Scenario, State, StateColumn,
         company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
         enterprise::{EnterpriseState, Ownership},
     },
@@ -24,7 +24,10 @@ impl TargetValue {
         };
         for &site in sites {
             let actor = state.actors.at(site);
-            let inventory = state.values[actor.kind as usize * state.actors.len() + site];
+            let inventory = match actor.kind {
+                ActorKind::Household => state.get(Field::Cash, site),
+                ActorKind::Firm(good) => state.get(StateColumn::Inventory(good), site),
+            };
             let capacity = match state.get(Field::EnterpriseStatus, site) {
                 status if status == EnterpriseState::Closed as u64 => 0,
                 _ => i128::from(actor.capacity),
@@ -142,8 +145,7 @@ impl Purchase {
         let seller = index.founder(state, target);
         let manager = state.actors.at(index.actors[&buyer]).owner;
         let owners = &index.issued(state, seller).shares;
-        let status =
-            EnterpriseState::from_index(state.get(Field::EnterpriseStatus, target)).ok()?;
+        let status = state.code::<EnterpriseState>(target).ok()?;
         let eligible = buyer != seller
             && !traded.contains(&buyer)
             && !traded.contains(&seller)
@@ -160,8 +162,8 @@ impl Purchase {
                 .all(|share| state.get(Field::LivingMembers, index.actors[&share.household]) > 0)
             && index.issued(state, buyer).shares != *owners;
         eligible.then_some(())?;
-        let floor = match state.actors.at(bidder).kind {
-            kind if kind == Good::Housing as u32 => 0,
+        let floor = match state.actors.kind(bidder) {
+            ActorKind::Firm(Good::Housing) => 0,
             _ => scenario.config().reserve,
         };
         let reserve = state.get(Field::OperatingReserve, bidder).max(floor);

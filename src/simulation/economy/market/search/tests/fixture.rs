@@ -325,7 +325,9 @@ impl SearchProbe {
             _ => 2 * simulation.config.coverage,
         };
         let wanted = match parameters.market {
-            MarketFlag::Input(InputMarket::Grain) if self.state.actors.at(buyer).kind == 0 => {
+            MarketFlag::Input(InputMarket::Grain)
+                if self.state.actors.kind(buyer).is_household() =>
+            {
                 self.state.get(Field::GrainReserve, buyer)
             }
             MarketFlag::Consumer(_) if parameters.good == Good::Coal as u32 => {

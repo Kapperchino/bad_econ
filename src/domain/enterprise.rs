@@ -1,28 +1,34 @@
 use super::Good;
+use super::codes::{OrderedCode, StateCode, word_codes};
+use super::{Field, State};
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy)]
 pub(crate) enum EstateStatus {
-    Open,
-    Transferred,
-    Unclaimed,
-    AwaitingSettlement,
+    Open = 0,
+    Transferred = 1,
+    Unclaimed = 2,
+    AwaitingSettlement = 3,
+}
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntrepreneurialInterest {
-    Uninterested,
-    Interested,
+    Uninterested = 0,
+    Interested = 1,
+}
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ExpansionDisposition {
-    Maintain,
-    Expand,
+    Maintain = 0,
+    Expand = 1,
+}
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,14 +52,12 @@ impl BusinessScale {
         )
     }
 
-    pub fn for_business(actor: &super::Actor, homes: u64) -> Self {
-        Self::for_model(actor, EnterpriseModel::Producer, homes)
-    }
-
     pub fn for_model(actor: &super::Actor, model: EnterpriseModel, homes: u64) -> Self {
-        match Good::from_index(actor.kind) {
-            Ok(Good::Housing) => Self::from_capacity(homes),
-            Ok(good) if model == EnterpriseModel::Producer && Self::industrial_producer(good) => {
+        match actor.kind {
+            super::ActorKind::Firm(Good::Housing) => Self::from_capacity(homes),
+            super::ActorKind::Firm(good)
+                if model == EnterpriseModel::Producer && Self::industrial_producer(good) =>
+            {
                 Self::Industrial
             }
             _ => Self::from_workers(actor.capacity),
@@ -112,16 +116,7 @@ impl ExpansionPolicy {
     }
 
     pub fn draw(seed: u64, owner: u64) -> u32 {
-        (crate::arithmetic::DrawKey {
-            seed,
-            day: 0,
-            phase: 0,
-            actor: owner,
-            purpose: 3,
-            index: 0,
-        }
-        .draw()
-            % 1000) as u32
+        (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
 }
 
@@ -152,15 +147,7 @@ impl EntrepreneurshipPolicy {
     }
 
     pub fn interest(self, seed: u64, household: u64) -> EntrepreneurialInterest {
-        let draw = crate::arithmetic::DrawKey {
-            seed,
-            day: 0,
-            phase: 0,
-            actor: household,
-            purpose: 2,
-            index: 0,
-        }
-        .draw();
+        let draw = DrawKey::opening(seed, household, DrawPurpose::EntrepreneurialInterest).draw();
         match draw % 1000 < u64::from(self.interested_per_mille) {
             true => EntrepreneurialInterest::Interested,
             false => EntrepreneurialInterest::Uninterested,
@@ -168,27 +155,21 @@ impl EntrepreneurshipPolicy {
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnterpriseState {
-    Forming,
-    Operating,
-    Dormant,
-    Liquidating,
-    Closed,
+    Forming = 0,
+    Operating = 1,
+    Dormant = 2,
+    Liquidating = 3,
+    Closed = 4,
+}
 }
 
-impl EnterpriseState {
-    pub fn from_index(index: u64) -> Result<Self> {
-        match index {
-            0 => Ok(Self::Forming),
-            1 => Ok(Self::Operating),
-            2 => Ok(Self::Dormant),
-            3 => Ok(Self::Liquidating),
-            4 => Ok(Self::Closed),
-            _ => Err(anyhow!("unknown enterprise state {index}")),
-        }
-    }
+impl OrderedCode for EnterpriseState {}
+
+impl StateCode for EnterpriseState {
+    const FIELD: Field = Field::EnterpriseStatus;
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -279,17 +260,6 @@ impl Ownership {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum MigrationState {
-    Settled,
-    Moving {
-        destination: super::Position,
-        arrival_day: u64,
-        carrier: u64,
-        cost: u64,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LandAccess {
     pub total_plots: u32,
     pub allocations: Vec<LandGrant>,
@@ -340,26 +310,30 @@ impl WorkingConditions {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Enterprise {
-    pub identity: u64,
-    pub good: Good,
-    pub state: EnterpriseState,
-    pub construction_remaining: u32,
-    pub ownership: Ownership,
-}
-
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnterpriseModel {
     #[default]
-    Producer,
-    Distributor,
-    Store,
+    Producer = 0,
+    Distributor = 1,
+    Store = 2,
+}
+}
+
+impl StateCode for EnterpriseModel {
+    const FIELD: Field = Field::EnterpriseModel;
 }
 
 impl EnterpriseModel {
     pub const FACTORY_PURCHASE_CAPACITY: u32 = 50;
+
+    pub fn at(state: &State, site: usize) -> Self {
+        state.code(site).unwrap_or_default()
+    }
+
+    pub fn is_merchant(self) -> bool {
+        matches!(self, Self::Distributor | Self::Store)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -406,9 +380,9 @@ impl MerchantSite {
     pub fn new(merchant: Self) -> Result<Self> {
         match (1..=480).contains(&merchant.handling_minutes)
             && (1..=100).contains(&merchant.units_per_shift)
-            && (1..=match Good::CROP_MASK & (1 << merchant.good as u32) {
-                0 => 30,
-                _ => super::calendar::DAYS_PER_YEAR,
+            && (1..=match merchant.good.is_crop() {
+                false => 30,
+                true => super::calendar::DAYS_PER_YEAR,
             })
                 .contains(&merchant.reserve_days)
             && merchant.margin_per_mille <= 1000
@@ -428,13 +402,18 @@ pub struct FirmConditions {
     pub conditions: WorkingConditions,
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FoodAccess {
-    Satisfied,
-    MissingSupply,
-    Unaffordable,
-    MatchingFailure,
+    Satisfied = 0,
+    MissingSupply = 1,
+    Unaffordable = 2,
+    MatchingFailure = 3,
+}
+}
+
+impl StateCode for FoodAccess {
+    const FIELD: Field = Field::FoodAccess;
 }
 
 pub struct OwnershipRegistry<'a> {
@@ -451,17 +430,26 @@ impl<'a> OwnershipRegistry<'a> {
         for ownership in &state.ownership {
             Ownership::new(ownership.clone())?;
             let valid = firms.insert(ownership.firm)
-                && actors.get(&ownership.firm).is_some_and(|&kind| kind > 0)
-                && ownership
-                    .shares
-                    .iter()
-                    .all(|share| actors.get(&share.household) == Some(&0));
+                && actors
+                    .get(&ownership.firm)
+                    .is_some_and(|kind| kind.is_firm())
+                && ownership.shares.iter().all(|share| {
+                    actors
+                        .get(&share.household)
+                        .is_some_and(|kind| kind.is_household())
+                });
             match valid {
                 true => (),
                 false => Err(anyhow!("invalid ownership registry membership"))?,
             }
         }
-        match firms.len() == state.actors.iter().filter(|actor| actor.kind > 0).count() {
+        match firms.len()
+            == state
+                .actors
+                .iter()
+                .filter(|actor| actor.kind.is_firm())
+                .count()
+        {
             true => Ok(Self {
                 ownership: &state.ownership,
             }),

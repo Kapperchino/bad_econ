@@ -287,7 +287,7 @@ impl ObservationUpdate {
             .actors()
             .iter()
             .filter(|actor| {
-                actor.kind == 0
+                actor.kind.is_household()
                     || open
                         .next_if(|firm| firm.identity == actor.identity)
                         .is_some()

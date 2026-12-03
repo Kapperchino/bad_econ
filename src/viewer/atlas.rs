@@ -3,7 +3,7 @@ use super::{
     theme::{Theme, Tone},
     ui::{self, MapMarkers, UiAction},
 };
-use crate::domain::Good;
+use crate::domain::{ActorKind, Good};
 use bevy::{
     asset::uuid_handle,
     picking::Pickable,
@@ -26,12 +26,12 @@ pub(super) enum Symbol {
 }
 
 impl Symbol {
-    pub fn for_site(kind: u32) -> Self {
-        match Good::from_index(kind) {
-            Ok(Good::Grain | Good::Flax | Good::Wood | Good::Cotton | Good::Dye) => Self::Land,
-            Ok(Good::Iron | Good::Coal) => Self::Mine,
-            Ok(Good::Construction | Good::Housing) => Self::Property,
-            Ok(Good::Railway) => Self::Rail,
+    pub fn for_site(kind: ActorKind) -> Self {
+        match kind.good() {
+            Some(Good::Grain | Good::Flax | Good::Wood | Good::Cotton | Good::Dye) => Self::Land,
+            Some(Good::Iron | Good::Coal) => Self::Mine,
+            Some(Good::Construction | Good::Housing) => Self::Property,
+            Some(Good::Railway) => Self::Rail,
             _ => Self::Works,
         }
     }

@@ -63,7 +63,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == Good::Grain as u32)
+        .filter(|(_, actor)| actor.kind == crate::domain::ActorKind::Firm(Good::Grain))
         .map(|(index, _)| index)
         .take(2)
         .collect::<Vec<_>>();

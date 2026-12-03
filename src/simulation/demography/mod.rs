@@ -227,7 +227,9 @@ impl DemographyRuntime {
             .map(|(index, actor)| {
                 let selected = state.get(crate::domain::Field::Worker, index);
                 match (actor.kind, selected) {
-                    (0, selected) if selected != u64::from(u32::MAX) => {
+                    (crate::domain::ActorKind::Household, selected)
+                        if selected != u64::from(u32::MAX) =>
+                    {
                         match state
                             .people
                             .get(selected as usize)

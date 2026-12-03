@@ -4,15 +4,15 @@ mod opening;
 mod setup;
 
 use crate::{
-    arithmetic::{DrawKey, hex},
+    arithmetic::{DrawKey, DrawPurpose, hex},
     domain::{
-        Actor, ActorRows, BASE_FIELDS, Economy, Field, Good, InitialTotals, Market, Population,
-        Position, ProductionMethod, ProductionSite, ResourceRegion, State, SupplierCacheLayout,
-        Technique, calendar, cohorts, employment, enterprise, finance, food, industry, landlords,
-        prices, railway, research, resources, supply,
+        Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Field, Good, InitialTotals, Market,
+        Population, Position, ProductionMethod, ProductionSite, ResourceRegion, State,
+        SupplierCacheLayout, Technique, calendar, cohorts, employment, enterprise, finance, food,
+        industry, landlords, prices, railway, research, resources, supply,
     },
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 pub use config::{Experiment, SCENARIO_VERSION, ScenarioConfig};
 pub(super) use generation::{generated_firm_identity, generated_good};
 use sha2::{Digest, Sha256};
@@ -40,13 +40,13 @@ impl Scenario {
             inputs.extend([Good::Grain, Good::Flour]);
         }
         for firm in self.initial_actors.firm_indices() {
-            let good = Good::from_index(self.actor(firm).kind).expect("validated firm");
+            let good = self.actor(firm).kind.good().expect("validated firm");
             inputs.extend(good.inputs().into_iter().flatten());
         }
         if let Some(research) = &self.config.research {
             for lab in &research.labs {
                 let firm = self.index_of(lab.owner).expect("validated lab");
-                let good = Good::from_index(self.actor(firm).kind).expect("validated firm");
+                let good = self.actor(firm).kind.good().expect("validated firm");
                 let technique = self.technique(firm);
                 inputs.extend(lab.methods.iter().flat_map(|method| {
                     method.recipe(good, technique).inputs.into_iter().flatten()
@@ -140,17 +140,14 @@ impl Scenario {
     }
     pub fn geographic_capacity(&self, actor: &Actor) -> u32 {
         match actor.kind {
-            0 => actor.capacity,
-            _ => self.firm_geographic_capacity(actor),
+            ActorKind::Household => actor.capacity,
+            ActorKind::Firm(good) => self.firm_geographic_capacity(actor, good),
         }
     }
-    fn firm_geographic_capacity(&self, actor: &Actor) -> u32 {
+    fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
         match self.merchants.contains_key(&actor.identity) {
             true => actor.capacity,
-            false => match self.production_site(
-                Good::from_index(actor.kind).expect("validated firm good"),
-                actor.position,
-            ) {
+            false => match self.production_site(good, actor.position) {
                 ProductionSite::ResourceMissing => 0,
                 ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
                     actor.capacity
@@ -350,8 +347,8 @@ impl Scenario {
     }
     pub fn technique(&self, index: usize) -> Technique {
         let actor = self.actor(index);
-        match Good::from_index(actor.kind) {
-            Ok(Good::Flour)
+        match actor.kind {
+            ActorKind::Firm(Good::Flour)
                 if self.config.historical_mills() && self.merchant(actor.identity).is_none() =>
             {
                 food::FlourMill::TraditionalWindmill
@@ -373,16 +370,16 @@ impl Scenario {
             {
                 population.firms[firm].technique
             }
-            _ if self.actor(index).kind == Good::Railway as u32 => Technique {
+            _ if self.actor(index).kind == ActorKind::Firm(Good::Railway) => Technique {
                 labor_minutes: Technique::railway().labor_minutes.min(self.config.work_cap),
                 ..Technique::railway()
             },
-            _ if self.actor(index).kind == Good::Housing as u32 => {
+            _ if self.actor(index).kind == ActorKind::Firm(Good::Housing) => {
                 Technique::housing(landlords::DEFAULT_HOUSING_UNITS).expect("housing recipe")
             }
             _ => food::technique(
                 &self.config,
-                Good::from_index(self.actor(index).kind).unwrap_or(Good::Bread),
+                self.actor(index).kind.good().unwrap_or(Good::Bread),
             ),
         }
     }
@@ -392,7 +389,10 @@ impl Scenario {
         method: Option<ProductionMethod>,
     ) -> Result<industry::Recipe> {
         let actor = self.actor(index);
-        let good = Good::from_index(actor.kind)?;
+        let good = actor
+            .kind
+            .good()
+            .context("households have no production recipe")?;
         let technique = self.technique(index);
         match method {
             None => Ok(industry::Recipe {
@@ -441,10 +441,11 @@ impl Scenario {
                 let config = &self.config;
                 let identity = index as u64 + 1;
                 let kind = match index < config.population_size() as usize {
-                    true => 0,
-                    false => {
-                        generated_good(config, index - config.population_size() as usize) as u32
-                    }
+                    true => ActorKind::Household,
+                    false => ActorKind::Firm(generated_good(
+                        config,
+                        index - config.population_size() as usize,
+                    )),
                 };
                 let position = match config.experiment {
                     Experiment::Concentrated => Position {
@@ -452,15 +453,9 @@ impl Scenario {
                         y: config.map_size / 2,
                     },
                     _ => {
-                        let draw = DrawKey {
-                            seed: config.seed,
-                            day: 0,
-                            phase: 0,
-                            actor: identity,
-                            purpose: 0,
-                            index: 0,
-                        }
-                        .draw();
+                        let draw =
+                            DrawKey::opening(config.seed, identity, DrawPurpose::ActorPosition)
+                                .draw();
                         Position {
                             x: draw as u32 % config.map_size,
                             y: (draw >> 32) as u32 % config.map_size,
@@ -469,7 +464,7 @@ impl Scenario {
                 };
                 let merchant = self.merchants.get(&identity);
                 let position = match (kind, merchant, self.grain_markets.sites.get(&index)) {
-                    (0, _, _) => match (
+                    (ActorKind::Household, _, _) => match (
                         config.household_production,
                         employment::InitialSettlement::new(&config).worker(index),
                     ) {
@@ -506,12 +501,9 @@ impl Scenario {
                             .place(Good::Grain, identity, config, position)
                     }
                     (_, Some(_), _) => position,
-                    _ => self.resources.place(
-                        Good::from_index(kind).expect("generated firm good"),
-                        identity,
-                        config,
-                        position,
-                    ),
+                    (ActorKind::Firm(good), None, None) => {
+                        self.resources.place(good, identity, config, position)
+                    }
                 };
                 Actor {
                     identity,
@@ -519,9 +511,11 @@ impl Scenario {
                     kind,
                     owner: index as u32 % config.population_size(),
                     capacity: match (kind, merchant) {
-                        (0, _) => 1,
-                        (_, Some(store)) => self.production.merchant_capacity(config, store),
-                        _ => self.production.capacities[kind as usize - 1],
+                        (ActorKind::Household, _) => 1,
+                        (ActorKind::Firm(_), Some(store)) => {
+                            self.production.merchant_capacity(config, store)
+                        }
+                        (ActorKind::Firm(good), None) => self.production.capacities[good],
                     },
                 }
             }

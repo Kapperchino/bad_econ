@@ -650,7 +650,7 @@ mod tests {
         let scenario = Scenario::new(policy)?;
         let mut initial = scenario.initial()?;
         for (actor, case) in cases.iter().enumerate() {
-            let living = u64::from(initial.actors.at(actor).kind == 0);
+            let living = u64::from(initial.actors.kind(actor).is_household());
             initial.set(Field::HousingAvailable, actor, 1);
             initial.set(Field::LivingMembers, actor, living);
             initial.set(Field::FoodNeed, actor, living);

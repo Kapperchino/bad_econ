@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     domain::{
         property::{ProjectStatus, PropertyConfig, PropertyRegion, PropertySnapshot},
@@ -233,7 +234,7 @@ fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == Good::Housing as u32)
+        .filter(|(_, actor)| actor.kind == ActorKind::Firm(Good::Housing))
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     let mut simulation = Simulation::new(scenario, support::device(64)?)?;
@@ -243,11 +244,11 @@ fn indexed_rentals_preserve_nearest_buildings_and_cyclic_ties_on_gpu() -> Result
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind != Good::Housing as u32)
+        .filter(|(_, actor)| actor.kind != ActorKind::Firm(Good::Housing))
     {
         let household = match actor.kind {
-            0 => index,
-            _ => actor.owner as usize,
+            ActorKind::Household => index,
+            ActorKind::Firm(_) => actor.owner as usize,
         };
         let expected = buildings
             .iter()

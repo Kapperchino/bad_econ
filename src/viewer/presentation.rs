@@ -779,7 +779,7 @@ fn inspection_text(display: &Display) -> String {
                 .as_ref()
                 .map(|i| {
                     let detail = match i.actor.kind {
-                        0 => format!(
+                        crate::domain::ActorKind::Household => format!(
                             "{} | members {} | fatigue {} | labor {} min\nEmployer {}{} | days left in term {}\nGross paid {} | tax {} | charges {} | payroll reserve {}\nHeating fuel: wood {} | coal {}\nHeat supplied {} / {} | deficit {}",
                             i.housing_state.map(|state| format!("{state:?}")).unwrap_or_default(),
                             i.living_members, i.fatigue, i.available_minutes, i.employer,
@@ -790,7 +790,7 @@ fn inspection_text(display: &Display) -> String {
                             i.inventory[Good::Wood as usize - 1], i.inventory[Good::Coal as usize - 1],
                             i.heating_served, i.heating_need, i.heating_need.saturating_sub(i.heating_served)
                         ),
-                        _ => format!(
+                        crate::domain::ActorKind::Firm(_) => format!(
                             "{} {:?} | {}\nCondition {} | safety {}\nRent overdue {} days\nCompany {} ({} sites) | owner {}\nOwner stubbornness {}/1000\nWage {} | price {}\nCapacity {} (+{}) | planned {} | open {}\nMethod {} | {} output / {} min",
                             i.enterprise_state.map(|state| format!("{state:?}")).unwrap_or_default(),
                             i.enterprise_model, i.business_scale.map(|scale| format!("{scale:?}")).unwrap_or_default(),
@@ -809,7 +809,7 @@ fn inspection_text(display: &Display) -> String {
                     };
                     let property = match i.property_region {
                         0 if i.subsistence_plots + i.displaced_plots > 0 => format!("\nSubsistence plots {} | displaced {}", i.subsistence_plots, i.displaced_plots),
-                        0 if i.actor.kind == Good::Grain as u32 && i.occupied_plots > 0 => format!("\nConsolidated farmland {} plots | scale bonus {}%", i.occupied_plots, i.scale_bonus_per_mille / 10),
+                        0 if i.actor.kind == crate::domain::ActorKind::Firm(Good::Grain) && i.occupied_plots > 0 => format!("\nConsolidated farmland {} plots | scale bonus {}%", i.occupied_plots, i.scale_bonus_per_mille / 10),
                         0 => String::new(),
                         _ => format!("\nRegion {} | plots {} (+{} reserved)\nWorkers/plot {} | scale bonus {}%\nSubsistence {} | displaced {}", i.property_region, i.occupied_plots, i.reserved_plots, i.workers_per_plot, i.scale_bonus_per_mille / 10, i.subsistence_plots, i.displaced_plots),
                     };
@@ -830,7 +830,7 @@ fn inspection_text(display: &Display) -> String {
                         "Actor {} | day {} | {}\n{} | {} | {}°C\nCash {} | transit {}\nRent paid {} | owed {}\nFood {:?} | other stock {}\n{}{}{}{}{}{}",
                         i.actor.identity,
                         i.day,
-                        Good::from_index(i.actor.kind).map_or_else(|_| "Household".into(), |good| good.to_string()),
+                        i.actor.kind.good().map_or_else(|| "Household".into(), |good| good.to_string()),
                         i.weather.date,
                         i.weather.season,
                         i.weather.temperature_celsius,

@@ -121,8 +121,9 @@ impl Procurement {
                     .filter_map(|(index, row)| {
                         let actor = first + index;
                         (row[0] == EnterpriseModel::Producer as u32
-                            && sim.actors().at(actor).kind == Good::Bread as u32)
-                            .then_some(actor)
+                            && sim.actors().kind(actor)
+                                == crate::domain::ActorKind::Firm(Good::Bread))
+                        .then_some(actor)
                     })
                     .collect::<Vec<_>>(),
             )

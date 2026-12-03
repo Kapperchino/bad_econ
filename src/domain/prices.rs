@@ -1,5 +1,5 @@
 use super::{
-    Economy, Good, ScenarioConfig,
+    Economy, Good, PerGood, ScenarioConfig,
     enterprise::{HouseholdProduction, MerchantSite},
     food,
 };
@@ -43,8 +43,8 @@ impl ProductionCycle {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StartingPrices {
-    goods: [u32; Good::COUNT],
-    wholesale: [u32; Good::COUNT],
+    goods: PerGood<u32>,
+    wholesale: PerGood<u32>,
 }
 
 impl StartingPrices {
@@ -57,7 +57,7 @@ impl StartingPrices {
     }
 
     fn new(config: &ScenarioConfig, pricing: FoodPricing) -> Self {
-        let goods = Good::ALL.map(|good| price(config, good, pricing));
+        let goods = PerGood::from_fn(|good| price(config, good, pricing));
         let wholesale = goods.map(|cost| {
             config
                 .distributors
@@ -70,11 +70,11 @@ impl StartingPrices {
     }
 
     pub fn wholesale(&self, good: Good) -> u32 {
-        self.wholesale[good as usize - 1]
+        self.wholesale[good]
     }
 
     pub fn good(&self, good: Good) -> u32 {
-        self.goods[good as usize - 1]
+        self.goods[good]
     }
 
     pub fn food(&self) -> [u32; 3] {
@@ -124,7 +124,7 @@ impl StartingPrices {
 fn price(config: &ScenarioConfig, good: Good, food_pricing: FoodPricing) -> u32 {
     match (config.economy, good, food_pricing) {
         (_, Good::Grain | Good::Flour | Good::Bread, FoodPricing::Configured) => {
-            config.prices[good as usize - 1]
+            config.prices[good.index()]
         }
         (_, Good::Housing, _) => config.rent.map_or(1, |rent| rent.household_daily),
         (_, Good::Railway, _) => good.initial_price(),

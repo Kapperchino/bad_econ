@@ -419,7 +419,7 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             let peer = state
                 .actors
                 .firm_indices()
-                .find(|&actor| state.actors.at(actor).kind == good as u32)
+                .find(|&actor| state.actors.kind(actor) == crate::domain::ActorKind::Firm(good))
                 .expect("supplier");
             state.set(Field::Cash, 0, case.cash);
             state.set(Field::Purchased, 0, case.purchased);

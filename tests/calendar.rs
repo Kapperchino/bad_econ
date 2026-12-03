@@ -25,7 +25,7 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
     assert!(CalendarDate::new(0, Month::January, 1).is_err());
     assert!(CalendarDate::new(1, Month::January, 0).is_err());
     assert!(CalendarDate::new(1, Month::February, 29).is_err());
-    assert!(Month::from_number(13).is_err());
+    assert!(Month::try_from(13u32).is_err());
     assert!(
         serde_json::from_str::<CalendarDate>(r#"{"year":1,"month":"February","day":29}"#).is_err()
     );

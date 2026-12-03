@@ -1,3 +1,4 @@
+use super::codes::word_codes;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -32,42 +33,25 @@ pub(crate) fn dealer_harvest_calendar(
     })
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Month {
     January = 1,
-    February,
-    March,
-    April,
-    May,
-    June,
-    July,
-    August,
-    September,
-    October,
-    November,
-    December,
+    February = 2,
+    March = 3,
+    April = 4,
+    May = 5,
+    June = 6,
+    July = 7,
+    August = 8,
+    September = 9,
+    October = 10,
+    November = 11,
+    December = 12,
+}
 }
 
 impl Month {
-    pub fn from_number(number: u32) -> Result<Self> {
-        match number {
-            1 => Ok(Self::January),
-            2 => Ok(Self::February),
-            3 => Ok(Self::March),
-            4 => Ok(Self::April),
-            5 => Ok(Self::May),
-            6 => Ok(Self::June),
-            7 => Ok(Self::July),
-            8 => Ok(Self::August),
-            9 => Ok(Self::September),
-            10 => Ok(Self::October),
-            11 => Ok(Self::November),
-            12 => Ok(Self::December),
-            _ => Err(anyhow!("month must be between 1 and 12")),
-        }
-    }
-
     pub fn days(self) -> u32 {
         match self {
             Self::February => 28,
@@ -150,11 +134,6 @@ impl CalendarDate {
 
     pub fn day(self) -> u32 {
         self.day
-    }
-
-    pub fn days_until_next_month(self) -> u32 {
-        let next = Self::on_day(u64::from(self.month.first_day() + self.month.days()));
-        self.month.days() - self.day.saturating_sub(next.month.days())
     }
 
     pub fn day_of_year(self) -> u32 {

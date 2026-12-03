@@ -26,7 +26,7 @@ fn replace_people_preserving_workers(
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == 0)
+        .filter(|(_, actor)| actor.kind.is_household())
         .filter_map(|(index, actor)| {
             state
                 .people
@@ -1231,7 +1231,10 @@ fn sparse_market_scenario() -> Result<Scenario> {
                     identity: actor.identity,
                     position: actor.position,
                     owner: initial.actors.at(actor.owner as usize).identity,
-                    good: Good::from_index(actor.kind)?,
+                    good: actor
+                        .kind
+                        .good()
+                        .ok_or_else(|| anyhow::anyhow!("expected a firm"))?,
                     cash: initial.get(Field::Cash, firm),
                     inventories: Good::ALL.map(|good| initial.get(Field::inventory(good), firm)),
                     capacity: actor.capacity,
@@ -1567,12 +1570,12 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
         for index in 0..initial.actors.len() {
             let mut actor = initial.actors.at(index);
             if let Population::Households = population {
-                actor.kind = 0;
+                actor.kind = crate::domain::ActorKind::Household;
                 initial.actors.set(index, actor.clone());
             }
             let wage = match actor.kind {
-                0 => u64::MAX,
-                _ => (1u64 << 40) + index as u64,
+                crate::domain::ActorKind::Household => u64::MAX,
+                crate::domain::ActorKind::Firm(_) => (1u64 << 40) + index as u64,
             };
             initial.set(Field::Wage, index, wage);
             initial.set(Field::Price, index, (1u64 << 41) + index as u64);

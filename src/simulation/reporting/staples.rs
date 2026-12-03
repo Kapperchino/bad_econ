@@ -145,17 +145,18 @@ impl Simulation {
                 [[[StapleSupply::default(); PRIMARY_GOODS.len()]; STATES]; ROLES.len()];
             for (row, actor) in self.metadata.actors.iter().enumerate() {
                 let supply = match actor.kind {
-                    0 => {
+                    crate::domain::ActorKind::Household => {
                         let members = tick(&members, row);
                         let group = HouseholdStockGroup::new(members, tick(&plots, row));
                         let supply = &mut households[group as usize];
                         supply.people += u128::from(members);
                         supply
                     }
-                    kind => {
+                    crate::domain::ActorKind::Firm(output) => {
+                        let kind = u32::from(output);
                         let firm = row - first_firm;
                         let model = tick(&models, firm) as usize;
-                        let state = EnterpriseState::from_index(tick(&states, firm))?;
+                        let state = EnterpriseState::try_from(tick(&states, firm))?;
                         let primary = match kind as usize {
                             good if good < PRIMARY_GOODS.len() => good,
                             _ => 0,
@@ -193,7 +194,7 @@ impl Simulation {
             }
             for (role, states) in ROLES.into_iter().zip(businesses) {
                 for (state, groups) in states.into_iter().enumerate() {
-                    let state = EnterpriseState::from_index(state as u64)?;
+                    let state = EnterpriseState::try_from(state as u64)?;
                     for (primary, supply) in PRIMARY_GOODS.into_iter().zip(groups) {
                         if supply.accounts > 0 {
                             supply.report(

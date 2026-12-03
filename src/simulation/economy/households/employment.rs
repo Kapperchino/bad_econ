@@ -390,7 +390,7 @@ mod tests {
         let mill = initial
             .actors
             .iter()
-            .position(|actor| actor.kind == Good::Steel as u32)
+            .position(|actor| actor.kind == crate::domain::ActorKind::Firm(Good::Steel))
             .context("generated steel mill is missing")?;
         let minutes = initial.get(Field::LaborMinutes, mill);
         let initial_cash = initial.get(Field::Cash, mill);
@@ -536,7 +536,7 @@ mod tests {
                 let firm = initial
                     .actors
                     .iter()
-                    .position(|actor| actor.kind == case.good as u32)
+                    .position(|actor| actor.kind == crate::domain::ActorKind::Firm(case.good))
                     .context("generated wage-test firm is missing")?;
                 let defaults: &[(Field, u64)] = match case.decision {
                     WageDecision::Hiring => &[

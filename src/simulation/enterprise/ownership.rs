@@ -418,7 +418,7 @@ mod tests {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind > 0)
+            .filter(|(_, actor)| actor.kind.is_firm())
             .map(|(index, actor)| {
                 Ownership::new(Ownership {
                     firm: actor.identity,

@@ -54,7 +54,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             state.set(Field::inventory(substitute), actor, 0);
         }
         let households = (0..count)
-            .filter(|&actor| state.actors.at(actor).kind == 0)
+            .filter(|&actor| state.actors.kind(actor).is_household())
             .collect::<Vec<_>>();
         for &actor in &households {
             state.set(Field::LivingMembers, actor, 3);

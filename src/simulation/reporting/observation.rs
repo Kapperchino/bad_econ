@@ -161,7 +161,7 @@ impl Simulation {
                 .metadata
                 .actors
                 .iter_from(self.scenario.actors())
-                .filter(|actor| actor.kind > 0)
+                .filter(|actor| actor.kind.is_firm())
                 .count() as u64,
             firm_closures: totals.closures.into(),
             distributors: totals.distributors.into(),
