@@ -1,12 +1,12 @@
 use super::{
     access::{ResearchView, ResearchViewExpand},
-    kernels::{AttemptOutcome, Participation},
+    kernels::{AttemptOutcome, STRIKE_SCORE_SPAN, StrikeParticipation},
     layout::*,
     nonlinear::PROBABILITY_SCALE,
 };
 use crate::{
     domain::{Good, research::RESEARCH_SCALE},
-    simulation::storage::{layout::TICK_WORDS, words::*},
+    simulation::storage::{codes::code_word, layout::TICK_WORDS, words::*},
 };
 use cubecl::prelude::*;
 
@@ -19,19 +19,17 @@ impl<'a> ResearchView<'a> {
         let metric = id % metrics;
         if shard < shards {
             let mut total = zero();
-            let count = self.parameters.lab_count as usize;
-            let chunk = ceildiv(count as u32, shards as u32) as usize;
+            let labs = self.parameters.shard(ResearchTable::Lab, shards, shard);
             if metric < SummaryLayout::CONSUMED / TICK_WORDS + Good::COUNT {
-                for index in shard * chunk..min((shard + 1) * chunk, count) {
-                    let lab = self.parameters.lab(index);
+                for index in labs.start()..labs.end() {
+                    let lab = self.parameters.row(ResearchTable::Lab, index);
                     total = plus(total, self.state.lab_consumed(&lab.saved, metric))
                         .record(self.control);
                 }
             }
-            let count = self.parameters.project_count as usize;
-            let chunk = ceildiv(count as u32, shards as u32) as usize;
-            for index in shard * chunk..min((shard + 1) * chunk, count) {
-                let project = self.parameters.project(index);
+            let projects = self.parameters.shard(ResearchTable::Project, shards, shard);
+            for index in projects.start()..projects.end() {
+                let project = self.parameters.row(ResearchTable::Project, index);
                 if metric == SummaryLayout::ATTEMPTS / TICK_WORDS {
                     total = plus(
                         total,
@@ -47,10 +45,9 @@ impl<'a> ResearchView<'a> {
                     .record(self.control);
                 }
             }
-            let count = self.parameters.machine_count as usize;
-            let chunk = ceildiv(count as u32, shards as u32) as usize;
-            for index in shard * chunk..min((shard + 1) * chunk, count) {
-                let machine = self.parameters.machine(index);
+            let machines = self.parameters.shard(ResearchTable::Machine, shards, shard);
+            for index in machines.start()..machines.end() {
+                let machine = self.parameters.row(ResearchTable::Machine, index);
                 if metric < SummaryLayout::CONSUMED / TICK_WORDS + Good::COUNT
                     && self
                         .records
@@ -71,11 +68,10 @@ impl<'a> ResearchView<'a> {
                     .record(self.control);
                 }
             }
-            let count = self.parameters.stock_count as usize;
-            let chunk = ceildiv(count as u32, shards as u32) as usize;
+            let stocks = self.parameters.shard(ResearchTable::Stock, shards, shard);
             if metric == SummaryLayout::NATURAL_STOCK / TICK_WORDS {
-                for index in shard * chunk..min((shard + 1) * chunk, count) {
-                    let stock = self.parameters.stock(index);
+                for index in stocks.start()..stocks.end() {
+                    let stock = self.parameters.row(ResearchTable::Stock, index);
                     total = plus(
                         total,
                         ticks(self.state.number(&stock.saved, StockState::STOCK), 0),
@@ -83,11 +79,10 @@ impl<'a> ResearchView<'a> {
                     .record(self.control);
                 }
             }
-            let count = self.parameters.strike_count as usize;
-            let chunk = ceildiv(count as u32, shards as u32) as usize;
+            let strikes = self.parameters.shard(ResearchTable::Strike, shards, shard);
             if metric == SummaryLayout::STRIKING / TICK_WORDS {
-                for index in shard * chunk..min((shard + 1) * chunk, count) {
-                    let strike = self.parameters.strike(index);
+                for index in strikes.start()..strikes.end() {
+                    let strike = self.parameters.row(ResearchTable::Strike, index);
                     total = plus(
                         total,
                         ticks(
@@ -103,8 +98,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn audit(&mut self, id: usize) {
-        if id < self.parameters.lab_count as usize {
-            let lab = self.parameters.lab(id);
+        if self.parameters.contains(ResearchTable::Lab, id) {
+            let lab = self.parameters.row(ResearchTable::Lab, id);
             let discovered = self.state.number(&lab.saved, LabState::DISCOVERED);
             let mastered = self.state.number(&lab.saved, LabState::MASTERED);
             let permitted = self.state.number(&lab.saved, LabState::PERMITTED);
@@ -119,11 +114,11 @@ impl<'a> ResearchView<'a> {
                 self.record_mismatch();
             }
         }
-        if id < self.parameters.project_count as usize {
-            let saved = self.parameters.project(id).saved;
+        if self.parameters.contains(ResearchTable::Project, id) {
+            let saved = self.parameters.row(ResearchTable::Project, id).saved;
             if self.state.number(&saved, ProjectState::EXPOSURE) > RESEARCH_SCALE
                 || self.state.number(&saved, ProjectState::OUTCOME)
-                    > comptime!(AttemptOutcome::Discovered as u32)
+                    > code_word::<AttemptOutcome>(AttemptOutcome::Discovered)
                 || self.state.number(&saved, ProjectState::PROBABILITY) > PROBABILITY_SCALE
                 || lt(
                     self.state.amount(&saved, ProjectState::ATTEMPTS),
@@ -133,8 +128,8 @@ impl<'a> ResearchView<'a> {
                 self.record_mismatch();
             }
         }
-        if id < self.parameters.machine_count as usize {
-            let machine = self.parameters.machine(id);
+        if self.parameters.contains(ResearchTable::Machine, id) {
+            let machine = self.parameters.row(ResearchTable::Machine, id);
             let initial = self
                 .records
                 .amount(&machine.definition, MachineLayout::INITIAL_SERVICE);
@@ -151,8 +146,8 @@ impl<'a> ResearchView<'a> {
                 self.record_mismatch();
             }
         }
-        if id < self.parameters.stock_count as usize {
-            let stock = self.parameters.stock(id);
+        if self.parameters.contains(ResearchTable::Stock, id) {
+            let stock = self.parameters.row(ResearchTable::Stock, id);
             if self.state.number(&stock.saved, StockState::STOCK)
                 > self
                     .records
@@ -161,12 +156,12 @@ impl<'a> ResearchView<'a> {
                 self.record_mismatch();
             }
         }
-        if id < self.parameters.strike_count as usize {
-            let saved = self.parameters.strike(id).saved;
-            if self.state.number(&saved, StrikeState::SCORE) > 9000
+        if self.parameters.contains(ResearchTable::Strike, id) {
+            let saved = self.parameters.row(ResearchTable::Strike, id).saved;
+            if self.state.number(&saved, StrikeState::SCORE) > STRIKE_SCORE_SPAN
                 || self.state.number(&saved, StrikeState::PROBABILITY) > PROBABILITY_SCALE
                 || self.state.number(&saved, StrikeState::PARTICIPATION)
-                    > comptime!(Participation::Striking as u32)
+                    > code_word::<StrikeParticipation>(StrikeParticipation::Striking)
             {
                 self.record_mismatch();
             }

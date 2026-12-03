@@ -8,51 +8,27 @@ macro_rules! state_layout {
     ($rows:ident, $record:ident { $($field:ident : $ty:ty => $constant:ident),+ $(,)? }) => {
         row_layout!($rows, $record { $($field: $ty => $constant),+ });
         impl $record {
-            pub fn from_rows(
-                words: &[u32],
-                offset: usize,
-                count: usize,
-                index: usize,
-            ) -> anyhow::Result<Self> {
+            pub fn read(words: &[u32], row: SnapshotRow) -> anyhow::Result<Self> {
                 Ok(Self {
-                    $($field: read_row(words, offset + Self::$constant * count, index)?),+
+                    $($field: row.field(words, Self::$constant)?),+
                 })
             }
         }
     };
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct Header {
-    pub actors: u32,
-    pub lab_count: u32,
-    pub project_count: u32,
-    pub machine_count: u32,
-    pub stock_count: u32,
-    pub strike_count: u32,
-    pub labs: u32,
-    pub methods: u32,
-    pub method_count: u32,
-    pub projects: u32,
-    pub machines: u32,
-    pub stocks: u32,
-    pub strikes: u32,
-    pub lab_state: u32,
-    pub project_state: u32,
-    pub machine_state: u32,
-    pub stock_state: u32,
-    pub strike_state: u32,
-    pub seed: TickLayout,
-}
-impl Header {
-    pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResearchTable {
+    Lab,
+    Project,
+    Machine,
+    Stock,
+    Strike,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub struct ResearchParameters {
-    pub historical_mills: u32,
-    pub state_stride: u32,
+#[repr(C)]
+#[derive(CubeType, CubeLaunch, Clone, Copy, Pod, Zeroable)]
+pub struct ResearchTables {
     pub lab_count: u32,
     pub project_count: u32,
     pub machine_count: u32,
@@ -71,23 +47,22 @@ pub struct ResearchParameters {
     pub stock_state: u32,
     pub strike_state: u32,
 }
-impl Header {
-    pub fn launch(self, state_stride: u32, historical_mills: u32) -> ResearchParametersLaunch {
-        ResearchParametersLaunch {
-            historical_mills,
-            state_stride,
+
+impl ResearchTables {
+    fn launch(self, records: u32) -> ResearchTablesLaunch {
+        ResearchTablesLaunch {
             lab_count: self.lab_count,
             project_count: self.project_count,
             machine_count: self.machine_count,
             stock_count: self.stock_count,
             strike_count: self.strike_count,
-            labs: self.labs - Self::WORDS as u32,
-            methods: self.methods - Self::WORDS as u32,
+            labs: self.labs - records,
+            methods: self.methods - records,
             method_count: self.method_count,
-            projects: self.projects - Self::WORDS as u32,
-            machines: self.machines - Self::WORDS as u32,
-            stocks: self.stocks - Self::WORDS as u32,
-            strikes: self.strikes - Self::WORDS as u32,
+            projects: self.projects - records,
+            machines: self.machines - records,
+            stocks: self.stocks - records,
+            strikes: self.strikes - records,
             lab_state: self.lab_state,
             project_state: self.project_state,
             machine_state: self.machine_state,
@@ -95,6 +70,33 @@ impl Header {
             strike_state: self.strike_state,
         }
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Header {
+    pub actors: u32,
+    pub tables: ResearchTables,
+    pub seed: TickLayout,
+}
+
+impl Header {
+    pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
+
+    pub fn launch(self, state_stride: u32, historical_mills: u32) -> ResearchParametersLaunch {
+        ResearchParametersLaunch {
+            historical_mills,
+            state_stride,
+            tables: self.tables.launch(Self::WORDS as u32),
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct ResearchParameters {
+    pub historical_mills: u32,
+    pub state_stride: u32,
+    pub tables: ResearchTables,
 }
 #[derive(CubeType, CubeLaunch)]
 pub struct KernelResearchConfig {
@@ -207,14 +209,42 @@ word_layout!(SummaryLayout {
     striking: TickLayout => STRIKING,
 });
 
-fn read_row<T: Pod>(words: &[u32], offset: usize, index: usize) -> anyhow::Result<T> {
-    use anyhow::Context;
-    let width = size_of::<T>() / size_of::<u32>();
-    let start = offset + index * width;
-    let value = words
-        .get(start..start + width)
-        .context("incomplete research observation")?;
-    Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(value)))
+#[derive(Clone, Copy, Debug)]
+pub struct SnapshotTable {
+    offset: usize,
+    count: usize,
+}
+
+impl SnapshotTable {
+    pub fn new(offset: usize, count: usize) -> Self {
+        Self { offset, count }
+    }
+
+    pub fn end<T>(self) -> usize {
+        self.offset + self.count * size_of::<T>() / size_of::<u32>()
+    }
+
+    pub fn row(self, index: usize) -> Option<SnapshotRow> {
+        (index < self.count).then_some(SnapshotRow { table: self, index })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SnapshotRow {
+    table: SnapshotTable,
+    index: usize,
+}
+
+impl SnapshotRow {
+    fn field<T: Pod>(self, words: &[u32], column: usize) -> anyhow::Result<T> {
+        use anyhow::Context;
+        let width = size_of::<T>() / size_of::<u32>();
+        let start = self.table.offset + column * self.table.count + self.index * width;
+        let value = words
+            .get(start..start + width)
+            .context("incomplete research observation")?;
+        Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(value)))
+    }
 }
 
 row_layout!(MethodLayoutRows, MethodLayout {

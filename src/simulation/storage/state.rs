@@ -46,6 +46,16 @@ impl<'a> ActorBalances<'a> {
         self.balances.set(field * self.stride + actor, value);
     }
 
+    pub fn set_good(
+        &mut self,
+        #[comptime] account: GoodAccount,
+        good: u32,
+        actor: u32,
+        value: Ticks,
+    ) {
+        self.set_at(good_column(account, good), actor, value);
+    }
+
     pub fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
         self.set_at(comptime!(field as u32), actor, value);
     }

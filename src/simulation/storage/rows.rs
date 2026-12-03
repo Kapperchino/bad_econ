@@ -63,6 +63,11 @@ macro_rules! row_layout {
                 words
             }
         }
+        impl Extend<$record> for $rows {
+            fn extend<T: IntoIterator<Item = $record>>(&mut self, records: T) {
+                records.into_iter().for_each(|record| self.push(record));
+            }
+        }
         impl FromIterator<$record> for $rows {
             fn from_iter<T: IntoIterator<Item = $record>>(records: T) -> Self {
                 let records = records.into_iter();

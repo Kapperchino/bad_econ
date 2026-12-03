@@ -8,6 +8,7 @@ use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use std::marker::PhantomData;
 
+#[derive(Clone)]
 pub(in crate::simulation) struct ControlBuffer {
     tensor: CubeTensor,
 }
@@ -40,6 +41,12 @@ impl ControlBuffer {
 
 pub(in crate::simulation) struct ControlReading {
     words: Vec<u32>,
+}
+
+impl From<Vec<u32>> for ControlReading {
+    fn from(words: Vec<u32>) -> Self {
+        Self { words }
+    }
 }
 
 impl ControlReading {
