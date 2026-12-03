@@ -52,11 +52,12 @@ impl SearchInput {
                 let base = config.query_members();
                 spatial[(base + job) as usize]
             } else {
-                searches[job as usize]
+                Columns::<SearchColumn>::new(&*searches, config.actors).get(SearchColumn::Jobs, job)
             };
+            let demand_columns = Columns::<SearchColumn>::new(&*searches, config.actors);
             let active = !spatial_order
-                || searches[(config.actors + id) as usize] != 0
-                || searches[(2 * config.actors + id) as usize] != 0;
+                || demand_columns.get(SearchColumn::WantedLow, id) != 0
+                || demand_columns.get(SearchColumn::WantedHigh, id) != 0;
             if active {
                 let cells = config.spatial_side * config.spatial_side;
                 let indexed = comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
@@ -118,9 +119,8 @@ impl SearchInput {
                             && length > HOUSEHOLD_SEARCH_SAMPLES
                         {
                             let offset = (id + parameters.settlement_rotation) % (length / 2);
-                            stride = searches[(index::HOUSEHOLD_STRIDE_FIELD * config.actors
-                                + begin
-                                + offset) as usize];
+                            stride = Columns::<ShopColumn>::new(&*searches, config.actors)
+                                .get(ShopColumn::Stride, begin + offset);
                         }
                         let mut j = begin;
                         if columns.distance_to(x) + rows.distance_to(y) > radius {
@@ -184,8 +184,11 @@ impl SearchInput {
                                             if population
                                                 == comptime!(ScanPopulation::Stocked as u32)
                                             {
-                                                member =
-                                                    searches[(17 * config.actors + slot) as usize];
+                                                member = Columns::<ConsumerColumn>::new(
+                                                    &*searches,
+                                                    config.actors,
+                                                )
+                                                .get(ConsumerColumn::StockedMembers, slot);
                                             }
                                             member
                                         }
@@ -194,14 +197,12 @@ impl SearchInput {
                                     let supply = index::Supply::load(scratch, member);
                                     let distance =
                                         if comptime!(parameters.market == MarketFlag::Household) {
-                                            let seller_x = searches[(index::HOUSEHOLD_X_FIELD
-                                                * config.actors
-                                                + member)
-                                                as usize];
-                                            let seller_y = searches[(index::HOUSEHOLD_Y_FIELD
-                                                * config.actors
-                                                + member)
-                                                as usize];
+                                            let shops = Columns::<ShopColumn>::new(
+                                                &*searches,
+                                                config.actors,
+                                            );
+                                            let seller_x = shops.get(ShopColumn::X, member);
+                                            let seller_y = shops.get(ShopColumn::Y, member);
                                             max(px, seller_x) - min(px, seller_x)
                                                 + max(py, seller_y)
                                                 - min(py, seller_y)

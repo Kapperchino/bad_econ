@@ -27,6 +27,10 @@ use demand::BuyerDemand;
 pub(super) use spatial::SearchAxis;
 mod empty;
 pub(in crate::simulation) mod exchange;
+mod layout;
+use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
+use layout::*;
+pub(in crate::simulation) use layout::{SearchColumn, SupplyRegion};
 mod filter;
 mod fuel;
 pub(in crate::simulation) mod grain;
@@ -515,7 +519,11 @@ impl Kernel for MarketSearch {
                         )) {
                             let job = grid_position() as u32;
                             if job < input.control[SEARCHES_WORD].load() {
-                                let actor = input.searches[job as usize];
+                                let actor = Columns::<SearchColumn>::new(
+                                    &input.searches,
+                                    input.config.actors,
+                                )
+                                .get(SearchColumn::Jobs, job);
                                 let peer = input.proposals[actor as usize * ProposalLayout::WORDS
                                     + ProposalLayout::ACTOR];
                                 if peer != NO_ACTOR {
@@ -551,7 +559,11 @@ impl Kernel for MarketSearch {
                                     }
                                     status.store(
                                         &mut input.scratch,
-                                        4 * input.parameters.count + actor,
+                                        column_word::<OrderRegion>(
+                                            OrderRegion::EventStatus,
+                                            input.parameters.count,
+                                            actor,
+                                        ),
                                     );
                                 }
                             }
@@ -567,7 +579,9 @@ impl Kernel for MarketSearch {
 fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) -> u32 {
     match comptime!(parameters.market) {
         MarketFlag::Household => {
-            requests[(BREAD_PRIORITY_FIELD * parameters.count + actor) as usize] - 1
+            Columns::<BreadColumn>::new(requests, parameters.count)
+                .get(BreadColumn::Priority, actor)
+                - 1
         }
         _ => (actor + parameters.count - parameters.settlement_rotation) % parameters.count,
     }
@@ -622,11 +636,13 @@ pub(in crate::simulation::economy) fn compact(
         control[CONSTRUCTED_EVENTS_WORD].store(successes[(masks + blocks - 1) as usize].load());
     }
     if job < control[SEARCHES_WORD].load() {
-        let actor = searches[job as usize];
+        let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
         let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
         if peer != NO_ACTOR {
-            KernelEventStatus::new(comptime!(EventStatus::Inactive))
-                .store(scratch, 4 * count + actor);
+            KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+                scratch,
+                column_word::<OrderRegion>(OrderRegion::EventStatus, count, actor),
+            );
             let position = order_position(searches, parameters, actor);
             let block = position / orders::COMPACTION_BLOCK;
             let word = position / 32;
@@ -641,8 +657,9 @@ pub(in crate::simulation::economy) fn compact(
                     slot += successes[preceding as usize].load().count_ones();
                 }
                 slot += (kept & (bit - 1)).count_ones();
-                scratch[slot as usize] = peer;
-                scratch[(count + slot) as usize] = actor;
+                let mut regions = ColumnsMut::<OrderRegion>::new(scratch, count);
+                regions.set(OrderRegion::Peers, slot, peer);
+                regions.set(OrderRegion::Buyers, slot, actor);
             }
         }
     }

@@ -1,8 +1,6 @@
 use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
-const MEMBERS: u32 = 6;
-
 #[cube]
 pub(super) fn collect_firms(
     economy: &EconomyView<'_>,
@@ -37,7 +35,11 @@ pub(super) fn collect_firms(
     }
     let slot = plane_broadcast(base, 0u32) + prefix;
     if active > 0 {
-        searches[(comptime!(MEMBERS) * config.actors + slot) as usize] = member;
+        ColumnsMut::<InputColumn>::new(searches, config.actors).set(
+            InputColumn::GrainFirms,
+            slot,
+            member,
+        );
     }
 }
 
@@ -109,7 +111,8 @@ pub(super) fn search(
     let count = control[GRAIN_FIRMS_WORD].load();
     let mut slot = UNIT_POS_PLANE;
     while slot < count {
-        let member = searches[(comptime!(MEMBERS) * config.actors + slot) as usize];
+        let member =
+            Columns::<InputColumn>::new(searches, config.actors).get(InputColumn::GrainFirms, slot);
         let seller = spatial[(2 + member) as usize];
         let supply = index::Supply::load(cache, member);
         if !lt(cash, ticks(max(supply.quote, 1), 0)) {

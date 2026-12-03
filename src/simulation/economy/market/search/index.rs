@@ -2,9 +2,6 @@ use super::*;
 
 const FIELDS: usize = 10;
 pub(super) const BLOCK: u32 = 32;
-pub(super) const HOUSEHOLD_STRIDE_FIELD: u32 = 6;
-pub(super) const HOUSEHOLD_X_FIELD: u32 = 8;
-pub(super) const HOUSEHOLD_Y_FIELD: u32 = 9;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum SupplySource {
@@ -201,7 +198,8 @@ impl SupplierBlockStats {
     }
 
     fn store(&self, scratch: &mut [u32], actors: u32, block: u32) {
-        let base = 6 * actors as usize + block as usize * FIELDS;
+        let base = comptime!(SupplyRegion::BlockStats.column() as usize) * actors as usize
+            + block as usize * FIELDS;
         scratch[base + comptime!(BlockField::StockedPrice as usize)] = self.stocked_price;
         scratch[base + comptime!(BlockField::EmptyPrice as usize)] = self.empty_price;
         scratch[base + comptime!(BlockField::MinX as usize)] = self.min_x;
@@ -299,23 +297,31 @@ impl SearchInput {
                 let x = economy.actors.x(actor);
                 let y = economy.actors.y(actor);
                 if comptime!(parameters.market == MarketFlag::Household) {
-                    searches[(HOUSEHOLD_X_FIELD * config.actors + member) as usize] = x;
-                    searches[(HOUSEHOLD_Y_FIELD * config.actors + member) as usize] = y;
+                    let mut shops = ColumnsMut::<ShopColumn>::new(searches, config.actors);
+                    shops.set(ShopColumn::X, member, x);
+                    shops.set(ShopColumn::Y, member, y);
                     let cell =
                         y / config.search_radius * config.spatial_side + x / config.search_radius;
                     let begin = spatial[cell as usize];
                     let length = spatial[(cell + 1) as usize] - begin;
                     let offset = member - begin;
                     if length > HOUSEHOLD_SEARCH_SAMPLES && offset < length / 2 {
-                        searches[(HOUSEHOLD_STRIDE_FIELD * config.actors + member) as usize] =
-                            coprime_stride(length, offset);
+                        ColumnsMut::<ShopColumn>::new(searches, config.actors).set(
+                            ShopColumn::Stride,
+                            member,
+                            coprime_stride(length, offset),
+                        );
                     }
                 }
                 if comptime!(
                     matches!(parameters.market, MarketFlag::Consumer(_))
                         && self.program.directory != ShopDirectory::Reuse
                 ) {
-                    scratch[(5 * config.actors + member) as usize] = empty::key(config, x, y);
+                    ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
+                        SupplyRegion::EmptyKeys,
+                        member,
+                        empty::key(config, x, y),
+                    );
                 }
                 let mut access = u32::new(comptime!(i64::from(u32::MAX)));
                 if config.railway.has_routes() {
@@ -363,7 +369,8 @@ impl<'a> SupplierBlock<'a> {
         SupplierBlock::<'a> {
             config,
             words,
-            base: 6 * config.actors as usize + block as usize * FIELDS,
+            base: comptime!(SupplyRegion::BlockStats.column() as usize) * config.actors as usize
+                + block as usize * FIELDS,
         }
     }
 

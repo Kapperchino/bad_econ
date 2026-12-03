@@ -20,7 +20,8 @@ pub(super) fn farthest_axis(start: u32, end: u32, coordinate: u32) -> u32 {
 
 #[cube]
 fn base(config: &EconomyConfig, tile: u32) -> u32 {
-    17 * config.actors + empty::LIMIT + tile * comptime!(RECORD)
+    column_word::<ConsumerColumn>(ConsumerColumn::ROAD_TILES, config.actors, empty::LIMIT)
+        + tile * comptime!(RECORD)
 }
 
 #[cube]

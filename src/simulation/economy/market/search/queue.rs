@@ -5,7 +5,8 @@ use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high,
 fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
     let count = input.config.actors;
     match comptime!(input.parameters.market) {
-        MarketFlag::Household => input.searches[(bread::BY_PRIORITY * count + priority) as usize],
+        MarketFlag::Household => Columns::<BreadColumn>::new(&input.searches, count)
+            .get(BreadColumn::ByPriority, priority),
         _ => (priority + input.parameters.settlement_rotation) % count,
     }
 }
@@ -23,15 +24,18 @@ pub(super) fn sort(input: &mut SearchInput) {
     while i < length {
         let mut key = u64::cast_from(-1i64);
         if i < items {
-            let queued = comptime!(match input.parameters.market {
-                MarketFlag::Household => bread::PLACED,
-                _ => INPUT_BUYERS_FIELD,
-            });
-            let buyer = input.searches[(queued * count + base + i) as usize];
+            let buyer = match comptime!(input.parameters.market) {
+                MarketFlag::Household => Columns::<BreadColumn>::new(&input.searches, count)
+                    .get(BreadColumn::Placed, base + i),
+                _ => Columns::<InputColumn>::new(&input.searches, count)
+                    .get(InputColumn::InputBuyers, base + i),
+            };
             let priority = order_position(&input.searches, &input.parameters, buyer);
             if comptime!(matches!(input.parameters.market, MarketFlag::Input(_))) {
-                KernelEventStatus::new(comptime!(EventStatus::Inactive))
-                    .store(&mut input.scratch, 4 * count + buyer);
+                KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+                    &mut input.scratch,
+                    column_word::<OrderRegion>(OrderRegion::EventStatus, count, buyer),
+                );
             }
             let seller =
                 input.proposals[buyer as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
@@ -47,18 +51,24 @@ pub(super) fn sort(input: &mut SearchInput) {
         let key = keys[i as usize];
         let seller = pair_high(key);
         if orders > width {
-            input.scratch[(base + i) as usize] = seller;
-            input.scratch[(count + base + i) as usize] = pair_low(key);
+            let mut tiles = ColumnsMut::<OrderRegion>::new(&mut input.scratch, count);
+            tiles.set(OrderRegion::Peers, base + i, seller);
+            tiles.set(OrderRegion::Buyers, base + i, pair_low(key));
         } else {
             let buyer = buyer_at(&*input, pair_low(key));
-            input.scratch[(2 * count + i) as usize] = seller;
-            input.scratch[(3 * count + i) as usize] = buyer;
+            let mut sorted = ColumnsMut::<OrderRegion>::new(&mut input.scratch, count);
+            sorted.set(OrderRegion::SortedSellers, i, seller);
+            sorted.set(OrderRegion::SortedBuyers, i, buyer);
             let first = i == 0 || pair_high(keys[(max(i, 1) - 1) as usize]) != seller;
             if first {
                 let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
-                input.scratch[(5 * count + group) as usize] = i;
-                input.scratch[(6 * count + group) as usize] =
-                    sorting::seller_range_length(&keys, i, orders, seller);
+                let mut groups = ColumnsMut::<OrderRegion>::new(&mut input.scratch, count);
+                groups.set(OrderRegion::GroupStarts, group, i);
+                groups.set(
+                    OrderRegion::GroupLengths,
+                    group,
+                    sorting::seller_range_length(&keys, i, orders, seller),
+                );
             }
         }
         i += CUBE_DIM;
@@ -71,9 +81,10 @@ fn lower_bound(input: &SearchInput, start: u32, end: u32, key: u64) -> u32 {
     let mut high = end;
     while low < high {
         let mid = low + (high - low) / 2;
+        let tiles = Columns::<OrderRegion>::new(&input.scratch, input.config.actors);
         let other = pack_pair(
-            input.scratch[mid as usize],
-            input.scratch[(input.config.actors + mid) as usize],
+            tiles.get(OrderRegion::Peers, mid),
+            tiles.get(OrderRegion::Buyers, mid),
         );
         let earlier = other < key;
         low = select(earlier, mid + 1, low);
@@ -89,24 +100,37 @@ pub(super) fn merge(input: &mut SearchInput) {
     let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
     while i < orders && orders > width {
         let count = input.config.actors;
-        let seller = input.scratch[i as usize];
-        let priority = input.scratch[(count + i) as usize];
+        let tiles = Columns::<OrderRegion>::new(&input.scratch, count);
+        let seller = tiles.get(OrderRegion::Peers, i);
+        let priority = tiles.get(OrderRegion::Buyers, i);
         let key = pack_pair(seller, priority);
         let start = i / width * width;
         let mut rank = i - start;
-        let mut first = i == start || input.scratch[(max(i, 1) - 1) as usize] != seller;
+        let mut first = i == start || tiles.get(OrderRegion::Peers, max(i, 1) - 1) != seller;
         let mut base = 0u32;
         while base < orders {
             if base != start {
                 let pos = lower_bound(&*input, base, min(base + width, orders), key);
                 rank += pos - base;
-                first =
-                    first && (pos == base || input.scratch[(max(pos, 1) - 1) as usize] != seller);
+                first = first
+                    && (pos == base
+                        || Columns::<OrderRegion>::new(&input.scratch, count)
+                            .get(OrderRegion::Peers, max(pos, 1) - 1)
+                            != seller);
             }
             base += width;
         }
-        input.scratch[(2 * count + rank) as usize] = seller;
-        input.scratch[(3 * count + rank) as usize] = buyer_at(&*input, priority);
+        ColumnsMut::<OrderRegion>::new(&mut input.scratch, count).set(
+            OrderRegion::SortedSellers,
+            rank,
+            seller,
+        );
+        let buyer = buyer_at(&*input, priority);
+        ColumnsMut::<OrderRegion>::new(&mut input.scratch, count).set(
+            OrderRegion::SortedBuyers,
+            rank,
+            buyer,
+        );
         if first {
             let mut past = 0u32;
             let mut base = 0u32;
@@ -120,8 +144,9 @@ pub(super) fn merge(input: &mut SearchInput) {
                 base += width;
             }
             let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
-            input.scratch[(5 * count + group) as usize] = rank;
-            input.scratch[(6 * count + group) as usize] = past - rank;
+            let mut groups = ColumnsMut::<OrderRegion>::new(&mut input.scratch, count);
+            groups.set(OrderRegion::GroupStarts, group, rank);
+            groups.set(OrderRegion::GroupLengths, group, past - rank);
         }
         i += CUBE_DIM * grid_cubes() as u32;
     }

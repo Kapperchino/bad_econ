@@ -115,8 +115,10 @@ pub(super) fn buyers(
     if position < count {
         let rotated = position + parameters.settlement_rotation;
         let actor = select(rotated < count, rotated, rotated - count);
-        let searching =
-            (searches[(count + actor) as usize] | searches[(2 * count + actor) as usize]) != 0;
+        let demand = Columns::<SearchColumn>::new(searches, count);
+        let searching = (demand.get(SearchColumn::WantedLow, actor)
+            | demand.get(SearchColumn::WantedHigh, actor))
+            != 0;
         if searching {
             let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
             kept = peer != NO_ACTOR;

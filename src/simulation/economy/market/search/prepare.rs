@@ -67,7 +67,8 @@ impl SearchInput {
         };
         if invocation < count {
             if comptime!(round == PreparationRound::Selected) {
-                id = searches[(5 * config.actors + invocation) as usize];
+                id = Columns::<SearchColumn>::new(&*searches, config.actors)
+                    .get(SearchColumn::Prepared, invocation);
             }
             if comptime!(status_reset == StatusReset::Full) {
                 KernelEventStatus::new(comptime!(EventStatus::Inactive))
@@ -77,14 +78,19 @@ impl SearchInput {
             if comptime!(
                 matches!(market, MarketFlag::Consumer(_)) && round == PreparationRound::Capture
             ) {
-                searches[(14 * config.actors + id) as usize] = 0;
+                ColumnsMut::<ConsumerColumn>::new(searches, config.actors).set(
+                    ConsumerColumn::CacheSummary,
+                    id,
+                    0,
+                );
             }
             if comptime!(matches!(
                 market,
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
-                searches[(config.actors + id) as usize] = 0;
-                searches[(2 * config.actors + id) as usize] = 0;
+                let mut demand = ColumnsMut::<SearchColumn>::new(searches, config.actors);
+                demand.set(SearchColumn::WantedLow, id, 0);
+                demand.set(SearchColumn::WantedHigh, id, 0);
             }
             let k = economy.actors.kind(id);
             let mut chosen = no_actor();
@@ -149,7 +155,11 @@ impl SearchInput {
                             );
                             searching = order.search;
                             if comptime!(market == MarketFlag::Household) {
-                                let slot = (BREAD_PRIORITY_FIELD * config.actors + id) as usize;
+                                let slot = column_word::<BreadColumn>(
+                                    BreadColumn::Priority,
+                                    config.actors,
+                                    id,
+                                ) as usize;
                                 if comptime!(matches!(
                                     self.program.stage,
                                     SearchStage::ContinueBreadOrders | SearchStage::PrepareSelected
@@ -320,11 +330,18 @@ impl SearchInput {
         }
         sync_cube();
         if searching {
-            searches[(*base + searching_prefix - 1) as usize] = id;
+            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
+                SearchColumn::Jobs,
+                *base + searching_prefix - 1,
+                id,
+            );
         }
         if comptime!(round == PreparationRound::Capture) && eligible {
-            searches
-                [(5 * config.actors + *eligible_base + (prefix.inclusive >> 16) - 1) as usize] = id;
+            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
+                SearchColumn::Prepared,
+                *eligible_base + (prefix.inclusive >> 16) - 1,
+                id,
+            );
         }
     }
 }

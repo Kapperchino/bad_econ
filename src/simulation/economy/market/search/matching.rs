@@ -41,9 +41,11 @@ impl SearchInput {
             } else {
                 match comptime!(self.program.stage) {
                     SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
-                        searches[(comptime!(UNMATCHED_FIELD) * config.actors + job) as usize]
+                        Columns::<InputColumn>::new(&*searches, config.actors)
+                            .get(InputColumn::Unmatched, job)
                     }
-                    _ => searches[job as usize],
+                    _ => Columns::<SearchColumn>::new(&*searches, config.actors)
+                        .get(SearchColumn::Jobs, job),
                 }
             };
             let demand = BuyerDemand::load(&*searches, config.actors, id);
@@ -519,7 +521,11 @@ pub(super) fn record_purchase(
         if comptime!(collection == OrderCollection::InputQueue)
             || slot < comptime!(sorting::INPUT_TILE as u32)
         {
-            searches[(comptime!(INPUT_BUYERS_FIELD) * config.actors + slot) as usize] = id;
+            ColumnsMut::<InputColumn>::new(searches, config.actors).set(
+                InputColumn::InputBuyers,
+                slot,
+                id,
+            );
         }
     }
     if comptime!(collection != OrderCollection::InputQueue) {

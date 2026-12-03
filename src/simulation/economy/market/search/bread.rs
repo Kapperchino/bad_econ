@@ -2,10 +2,6 @@ use super::*;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high};
 
 const SHOP_LIMIT: usize = 2048;
-const PRICE_ORDER: u32 = 11;
-const STOCKED: u32 = 12;
-const EMPTY: u32 = 13;
-const COUNTS: u32 = 14;
 
 #[cube]
 pub(super) fn order_shops(input: &mut SearchInput) {
@@ -31,12 +27,20 @@ pub(super) fn order_shops(input: &mut SearchInput) {
         sorting::sort_pairs(&mut keys, length);
         let mut i = UNIT_POS;
         while i < count {
-            input.searches[(PRICE_ORDER * actors + i) as usize] = u32::cast_from(keys[i as usize]);
+            ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                BreadColumn::PriceOrder,
+                i,
+                u32::cast_from(keys[i as usize]),
+            );
             i += CUBE_DIM;
         }
         if UNIT_POS == 0 {
             let sentinel = count > 0 && pair_high(keys[(max(count, 1) - 1) as usize]) == u32::MAX;
-            input.searches[(COUNTS * actors + 2) as usize] = u32::cast_from(sentinel);
+            ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                BreadColumn::Counts,
+                comptime!(BreadCount::Unindexed.row()),
+                u32::cast_from(sentinel),
+            );
             input.control[BREAD_INDEX_WORD].store(u32::cast_from(!sentinel));
         }
     }
@@ -45,7 +49,9 @@ pub(super) fn order_shops(input: &mut SearchInput) {
 #[cube]
 pub(super) fn indexed(input: &SearchInput) -> bool {
     input.spatial[1usize] <= comptime!(SHOP_LIMIT as u32)
-        && input.searches[(COUNTS * input.config.actors + 2) as usize] == 0
+        && Columns::<BreadColumn>::new(&input.searches, input.config.actors)
+            .get(BreadColumn::Counts, comptime!(BreadCount::Unindexed.row()))
+            == 0
 }
 
 #[cube]
@@ -60,7 +66,8 @@ pub(super) fn list_offers(input: &mut SearchInput) {
             let mut member = 0u32;
             let mut flags = 0u32;
             if i < count {
-                member = input.searches[(PRICE_ORDER * actors + i) as usize];
+                member = Columns::<BreadColumn>::new(&input.searches, actors)
+                    .get(BreadColumn::PriceOrder, i);
                 let offer = if comptime!(input.program.stage == SearchStage::RefreshBreadOffers) {
                     let seller = input.spatial[(2 + member) as usize];
                     let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -77,18 +84,35 @@ pub(super) fn list_offers(input: &mut SearchInput) {
             let prefix = parallel::scan_prefix(flags, comptime!(input.parameters.scan));
             let rank = totals + prefix.inclusive;
             if flags == 1 {
-                input.searches[(STOCKED * actors + (rank & 0xffff) - 1) as usize] = member;
+                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                    BreadColumn::Stocked,
+                    (rank & 0xffff) - 1,
+                    member,
+                );
             }
             if flags > 1 {
-                input.searches[(EMPTY * actors + (rank >> 16) - 1) as usize] = member;
+                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                    BreadColumn::Empty,
+                    (rank >> 16) - 1,
+                    member,
+                );
             }
             totals += prefix.total;
             sync_cube();
             tile += CUBE_DIM;
         }
         if UNIT_POS == 0 {
-            input.searches[(COUNTS * actors) as usize] = totals & 0xffff;
-            input.searches[(COUNTS * actors + 1) as usize] = totals >> 16;
+            let mut counts = ColumnsMut::<BreadColumn>::new(&mut input.searches, actors);
+            counts.set(
+                BreadColumn::Counts,
+                comptime!(BreadCount::Stocked.row()),
+                totals & 0xffff,
+            );
+            counts.set(
+                BreadColumn::Counts,
+                comptime!(BreadCount::Empty.row()),
+                totals >> 16,
+            );
         }
     }
 }
@@ -106,11 +130,13 @@ fn cheapest(
     location: &BuyerLocation,
     buyer: u32,
     budget: Ticks,
-    #[comptime] list: u32,
+    #[comptime] list: BreadList,
 ) -> Pickup {
     let actors = input.config.actors;
     let stores = input.spatial[1usize];
-    let count = input.searches[(COUNTS * actors + comptime!(list - STOCKED)) as usize];
+    let lists = Columns::<BreadColumn>::new(&input.searches, actors);
+    let shops = Columns::<ShopColumn>::new(&input.searches, actors);
+    let count = lists.get(BreadColumn::Counts, comptime!(list.count().row()));
     let cursor = (input.parameters.settlement_rotation + buyer) % max(stores, 1);
     let mut best = u32::new(comptime!(i64::from(u32::MAX)));
     let mut rank = stores;
@@ -121,10 +147,10 @@ fn cheapest(
     };
     let mut i = 0u32;
     while i < count {
-        let member = input.searches[(list * actors + i) as usize];
+        let member = lists.get(comptime!(list.column()), i);
         let quote = index::Supply::load(&input.scratch, member).quote;
-        let x = input.searches[(index::HOUSEHOLD_X_FIELD * actors + member) as usize];
-        let y = input.searches[(index::HOUSEHOLD_Y_FIELD * actors + member) as usize];
+        let x = shops.get(ShopColumn::X, member);
+        let y = shops.get(ShopColumn::Y, member);
         let trip =
             max(location.x, x) - min(location.x, x) + max(location.y, y) - min(location.y, y);
         let reachable = trip <= input.config.search_radius;
@@ -145,7 +171,7 @@ fn cheapest(
         let tie_settled = pickup.member != NO_ACTOR && pickup.member >= cursor;
         let done = tie_settled
             || quote > best
-            || (!affordable && (pickup.seen || comptime!(list == EMPTY)));
+            || (!affordable && (pickup.seen || comptime!(list == BreadList::Empty)));
         i = select(done, count, i + 1);
     }
     pickup
@@ -157,7 +183,8 @@ pub(super) fn search(input: &mut SearchInput) {
     let jobs = input.control[SEARCHES_WORD].load();
     let mut job = grid_position() as u32;
     while job < jobs {
-        let buyer = input.searches[job as usize];
+        let buyer =
+            Columns::<SearchColumn>::new(&input.searches, actors).get(SearchColumn::Jobs, job);
         let demand = BuyerDemand::load(&input.searches, actors, buyer);
         let proposal = pickup(input, buyer, &demand);
         if proposal.peer != NO_ACTOR {
@@ -176,7 +203,7 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
         &location,
         buyer,
         demand.purchasing_power,
-        comptime!(STOCKED),
+        comptime!(BreadList::Stocked),
     );
     let seen_supply = pickup.seen;
     let mut proposal = MarketProposal {
@@ -191,7 +218,7 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
             &location,
             buyer,
             demand.purchasing_power,
-            comptime!(EMPTY),
+            comptime!(BreadList::Empty),
         );
         pickup.member = empty.member;
         pickup.trip = empty.trip;
@@ -217,9 +244,6 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
     proposal
 }
 
-pub(super) const PLACED: u32 = 15;
-pub(super) const BY_PRIORITY: u32 = 16;
-
 #[cube]
 pub(super) fn refresh(input: &mut SearchInput) {
     if input.control[orders::PREPARATION_ACTORS_WORD].load() > 0 {
@@ -233,8 +257,10 @@ pub(super) fn place(input: &mut SearchInput) {
     let candidates = input.control[orders::PREPARATION_ACTORS_WORD].load();
     let mut slot = grid_position() as u32;
     while slot < candidates {
-        let buyer = input.searches[(5 * actors + slot) as usize];
-        let priority = input.searches[(BREAD_PRIORITY_FIELD * actors + buyer) as usize];
+        let buyer =
+            Columns::<SearchColumn>::new(&input.searches, actors).get(SearchColumn::Prepared, slot);
+        let priority =
+            Columns::<BreadColumn>::new(&input.searches, actors).get(BreadColumn::Priority, buyer);
         let order = PurchaseRequest::new(
             &mut EconomyView::new(&mut input.state, &input.actors, &input.config),
             &input.spatial,
@@ -253,8 +279,9 @@ pub(super) fn place(input: &mut SearchInput) {
             proposal.store(&mut input.proposals, buyer);
             if proposal.peer != NO_ACTOR {
                 let position = input.control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
-                input.searches[(PLACED * actors + position) as usize] = buyer;
-                input.searches[(BY_PRIORITY * actors + priority - 1) as usize] = buyer;
+                let mut placed = ColumnsMut::<BreadColumn>::new(&mut input.searches, actors);
+                placed.set(BreadColumn::Placed, position, buyer);
+                placed.set(BreadColumn::ByPriority, priority - 1, buyer);
                 let status = clearing::buyer_settlement(
                     &mut EconomyView::new(&mut input.state, &input.actors, &input.config),
                     &mut input.proposals,
@@ -264,7 +291,10 @@ pub(super) fn place(input: &mut SearchInput) {
                     proposal.peer,
                     comptime!(scheduler::Posting::CheckActor),
                 );
-                status.store(&mut input.scratch, 4 * actors + buyer);
+                status.store(
+                    &mut input.scratch,
+                    column_word::<OrderRegion>(OrderRegion::EventStatus, actors, buyer),
+                );
             }
         } else {
             FoodSearchResult {
@@ -290,9 +320,11 @@ pub(super) fn fill(input: &mut SearchInput) {
     let count = input.config.actors;
     let source = input.parameters.sort_source;
     while group < groups {
-        let start = input.scratch[(5 * count + group) as usize];
+        let start =
+            Columns::<OrderRegion>::new(&input.scratch, count).get(OrderRegion::GroupStarts, group);
         if start < count {
-            let length = input.scratch[(6 * count + group) as usize];
+            let length = Columns::<OrderRegion>::new(&input.scratch, count)
+                .get(OrderRegion::GroupLengths, group);
             let end = start + length;
             let seller = input.scratch[(source + start) as usize];
             let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -322,7 +354,10 @@ pub(super) fn fill(input: &mut SearchInput) {
                         if input.proposals[proposal + ProposalLayout::QUANTITY_HIGH] != 0 {
                             requested = remaining;
                         }
-                        let status = KernelEventStatus::load(&mut input.scratch, 4 * count + buyer);
+                        let status = KernelEventStatus::load(
+                            &mut input.scratch,
+                            column_word::<OrderRegion>(OrderRegion::EventStatus, count, buyer),
+                        );
                         allowed = select(
                             status.contains(comptime!(EventStatus::Accepted)),
                             requested,
@@ -349,7 +384,11 @@ pub(super) fn fill(input: &mut SearchInput) {
                         shop.store(&mut economy, &input.parameters, seller);
                         input.control[orders::BREAD_FILLED_WORD].store(1);
                     }
-                    input.scratch[(7 * count + seller) as usize] = cursor;
+                    ColumnsMut::<OrderRegion>::new(&mut input.scratch, count).set(
+                        OrderRegion::FillCursors,
+                        seller,
+                        cursor,
+                    );
                     input.control[PROGRESS_WORD].fetch_max(length);
                     input.control[COMPLETED_WORD].fetch_add(length);
                 }
