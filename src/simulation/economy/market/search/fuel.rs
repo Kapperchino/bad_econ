@@ -108,13 +108,20 @@ impl SearchInput {
                             stride = Columns::<ShopColumn>::new(&*searches, config.actors)
                                 .get(ShopColumn::Stride, begin + offset);
                         }
+                        let scan = CellScan {
+                            begin,
+                            end,
+                            limit,
+                            length,
+                            stride,
+                        };
                         let mut j = begin;
                         if columns.distance_to(x) + rows.distance_to(y) > radius {
                             j = end;
                         }
                         while j < limit && remaining_quotes > 0 {
                             let previous = j;
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let mut skipped = 0u32;
                             if stride == 1
@@ -147,7 +154,13 @@ impl SearchInput {
                                 };
                                 skipped = select(
                                     unavailable,
-                                    min(min((block + 1) * index::BLOCK, end) - rotated, limit - j),
+                                    scan.block_tail(
+                                        rotated,
+                                        block,
+                                        j,
+                                        index::BLOCK,
+                                        SkipBound::Limit,
+                                    ),
                                     0,
                                 );
                             }
@@ -157,9 +170,7 @@ impl SearchInput {
                                 while offset < min(width, limit - j) && remaining_quotes > 0 {
                                     let position = cursor + offset;
                                     let member = match comptime!(parameters.market) {
-                                        MarketFlag::Household => {
-                                            begin + (cursor + offset * stride) % max(length, 1)
-                                        }
+                                        MarketFlag::Household => scan.strided(cursor, offset),
                                         _ => {
                                             let slot = select(
                                                 position < length,
@@ -236,12 +247,11 @@ impl SearchInput {
                                 j += width;
                             }
                             j += skipped;
-                            let next = cursor + (j - previous) * stride;
-                            if stride == 1 {
-                                cursor = select(next < length, next, next - length);
-                            } else {
-                                cursor = next % max(length, 1);
-                            }
+                            scan.advance(
+                                &mut cursor,
+                                j - previous,
+                                comptime!(CursorWrap::UnitStrideSubtract),
+                            );
                         }
                         x += 1;
                     }

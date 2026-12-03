@@ -187,6 +187,13 @@ impl SearchInput {
                     let length = end - begin;
                     let limit = begin + supplier_samples(config, parameters, length);
                     let stride = supplier_stride(&economy.actors, parameters, id, length);
+                    let scan = CellScan {
+                        begin,
+                        end,
+                        limit,
+                        length,
+                        stride,
+                    };
                     let mut cursor = (parameters.settlement_rotation + id) % max(length, 1);
                     let mut j = begin;
                     if columns.distance_to(x) + rows.distance_to(y) > radius {
@@ -202,7 +209,7 @@ impl SearchInput {
                             ) || source == index::SupplySource::Index
                         ) && stride == 1
                         {
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let unavailable = index::SupplierBlock::new(scratch, config, block)
                                 .skip(
@@ -219,7 +226,7 @@ impl SearchInput {
                                 );
                             skipped = select(
                                 unavailable,
-                                min(min((block + 1) * index::BLOCK, end) - rotated, end - j),
+                                scan.block_tail(rotated, block, j, index::BLOCK, SkipBound::End),
                                 0,
                             );
                         }
@@ -231,7 +238,7 @@ impl SearchInput {
                             && selection.proposal.peer != NO_ACTOR
                             && input_target.extract(HIGH_WORD) == 0
                         {
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let supplier_block = index::SupplierBlock::new(scratch, config, block);
                             let upper = ticks(supplier_block.maximum_available(), 0);
@@ -246,19 +253,25 @@ impl SearchInput {
                                 skipped,
                                 select(
                                     inferior,
-                                    min(min((block + 1) * index::BLOCK, end) - rotated, limit - j),
+                                    scan.block_tail(
+                                        rotated,
+                                        block,
+                                        j,
+                                        index::BLOCK,
+                                        SkipBound::Limit,
+                                    ),
                                     0,
                                 ),
                             );
                         }
                         if parameters.traded_good() == Good::Bread as u32 && stride == 1 {
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / DISCOVERY_BLOCK;
                             let quote =
                                 spatial[(3 * (side * side + 1 + config.actors) + block) as usize];
                             let unaffordable = select(
                                 lt(purchasing_power, ticks(quote, 0)),
-                                min(min((block + 1) * DISCOVERY_BLOCK, end) - rotated, end - j),
+                                scan.block_tail(rotated, block, j, DISCOVERY_BLOCK, SkipBound::End),
                                 0,
                             );
                             let visibility = select(unaffordable > skipped, unaffordable, 0);
@@ -307,7 +320,7 @@ impl SearchInput {
                             let mut offer = Candidate::empty();
                             let mut firm = no_actor();
                             if window.includes_lane() {
-                                let rotated = begin + (cursor + UNIT_POS * stride) % max(length, 1);
+                                let rotated = scan.strided(cursor, UNIT_POS);
                                 firm = spatial[(side * side + 1 + rotated) as usize];
                                 let supply = index::Supply::for_search(
                                     &*economy, scratch, parameters, rotated, firm, source,
@@ -364,7 +377,7 @@ impl SearchInput {
                             j += width;
                         }
                         j += skipped;
-                        cursor = (cursor + (j - previous) * stride) % max(length, 1);
+                        scan.advance(&mut cursor, j - previous, comptime!(CursorWrap::Modulo));
                     }
                     x += 1;
                 }

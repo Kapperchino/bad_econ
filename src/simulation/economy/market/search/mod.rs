@@ -28,6 +28,8 @@ pub(super) use spatial::SearchAxis;
 mod empty;
 pub(in crate::simulation) mod exchange;
 mod layout;
+mod scan;
+use scan::{CellScan, CursorWrap, SkipBound};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 use layout::*;
