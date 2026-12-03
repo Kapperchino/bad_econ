@@ -2,11 +2,12 @@ use super::{
     DemographyPolicy, OBSERVATION_METRICS, OBSERVATION_SHARDS, PersonLayout as P, PopulationModel,
     Stage, WorkerRemapping,
 };
-use crate::domain::Field;
+use crate::domain::{Field, demography::Occupation, enterprise::EnterpriseState};
 use crate::simulation::{
     economy::configuration::{EconomyConfig, Feature},
     pass::GpuPass,
     storage::{
+        codes::{assigned_row, code_word},
         state::{ActorBalances, Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
     },
@@ -84,17 +85,39 @@ impl GpuPass<PopulationInput> for CountPopulation {
                 let household = input.people[base + P::HOUSEHOLD];
                 let selected = ledger.number(Field::Worker, household) == index as u32;
                 let firm = ledger.number(Field::InvestmentFirm, household);
-                let owner =
-                    firm > 0 && ledger.number(Field::EnterpriseStatus, max(firm, 1) - 1) < 4;
+                let owner = firm > 0
+                    && ledger
+                        .code::<EnterpriseState>(assigned_row(firm))
+                        .before(EnterpriseState::Closed);
                 let farmer = ledger.number(Field::LandPlots, household) > 0;
                 let dependent = age < input.policy.parameters.minimum_age
                     || age >= input.policy.parameters.retirement_age;
                 let participant = selected || comptime!(config.cohorts == Feature::Enabled);
-                let mut category = select(participant, 3u32, 5u32);
-                category = select(input.people[base + P::EMPLOYER] > 0, 1u32, category);
-                category = select(participant && farmer, 0u32, category);
-                category = select(selected && owner, 2u32, category);
-                category = select(dependent, 4u32, category);
+                let mut category = select(
+                    participant,
+                    code_word::<Occupation>(Occupation::Unemployed),
+                    code_word::<Occupation>(Occupation::OtherAdult),
+                );
+                category = select(
+                    input.people[base + P::EMPLOYER] > 0,
+                    code_word::<Occupation>(Occupation::WageWorker),
+                    category,
+                );
+                category = select(
+                    participant && farmer,
+                    code_word::<Occupation>(Occupation::Farmer),
+                    category,
+                );
+                category = select(
+                    selected && owner,
+                    code_word::<Occupation>(Occupation::Owner),
+                    category,
+                );
+                category = select(
+                    dependent,
+                    code_word::<Occupation>(Occupation::Dependent),
+                    category,
+                );
                 input.output[shard + 8 + category as usize].fetch_add(1);
                 input.output[shard + 1].fetch_add(u32::cast_from(dependent));
             } else {

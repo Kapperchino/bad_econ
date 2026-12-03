@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     domain::{
         enterprise::{HouseholdProduction, LandAccess},
@@ -17,7 +18,7 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let scenario = Scenario::industrial(100, 42, Experiment::Baseline)?;
     let state = Simulation::new(scenario.clone(), support::device(64)?)?.download()?;
     let farm = 100;
-    assert_eq!(state.actors.at(farm).kind, Good::Grain as u32);
+    assert_eq!(state.actors.kind(farm), ActorKind::Firm(Good::Grain));
     assert_eq!(state.get(Field::LaborMinutes, farm), 240);
     assert_eq!(state.get(Field::OutputTicks, farm), 20);
     let annual = u64::from(state.actors.at(farm).capacity) * 20 * 365;
@@ -36,13 +37,13 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let grain_sites = state
         .actors
         .iter()
-        .filter(|site| site.kind == Good::Grain as u32)
+        .filter(|site| site.kind == ActorKind::Firm(Good::Grain))
         .map(|site| site.position)
         .collect::<Vec<_>>();
     for mill in state
         .actors
         .iter()
-        .filter(|site| site.kind == Good::Flour as u32)
+        .filter(|site| site.kind == ActorKind::Firm(Good::Flour))
     {
         assert!(grain_sites.contains(&mill.position));
         assert!(scenario.has_resource(Good::Grain, mill.position));
@@ -128,7 +129,7 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
         let workshop = state
             .actors
             .firm_indices()
-            .find(|&firm| state.actors.at(firm).kind == Good::Furniture as u32)
+            .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
             .unwrap();
         assert_eq!(state.get(Field::BasicOutputTicks, workshop), units);
         assert_eq!(state.get(Field::BasicInputTicks, workshop), units);

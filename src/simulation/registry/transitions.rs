@@ -177,7 +177,7 @@ impl Simulation {
         let producer_orders = plan
             .changes
             .iter()
-            .any(|record| record.request >> 24 == 3 && rows.at(record.actor as usize).kind > 0)
+            .any(|record| record.request >> 24 == 3 && rows.is_firm(record.actor as usize))
             .then(|| {
                 economy::market::farm_offers::CommercialOrders::new(
                     &self.device,

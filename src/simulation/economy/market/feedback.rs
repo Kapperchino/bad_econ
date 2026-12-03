@@ -47,10 +47,7 @@ pub(in crate::simulation::economy) fn record_feedback(
         );
         let observed = tracked
             && firm != NO_ACTOR
-            && economy
-                .actors
-                .kind(actor)
-                .is(comptime!(ActorKind::Household))
+            && economy.actors.kind(actor).is_household()
             && pricing::merchant(&economy.ledger, firm);
         if observed && feedback[crate::simulation::storage::flags::FAULT_WORD].load() == 0 {
             observe_staple(

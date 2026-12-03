@@ -464,7 +464,7 @@ impl<'a> LedgerAudit<'a> {
             index += CUBE_DIM;
         }
         sync_cube();
-        if actor < config.actors && actors.kind(actor).is(comptime!(ActorKind::Household)) {
+        if actor < config.actors && actors.kind(actor).is_household() {
             let members = select(
                 comptime!(config.cohorts == Feature::Enabled),
                 self.ledger.number(Field::LivingMembers, actor),

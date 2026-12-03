@@ -91,10 +91,7 @@ fn empty_order(
     );
     peer != NO_ACTOR
         && !equal(quantity, zero())
-        && !economy
-            .actors
-            .kind(peer)
-            .is(comptime!(ActorKind::Household))
+        && !economy.actors.kind(peer).is_household()
         && equal(
             economy.ledger.value_at(parameters.traded_good(), peer),
             zero(),

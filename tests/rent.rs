@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     domain::{enterprise::HouseholdProduction, *},
     simulation::{Simulation, Trace},
@@ -46,8 +47,8 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
         assert_eq!(paid.get(Field::RentTreasury, household), 0);
         assert_eq!(paid.get(Field::RentArrears, household), 0);
     }
-    for firm in
-        (6..paid.actors.len()).filter(|&firm| paid.actors.at(firm).kind != Good::Housing as u32)
+    for firm in (6..paid.actors.len())
+        .filter(|&firm| paid.actors.kind(firm) != ActorKind::Firm(Good::Housing))
     {
         assert_eq!(
             paid.get(Field::Cash, firm),

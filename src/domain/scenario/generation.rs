@@ -2,8 +2,9 @@ use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
     arithmetic::add,
     domain::{
-        CohortSizes, Economy, Field, Good, HouseholdLiquidity, ProductionMethod, RentPolicy, State,
-        Technology, employment, enterprise, food, prices, railway, research, supply,
+        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, ProductionMethod,
+        RentPolicy, State, Technology, employment, enterprise, food, prices, railway, research,
+        supply,
     },
 };
 use anyhow::{Result, anyhow};
@@ -178,16 +179,16 @@ impl Scenario {
             let kind = entry.kind;
             let merchant = self.merchant(entry.identity);
             let cash = match kind {
-                0 => match &self.cohorts {
+                ActorKind::Household => match &self.cohorts {
                     Some(layout) => layout.rows[actor].cash,
                     None => self.initial_employment.cash(config, actor)?,
                 },
-                _ => self.production.working_cash(config, merchant)?,
+                ActorKind::Firm(_) => self.production.working_cash(config, merchant)?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.cohorts) {
-                (0, Some(layout)) => Some(layout.rows[actor].farmers),
-                (0, None) => Some(u32::from(settlement.worker(actor).is_none())),
+                (ActorKind::Household, Some(layout)) => Some(layout.rows[actor].farmers),
+                (ActorKind::Household, None) => Some(u32::from(settlement.worker(actor).is_none())),
                 _ => None,
             };
             if let Some(farm) =
@@ -198,21 +199,16 @@ impl Scenario {
                     stock.seed(&mut state, actor)?;
                 }
             }
-            state.set(
-                Field::EnterpriseStatus,
-                actor,
-                enterprise::EnterpriseState::Operating as u64,
-            );
+            state.set_code(actor, enterprise::EnterpriseState::Operating);
             state.set(Field::Wage, actor, u64::from(config.wage));
             match kind {
-                0 => {
+                ActorKind::Household => {
                     state.set(Field::Price, actor, config.prices[2].into());
                     for stock in food_reserve.household(u64::from(entry.capacity)) {
                         stock.seed(&mut state, actor)?;
                     }
                 }
-                _ => {
-                    let output = Good::from_index(kind)?;
+                ActorKind::Firm(output) => {
                     for stock in self
                         .production
                         .inventory(config, &food_reserve, output, merchant)

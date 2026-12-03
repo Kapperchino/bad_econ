@@ -246,7 +246,11 @@ impl EncodedResearch {
         for lab in &config.labs {
             let first_method = methods.len() as u32;
             let firm = actor_index(lab.owner)?;
-            let good = Good::from_index(initial.actors.at(firm).kind)?;
+            let good = initial
+                .actors
+                .kind(firm)
+                .good()
+                .context("research labs require a firm owner")?;
             for method in &lab.methods {
                 let recipe = crate::domain::food::configured_upgrade(
                     scenario.config(),

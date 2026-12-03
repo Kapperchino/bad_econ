@@ -2,8 +2,8 @@ use super::Scenario;
 use crate::{
     arithmetic::add,
     domain::{
-        Field, Good, HiringTerm, RetailAccount, State, Technique, company, enterprise, food,
-        industry, landlords,
+        ActorKind, AssignedRow, Field, Good, HiringTerm, RetailAccount, State, StateColumn,
+        Technique, codes::WordCode, company, enterprise, food, industry, landlords,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -58,7 +58,7 @@ impl Scenario {
             for share in &ownership.shares {
                 match self
                     .index_of(share.household)
-                    .is_some_and(|index| state.actors.at(index).kind == 0)
+                    .is_some_and(|index| state.actors.kind(index).is_household())
                 {
                     true => (),
                     false => Err(anyhow!("ownership references a missing household"))?,
@@ -73,13 +73,13 @@ impl Scenario {
         company::CompanyRegistry::new(&state)?;
         self.config.railway.audit(&state)?;
         for actor in self.population_rows()..self.actors() {
-            state.set(
-                Field::EnterpriseStatus,
-                actor,
-                enterprise::EnterpriseState::Operating as u64,
-            );
+            state.set_code(actor, enterprise::EnterpriseState::Operating);
             let owner = state.actors.at(actor).owner as usize;
-            state.set(Field::InvestmentFirm, owner, actor as u64 + 1);
+            state.set(
+                Field::InvestmentFirm,
+                owner,
+                AssignedRow::from(Some(actor)).word(),
+            );
         }
         for (model, merchant) in self
             .config
@@ -96,11 +96,11 @@ impl Scenario {
             let firm = self
                 .index_of(merchant.firm)
                 .context("unknown merchant identity")?;
-            match state.actors.at(firm).kind == merchant.good as u32 {
+            match state.actors.kind(firm) == ActorKind::Firm(merchant.good) {
                 true => (),
                 false => Err(anyhow!("merchant inventory good must match its firm"))?,
             }
-            state.set(Field::EnterpriseModel, firm, model as u64);
+            state.set_code(firm, model);
             state.set(Field::StockCoverage, firm, merchant.reserve_days.into());
             state.set(Field::RetailMargin, firm, merchant.margin_per_mille.into());
             state.set(
@@ -121,17 +121,22 @@ impl Scenario {
             );
             if self.config.population.is_none() && self.config.separate_stores() {
                 let demand = self.production.shelf_demand(&self.config, merchant);
-                let shelf = self.fields() - RetailAccount::FIELDS
-                    + RetailAccount::Demand as usize * Good::COUNT;
-                for (good, daily) in Good::ALL.into_iter().zip(demand) {
-                    let index = good as usize - 1;
-                    state.values[(shelf + index) * self.actors() + firm] = daily;
+                let fields = self.fields();
+                for (good, &daily) in demand.iter() {
+                    let shelf = StateColumn::Retail {
+                        account: RetailAccount::Demand,
+                        good,
+                        fields,
+                    };
+                    state.set(shelf, firm, daily);
                     if model == enterprise::EnterpriseModel::Store {
                         let cost = u64::from(self.starting_prices.wholesale(good));
-                        let field = self.fields() - RetailAccount::FIELDS
-                            + RetailAccount::Cost as usize * Good::COUNT
-                            + index;
-                        state.values[field * self.actors() + firm] = cost;
+                        let account = StateColumn::Retail {
+                            account: RetailAccount::Cost,
+                            good,
+                            fields,
+                        };
+                        state.set(account, firm, cost);
                         if good == merchant.good {
                             state.set(Field::ReplacementCost, firm, cost);
                         }
@@ -156,9 +161,8 @@ impl Scenario {
                 (Field::FirstInputCost, Field::FirstInput),
                 (Field::SecondInputCost, Field::SecondInput),
             ] {
-                let good = state.get(input, actor);
-                if good > 0 {
-                    let price = self.initial_price(Good::from_index(good as u32)?);
+                if let Some(good) = Good::optional(state.get(input, actor))? {
+                    let price = self.initial_price(good);
                     state.set(field, actor, price.into());
                 }
             }
@@ -170,7 +174,7 @@ impl Scenario {
             for grant in &land.allocations {
                 let index = self
                     .member_row(grant.household)
-                    .filter(|&index| state.actors.at(index).kind == 0)
+                    .filter(|&index| state.actors.kind(index).is_household())
                     .context("land grant references a missing household")?;
                 state.set(
                     Field::LandPlots,
@@ -195,14 +199,14 @@ impl Scenario {
             {
                 let employer = state.actors.at(firm);
                 let term = HiringTerm::at_firm(&state, firm, state.get(Field::LandPlots, actor))?;
-                state.set(Field::Job, actor, firm as u64 + 1);
+                state.set(Field::Job, actor, AssignedRow::from(Some(firm)).word());
                 state.set(
                     Field::JobDaysRemaining,
                     actor,
                     term.opening_days(self.config.seed, employer.identity),
                 );
             }
-            if state.actors.at(actor).kind == 0 {
+            if state.actors.kind(actor).is_household() {
                 state.set(Field::Price, actor, self.config.prices[2].into());
                 state.set(Field::FoodPrice, actor, self.config.prices[2].into());
             }
@@ -210,7 +214,7 @@ impl Scenario {
         for setting in &self.config.working_conditions {
             let firm = self
                 .index_of(setting.firm)
-                .filter(|&index| state.actors.at(index).kind > 0)
+                .filter(|&index| state.actors.is_firm(index))
                 .context("working conditions reference a missing firm")?;
             state.set(
                 Field::EquipmentCondition,
@@ -240,7 +244,7 @@ impl Scenario {
             let mut land = food::FarmLand::new(self.config.land_access.as_ref());
             let farms = (self.population_rows()..state.actors.len())
                 .filter(|&actor| {
-                    state.actors.at(actor).kind == Good::Grain as u32
+                    state.actors.kind(actor) == ActorKind::Firm(Good::Grain)
                         && state.get(Field::EnterpriseModel, actor) == 0
                 })
                 .collect::<Vec<_>>();

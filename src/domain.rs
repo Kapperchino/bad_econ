@@ -1,6 +1,7 @@
 mod actors;
 mod audit;
 mod checkpoint;
+pub mod codes;
 mod goods;
 mod inspection;
 mod observation;
@@ -8,17 +9,18 @@ mod phase;
 mod scenario;
 mod state;
 
-pub use actors::{Actor, ActorRows, Position};
+pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Position};
 pub(crate) use audit::AuditedState;
 pub use checkpoint::{Checkpoint, Restored};
-pub use goods::{Good, GoodKind};
+pub use goods::{Good, GoodKind, PerGood};
 pub use inspection::{Inspection, InspectionRequest};
 pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution};
 pub use phase::{Market, Phase, PhaseEvidence};
 pub use scenario::{Experiment, SCENARIO_VERSION, Scenario, ScenarioConfig};
 pub use state::{
-    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, PRODUCTION_FIELDS,
-    RetailAccount, STATE_HASH_VERSION, State, TRANSIT_FIELDS, TradingRelationship, USED_FIELDS,
+    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, GoodAccount,
+    PRODUCTION_FIELDS, RetailAccount, STATE_HASH_VERSION, State, StateColumn, TRANSIT_FIELDS,
+    TradingRelationship, USED_FIELDS,
 };
 
 pub mod bargaining;

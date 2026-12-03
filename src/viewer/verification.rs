@@ -448,7 +448,7 @@ fn verify(
                         if display
                             .inspection
                             .as_ref()
-                            .is_some_and(|record| record.actor.kind > 0) =>
+                            .is_some_and(|record| record.actor.kind.is_firm()) =>
                     {
                         let identity = display.firms.last().expect("map firm").identity;
                         verification.click = VerificationClick::Move(UiAction::Inspect(

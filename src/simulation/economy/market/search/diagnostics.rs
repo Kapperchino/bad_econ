@@ -121,8 +121,9 @@ impl Procurement {
                     .filter_map(|(index, row)| {
                         let actor = first + index;
                         (row[0] == EnterpriseModel::Producer as u32
-                            && sim.actors().at(actor).kind == Good::Bread as u32)
-                            .then_some(actor)
+                            && sim.actors().kind(actor)
+                                == crate::domain::ActorKind::Firm(Good::Bread))
+                        .then_some(actor)
                     })
                     .collect::<Vec<_>>(),
             )
@@ -290,17 +291,13 @@ fn probe_alternatives(
     let buyer = grid_position() as u32;
     if buyer < config.actors {
         let at = buyer as usize * 3;
-        let mut seller = u32::new(comptime!(NO_ACTOR as i64));
+        let mut seller = no_actor();
         let mut units = 0u64;
         let mut margin_rejected = false;
         if buyers[at] > buyers[at + 1] {
             let economy = EconomyView::new(state, actors, &config);
             let mut funds = enterprises::FirmPolicy::new(buyer, faults).purchasing_power(&economy);
-            if !economy
-                .actors
-                .kind(buyer)
-                .is(comptime!(ActorKind::Household))
-            {
+            if !economy.actors.kind(buyer).is_household() {
                 funds = positive(funds, economy.ledger.value(Field::CartagePayable, buyer));
             }
             let budget = min(buyers[at + 2], native(funds));

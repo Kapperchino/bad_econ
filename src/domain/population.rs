@@ -1,4 +1,4 @@
-use super::{Actor, Field, Good, Position, Scenario, ScenarioConfig, State};
+use super::{Actor, ActorKind, Field, Good, Position, Scenario, ScenarioConfig, State};
 use crate::arithmetic::add;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -226,7 +226,7 @@ impl Population {
                 Actor {
                     identity: seed.identity,
                     position: seed.position,
-                    kind: 0,
+                    kind: ActorKind::Household,
                     owner: index as u32,
                     capacity: 1,
                 }
@@ -236,7 +236,7 @@ impl Population {
                 Actor {
                     identity: seed.identity,
                     position: seed.position,
-                    kind: seed.good as u32,
+                    kind: ActorKind::Firm(seed.good),
                     owner: self
                         .households
                         .binary_search_by_key(&seed.owner, |actor| actor.identity)

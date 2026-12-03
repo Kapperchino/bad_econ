@@ -175,10 +175,7 @@ pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u
 
 #[cube]
 fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
-    let renter = economy
-        .actors
-        .kind(tenant)
-        .is(comptime!(ActorKind::Household))
+    let renter = economy.actors.kind(tenant).is_household()
         && economy.ledger.number(Field::LandPlots, tenant) == 0
         && economy.ledger.number(Field::LivingMembers, tenant) > 0;
     select(renter, consumption::consumers(&economy.ledger, tenant), 0)
@@ -461,7 +458,7 @@ mod tests {
             .tenants
             .iter()
             .copied()
-            .filter(|&tenant| initial.actors.at(tenant).kind == 0)
+            .filter(|&tenant| initial.actors.kind(tenant).is_household())
             .collect::<Vec<_>>();
         for &tenant in &tenants {
             initial.set(Field::LandPlots, tenant, u64::from(tenant % 3 == 0));

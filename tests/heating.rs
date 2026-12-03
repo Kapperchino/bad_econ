@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     domain::{
         demography::{DeathCause, LivingState},
@@ -64,7 +65,7 @@ fn fuel(state: &mut State, household: usize, good: Good, quantity: u64) {
     let supplier = state
         .actors
         .iter()
-        .position(|actor| actor.kind == good as u32)
+        .position(|actor| actor.kind == ActorKind::Firm(good))
         .unwrap();
     let stock = state.get(Field::inventory(good), supplier);
     state.set(Field::inventory(good), supplier, stock - quantity);

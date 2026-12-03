@@ -95,7 +95,7 @@ impl SearchInput {
                     if equal(selection.score, ticks(u32::MAX, u32::MAX)) {
                         selection.proposal.peer = NO_ACTOR;
                     }
-                } else if economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                } else if economy.actors.kind(id).is_household()
                     || pricing::distributor(&economy.ledger, id)
                 {
                     selection.score = selection
@@ -125,7 +125,7 @@ impl SearchInput {
                     y = select(complete, side, y);
                 }
             }
-            let mut broker = u32::new(comptime!(i64::from(u32::MAX)));
+            let mut broker = no_actor();
             let mut broker_score = zero();
             let mut compare_market = false;
             if comptime!(
@@ -244,7 +244,7 @@ impl SearchInput {
                             source == index::SupplySource::Index
                                 && matches!(parameters.market, MarketFlag::Input(_))
                         ) && stride == 1
-                            && !economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                            && !economy.actors.kind(id).is_household()
                             && selection.proposal.peer != NO_ACTOR
                             && input_target.extract(HIGH_WORD) == 0
                         {
@@ -322,7 +322,7 @@ impl SearchInput {
                                 limit,
                             };
                             let mut offer = Candidate::empty();
-                            let mut firm = u32::new(comptime!(i64::from(NO_ACTOR)));
+                            let mut firm = no_actor();
                             if window.includes_lane() {
                                 let rotated = begin + (cursor + UNIT_POS * stride) % max(length, 1);
                                 firm = spatial[(side * side + 1 + rotated) as usize];
@@ -505,7 +505,7 @@ pub(super) fn record_purchase(
         parameters.market,
         MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
     )) && config.railway.has_routes()
-        && !actors.kind(id).is(comptime!(ActorKind::Household))
+        && !actors.kind(id).is_household()
         && control[INPUT_RAIL_WORD].load() == 0
         && delivery.may_book(config)
     {

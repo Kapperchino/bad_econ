@@ -276,8 +276,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
 
 #[cube]
 fn living_household(ledger: &Ledger<'_>, actors: &ActorTable<'_>, actor: u32) -> bool {
-    actors.kind(actor).is(comptime!(ActorKind::Household))
-        && ledger.number(Field::LivingMembers, actor) > 0
+    actors.kind(actor).is_household() && ledger.number(Field::LivingMembers, actor) > 0
 }
 
 #[derive(CubeType)]

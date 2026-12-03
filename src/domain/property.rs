@@ -1,4 +1,8 @@
-use super::{Field, Good, GoodKind, Position, Scenario, State, enterprise::EnterpriseState};
+use super::codes::{StateCode, word_codes};
+use super::{
+    ActorKind, AssignedRow, Field, Good, GoodKind, Position, Scenario, State,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -6,13 +10,18 @@ use std::collections::BTreeSet;
 
 pub const CONSTRUCTION_WORK_PER_PLOT: u32 = 20;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PropertyUse {
     Housing = 1,
-    Farm,
-    Factory,
-    Store,
+    Farm = 2,
+    Factory = 3,
+    Store = 4,
+}
+}
+
+impl StateCode for PropertyUse {
+    const FIELD: Field = Field::PropertyUse;
 }
 
 impl PropertyUse {
@@ -25,44 +34,35 @@ impl PropertyUse {
         }
     }
 
-    pub fn for_site(state: &State, site: usize) -> Result<Self> {
+    pub fn for_site(state: &State, site: usize) -> Self {
         match (
-            state.actors.at(site).kind,
-            state.get(Field::EnterpriseModel, site),
+            state.actors.kind(site),
+            EnterpriseModel::at(state, site).is_merchant(),
         ) {
-            (0, _) => Ok(Self::Housing),
-            (kind, _) if kind == Good::Housing as u32 => Ok(Self::Housing),
-            (_, 1 | 2) => Ok(Self::Store),
-            (kind, _) => match Good::from_index(kind)?.kind() {
-                GoodKind::Natural => Ok(Self::Farm),
-                GoodKind::Manufactured => Ok(Self::Factory),
+            (ActorKind::Household | ActorKind::Firm(Good::Housing), _) => Self::Housing,
+            (_, true) => Self::Store,
+            (ActorKind::Firm(good), false) => match good.kind() {
+                GoodKind::Natural => Self::Farm,
+                GoodKind::Manufactured => Self::Factory,
             },
         }
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProjectStatus {
     #[default]
-    None,
-    Requested,
-    Building,
-    Completed,
-    Cancelled,
+    None = 0,
+    Requested = 1,
+    Building = 2,
+    Completed = 3,
+    Cancelled = 4,
+}
 }
 
-impl ProjectStatus {
-    pub fn from_index(index: u64) -> Result<Self> {
-        match index {
-            0 => Ok(Self::None),
-            1 => Ok(Self::Requested),
-            2 => Ok(Self::Building),
-            3 => Ok(Self::Completed),
-            4 => Ok(Self::Cancelled),
-            _ => Err(anyhow!("unknown construction project state")),
-        }
-    }
+impl StateCode for ProjectStatus {
+    const FIELD: Field = Field::ProjectStatus;
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,14 +182,14 @@ impl PropertyConfig {
         let rental_regions = state
             .actors
             .iter()
-            .filter(|actor| actor.kind == Good::Housing as u32)
+            .filter(|actor| actor.kind == ActorKind::Firm(Good::Housing))
             .map(|actor| self.region(actor.position))
             .collect::<Result<BTreeSet<_>>>()?;
         for region in &self.regions {
             match state
                 .actors
                 .iter()
-                .any(|actor| actor.identity == region.landowner && actor.kind == 0)
+                .any(|actor| actor.identity == region.landowner && actor.kind.is_household())
             {
                 true => (),
                 false => Err(anyhow!(
@@ -202,20 +202,16 @@ impl PropertyConfig {
             state.set(
                 Field::PropertyRegion,
                 index,
-                self.region(actor.position)? as u64 + 1,
+                AssignedRow::from(Some(self.region(actor.position)?)).word(),
             );
-            state.set(
-                Field::PropertyUse,
-                index,
-                PropertyUse::for_site(state, index)? as u64,
-            );
+            state.set_code(index, PropertyUse::for_site(state, index));
             let plots = match (
                 actor.kind,
                 rental_regions.contains(&self.region(actor.position)?),
                 state.get(Field::LandPlots, index),
             ) {
-                (0, true, 0) => 0,
-                (0, _, _) => u64::from(actor.capacity),
+                (ActorKind::Household, true, 0) => 0,
+                (ActorKind::Household, _, _) => u64::from(actor.capacity),
                 _ => 1,
             };
             state.set(Field::OccupiedPlots, index, plots);
@@ -223,9 +219,8 @@ impl PropertyConfig {
                 Field::WorkersPerPlot,
                 index,
                 match actor.kind {
-                    0 => 0,
-                    kind if kind == Good::Railway as u32 => 0,
-                    _ => u64::from(actor.capacity),
+                    ActorKind::Household | ActorKind::Firm(Good::Railway) => 0,
+                    ActorKind::Firm(_) => u64::from(actor.capacity),
                 },
             );
         }
@@ -244,8 +239,8 @@ impl PropertyConfig {
             let actor = state.actors.at(site);
             let region = &self.regions[self.region(actor.position)?];
             let owner = match actor.kind {
-                0 => actor.identity,
-                _ => state.actors.at(actor.owner as usize).identity,
+                ActorKind::Household => actor.identity,
+                ActorKind::Firm(_) => state.actors.at(actor.owner as usize).identity,
             };
             match region.landowner == order.landowner && owner == order.landowner {
                 true => (),
@@ -266,12 +261,8 @@ impl PropertyConfig {
             match order.development {
                 Development::NewBuilding => {
                     state.set(Field::OccupiedPlots, site, 0);
-                    if actor.kind > 0 {
-                        state.set(
-                            Field::EnterpriseStatus,
-                            site,
-                            EnterpriseState::Forming as u64,
-                        );
+                    if actor.kind.is_firm() {
+                        state.set_code(site, EnterpriseState::Forming);
                     }
                 }
                 Development::Extension => match state.get(Field::OccupiedPlots, site) > 0 {
@@ -284,24 +275,23 @@ impl PropertyConfig {
             state.set(
                 Field::ConstructionDaysRemaining,
                 site,
-                PropertyUse::for_site(state, site)?
+                PropertyUse::for_site(state, site)
                     .construction_days()
                     .into(),
             );
-            state.set(Field::ProjectStatus, site, ProjectStatus::Requested as u64);
+            state.set_code(site, ProjectStatus::Requested);
         }
         for site in 0..state.actors.len() {
             let mut actor = state.actors.at(site);
             let capacity = match actor.kind {
-                0 => u64::from(actor.capacity),
-                kind if kind == Good::Railway as u32 => u64::from(actor.capacity),
-                _ => {
+                ActorKind::Household | ActorKind::Firm(Good::Railway) => u64::from(actor.capacity),
+                ActorKind::Firm(_) => {
                     state.get(Field::WorkersPerPlot, site)
                         * state.get(Field::OccupiedPlots, site).max(1)
                 }
             };
             match capacity <= 10_000
-                && (capacity > 0 || matches!(actor.kind, kind if kind == Good::Housing as u32))
+                && (capacity > 0 || actor.kind == ActorKind::Firm(Good::Housing))
             {
                 true => actor.capacity = capacity as u32,
                 false => Err(anyhow!("building plots exceed staffing capacity"))?,
@@ -310,14 +300,16 @@ impl PropertyConfig {
         }
         for (region_index, region) in self.regions.iter().enumerate() {
             let occupied = (0..state.actors.len())
-                .filter(|&actor| state.get(Field::PropertyRegion, actor) == region_index as u64 + 1)
+                .filter(|&actor| {
+                    state.assigned(Field::PropertyRegion, actor).row() == Some(region_index)
+                })
                 .map(|actor| state.get(Field::OccupiedPlots, actor))
                 .sum::<u64>();
             let mut free = u64::from(region.plots)
                 .checked_sub(occupied)
                 .context("initial buildings exceed regional plots")?;
             for actor in 0..state.actors.len() {
-                if state.actors.at(actor).kind == 0
+                if state.actors.kind(actor).is_household()
                     && region.contains(state.actors.at(actor).position)
                 {
                     let plots = state.get(Field::LandPlots, actor);
@@ -378,18 +370,18 @@ impl PropertySnapshot {
         let mut displaced_plots = 0;
         for index in 0..state.actors.len() {
             let actor = state.actors.at(index);
-            let usage = PropertyUse::for_site(state, index)?;
-            match state.get(Field::PropertyUse, index) == usage as u64 {
+            let usage = PropertyUse::for_site(state, index);
+            match state.get(Field::PropertyUse, index) == u64::from(usage) {
                 true => (),
                 false => Err(anyhow!("property use does not match its site"))?,
             }
-            let number = state.get(Field::PropertyRegion, index);
+            let number = state.assigned(Field::PropertyRegion, index);
             let plots = state.get(Field::OccupiedPlots, index);
             let reserved = state.get(Field::ReservedPlots, index);
             let requested = state.get(Field::RequestedPlots, index);
             let remaining = state.get(Field::ConstructionRemaining, index);
             let days = state.get(Field::ConstructionDaysRemaining, index);
-            let status = ProjectStatus::from_index(state.get(Field::ProjectStatus, index))?;
+            let status = state.code::<ProjectStatus>(index)?;
             let project = match status {
                 ProjectStatus::None | ProjectStatus::Completed | ProjectStatus::Cancelled => {
                     requested == 0 && reserved == 0 && remaining == 0 && days == 0
@@ -403,9 +395,10 @@ impl PropertySnapshot {
                 true => (),
                 false => Err(anyhow!("invalid property project state"))?,
             }
-            let built = actor.kind == 0
+            let built = actor.kind.is_household()
                 || plots > 0
-                || state.get(Field::EnterpriseStatus, index) != EnterpriseState::Operating as u64;
+                || state.get(Field::EnterpriseStatus, index)
+                    != u64::from(EnterpriseState::Operating);
             match built {
                 true => (),
                 false => Err(anyhow!("an operating firm requires a completed building"))?,
@@ -414,12 +407,12 @@ impl PropertySnapshot {
             let expected = u128::from(workers) * u128::from(plots.max(1));
             let capacity = u64::from(actor.capacity) + state.get(Field::PendingCapacity, index);
             let staffing = match actor.kind {
-                0 => workers == 0,
-                kind if kind == Good::Housing as u32 => workers == 0 && capacity == 0,
-                kind if kind == Good::Railway as u32 => {
-                    workers == 0 && (1..=10_000).contains(&capacity)
+                ActorKind::Household => workers == 0,
+                ActorKind::Firm(Good::Housing) => workers == 0 && capacity == 0,
+                ActorKind::Firm(Good::Railway) => workers == 0 && (1..=10_000).contains(&capacity),
+                ActorKind::Firm(_) => {
+                    workers > 0 && expected <= 10_000 && u128::from(capacity) == expected
                 }
-                _ => workers > 0 && expected <= 10_000 && u128::from(capacity) == expected,
             };
             match staffing {
                 true => (),
@@ -437,15 +430,17 @@ impl PropertySnapshot {
                 false => Err(anyhow!("invalid scale production accounting"))?,
             }
             let region = number
-                .checked_sub(1)
-                .and_then(|number| regions.get_mut(number as usize))
+                .row()
+                .and_then(|number| regions.get_mut(number))
                 .context("invalid property region")?;
-            match state.get(Field::PropertyUse, index) {
-                1 => region.housing = add(region.housing, plots)?,
-                2 => region.farms = add(region.farms, plots)?,
-                3 => region.factories = add(region.factories, plots)?,
-                4 => region.stores = add(region.stores, plots)?,
-                _ => Err(anyhow!("invalid property use"))?,
+            match state
+                .code::<PropertyUse>(index)
+                .context("invalid property use")?
+            {
+                PropertyUse::Housing => region.housing = add(region.housing, plots)?,
+                PropertyUse::Farm => region.farms = add(region.farms, plots)?,
+                PropertyUse::Factory => region.factories = add(region.factories, plots)?,
+                PropertyUse::Store => region.stores = add(region.stores, plots)?,
             }
             region.reserved = add(region.reserved, reserved)?;
             let current = config.region(state.actors.at(index).position)?;

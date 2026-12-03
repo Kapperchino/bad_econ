@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::domain::*;
 
 fn scenario() -> Result<Scenario> {
@@ -121,7 +122,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
                         (actor.identity >> 32) as u32,
                         actor.position.x,
                         actor.position.y,
-                        actor.kind,
+                        u32::from(actor.kind),
                         actor.owner,
                         actor.capacity,
                     ]
@@ -132,25 +133,31 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
         Ok(())
     };
     let mut rows = expected.actors.clone();
+    let bakery = ActorKind::Firm(Good::Bread);
     for (index, kind) in [
-        (0, Good::Bread as u32),
-        (3, 0),
-        (0, 0),
-        (4, 0),
-        (5, 0),
-        (2, Good::Bread as u32),
-        (2, 0),
-        (5, Good::Bread as u32),
-        (4, Good::Bread as u32),
-        (4, 0),
-        (5, 0),
+        (0, bakery),
+        (3, ActorKind::Household),
+        (0, ActorKind::Household),
+        (4, ActorKind::Household),
+        (5, ActorKind::Household),
+        (2, bakery),
+        (2, ActorKind::Household),
+        (5, bakery),
+        (4, bakery),
+        (4, ActorKind::Household),
+        (5, ActorKind::Household),
     ] {
         let mut actor = rows.at(index);
         actor.kind = kind;
         rows.set(index, actor);
         check_rows(&rows)?;
     }
-    for kind in [0, Good::Bread as u32, 0, Good::Tools as u32] {
+    for kind in [
+        ActorKind::Household,
+        bakery,
+        ActorKind::Household,
+        ActorKind::Firm(Good::Tools),
+    ] {
         let actor = Actor {
             identity: 10_000 + rows.len() as u64,
             position: Position { x: 1, y: 2 },
@@ -223,7 +230,7 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
             .collect::<Vec<_>>(),
         [1, 1, 1, 10, 10, 6]
     );
-    for firm in initial.actors.iter().filter(|actor| actor.kind > 0) {
+    for firm in initial.actors.iter().filter(|actor| actor.kind.is_firm()) {
         assert_eq!(initial.actors.at(firm.owner as usize).capacity, 1);
         assert_eq!(
             scenario.index_of(firm.identity),
@@ -317,7 +324,7 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
         {
             if let Some(firm) = state.get(Field::Job, row).checked_sub(1) {
                 let remaining = state.get(Field::JobDaysRemaining, row);
@@ -349,13 +356,13 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
         initial
             .actors
             .iter()
-            .any(|actor| actor.kind == 0 && actor.capacity == 7)
+            .any(|actor| actor.kind.is_household() && actor.capacity == 7)
     );
     assert!(
         initial
             .actors
             .iter()
-            .any(|actor| actor.kind == 0 && actor.capacity == 4)
+            .any(|actor| actor.kind.is_household() && actor.capacity == 4)
     );
     let mut sim = Simulation::new(grouped.clone(), support::device(64)?)?;
     sim.advance()?;
@@ -441,7 +448,9 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         .actors
         .iter()
         .enumerate()
-        .find(|(row, actor)| actor.kind == 0 && separated.get(Field::ParentHousehold, *row) == 1)
+        .find(|(row, actor)| {
+            actor.kind.is_household() && separated.get(Field::ParentHousehold, *row) == 1
+        })
         .expect("founder separated from the cohort")
         .0;
     assert_eq!(separated.get(Field::LivingMembers, founder), 1);
@@ -452,7 +461,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         state
             .actors
             .iter()
-            .any(|firm| firm.kind > 0 && firm.owner as usize == founder)
+            .any(|firm| firm.kind.is_firm() && firm.owner as usize == founder)
     );
     assert_eq!(state.get(Field::InvestmentFirm, 0), 0);
     assert!(state.get(Field::InvestmentFirm, founder) > 0);

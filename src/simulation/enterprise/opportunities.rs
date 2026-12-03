@@ -41,7 +41,7 @@ impl EntryPlan {
         let first_cost = state.get(Field::ReplacementCost, owner);
         let plan = match request >> 24 {
             0 => {
-                let good = Good::from_index(request)?;
+                let good = Good::try_from(request)?;
                 Self {
                     owner,
                     good,
@@ -72,7 +72,7 @@ impl EntryPlan {
                     .actors
                     .get(source)
                     .context("unknown enterprise reference")?;
-                let output = Good::from_index(actor.kind)?;
+                let output = actor.kind.good().context("unknown enterprise output")?;
                 let model = match request >> 24 {
                     8 => EnterpriseModel::Producer,
                     9 => EnterpriseModel::Distributor,
@@ -95,7 +95,7 @@ impl EntryPlan {
                     EnterpriseModel::Producer => {
                         let input = |field| match state.get(field, source) {
                             0 => Ok(None),
-                            index => Good::from_index(index as u32).map(Some),
+                            index => Good::try_from(index as u32).map(Some),
                         };
                         Recipe {
                             technique: Technique::new(
@@ -144,7 +144,7 @@ impl EntryPlan {
             }
             _ => Err(anyhow!("unsupported enterprise entry request"))?,
         };
-        match state.actors.at(owner).kind == 0
+        match state.actors.kind(owner).is_household()
             && state.get(Field::Cash, owner) >= 10_000
             && state.get(Field::RentArrears, owner) == 0
             && config.property.as_ref().is_none_or(|property| {

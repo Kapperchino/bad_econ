@@ -45,19 +45,17 @@ impl StandingJob {
     fn load(ledger: &Ledger<'_>, worker: u32) -> Self {
         let employer = ledger.number(Field::Job, worker);
         let days = ledger.number(Field::JobDaysRemaining, worker);
-        let status = ledger.number(Field::EnterpriseStatus, max(employer, 1) - 1);
+        let status = ledger.code::<EnterpriseState>(assigned_row(employer));
         StandingJob {
             employer,
             days,
-            active: employer > 0
-                && days > 0
-                && status < comptime!(EnterpriseState::Liquidating as u32),
+            active: employer > 0 && days > 0 && status.before(EnterpriseState::Liquidating),
         }
     }
 
     fn outside_work(&self, economy: &EconomyView<'_>, control: &[Atomic<u32>]) -> u32 {
         let config = economy.ledger.config;
-        let firm = max(self.employer, 1) - 1;
+        let firm = assigned_row(self.employer);
         let mut work = u32::new(comptime!(OutsideWork::NewContract as i64));
         if self.active && economy.ledger.number(Field::Plan, firm) == 0 {
             let budget = ShiftBudget::new(&economy.ledger, control, firm);
@@ -106,10 +104,7 @@ impl LaborSearch {
             LaborRound::FromClock => parameters.matching_round == RETAINED_LABOR_ROUND as u32,
         };
         let job = StandingJob::load(&economy.ledger, actor);
-        let available = economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household))
+        let available = economy.actors.kind(actor).is_household()
             && economy.ledger.number(Field::Employed, actor) == 0
             && economy.ledger.number(Field::Time, actor) > 0;
         let rural = economy.ledger.number(Field::LandPlots, actor) > 0;
@@ -117,14 +112,14 @@ impl LaborSearch {
         let open = available
             && !retained
             && (!industrial || !rural || parameters.matching_round + 1 == MATCHING_ROUNDS as u32);
-        let firm = max(job.employer, 1) - 1;
+        let firm = assigned_row(job.employer);
         let vacancies = if open {
             job.outside_work(economy, control) != comptime!(OutsideWork::Unavailable as u32)
         } else {
             false
         };
         let mut result = LaborSearch {
-            peer: u32::new(comptime!(i64::from(NO_ACTOR))),
+            peer: no_actor(),
             quantity: zero(),
             trip: 0,
             vacancies,
@@ -390,7 +385,7 @@ mod tests {
         let mill = initial
             .actors
             .iter()
-            .position(|actor| actor.kind == Good::Steel as u32)
+            .position(|actor| actor.kind == crate::domain::ActorKind::Firm(Good::Steel))
             .context("generated steel mill is missing")?;
         let minutes = initial.get(Field::LaborMinutes, mill);
         let initial_cash = initial.get(Field::Cash, mill);
@@ -536,7 +531,7 @@ mod tests {
                 let firm = initial
                     .actors
                     .iter()
-                    .position(|actor| actor.kind == case.good as u32)
+                    .position(|actor| actor.kind == crate::domain::ActorKind::Firm(case.good))
                     .context("generated wage-test firm is missing")?;
                 let defaults: &[(Field, u64)] = match case.decision {
                     WageDecision::Hiring => &[

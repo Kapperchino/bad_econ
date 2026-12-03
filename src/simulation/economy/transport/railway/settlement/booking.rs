@@ -355,9 +355,7 @@ impl FreightSettlementInput {
                 4 * self.parameters.count + buyer - self.parameters.offset,
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))
-                && !ActorTable::new(&self.actors)
-                    .kind(buyer)
-                    .is(comptime!(ActorKind::Household));
+                && !ActorTable::new(&self.actors).kind(buyer).is_household();
             self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] = select(
                 shipment,
                 comptime!(BookingState::Pending as u32),

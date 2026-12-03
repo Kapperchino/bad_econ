@@ -89,7 +89,7 @@ fn unchanged_railway_companies_reuse_buffers_and_refresh_remapped_sites_on_gpu()
     state.actors.extend([Actor {
         identity: state.next_identity,
         position: state.actors.at(0).position,
-        kind: Good::Bread as u32,
+        kind: crate::domain::ActorKind::Firm(Good::Bread),
         owner: 0,
         capacity: 1,
     }]);

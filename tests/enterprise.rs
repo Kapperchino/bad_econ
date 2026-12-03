@@ -126,7 +126,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         .iter()
         .enumerate()
         .skip(scenario.actors())
-        .find(|(_, actor)| actor.kind > 0 && actor.owner == 0)
+        .find(|(_, actor)| actor.kind.is_firm() && actor.owner == 0)
         .map(|(index, _)| index)
         .expect("household funded a firm");
     assert_eq!(state.get(Field::ConstructionRemaining, firm), 0);

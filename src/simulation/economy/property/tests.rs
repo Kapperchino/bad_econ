@@ -63,7 +63,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == Good::Grain as u32)
+        .filter(|(_, actor)| actor.kind == crate::domain::ActorKind::Firm(Good::Grain))
         .map(|(index, _)| index)
         .take(2)
         .collect::<Vec<_>>();
@@ -168,10 +168,7 @@ fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
     while household < config.actors {
         let plots = economy.ledger.number(Field::LandPlots, household);
         let trip = economy.actors.distance(farm, household);
-        let eligible = economy
-            .actors
-            .kind(household)
-            .is(comptime!(ActorKind::Household))
+        let eligible = economy.actors.kind(household).is_household()
             && plots > 0
             && trip <= config.search_radius;
         let rank = (u64::cast_from(trip) << 32) | u64::cast_from(household);

@@ -127,8 +127,12 @@ impl Simulation {
         if self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") {
             let mut totals = [0u128; Good::COUNT];
             let actors = self.actors().iter_from(self.config.first_firm as usize);
-            for (row, actor) in rows.iter().zip(actors).filter(|(_, actor)| actor.kind > 0) {
-                totals[actor.kind as usize - 1] += u128::from(u64::from(row.input_loss));
+            for (row, good) in rows
+                .iter()
+                .zip(actors)
+                .filter_map(|(row, actor)| actor.kind.good().map(|good| (row, good)))
+            {
+                totals[good.index()] += u128::from(u64::from(row.input_loss));
             }
             for (good, total) in Good::ALL.into_iter().zip(totals) {
                 eprintln!("INPUT_LIMIT day={day} good={good:?} output_units={total}");
@@ -137,7 +141,7 @@ impl Simulation {
         if self.market_profiling(PRODUCTION_PROFILE) {
             let mut totals: [BakeryPlan; ENTERPRISE_STATES] = Default::default();
             for row in rows.iter().filter(|row| row.bakery_status > 0) {
-                let state = EnterpriseState::from_index(u64::from(row.bakery_status - 1))?;
+                let state = EnterpriseState::try_from(row.bakery_status - 1)?;
                 totals[state as usize].record(row);
             }
             for (state, total) in totals
@@ -145,7 +149,7 @@ impl Simulation {
                 .enumerate()
                 .filter(|(_, total)| total.bakeries > 0)
             {
-                total.report(day, EnterpriseState::from_index(state as u64)?);
+                total.report(day, EnterpriseState::try_from(state as u64)?);
             }
         }
         Ok(())
@@ -180,7 +184,7 @@ impl Simulation {
             let mut vacant = 0u128;
             let mut finished_units = 0u128;
             for (index, actor) in self.actors().iter_from(first_firm).enumerate() {
-                if actor.kind == Good::Bread as u32
+                if actor.kind == crate::domain::ActorKind::Firm(Good::Bread)
                     && value(&models, index) == EnterpriseModel::Producer as u64
                 {
                     let output = u128::from(value(&per_shift, index));

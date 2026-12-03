@@ -7,7 +7,7 @@ use crate::{
         economy::{configuration::EconomyConfig, parameters::EconomyParameters},
         market::Provisioning,
         storage::{
-            flags::{ActorKind, CONTROL_WORDS, FaultFlags},
+            flags::{CONTROL_WORDS, FaultFlags},
             layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, WORD_BYTES},
             state::{EconomyView, ReadLedger, ReadLedgerExpand},
             words::Ticks,
@@ -105,7 +105,7 @@ impl HouseholdMarketOpen {
             .iter()
             .zip(closed_purchases.chunks_exact(TICK_WORDS))
             .zip(sim.actors().iter())
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .try_fold(
                 HouseholdMarketTotals::default(),
                 |mut totals, ((order, closed), _)| {
@@ -196,7 +196,7 @@ impl Simulation {
                 .actors()
                 .iter()
                 .enumerate()
-                .filter(|(_, actor)| actor.kind == 0)
+                .filter(|(_, actor)| actor.kind.is_household())
                 .try_fold(NutritionTotals::default(), |mut totals, (row, _)| {
                     let at = row * TICK_WORDS;
                     let field = |words: &[u32]| amount(&words[at..at + TICK_WORDS]);
@@ -253,11 +253,7 @@ fn capture_orders(
     let actor = grid_position() as u32;
     if actor < parameters.count {
         let mut economy = EconomyView::new(state, actors, &config);
-        if economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household))
-        {
+        if economy.actors.kind(actor).is_household() {
             let order = PurchaseRequest::new(
                 &mut economy,
                 spatial,

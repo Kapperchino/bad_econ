@@ -1,5 +1,5 @@
 use super::{Experiment, Good, GoodKind, Position, ScenarioConfig};
-use crate::arithmetic::DrawKey;
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
@@ -41,18 +41,6 @@ impl ResourceRegion {
         }
     }
 
-    pub fn good(&self) -> Good {
-        self.good
-    }
-
-    pub fn lower(&self) -> Position {
-        self.lower
-    }
-
-    pub fn upper(&self) -> Position {
-        self.upper
-    }
-
     pub fn contains(&self, position: Position) -> bool {
         (self.lower.x..self.upper.x).contains(&position.x)
             && (self.lower.y..self.upper.y).contains(&position.y)
@@ -88,12 +76,8 @@ impl ResourceGeography {
                     .flat_map(|good| (0..4).map(move |patch| (good, patch)))
                     .map(|(good, patch)| {
                         let draw = DrawKey {
-                            seed: config.seed,
-                            day: 0,
-                            phase: 0,
-                            actor: good as u64,
-                            purpose: 1,
                             index: patch,
+                            ..DrawKey::opening(config.seed, good as u64, DrawPurpose::ResourcePatch)
                         }
                         .draw();
                         let lower = match (config.experiment, patch) {
@@ -173,17 +157,11 @@ impl ResourceGeography {
             | (ProductionSite::ResourceAvailable, Experiment::Concentrated) => original,
             _ => {
                 let mut regions = self.regions.iter().filter(|region| region.good == good);
-                let key = DrawKey {
-                    seed: config.seed,
-                    day: 0,
-                    phase: 0,
-                    actor: identity,
-                    purpose: 2,
-                    index: 0,
-                };
-                let selection = (key.draw() % regions.clone().count() as u64) as usize;
+                let draw = |purpose| DrawKey::opening(config.seed, identity, purpose).draw();
+                let selection =
+                    (draw(DrawPurpose::ResourceRegion) % regions.clone().count() as u64) as usize;
                 let region = regions.nth(selection).expect("validated producer resource");
-                let draw = DrawKey { purpose: 3, ..key }.draw();
+                let draw = draw(DrawPurpose::ResourcePosition);
                 Position {
                     x: region.lower.x + draw as u32 % (region.upper.x - region.lower.x),
                     y: region.lower.y + (draw >> 32) as u32 % (region.upper.y - region.lower.y),

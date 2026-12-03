@@ -286,7 +286,7 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
             let bread = after.get(Field::Bread, actor);
             let cash = after.get(Field::Cash, actor);
             let balance = before.get(Field::Cash, actor);
-            if after.actors.at(actor).kind == 0 {
+            if after.actors.kind(actor).is_household() {
                 assert!(matches!(bread, 0 | 2));
                 paid += balance - cash;
                 if bread == 2 {

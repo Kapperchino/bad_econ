@@ -144,22 +144,23 @@ impl ResearchConfig {
         for lab in &mut config.labs {
             let owner = actor(lab.owner)?;
             let researcher = actor(lab.researcher)?;
-            let admitted =
-                lab.methods.iter().all(|method| {
-                    Good::from_index(owner.kind).is_ok_and(|good| method.supports(good))
-                }) && owner.kind != 0
-                    && lab
-                        .methods
-                        .iter()
-                        .map(|method| *method as u32)
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        == lab.methods.len()
-                    && researcher.kind == 0
-                    && owners.insert(lab.owner)
-                    && researchers.insert(lab.researcher)
-                    && lab.mastered & !lab.discovered == 0
-                    && lab.adopted & !(lab.mastered & lab.permitted) == 0;
+            let admitted = lab
+                .methods
+                .iter()
+                .all(|method| owner.kind.good().is_some_and(|good| method.supports(good)))
+                && owner.kind.is_firm()
+                && lab
+                    .methods
+                    .iter()
+                    .map(|method| *method as u32)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == lab.methods.len()
+                && researcher.kind.is_household()
+                && owners.insert(lab.owner)
+                && researchers.insert(lab.researcher)
+                && lab.mastered & !lab.discovered == 0
+                && lab.adopted & !(lab.mastered & lab.permitted) == 0;
             match admitted {
                 true => (),
                 false => Err(anyhow!(
@@ -189,7 +190,7 @@ impl ResearchConfig {
         }
         let mut machines = BTreeSet::new();
         for machine in &config.equipment {
-            let admitted = actor(machine.firm)?.kind != 0
+            let admitted = actor(machine.firm)?.kind.is_firm()
                 && machines.insert(machine.firm)
                 && machine.condition <= RESEARCH_SCALE
                 && machine.nameplate <= 10_000
@@ -204,7 +205,7 @@ impl ResearchConfig {
         }
         let mut stocks = BTreeSet::new();
         for stock in &config.natural_stocks {
-            let admitted = actor(stock.firm)?.kind != 0
+            let admitted = actor(stock.firm)?.kind.is_firm()
                 && stocks.insert(stock.firm)
                 && (1..=1_000_000).contains(&stock.capacity)
                 && stock.stock <= stock.capacity
@@ -228,7 +229,7 @@ impl ResearchConfig {
                 strike.cost,
                 strike.risk,
             ];
-            let admitted = actor(strike.household)?.kind == 0
+            let admitted = actor(strike.household)?.kind.is_household()
                 && strikers.insert(strike.household)
                 && fractions.into_iter().all(|value| value <= RESEARCH_SCALE);
             match admitted {

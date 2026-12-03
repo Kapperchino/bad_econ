@@ -1,6 +1,7 @@
+use super::codes::WordCode;
 use super::{
-    BASE_FIELDS, Field, Good, ObservationSnapshot, Scenario, ScenarioConfig, State, Technique,
-    USED_FIELDS, demography,
+    ActorKind, BASE_FIELDS, Field, Good, ObservationSnapshot, Scenario, ScenarioConfig, State,
+    Technique, USED_FIELDS, demography,
     property::{ProjectStatus, PropertyUse},
     railway,
 };
@@ -151,7 +152,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
                     .values
                     .splice(offset..offset, std::iter::repeat_n(0, shipping));
                 for row in 0..count {
-                    if current.state.actors.at(row).kind == Good::Railway as u32 {
+                    if current.state.actors.kind(row) == ActorKind::Firm(Good::Railway) {
                         let mut actor = current.state.actors.at(row);
                         actor.capacity = railway::DEFAULT_CREW_CAPACITY;
                         current.state.actors.set(row, actor);
@@ -220,7 +221,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             if current.version < 31 {
                 for row in 0..count {
                     if state.get(Field::ProjectStatus, row) == ProjectStatus::Requested as u64 {
-                        let days = PropertyUse::for_site(state, row)?.construction_days();
+                        let days = PropertyUse::for_site(state, row).construction_days();
                         state.set(Field::ConstructionDaysRemaining, row, days.into());
                     }
                 }
@@ -229,11 +230,11 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
                 use super::{ProductionMethod, food::FlourMill};
                 for row in 0..count {
                     let actor = state.actors.at(row);
-                    if actor.kind == Good::Flour as u32
+                    if actor.kind == ActorKind::Firm(Good::Flour)
                         && state.get(Field::EnterpriseModel, row) == 0
                     {
                         let method =
-                            ProductionMethod::from_index(state.get(Field::ActiveMethod, row))?;
+                            ProductionMethod::optional(state.get(Field::ActiveMethod, row))?;
                         let mill = FlourMill::installed(actor.capacity, method);
                         let paid_minutes = state.get(Field::LaborMinutes, row);
                         state.set_recipe(

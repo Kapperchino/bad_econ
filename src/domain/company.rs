@@ -1,7 +1,4 @@
-use super::{
-    Good, State,
-    enterprise::{EnterpriseModel, Ownership},
-};
+use super::{ActorKind, Good, State, enterprise::EnterpriseModel};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,14 +50,13 @@ pub enum BusinessLine {
 }
 
 impl BusinessLine {
-    pub fn from_site(kind: u32, model: u64) -> Result<Self> {
-        let good = Good::from_index(kind)?;
-        match model {
-            value if value == EnterpriseModel::Producer as u64 => Ok(Self::Production(good)),
-            value if value == EnterpriseModel::Distributor as u64 => Ok(Self::Distribution(good)),
-            value if value == EnterpriseModel::Store as u64 => Ok(Self::Retail(good)),
-            _ => Err(anyhow!("unknown enterprise model {model}")),
-        }
+    pub fn from_site(kind: ActorKind, model: u64) -> Result<Self> {
+        let good = kind.good().context("households have no business line")?;
+        Ok(match EnterpriseModel::try_from(model)? {
+            EnterpriseModel::Producer => Self::Production(good),
+            EnterpriseModel::Distributor => Self::Distribution(good),
+            EnterpriseModel::Store => Self::Retail(good),
+        })
     }
 }
 
@@ -108,14 +104,11 @@ pub struct OwnerStubbornness(u64);
 impl OwnerStubbornness {
     pub fn from_seed(seed: u64, household: u64) -> Self {
         Self(
-            crate::arithmetic::DrawKey {
+            crate::arithmetic::DrawKey::opening(
                 seed,
-                day: 0,
-                phase: 0,
-                actor: household,
-                purpose: 5,
-                index: 0,
-            }
+                household,
+                crate::arithmetic::DrawPurpose::OwnerStubbornness,
+            )
             .draw()
                 % 1000,
         )
@@ -164,7 +157,7 @@ impl<'a> CompanyRegistry<'a> {
                         .actors
                         .get(actor.owner as usize)
                         .context("facility has no owner")?;
-                    let admitted = actor.kind > 0
+                    let admitted = actor.kind.is_firm()
                         && assigned.insert(*site)
                         && ownership
                             .get(site)
@@ -210,14 +203,5 @@ impl State {
     pub fn company_sites(&self, site: u64) -> Vec<u64> {
         self.company(site)
             .map_or_else(|| vec![site], |company| company.sites.clone())
-    }
-
-    pub fn set_company_ownership(&mut self, ownership: Ownership) {
-        let sites = self.company_sites(ownership.firm);
-        for issued in &mut self.ownership {
-            if sites.contains(&issued.firm) {
-                issued.shares = ownership.shares.clone();
-            }
-        }
     }
 }

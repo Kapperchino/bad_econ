@@ -1,7 +1,8 @@
 use crate::{
     arithmetic::{add, mul},
     domain::{
-        ActorRows, BASE_FIELDS, Field, Good, Scenario, State, TRANSIT_FIELDS,
+        ActorKind, ActorRows, BASE_FIELDS, Field, Good, Scenario, State, StateColumn,
+        TRANSIT_FIELDS,
         enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
         finance::{LoanField, LoanStatus},
         property::PropertyConfig,
@@ -60,15 +61,14 @@ pub(in crate::simulation) fn nearest_living_household(
     let region = property
         .map(|property| property.region(origin).map(|row| &property.regions[row]))
         .transpose()?;
-    let colocated = actors
-        .iter()
-        .enumerate()
-        .position(|(row, actor)| actor.position == origin && actor.kind == 0 && living(row));
+    let colocated = actors.iter().enumerate().position(|(row, actor)| {
+        actor.position == origin && actor.kind.is_household() && living(row)
+    });
     Ok(colocated.or_else(|| {
         actors
             .iter()
             .enumerate()
-            .filter(|(row, actor)| actor.kind == 0 && living(*row))
+            .filter(|(row, actor)| actor.kind.is_household() && living(*row))
             .min_by_key(|(_, actor)| {
                 (
                     region.is_some_and(|region| !region.contains(actor.position)),
@@ -89,7 +89,7 @@ impl<'a> Settlement<'a> {
                 parent,
                 state.get(Field::LivingMembers, actor),
             ) {
-                (0, 1.., 1..) => {
+                (ActorKind::Household, 1.., 1..) => {
                     heirs.entry(parent).or_insert(actor);
                 }
                 _ => (),
@@ -376,8 +376,10 @@ fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usi
                 let actor = state.actors.at(site);
                 u128::from(state.get(Field::Cash, site))
                     + u128::from(state.get(Field::InstalledCapital, site)) * 100
-                    + u128::from(state.values[actor.kind as usize * state.actors.len() + site])
-                        * u128::from(state.get(Field::Price, site))
+                    + u128::from(match actor.kind {
+                        ActorKind::Household => state.get(Field::Cash, site),
+                        ActorKind::Firm(good) => state.get(StateColumn::Inventory(good), site),
+                    }) * u128::from(state.get(Field::Price, site))
             })
             .sum::<u128>();
     let units = (u128::from(paid) * 1_000_000 / book.max(1)).clamp(1, 250_000) as u32;

@@ -8,12 +8,7 @@ pub(in crate::simulation::economy) fn reserve(
 ) -> Ticks {
     let config = economy.ledger.config;
     let mut held = zero();
-    if economy
-        .actors
-        .kind(actor)
-        .is(comptime!(ActorKind::Household))
-        && good == comptime!(Good::Bread as u32)
-    {
+    if economy.actors.kind(actor).is_household() && good == comptime!(Good::Bread as u32) {
         held = ticks(
             economy.ledger.number(Field::FoodNeed, actor)
                 * (food::HouseholdRation::shopping_days(config) + 1),
@@ -42,8 +37,7 @@ pub(in crate::simulation::economy) struct TradeFields {
 #[cube]
 impl TradeFields {
     pub fn new(actors: &ActorTable<'_>, config: &EconomyConfig, seller: u32, good: u32) -> Self {
-        let grain = good == comptime!(Good::Grain as u32)
-            && actors.kind(seller).is(comptime!(ActorKind::Household));
+        let grain = good == comptime!(Good::Grain as u32) && actors.kind(seller).is_household();
         TradeFields {
             stock: trade_stock_field(good),
             price: select(
@@ -51,7 +45,7 @@ impl TradeFields {
                 comptime!(Field::GrainQuote as u32),
                 select(
                     good > 0
-                        && !actors.kind(seller).is(comptime!(ActorKind::Household))
+                        && !actors.kind(seller).is_household()
                         && actors.kind(seller).output() != good,
                     pricing::retail_field(
                         config,
@@ -96,7 +90,7 @@ pub(in crate::simulation::economy) fn supplier(
     if good == comptime!(Good::Construction as u32) {
         k.output() == good && !dealer
     } else {
-        dealer || k.output() == good || (k.is(comptime!(ActorKind::Household)) && household_good)
+        dealer || k.output() == good || (k.is_household() && household_good)
     }
 }
 
@@ -133,7 +127,7 @@ pub(in crate::simulation::economy) fn counterparty(
         let buyer_kind = economy.actors.kind(buyer);
         let store = pricing::shop(&economy.ledger, seller);
         let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
-        if buyer_kind.is(comptime!(ActorKind::Household)) {
+        if buyer_kind.is_household() {
             store
         } else if pricing::shop(&economy.ledger, buyer) {
             seller_is_dealer

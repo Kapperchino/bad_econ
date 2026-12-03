@@ -87,7 +87,7 @@ impl SearchInput {
                 searches[(2 * config.actors + id) as usize] = 0;
             }
             let k = economy.actors.kind(id);
-            let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+            let mut chosen = no_actor();
             let mut quantity = ticks(0u32, 0u32);
             let mut trip = 0u32;
             let good = parameters.traded_good();
@@ -111,7 +111,7 @@ impl SearchInput {
                 }
                 _ => select(
                     household_demand == 0
-                        && k.is(comptime!(ActorKind::Household))
+                        && k.is_household()
                         && economy.ledger.number(Field::EnterpriseModel, id) == 0,
                     comptime!(Preparation::Inventory as u32),
                     comptime!(Preparation::Demand as u32),
@@ -194,7 +194,7 @@ impl SearchInput {
                             || k.output() == traded
                             || k.output() == comptime!(Good::Railway as u32)
                             || pricing::merchant(&economy.ledger, id);
-                        eligible = select(k.is(comptime!(ActorKind::Household)), searching, firm);
+                        eligible = select(k.is_household(), searching, firm);
                     }
                     if comptime!(
                         round == PreparationRound::Capture && market == MarketFlag::Household
@@ -213,7 +213,7 @@ impl SearchInput {
                             && config.food_income
                                 == crate::domain::food::FoodIncome::PurchasingPower
                     ) && !searching
-                        && k.is(comptime!(ActorKind::Household))
+                        && k.is_household()
                     {
                         let comfort = consumption::HeatingDemand::new(&economy.ledger, id).reserve(
                             &economy.ledger,
@@ -233,7 +233,7 @@ impl SearchInput {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
                             let mut candidates = u32::new(comptime!(u32::MAX as i64));
                             if comptime!(self.program.local_shops == Feature::Enabled)
-                                && k.is(comptime!(ActorKind::Household))
+                                && k.is_household()
                             {
                                 candidates = local::pickup_mask(&*economy, &*searches, id);
                             }

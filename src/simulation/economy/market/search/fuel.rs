@@ -71,14 +71,14 @@ impl SearchInput {
                 let columns = SearchAxis::for_suppliers(px, config, suppliers);
                 let rows = SearchAxis::for_suppliers(py, config, suppliers);
                 let side = config.spatial_side;
-                let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+                let mut chosen = no_actor();
                 let mut trip = 0u32;
                 let mut price = 0u32;
                 let mut available = zero();
                 let mut best = u32::new(comptime!(i64::from(u32::MAX)));
                 let mut remaining_quotes = select(pooled, u32::MAX, DISCOVERY_CANDIDATES);
                 let mut seen_supply = false;
-                let mut empty_seller = u32::new(comptime!(i64::from(NO_ACTOR)));
+                let mut empty_seller = no_actor();
                 let mut empty_trip = 0u32;
                 let mut empty_price = 0u32;
                 let mut empty_score = u32::new(comptime!(i64::from(u32::MAX)));
@@ -262,7 +262,7 @@ impl SearchInput {
                 }
                 if indexed && chosen == NO_ACTOR && affordable {
                     let mut offer = empty::Offer {
-                        actor: u32::new(comptime!(i64::from(NO_ACTOR))),
+                        actor: no_actor(),
                         trip: 0u32,
                     };
                     let cacheable = cells == 1

@@ -1,6 +1,6 @@
 use super::{SEPARATE_OWNER, opportunities};
 use crate::domain::{
-    Actor, Field, Good, Scenario, State,
+    Actor, ActorKind, Field, Good, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
@@ -83,7 +83,7 @@ pub(in crate::simulation) fn enter(
             Actor {
                 identity: slot.identity,
                 position: entry.position,
-                kind: entry.good as u32,
+                kind: ActorKind::Firm(entry.good),
                 owner: entry.owner as u32,
                 capacity: 1,
             }
@@ -96,7 +96,7 @@ pub(in crate::simulation) fn enter(
         state.set(Field::Cash, owner, cash - invested);
         state.set(Field::Cash, firm, invested);
         state.set(Field::EnterpriseModel, firm, entry.model as u64);
-        let usage = PropertyUse::for_site(state, firm)?;
+        let usage = PropertyUse::for_site(state, firm);
         let project = match &scenario.config().property {
             Some(property) => {
                 state.set(
@@ -185,7 +185,7 @@ pub(in crate::simulation) fn form_households(
         |state, slot| Actor {
             identity: slot.identity,
             position: state.actors.at(splits[slot.offset]).position,
-            kind: 0,
+            kind: ActorKind::Household,
             owner: (before + slot.offset) as u32,
             capacity: 1,
         },

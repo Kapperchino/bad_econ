@@ -2,11 +2,12 @@ use super::{DemographyPolicy, kernels::*};
 use crate::domain::{
     Field,
     demography::{DAYS_PER_YEAR, PROBABILITY_SCALE, PopulationObservation},
+    enterprise::EnterpriseState,
 };
 use crate::simulation::{
     Device,
     economy::configuration::{Configuration, EconomyConfig},
-    storage::{state::*, words::*},
+    storage::{codes::assigned_row, state::*, words::*},
     system::AsBufferArg,
 };
 use anyhow::Result;
@@ -250,7 +251,9 @@ fn observe(state: &mut [u32], config: &EconomyConfig, output: &mut [u64], #[comp
         let owner = u32::cast_from(
             adults > 0
                 && investment > 0
-                && ledger.number(Field::EnterpriseStatus, max(investment, 1) - 1) < 4,
+                && ledger
+                    .code::<EnterpriseState>(assigned_row(investment))
+                    .before(EnterpriseState::Closed),
         );
         let farmers = select(ledger.number(Field::LandPlots, row) > 0, adults - owner, 0);
         let paid = min(

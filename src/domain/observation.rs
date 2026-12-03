@@ -1,7 +1,6 @@
 use super::{
-    AuditedState, BASE_FIELDS, CONSUMPTION_FIELDS, Field, Good, HousingState, PRODUCTION_FIELDS,
-    Scenario, State, TRANSIT_FIELDS, USED_FIELDS, calendar, demography, diagnostics, enterprise,
-    finance, railway, research,
+    ActorKind, AuditedState, Field, Good, HousingState, Scenario, State, StateColumn, calendar,
+    demography, diagnostics, enterprise, finance, railway, research,
 };
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
@@ -32,11 +31,6 @@ impl QuoteDistribution {
     }
     pub fn mean(&self) -> f64 {
         self.total as f64 / self.count.max(1) as f64
-    }
-    pub fn deviation(&self) -> f64 {
-        let numerator = u128::from(self.count) * u128::from(self.squares)
-            - u128::from(self.total) * u128::from(self.total);
-        (numerator as f64).sqrt() / self.count.max(1) as f64
     }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,7 +94,11 @@ impl ObservationSnapshot {
                 .as_ref()
                 .map(|research| research.summary.clone())
                 .unwrap_or_default(),
-            households: state.actors.iter().filter(|actor| actor.kind == 0).count() as u64,
+            households: state
+                .actors
+                .iter()
+                .filter(|actor| actor.kind.is_household())
+                .count() as u64,
             population: demography::PopulationObservation::for_scenario(state, scenario),
             minimum_wage: u64::MAX,
             minimum_price: u64::MAX,
@@ -130,20 +128,26 @@ impl ObservationSnapshot {
                 snapshot.income_tax = add(snapshot.income_tax, tax)?;
                 snapshot.employee_charges = add(snapshot.employee_charges, charge)?;
                 snapshot.cash = add(snapshot.cash, add(reserve, add(tax, charge)?)?)?;
-                (0..Good::COUNT).try_for_each(|good| -> Result<()> {
-                    snapshot.inventories[good] = add(
-                        snapshot.inventories[good],
-                        state.values[(good + 1) * state.actors.len() + i],
+                Good::ALL.into_iter().try_for_each(|good| -> Result<()> {
+                    snapshot.inventories[good.index()] = add(
+                        snapshot.inventories[good.index()],
+                        state.get(StateColumn::Inventory(good), i),
                     )?;
                     Ok(())
                 })?;
                 let mut freight_due = 0;
-                for good in 0..Good::COUNT {
-                    let deliveries = (0..scenario.ring()).try_fold(0, |total, slot| {
-                        let field = BASE_FIELDS + good * scenario.ring() + slot;
-                        let in_transit = state.values[field * state.actors.len() + i];
-                        let awaiting_carriage = state.values
-                            [(field + Good::COUNT * scenario.ring()) * state.actors.len() + i];
+                let ring = scenario.ring();
+                for good in Good::ALL {
+                    let deliveries = (0..ring).try_fold(0, |total, slot| {
+                        let in_transit = state.get(StateColumn::Shipment { good, slot, ring }, i);
+                        let awaiting_carriage = state.get(
+                            StateColumn::Cartage {
+                                good,
+                                days: slot,
+                                ring,
+                            },
+                            i,
+                        );
                         let rate = slot as u64
                             * u64::from(
                                 railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY
@@ -155,36 +159,30 @@ impl ObservationSnapshot {
                         )?;
                         add(total, add(in_transit, awaiting_carriage)?)
                     })?;
-                    match deliveries
-                        == state.values[(TRANSIT_FIELDS + good) * state.actors.len() + i]
-                    {
+                    let transit = state.get(StateColumn::Transit(good), i);
+                    match deliveries == transit {
                         true => (),
                         false => Err(anyhow!(
                             "shipment ownership mismatch for actor {} and {:?}",
                             actor.identity,
-                            Good::ALL[good]
+                            good
                         ))?,
                     }
-                    snapshot.transit[good] = add(
-                        snapshot.transit[good],
-                        state.values[(TRANSIT_FIELDS + good) * state.actors.len() + i],
-                    )?;
-                    let household_output =
-                        state.values[(PRODUCTION_FIELDS + good) * state.actors.len() + i];
-                    snapshot.household_production[good] =
-                        add(snapshot.household_production[good], household_output)?;
-                    snapshot.produced[good] = add(snapshot.produced[good], household_output)?;
-                    snapshot.used[good] = add(
-                        snapshot.used[good],
-                        state.values[(USED_FIELDS + good) * state.actors.len() + i],
-                    )?;
-                    snapshot.consumption[good] = add(
-                        snapshot.consumption[good],
-                        state.values[(CONSUMPTION_FIELDS + good) * state.actors.len() + i],
+                    let index = good.index();
+                    snapshot.transit[index] = add(snapshot.transit[index], transit)?;
+                    let household_output = state.get(StateColumn::HouseholdOutput(good), i);
+                    snapshot.household_production[index] =
+                        add(snapshot.household_production[index], household_output)?;
+                    snapshot.produced[index] = add(snapshot.produced[index], household_output)?;
+                    snapshot.used[index] =
+                        add(snapshot.used[index], state.get(StateColumn::Used(good), i))?;
+                    snapshot.consumption[index] = add(
+                        snapshot.consumption[index],
+                        state.get(StateColumn::Consumption(good), i),
                     )?;
                 }
                 match actor.kind {
-                    0 => {
+                    ActorKind::Household => {
                         snapshot.employed += state.get(Field::Employed, i);
                         snapshot.homeless_households += u64::from(
                             state.get(Field::LivingMembers, i) > 0
@@ -205,7 +203,7 @@ impl ObservationSnapshot {
                         let y = actor.position.y * 16 / scenario.config().map_size;
                         snapshot.regions[(y * 16 + x) as usize] += state.get(Field::Shortage, i);
                     }
-                    kind => {
+                    ActorKind::Firm(output) => {
                         snapshot.firms += 1;
                         snapshot.firm_entries += u64::from(i >= scenario.actors());
                         snapshot.firm_closures += u64::from(
@@ -218,11 +216,9 @@ impl ObservationSnapshot {
                                 && state.get(Field::EnterpriseStatus, i)
                                     != enterprise::EnterpriseState::Closed as u64,
                         );
-                        let j = kind as usize - 1;
+                        let j = output.index();
                         let trading = matches!(
-                            enterprise::EnterpriseState::from_index(
-                                state.get(Field::EnterpriseStatus, i),
-                            )?,
+                            state.code::<enterprise::EnterpriseState>(i)?,
                             enterprise::EnterpriseState::Operating
                                 | enterprise::EnterpriseState::Dormant
                         );
@@ -237,24 +233,23 @@ impl ObservationSnapshot {
                             let dealer = state.get(Field::EnterpriseModel, i)
                                 != enterprise::EnterpriseModel::Producer as u64;
                             for good in Good::ALL {
-                                let primary = good as u32 == kind;
+                                let primary = good == output;
                                 let stocked = state.get(Field::inventory(good), i) > 0
                                     || (primary && matches!(good, Good::Housing | Good::Railway));
                                 if stocked && (primary || dealer) {
                                     let price = match primary {
                                         true => state.get(Field::Price, i),
-                                        false => {
-                                            let field = scenario.fields()
-                                                - super::RetailAccount::FIELDS
-                                                + good as usize
-                                                - 1;
-                                            state.values[field * state.actors.len() + i]
-                                        }
+                                        false => state.get(
+                                            StateColumn::Retail {
+                                                account: super::RetailAccount::Quote,
+                                                good,
+                                                fields: scenario.fields(),
+                                            },
+                                            i,
+                                        ),
                                     };
                                     if primary || price > 0 {
-                                        snapshot.markets[good as usize - 1]
-                                            .prices
-                                            .include(price)?;
+                                        snapshot.markets[good.index()].prices.include(price)?;
                                         snapshot.minimum_price = snapshot.minimum_price.min(price);
                                         snapshot.maximum_price = snapshot.maximum_price.max(price);
                                     }
@@ -267,12 +262,12 @@ impl ObservationSnapshot {
                             add(snapshot.inventories[j], state.get(Field::Pipeline, i))?;
                     }
                 }
-                let in_ring = (0..scenario.ring() * Good::COUNT).try_fold(0, |total, slot| {
-                    add(
-                        total,
-                        state.values[(BASE_FIELDS + slot) * state.actors.len() + i],
-                    )
-                })?;
+                let in_ring = Good::ALL
+                    .into_iter()
+                    .flat_map(|good| {
+                        (0..ring).map(move |slot| StateColumn::Shipment { good, slot, ring })
+                    })
+                    .try_fold(0, |total, column| add(total, state.get(column, i)))?;
                 match add(in_ring, state.get(Field::RoadFreight, i))?
                     == state.get(Field::Transit, i)
                     && freight_due

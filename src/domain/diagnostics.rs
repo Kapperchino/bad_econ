@@ -1,4 +1,8 @@
-use super::{Economy, Field, Good, Scenario, State, enterprise::EnterpriseState};
+use super::codes::WordCode;
+use super::{
+    ActorKind, Economy, Field, Good, Scenario, State,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::arithmetic::add;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -77,17 +81,17 @@ impl EconomyObservation {
                 )?;
                 result.awaiting_pickup =
                     add(result.awaiting_pickup, state.get(Field::RoadFreight, index))?;
-                let employer = state.get(Field::Employer, index);
-                if employer
-                    .checked_sub(1)
-                    .and_then(|row| state.actors.get(row as usize))
-                    .is_some_and(|firm| firm.kind == Good::Railway as u32)
+                if state
+                    .assigned(Field::Employer, index)
+                    .row()
+                    .and_then(|row| state.actors.get(row))
+                    .is_some_and(|firm| firm.kind == ActorKind::Firm(Good::Railway))
                 {
                     result.transport_workers =
                         add(result.transport_workers, state.get(Field::Employed, index))?;
                 }
                 match actor.kind {
-                    0 => {
+                    ActorKind::Household => {
                         result.household_cash =
                             add(result.household_cash, state.get(Field::Cash, index))?;
                         let working = state.get(Field::Worker, index) != u64::from(u32::MAX)
@@ -115,13 +119,12 @@ impl EconomyObservation {
                             (false, _) => (),
                         }
                     }
-                    kind => {
-                        let good = kind as usize - 1;
+                    ActorKind::Firm(output) => {
+                        let good = output.index();
                         let status = state.get(Field::EnterpriseStatus, index);
-                        let business = match (kind, state.get(Field::EnterpriseModel, index)) {
-                            (kind, _) if kind == Good::Housing as u32 => 3,
-                            (_, model @ (1 | 2)) => model as usize,
-                            _ => 0,
+                        let business = match (output, EnterpriseModel::at(state, index)) {
+                            (Good::Housing, _) => 3,
+                            (_, model) => model.word() as usize,
                         };
                         if status < EnterpriseState::Closed as u64 {
                             result.active_by_good[good] += 1;

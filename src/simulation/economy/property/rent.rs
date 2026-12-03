@@ -47,10 +47,7 @@ pub(in crate::simulation::economy) fn collect(
 ) {
     let config = economy.ledger.config;
     if actor < config.actors {
-        let household = economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household));
+        let household = economy.actors.kind(actor).is_household();
         let selected = match tenants {
             Tenants::Households => household,
             Tenants::Firms => !household,
@@ -69,7 +66,7 @@ pub(in crate::simulation::economy) fn collect(
                 quote = household_quote(&economy.ledger, actor);
             }
             let mut daily = match economy.actors.kind(actor).bits() {
-                ActorKind::HOUSEHOLD_BITS => select(
+                ActorKind::HOUSEHOLD_WORD => select(
                     economy.ledger.number(Field::LivingMembers, actor) > 0
                         && economy.ledger.number(Field::LandPlots, actor) == 0,
                     times32(quote, units),
@@ -650,7 +647,7 @@ mod tests {
         let scenario = Scenario::new(policy)?;
         let mut initial = scenario.initial()?;
         for (actor, case) in cases.iter().enumerate() {
-            let living = u64::from(initial.actors.at(actor).kind == 0);
+            let living = u64::from(initial.actors.kind(actor).is_household());
             initial.set(Field::HousingAvailable, actor, 1);
             initial.set(Field::LivingMembers, actor, living);
             initial.set(Field::FoodNeed, actor, living);

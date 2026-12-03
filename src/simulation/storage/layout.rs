@@ -56,7 +56,7 @@ impl SpatialIndex {
         let firms = members
             .iter()
             .copied()
-            .filter(|&index| actors.at(index).kind > 0)
+            .filter(|&index| actors.is_firm(index))
             .collect::<Vec<_>>();
         let mut words =
             vec![
@@ -111,7 +111,7 @@ impl ActorLayout {
         Self {
             x: actor.position.x,
             y: actor.position.y,
-            kind: actor.kind,
+            kind: actor.kind.into(),
             owner: actor.owner,
             capacity: actor.capacity,
             geographic_capacity: scenario.geographic_capacity(actor),

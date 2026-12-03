@@ -190,8 +190,8 @@ impl SearchInput {
         let mut member = first + (self.parameters.settlement_rotation + buyer) % max(count, 1);
         let mut quotes = 0u32;
         let mut inspected = 0u32;
-        let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
-        let mut empty = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut chosen = no_actor();
+        let mut empty = no_actor();
         let mut empty_price = u32::new(comptime!(i64::from(u32::MAX)));
         while inspected < limit && quotes < self.parameters.supplier_limit() {
             let width = min(min(32 - member % 32, end - member), limit - inspected);
@@ -258,9 +258,7 @@ impl SearchInput {
             let mut unmatched = 0u32;
             if job < count {
                 buyer = self.searches[job as usize];
-                let household = ActorTable::new(&self.actors)
-                    .kind(buyer)
-                    .is(comptime!(ActorKind::Household));
+                let household = ActorTable::new(&self.actors).kind(buyer).is_household();
                 let dealer =
                     pricing::distributor(&Ledger::new(&mut self.state, &self.config), buyer);
                 let pickup = comptime!(self.program.stage == SearchStage::CollectStaple)

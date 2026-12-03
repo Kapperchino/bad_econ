@@ -25,11 +25,7 @@ impl MarketProposal {
         );
         let config = economy.ledger.config;
         let mut quote = economy.ledger.number_at(terms.price, self.peer);
-        if !economy
-            .actors
-            .kind(buyer)
-            .is(comptime!(ActorKind::Household))
-        {
+        if !economy.actors.kind(buyer).is_household() {
             let request = railway::DeliveryRequest::new(economy, buyer, self.peer, self.trip);
             let shipment = cartage::TransportQuote::new(economy, &request);
             quote = shipment.buyer_price(quote) + shipment.route.days * config.delivery_penalty;
@@ -59,7 +55,7 @@ impl MarketProposal {
             }
             MarketFlag::Distribution => {
                 let kind = economy.actors.kind(id);
-                if !kind.is(comptime!(ActorKind::Household)) {
+                if !kind.is_household() {
                     let cash_reserve = select(
                         kind.bits() == comptime!(Good::Housing as u32),
                         zero(),
@@ -75,7 +71,7 @@ impl MarketProposal {
                 }
                 economy.actors.owner(id)
             }
-            _ => u32::new(comptime!(i64::from(NO_ACTOR))),
+            _ => no_actor(),
         };
         MarketProposal {
             peer: select(equal(quantity, zero()), NO_ACTOR, recipient),
@@ -108,7 +104,7 @@ pub(in crate::simulation::economy) fn propose(
     #[comptime] labor_round: employment::LaborRound,
 ) -> u32 {
     let config = economy.ledger.config;
-    let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+    let mut chosen = no_actor();
     if invocation < config.actors {
         let market = comptime!(parameters.market);
         let mut id = invocation;
@@ -122,7 +118,7 @@ pub(in crate::simulation::economy) fn propose(
         let good = parameters.traded_good();
         let mut wanted = ticks(0u32, 0u32);
         let mut seen_supply = false;
-        let mut empty_seller = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut empty_seller = no_actor();
         let mut empty_quantity = zero();
         let mut empty_trip = 0u32;
         let mut empty_score = ticks(u32::MAX, u32::MAX);
@@ -193,7 +189,7 @@ pub(in crate::simulation::economy) fn propose(
                     u32::MAX,
                 );
                 if local.peer != NO_ACTOR {
-                    if economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                    if economy.actors.kind(id).is_household()
                         || pricing::distributor(&economy.ledger, id)
                     {
                         best = local.input_score(&*economy, parameters, id, wanted);
@@ -333,12 +329,10 @@ pub(in crate::simulation::economy) fn propose(
                                         let offered =
                                             household_production::offers(&*economy, firm, good);
                                         seen_supply = seen_supply || (eligible && offered);
-                                        let known_producer = !economy
-                                            .actors
-                                            .kind(firm)
-                                            .is(comptime!(ActorKind::Household))
-                                            && (economy.actors.kind(firm).output() == good
-                                                || pricing::merchant(&economy.ledger, firm));
+                                        let known_producer =
+                                            !economy.actors.kind(firm).is_household()
+                                                && (economy.actors.kind(firm).output() == good
+                                                    || pricing::merchant(&economy.ledger, firm));
                                         if eligible
                                             && firm != id
                                             && known_producer

@@ -55,7 +55,7 @@ impl Simulation {
                 day: self.day,
                 phase: phase as u32,
                 actor: 0,
-                purpose: 0x5e771e,
+                purpose: crate::arithmetic::DrawPurpose::SettlementRotation.word(),
                 index: match market != Market::Input(crate::domain::Good::Grain)
                     || self.matching_round < MATCHING_ROUNDS
                 {

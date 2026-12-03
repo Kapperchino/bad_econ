@@ -71,7 +71,7 @@ fn shareholders(state: &State) -> BTreeSet<u64> {
         .iter()
         .enumerate()
         .filter(|(index, actor)| {
-            actor.kind > 0
+            actor.kind.is_firm()
                 && state.get(Field::EnterpriseStatus, *index)
                     != enterprise::EnterpriseState::Closed as u64
         })
@@ -126,7 +126,7 @@ fn household_summaries(
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == 0)
+        .filter(|(_, actor)| actor.kind.is_household())
     {
         let group = classify(index, actor.identity) as usize;
         let summary = &mut households[group];
@@ -188,7 +188,7 @@ impl InitialCohorts {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| (actor.identity, HouseholdClass::new(state, index, &owners)))
             .collect::<BTreeMap<_, _>>();
         let people = state
@@ -252,12 +252,17 @@ fn industries(state: &State) -> [Industry; Good::COUNT] {
         good,
         totals: IndustryTotals::default(),
     });
-    for (index, actor) in state.actors.iter().enumerate().filter(|(index, actor)| {
-        actor.kind > 0
-            && state.get(Field::EnterpriseModel, *index)
+    for (index, actor, good) in state
+        .actors
+        .iter()
+        .enumerate()
+        .filter_map(|(index, actor)| actor.kind.good().map(|good| (index, actor, good)))
+        .filter(|(index, _, _)| {
+            state.get(Field::EnterpriseModel, *index)
                 == enterprise::EnterpriseModel::Producer as u64
-    }) {
-        let industry = &mut industries[actor.kind as usize - 1];
+        })
+    {
+        let industry = &mut industries[good.index()];
         let totals = &mut industry.totals;
         let value = |field| state.get(field, index);
         totals.firms += 1;

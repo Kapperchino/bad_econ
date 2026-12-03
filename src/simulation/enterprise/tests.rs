@@ -41,7 +41,9 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
             let urban = firms
                 .iter()
                 .copied()
-                .filter(|&firm| initial.actors.at(firm).kind == Good::Bread as u32)
+                .filter(|&firm| {
+                    initial.actors.kind(firm) == crate::domain::ActorKind::Firm(Good::Bread)
+                })
                 .collect::<Vec<_>>();
             for owner in 0..scenario.config().households as usize {
                 let position = initial.actors.at(owner).position;
@@ -217,7 +219,11 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
             initial.set(Field::Wood, owner, 10);
         }
         for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
-            let good = Good::from_index(initial.actors.at(firm).kind)?;
+            let good = initial
+                .actors
+                .kind(firm)
+                .good()
+                .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
             initial.set(
                 Field::EnterpriseStatus,
                 firm,

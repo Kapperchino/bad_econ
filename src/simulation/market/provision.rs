@@ -685,7 +685,7 @@ mod tests {
         let scenario_households = scenario.population_rows();
         let retail = scenario.fields() - RetailAccount::FIELDS;
         for actor in 0..actors {
-            if initial.actors.at(actor).kind == 0 {
+            if initial.actors.kind(actor).is_household() {
                 initial.set(Field::Bread, actor, 0);
                 initial.set(Field::Flour, actor, 0);
                 initial.set(Field::Grain, actor, 0);

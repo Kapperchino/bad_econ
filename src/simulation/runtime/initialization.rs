@@ -115,8 +115,10 @@ impl Simulation {
                         identity: actor.identity,
                         cash: initial.coordinate(Field::Cash, index),
                         kind: match actor.kind {
-                            0 => finance::FinancialActorKind::Household,
-                            _ => finance::FinancialActorKind::Firm,
+                            crate::domain::ActorKind::Household => {
+                                finance::FinancialActorKind::Household
+                            }
+                            crate::domain::ActorKind::Firm(_) => finance::FinancialActorKind::Firm,
                         },
                     })
                     .collect::<Vec<_>>();

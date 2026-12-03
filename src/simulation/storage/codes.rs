@@ -1,0 +1,90 @@
+use super::layout::NO_ACTOR;
+use crate::domain::codes::{OrderedCode, WordCode};
+use crate::domain::{ActorKind, Good};
+use cubecl::prelude::*;
+use std::marker::PhantomData;
+
+#[cube]
+pub fn code_word<E: WordCode>(#[comptime] code: E) -> u32 {
+    comptime!(code.word())
+}
+
+#[cube]
+pub fn good_word(#[comptime] good: Good) -> u32 {
+    comptime!(good.word())
+}
+
+#[cube]
+pub fn no_actor() -> u32 {
+    u32::new(comptime!(i64::from(NO_ACTOR)))
+}
+
+#[cube]
+pub fn assigned_row(assignment: u32) -> u32 {
+    max(assignment, 1) - 1
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct Code<E: WordCode> {
+    bits: u32,
+    #[cube(comptime)]
+    code: PhantomData<E>,
+}
+
+#[cube]
+impl<E: WordCode> Code<E> {
+    pub fn load(bits: u32) -> Code<E> {
+        Code::<E> {
+            bits,
+            code: PhantomData,
+        }
+    }
+
+    pub fn of(#[comptime] code: E) -> Code<E> {
+        Code::<E> {
+            bits: comptime!(code.word()),
+            code: PhantomData,
+        }
+    }
+
+    pub fn bits(&self) -> u32 {
+        self.bits
+    }
+
+    pub fn is(&self, #[comptime] code: E) -> bool {
+        self.bits == comptime!(code.word())
+    }
+
+    pub fn select(condition: bool, then: Code<E>, otherwise: Code<E>) -> Code<E> {
+        Code::<E>::load(select(condition, then.bits, otherwise.bits))
+    }
+}
+
+#[cube]
+impl<E: OrderedCode> Code<E> {
+    pub fn before(&self, #[comptime] code: E) -> bool {
+        self.bits < comptime!(code.word())
+    }
+
+    pub fn at_least(&self, #[comptime] code: E) -> bool {
+        self.bits >= comptime!(code.word())
+    }
+}
+
+pub type KernelActorKind = Code<ActorKind>;
+
+#[cube]
+impl Code<ActorKind> {
+    pub fn is_household(&self) -> bool {
+        self.bits == comptime!(ActorKind::HOUSEHOLD_WORD)
+    }
+
+    pub fn output(&self) -> u32 {
+        self.bits
+    }
+
+    pub fn produces(&self, #[comptime] good: Good) -> bool {
+        self.bits == comptime!(good.word())
+    }
+}

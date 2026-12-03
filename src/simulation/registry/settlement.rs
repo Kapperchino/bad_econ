@@ -124,7 +124,7 @@ impl SettlementBatch {
             selected
                 .iter()
                 .copied()
-                .filter(|&index| metadata.actors.at(index).kind > 0),
+                .filter(|&index| metadata.actors.is_firm(index)),
         );
         let founders = metadata.company_founders();
         let company_of = |index| {
