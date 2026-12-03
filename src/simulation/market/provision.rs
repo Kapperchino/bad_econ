@@ -37,27 +37,12 @@ impl ProvisionMarket {
         {
             simulation.publish_staple_observations();
         }
-        let parameters = simulation.parameters(
-            Phase::ProvisionPurchase,
-            market,
-            0,
-            simulation.metadata.actors.len(),
-        )?;
-        simulation.feedback_operation(
-            EconomyStage::RetailOrders,
-            simulation.metadata.actors.len() - simulation.config.first_firm as usize,
-            &parameters,
-        );
+        simulation.retail_feedback(market)?;
         simulation.matching_round = MATCHING_ROUNDS - 1;
         if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) =
             (market, simulation.scenario.config().rent, self.provisioning)
         {
-            let parameters = simulation.parameters(
-                Phase::ProvisionPurchase,
-                market,
-                0,
-                simulation.metadata.actors.len(),
-            )?;
+            let parameters = simulation.provision_parameters(market)?;
             simulation.economy(
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
@@ -307,13 +292,13 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(
-                |request| match batches.action(request.market, request.provisioning) {
-                    super::batch::BatchAction::Clear(batch) => batches.clear(batch, self, trace),
-                    super::batch::BatchAction::Skip => Ok(()),
-                    super::batch::BatchAction::Market => request.clear(self, trace, evidence),
-                },
-            );
+            .try_for_each(|request| match batches.action(request.market) {
+                super::batch::BatchAction::Clear(batch) => {
+                    batch.clear(self, trace, request.provisioning)
+                }
+                super::batch::BatchAction::Skip => Ok(()),
+                super::batch::BatchAction::Market => request.clear(self, trace, evidence),
+            });
         self.modes.provisioning = Provisioning::Standard;
         if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
         {

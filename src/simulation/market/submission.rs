@@ -126,10 +126,7 @@ impl MarketRound<'_> {
         };
         match scope {
             SubmissionScope::SingleInput => {
-                let round = Self {
-                    resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
-                    ..self
-                };
+                let round = self.routed();
                 match round.count {
                     4096..=262_144 => {
                         round.prepare_orders(simulation, OrderCollection::InputQueue)?;
@@ -145,12 +142,10 @@ impl MarketRound<'_> {
                 }
                 .map(MarketSubmission::settled)
             }
-            SubmissionScope::SellerRecovery { capacity } => Self {
-                resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
-                ..self
-            }
-            .prepare_bounded_input(simulation, capacity, routing)
-            .map(MarketSubmission::settled),
+            SubmissionScope::SellerRecovery { capacity } => self
+                .routed()
+                .prepare_bounded_input(simulation, capacity, routing)
+                .map(MarketSubmission::settled),
             SubmissionScope::PrepareOrders => self.submit_sparse_input(simulation),
             SubmissionScope::FullMarket => self
                 .prepare_and_settle(simulation)
@@ -192,23 +187,11 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         capacity: usize,
     ) -> Result<u32> {
-        if let Some(sellers) = super::SellerDirectory::for_market(
-            simulation.config.commercial_networks,
+        simulation.collect_producer_bids(
             self.market,
-            simulation.config.home_mode,
-        ) {
-            let window = self.profile.start(&simulation.device);
-            simulation.config.producer_orders.collect(
-                simulation.gpu(),
-                &simulation.spatial,
-                &simulation.control,
-                &self.parameters,
-                super::BidRound::Continue,
-                sellers,
-            );
-            self.profile
-                .end(&simulation.device, window, "COMMERCIAL", "ProducerOrders");
-        }
+            super::BidRequest::Continue(self.parameters),
+            super::BidTiming::Round(self.profile),
+        )?;
         self.prepare_bounded_input(
             simulation,
             capacity,
