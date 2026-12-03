@@ -3,6 +3,7 @@ use crate::simulation::{
     Device, Trace, decode,
     economy::parameters::SchedulerParameters,
     encode,
+    parallel::sort::MergePasses,
     scheduler::SchedulerStage,
     storage::{
         buffers::SchedulerBuffers,
@@ -50,26 +51,23 @@ pub(in crate::simulation) fn execute(
                 total.max(CONTROL_WORDS),
                 parameters,
             );
-            let mut source = 0;
-            let mut width = 1;
-            while width < total {
+            let passes = MergePasses::new(1, total, 0, total);
+            passes.for_each(|pass| {
                 launch(
                     SchedulerStage::Merge,
                     total,
                     SchedulerParameters {
-                        width: width as u32,
-                        source: source as u32,
+                        width: pass.width as u32,
+                        source: pass.source as u32,
                         ..parameters
                     },
-                );
-                source = total - source;
-                width *= 2;
-            }
+                )
+            });
             launch(
                 SchedulerStage::Dependencies,
                 total,
                 SchedulerParameters {
-                    source: source as u32,
+                    source: passes.output() as u32,
                     ..parameters
                 },
             );

@@ -1,4 +1,101 @@
 use super::super::*;
+use crate::simulation::parallel::{
+    search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
+    sort::{BitonicStep, BitonicStepExpand, MergeRun, bitonic_network},
+};
+
+#[cube]
+fn rotated_precedes(
+    other_key: u32,
+    other_item: u32,
+    key: u32,
+    item: u32,
+    count: u32,
+    rotation: u32,
+) -> bool {
+    let priority = (item + count - rotation) % max(count, 1);
+    let other_priority = (other_item + count - rotation) % max(count, 1);
+    other_key < key || (other_key == key && other_priority < priority)
+}
+
+#[derive(CubeType)]
+struct RotatedLanes {
+    keys: Shared<[u32]>,
+    items: Shared<[u32]>,
+    key: u32,
+    item: u32,
+    count: u32,
+    rotation: u32,
+    lane: usize,
+}
+
+#[cube]
+impl BitonicStep for RotatedLanes {
+    fn exchange(&mut self, width: u32, stride: u32) {
+        let other = (UNIT_POS ^ stride) as usize;
+        let other_key = self.keys[other];
+        let other_item = self.items[other];
+        let precedes = rotated_precedes(
+            other_key,
+            other_item,
+            self.key,
+            self.item,
+            self.count,
+            self.rotation,
+        );
+        let lower = (UNIT_POS & width == 0) == (UNIT_POS & stride == 0);
+        if precedes == lower {
+            self.key = other_key;
+            self.item = other_item;
+        }
+        sync_cube();
+        self.keys[self.lane] = self.key;
+        self.items[self.lane] = self.item;
+    }
+}
+
+#[derive(CubeType)]
+struct RotatedOrder<'a> {
+    scratch: &'a [u32],
+    source: u32,
+    count: u32,
+    rotation: u32,
+    key: u32,
+    item: u32,
+}
+
+#[cube]
+impl<'a> SortedProbe for RotatedOrder<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        let other_key = self.scratch[(self.source + index) as usize];
+        let other_item = self.scratch[(self.source + self.count + index) as usize];
+        let rotation = self.rotation % max(self.count, 1);
+        rotated_precedes(
+            other_key, other_item, self.key, self.item, self.count, rotation,
+        )
+    }
+}
+
+#[cube]
+fn rotated_rank<'a>(
+    scratch: &'a [u32],
+    source: u32,
+    count: u32,
+    rotation: u32,
+    key: u32,
+    item: u32,
+    run: &MergeRun,
+) -> u32 {
+    let order = RotatedOrder::<'a> {
+        scratch,
+        source,
+        count,
+        rotation,
+        key,
+        item,
+    };
+    partition_point::<RotatedOrder<'a>>(&order, run.start, run.stop, comptime!(Midpoint::Sum))
+}
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {
@@ -82,33 +179,19 @@ impl<'a> GroupedOrders<'a> {
         keys[lane] = key;
         items[lane] = item;
         sync_cube();
-        let rotation = parameters.settlement_rotation % max(count, 1);
-        let mut width = 2u32;
-        while width <= CUBE_DIM {
-            let mut stride = width / 2;
-            while stride > 0 {
-                let other = (UNIT_POS ^ stride) as usize;
-                let other_key = keys[other];
-                let other_item = items[other];
-                let priority = (item + count - rotation) % max(count, 1);
-                let other_priority = (other_item + count - rotation) % max(count, 1);
-                let precedes = other_key < key || (other_key == key && other_priority < priority);
-                let lower = (UNIT_POS & width == 0) == (UNIT_POS & stride == 0);
-                if precedes == lower {
-                    key = other_key;
-                    item = other_item;
-                }
-                sync_cube();
-                keys[lane] = key;
-                items[lane] = item;
-                sync_cube();
-                stride /= 2;
-            }
-            width *= 2;
-        }
+        let mut lanes = RotatedLanes {
+            keys,
+            items,
+            key,
+            item,
+            count,
+            rotation: parameters.settlement_rotation % max(count, 1),
+            lane,
+        };
+        bitonic_network::<RotatedLanes>(&mut lanes, CUBE_DIM);
         if id < active {
-            self.scratch[id as usize] = key;
-            self.scratch[(count + id) as usize] = item;
+            self.scratch[id as usize] = lanes.key;
+            self.scratch[(count + id) as usize] = lanes.item;
         }
     }
 
@@ -118,31 +201,21 @@ impl<'a> GroupedOrders<'a> {
         let count = parameters.count;
         let active = orders::active(control, parameters);
         if id < active {
-            let width = parameters.sort_width;
             let source = parameters.sort_source;
             let destination = 2 * count - source;
-            let base = id / (width * 2) * width * 2;
-            let middle = min(base + width, active);
-            let end = min(base + width * 2, active);
-            let first = id < middle;
-            let start = select(first, middle, base);
-            let stop = select(first, end, middle);
+            let run = MergeRun::new(id, parameters.sort_width, active);
             let key = self.scratch[(source + id) as usize];
             let item = self.scratch[(source + count + id) as usize];
-            let mut low = start;
-            let mut high = stop;
-            while low < high {
-                let probe = (low + high) / 2;
-                let other_key = self.scratch[(source + probe) as usize];
-                let other_item = self.scratch[(source + count + probe) as usize];
-                let rotation = parameters.settlement_rotation % max(count, 1);
-                let priority = (item + count - rotation) % max(count, 1);
-                let other_priority = (other_item + count - rotation) % max(count, 1);
-                let precedes = other_key < key || (other_key == key && other_priority < priority);
-                low = select(precedes, probe + 1, low);
-                high = select(precedes, high, probe);
-            }
-            let target = destination + base + id - select(first, base, middle) + low - start;
+            let low = rotated_rank(
+                &*self.scratch,
+                source,
+                count,
+                parameters.settlement_rotation,
+                key,
+                item,
+                &run,
+            );
+            let target = destination + run.target(low);
             self.scratch[target as usize] = key;
             self.scratch[(target + count) as usize] = item;
         }
