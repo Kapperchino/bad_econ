@@ -73,3 +73,42 @@ macro_rules! policy_document {
     };
 }
 pub(crate) use policy_document;
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::{Experiment, Scenario, ScenarioConfig};
+    use serde_json::json;
+
+    #[test]
+    fn scenario_documents_validate_policies_while_deserializing() {
+        let config = Scenario::baseline(3, 42, Experiment::Baseline)
+            .unwrap()
+            .config()
+            .clone();
+        let document = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ScenarioConfig>(document.clone()).unwrap(),
+            config
+        );
+        for (field, value) in [
+            (
+                "expansion",
+                json!({"small_business_per_mille": 900, "industrial_per_mille": 800}),
+            ),
+            ("entrepreneurship", json!({"interested_per_mille": 1001})),
+            (
+                "behavior",
+                json!({"work_fatigue": 10, "rest_recovery": 20, "wage_increment": 10_001, "price_response": 1000}),
+            ),
+            (
+                "rent",
+                json!({"household_daily": 1_000_001, "firm_daily": 1}),
+            ),
+            ("version", json!(9)),
+        ] {
+            let mut invalid = document.clone();
+            invalid[field] = value;
+            assert!(serde_json::from_value::<ScenarioConfig>(invalid).is_err());
+        }
+    }
+}

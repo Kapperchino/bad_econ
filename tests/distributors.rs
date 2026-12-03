@@ -1,3 +1,4 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -11,29 +12,23 @@ use bad_econ::{
 };
 
 fn economy() -> Result<Scenario> {
-    let mut config = Scenario::baseline(3, 17, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(3, 17, Experiment::Baseline)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .fixed_prices()
+        .config();
     config.version = ScenarioVersion::try_from(7)?;
     config.search_radius = 600;
     config.shipment_speed = 600;
     config.coverage = 2;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.price_response = PerMille::ZERO;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.population = Some(Population {
-        households: (1..=3)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: Position { x: 999, y: 0 },
-                cash: 10_000,
-                inventories: [0; Good::COUNT],
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 999, y: 0 },
+            cash: 10_000,
+            inventories: [0; Good::COUNT],
+        }
+        .seeds(1..=3),
         firms: vec![
             FirmSeed {
                 identity: 4,

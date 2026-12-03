@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -11,9 +12,13 @@ use bad_econ::{
 };
 
 fn rentals() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(8, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(8, 42, Experiment::Concentrated)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_prices()
+        .config();
     config.economy = Economy::Industrial;
     config.firms = 3;
     config.expansion = enterprise::ExpansionPolicy {
@@ -22,17 +27,10 @@ fn rentals() -> Result<ScenarioConfig> {
     };
     config.prices = [1; 3];
     config.coverage = 2;
-    config.forecast_weight = 0;
-    config.distribution_rate = 0;
-    config.behavior.price_response = PerMille::ZERO;
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.rent = Some(RentPolicy {
         household_daily: 10,
         firm_daily: 10,
     });
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     let mut materials = [0; Good::COUNT];
     materials[Good::Wood as usize - 1] = 100;
     materials[Good::Tools as usize - 1] = 100;

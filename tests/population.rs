@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -5,10 +6,9 @@ use bad_econ::domain::PerMille;
 use bad_econ::domain::*;
 
 fn scenario() -> Result<Scenario> {
-    let mut config = Scenario::baseline(3, 19, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.distribution_rate = 0;
+    let mut config = ScenarioFixture::baseline(3, 19, Experiment::Baseline)?
+        .retained_profits()
+        .config();
     config.behavior = BehaviorPolicy {
         work_fatigue: PerMille::literal(13),
         rest_recovery: PerMille::literal(17),

@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -141,18 +142,15 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
 }
 
 fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
-    let mut config = Scenario::baseline(12, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(12, 42, Experiment::Concentrated)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_prices()
+        .config();
     config.firms = 5;
     config.household_production = home;
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.price_response = PerMille::ZERO;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.resources = ResourceMap::Explicit {
         regions: CROPS
             .into_iter()

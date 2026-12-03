@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -8,9 +9,11 @@ use bad_econ::{
 
 #[test]
 fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
-    let mut config = Scenario::baseline(6, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(6, 42, Experiment::Concentrated)?
+        .stable_population()
+        .without_famine()
+        .retained_profits()
+        .config();
     config.rent = Some(RentPolicy {
         household_daily: 60,
         firm_daily: 60,
@@ -18,11 +21,6 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
     config.household_production = HouseholdProduction::industrial();
     config.household_cash = 30;
     config.firm_cash = 600;
-    config.distribution_rate = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.demography.mortality.famine_daily_ppm_at_thirty_days = 0;
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     for actor in 6..initial.actors.len() {

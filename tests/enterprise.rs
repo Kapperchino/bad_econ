@@ -1,3 +1,4 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -11,9 +12,12 @@ use bad_econ::{
 
 #[test]
 fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<()> {
-    let mut config = Scenario::baseline(252, 73, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(252, 73, Experiment::Concentrated)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .fixed_prices()
+        .config();
     config.firms = 6;
     config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     config.household_production = HouseholdProduction::industrial();
@@ -24,12 +28,6 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
             plots: 1,
         }],
     });
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.price_response = PerMille::ZERO;
     config.prices = [10, 15, 45];
     config.population = Some(Population {
         households: (1..=252)
@@ -153,9 +151,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
 
 #[test]
 fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
-    let mut config = Scenario::baseline(3, 7, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(3, 7, Experiment::Concentrated)?.config();
     config.distribution_rate = 1000;
     config.reserve = config.firm_cash - 1000;
     config.ownership = vec![Ownership::new(Ownership {
@@ -182,27 +178,21 @@ fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
 }
 
 fn transition_economy() -> Result<Scenario> {
-    let mut config = Scenario::baseline(3, 91, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(3, 91, Experiment::Baseline)?
+        .stable_population()
+        .without_famine()
+        .retained_profits()
+        .config();
     config.search_radius = 200;
     config.shipment_speed = 100;
     config.household_production = HouseholdProduction::industrial();
-    config.distribution_rate = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.demography.mortality.famine_daily_ppm_at_thirty_days = 0;
     config.population = Some(Population {
-        households: (1..=3)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: Position { x: 0, y: 0 },
-                cash: 5000,
-                inventories: [0; Good::COUNT],
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 0, y: 0 },
+            cash: 5000,
+            inventories: [0; Good::COUNT],
+        }
+        .seeds(1..=3),
         firms: [400, 700, 900]
             .into_iter()
             .enumerate()

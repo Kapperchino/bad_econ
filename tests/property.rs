@@ -1,6 +1,6 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
-use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         enterprise::{EnterpriseState, HouseholdProduction, LandAccess, LandGrant},
@@ -14,25 +14,17 @@ use bad_econ::{
 };
 
 fn development() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(8, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(8, 42, Experiment::Concentrated)?
+        .inert_behavior()
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .config();
     config.economy = Economy::Industrial;
     config.firms = 4;
     config.household_production = HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.coverage = 2;
-    config.forecast_weight = 0;
-    config.distribution_rate = 0;
-    config.behavior = BehaviorPolicy {
-        work_fatigue: PerMille::ZERO,
-        rest_recovery: PerMille::ZERO,
-        wage_increment: 0,
-        price_response: PerMille::ZERO,
-    };
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.resources = ResourceMap::Explicit {
         regions: [Good::Grain, Good::Wood]
             .into_iter()

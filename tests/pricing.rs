@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -34,17 +35,16 @@ fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -
 }
 
 fn pricing_config() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(1, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(1, 42, Experiment::Concentrated)?
+        .without_births()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_wages()
+        .config();
     config.food = Some(FoodPolicy::default());
     config.prices = FoodPolicy::PRICES;
     config.household_production = HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.wage_increment = 0;
     config.population = Some(Population {
         households: vec![HouseholdSeed {
             identity: 1,

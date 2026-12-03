@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -7,26 +8,18 @@ use bad_econ::{
 };
 
 fn network() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(4, 42, Experiment::Transport)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(4, 42, Experiment::Transport)?
+        .inert_behavior()
+        .stable_population()
+        .without_famine()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .config();
     config.firms = 6;
     config.search_radius = 1000;
     config.shipment_speed = 100;
     config.coverage = 2;
-    config.forecast_weight = 0;
-    config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
-    config.behavior = BehaviorPolicy {
-        work_fatigue: PerMille::ZERO,
-        rest_recovery: PerMille::ZERO,
-        wage_increment: 0,
-        price_response: PerMille::ZERO,
-    };
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.demography.mortality.famine_daily_ppm_at_thirty_days = 0;
     config.railway = RailwayConfig {
         connections: Vec::new(),
         sharing_agreements: Vec::new(),

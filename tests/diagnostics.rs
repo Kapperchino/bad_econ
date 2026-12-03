@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -8,17 +9,14 @@ use bad_econ::{
 };
 
 fn economy() -> Result<Scenario> {
-    let mut config = Scenario::industrial(100, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
+    let mut config = ScenarioFixture::industrial(100, 42, Experiment::Concentrated)?
+        .stable_population()
+        .without_entrepreneurs()
+        .config();
     config.expansion = enterprise::ExpansionPolicy {
         small_business_per_mille: PerMille::ZERO,
         industrial_per_mille: PerMille::ZERO,
     };
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     Scenario::new(config)
 }
 
