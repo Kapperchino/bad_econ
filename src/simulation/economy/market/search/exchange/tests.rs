@@ -295,15 +295,14 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         let config = &simulation.config;
         let ids = &config.broker_directory.actors;
         let slot = ids.iter().position(|&actor| actor == hub as u32).unwrap();
-        let row = config.broker_table.meta.num_elements() - ids.len() * Good::COUNT * CACHE_WORDS;
-        let first = row + (Good::Tools as usize - 1) * ids.len() * CACHE_WORDS;
+        let first = BrokerTable::of(config).route_books(Good::Tools).start;
         let words = device.read_range(
             &config.broker_table,
-            first + ids.len() * DIRECT_LISTINGS * LISTING_WORDS,
-            ids.len() * DIRECT_LISTINGS * LISTING_WORDS,
+            first + ids.len() * DIRECT_LISTINGS * Route::WORDS,
+            ids.len() * DIRECT_LISTINGS * Route::WORDS,
         )?;
         let mut suppliers: Vec<_> = words
-            .chunks_exact(ids.len() * LISTING_WORDS)
+            .chunks_exact(ids.len() * Route::WORDS)
             .map(|listing| listing[slot] as usize)
             .collect();
         suppliers.sort_unstable();
@@ -491,12 +490,11 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
             crate::simulation::Trace::Discard,
             &mut PhaseEvidence::default(),
         )?;
-        let firms = initial.actors.len() - first;
-        let base = crate::domain::wholesale::TRIP_FARES
-            + crate::domain::wholesale::fare_words(simulation.config.search_radius)
-            + crate::domain::wholesale::quote_words(firms);
-        let counts =
-            device.read_range(&simulation.config.price_table, base + DISCOVERY_COUNT, 2)?;
+        let counts = device.read_range(
+            &simulation.config.price_table,
+            PriceTable::of(&simulation.config).counter(Counter::Discoveries),
+            2,
+        )?;
         assert_eq!(
             counts,
             [0, 1],
@@ -945,7 +943,7 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
     let slot = device.read_range(&directory, broker - first, 1)?[0] as usize;
     let members = device.read_range(
         &directory,
-        broker_map_words(count - first) + REGIONS + 1 + slot,
+        BrokerTable::sized(count - first, 1).directory() + slot,
         1,
     )?;
     assert_eq!(members, [broker as u32]);
@@ -1090,10 +1088,7 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
     profile_good(&sim, SearchStage::ResetExchangeQuotes, Good::Bread)?;
     let updated = sim.download()?.commercial_history;
     assert_eq!(&updated[tail + FLOW_WORDS..], &[1, 20, 0, 10, 0]);
-    let risk = exchange_base(&sim.config)
-        + HEADER
-        + (FIRM_WORDS + 1) * firms.next_multiple_of(256)
-        + firms.next_multiple_of(256) / 32;
+    let risk = PriceTable::of(&sim.config).household_risk(0);
     assert_eq!(device.read_range(&sim.config.price_table, risk, 1)?, [500]);
     let checkpoint = sim.checkpoint()?;
     let mut restored = Simulation::from_checkpoint(checkpoint, device)?;
@@ -1109,21 +1104,14 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
     Ok(())
 }
 
-fn exchange_base(config: &Configuration) -> usize {
-    use crate::domain::wholesale;
-    wholesale::TRIP_FARES
-        + wholesale::fare_words(config.search_radius)
-        + wholesale::quote_words((config.actors - config.first_firm) as usize)
-}
-
 fn exchange_field(config: &Configuration, actor: usize, column: Column) -> usize {
-    exchange_base(config) + HEADER + firm_word(actor - config.first_firm as usize, column as usize)
+    PriceTable::of(config).column(actor - config.first_firm as usize, column)
 }
 
 fn broker_offset(config: &Configuration, broker: u32) -> usize {
     let members = &config.broker_directory.actors;
     let slot = members.iter().position(|id| *id == broker).unwrap();
-    config.broker_table.meta.num_elements() - members.len() * BROKER_WORDS + slot * LIVE_WORDS
+    BrokerTable::of(config).row(slot as u32)
 }
 
 #[test]
@@ -1183,11 +1171,11 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
             profile_stage(&simulation, SearchStage::ShareExchangeListings)?;
             let zones = device.read_range(
                 &config.broker_table,
-                broker_offset(config, broker as u32) + BROKER_HEADER,
-                CUSTOMER_ZONES * ZONE_WORDS,
+                broker_offset(config, broker as u32) + BrokerRow::CUSTOMERS,
+                CUSTOMER_ZONES * CustomerZone::WORDS,
             )?;
             let occupied: Vec<_> = zones
-                .chunks_exact(ZONE_WORDS)
+                .chunks_exact(CustomerZone::WORDS)
                 .filter(|z| z[2] != NO_ACTOR)
                 .collect();
             assert_eq!(occupied, [&[3, 1, buyers[heavy] as u32][..]]);

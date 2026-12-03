@@ -3,14 +3,19 @@ use crate::domain::commerce::{
     FAILED_DAY, FAILED_GOOD, FAILED_PEER, FLOW_WORDS, RECOVERY_DAYS, SUPPLIER_FLOW,
 };
 
+const RISK_SCALE: u32 = 1000;
+const LIVE_OFFERED: u32 = 1;
+const PRODUCER_SHIFT: u32 = 1;
+const LIVE_PRODUCER: u32 = LIVE_OFFERED << PRODUCER_SHIFT;
+
 #[cube]
 pub(super) fn household_good(good: u32) -> bool {
-    good == comptime!(Good::Grain as u32) || good == comptime!(Good::Bread as u32)
+    good == good_word(Good::Grain) || good == good_word(Good::Bread)
 }
 
 #[cube]
 fn household_risk(config: &EconomyConfig, seller: u32) -> usize {
-    request_mask(config) + (ceildiv(config.actors - config.first_firm, 256) * 8 + seller) as usize
+    PriceTable::new(config).household_risk(seller)
 }
 
 #[cube]
@@ -20,7 +25,7 @@ fn account(config: &EconomyConfig, seller: u32, good: u32) -> usize {
             * comptime!(crate::domain::commerce::PORTFOLIO_WORDS);
         homes
             + seller as usize * comptime!(crate::domain::commerce::HOUSEHOLD_FLOW_WORDS)
-            + u32::cast_from(good == comptime!(Good::Bread as u32)) as usize * comptime!(FLOW_WORDS)
+            + u32::cast_from(good == good_word(Good::Bread)) as usize * comptime!(FLOW_WORDS)
     } else {
         relationships::portfolio(config, seller)
             + comptime!(SUPPLIER_FLOW)
@@ -78,8 +83,8 @@ fn forecast(
         let demand = flow[0usize];
         let effective = min(min(native(stock), flow[1usize]), demand);
         let shift = u64::cast_from(10 - min(demand.leading_zeros(), 10));
-        let rate = ((effective >> shift) * 1000) / max(demand >> shift, 1);
-        risk = 1000 - min(rate as u32, 1000);
+        let rate = ((effective >> shift) * (RISK_SCALE as u64)) / max(demand >> shift, 1);
+        risk = RISK_SCALE - min(rate as u32, RISK_SCALE);
     }
     risk
 }
@@ -129,12 +134,9 @@ pub(in crate::simulation::economy::market::search) fn supply(
     } else {
         let flags = read(config, seller, comptime!(Column::LiveFlags));
         supply.quote = read(config, seller, comptime!(Column::LiveAsk));
-        supply.available = ticks(
-            read(config, seller, comptime!(Column::LiveStockLow)),
-            read(config, seller, comptime!(Column::LiveStockHigh)),
-        );
-        supply.offered = flags & 1 != 0;
-        supply.producer = flags & 2 != 0;
+        supply.available = read_wide(config, seller, comptime!(WideColumn::LiveStock));
+        supply.offered = flags & LIVE_OFFERED != 0;
+        supply.producer = flags & LIVE_PRODUCER != 0;
     }
     supply
 }
@@ -150,22 +152,16 @@ pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters,
     let risk = forecast(config, parameters, seller, stock);
     write(config, seller, risk, comptime!(Column::SupplierRisk));
     write(config, seller, supply.quote, comptime!(Column::LiveAsk));
-    write(
+    write_wide(
         config,
         seller,
-        supply.available.extract(LOW_WORD),
-        comptime!(Column::LiveStockLow),
+        supply.available,
+        comptime!(WideColumn::LiveStock),
     );
     write(
         config,
         seller,
-        supply.available.extract(HIGH_WORD),
-        comptime!(Column::LiveStockHigh),
-    );
-    write(
-        config,
-        seller,
-        u32::cast_from(supply.offered) | u32::cast_from(supply.producer) << 1,
+        u32::cast_from(supply.offered) | u32::cast_from(supply.producer) << PRODUCER_SHIFT,
         comptime!(Column::LiveFlags),
     );
     let book = relationships::portfolio(config, seller);
@@ -174,13 +170,13 @@ pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters,
     let household = select(
         date > 0 && words[book + comptime!(FAILED_GOOD)].load() == good,
         words[book + comptime!(FAILED_PEER)].load(),
-        u32::MAX,
+        no_actor(),
     );
     write(config, seller, household, comptime!(Column::HouseholdPeer));
     write(
         config,
         seller,
-        1000 - age * 1000 / comptime!(RECOVERY_DAYS),
+        RISK_SCALE - age * RISK_SCALE / comptime!(RECOVERY_DAYS),
         comptime!(Column::HouseholdRisk),
     );
 }
@@ -196,22 +192,22 @@ pub(in crate::simulation::economy) fn risk(config: &EconomyConfig, buyer: u32, s
             loss = max(loss, read(config, buyer, comptime!(Column::HouseholdRisk)));
         }
     }
-    min(loss, 1000)
+    min(loss, RISK_SCALE)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn expected(amount: Ticks, risk: u32) -> Ticks {
-    let retention = 1000 - min(risk, 1000);
+    let retention = RISK_SCALE - min(risk, RISK_SCALE);
     let mut result = amount;
     if risk > 0 {
         let units = amount.extract(LOW_WORD);
         if amount.extract(HIGH_WORD) == 0 {
             result = ticks(
-                (units / 1000) * retention + ((units % 1000) * retention) / 1000,
+                (units / RISK_SCALE) * retention + ((units % RISK_SCALE) * retention) / RISK_SCALE,
                 0,
             );
         } else {
-            result = ratio_fixed(amount, retention, 1000u32).value;
+            result = ratio_fixed(amount, retention, comptime!(RISK_SCALE)).value;
         }
     }
     result
@@ -222,7 +218,7 @@ pub(in crate::simulation::economy) fn risk_price(price: Ticks, risk: u32) -> Tic
     let raw = u64::cast_from(price.extract(LOW_WORD));
     ticks(
         min(
-            raw + raw * u64::cast_from(risk) / 1000,
+            raw + raw * u64::cast_from(risk) / (RISK_SCALE as u64),
             u64::cast_from(u32::MAX),
         ) as u32,
         0,

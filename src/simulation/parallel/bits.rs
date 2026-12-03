@@ -27,17 +27,14 @@ pub(in crate::simulation) struct SetBits {
 
 #[cube]
 impl SetBits {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(mask: u32) -> SetBits {
         SetBits { mask }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn any(&self) -> bool {
         self.mask != 0
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn next(&mut self) -> u32 {
         let bit = self.mask.trailing_zeros();
         self.mask &= self.mask - 1;

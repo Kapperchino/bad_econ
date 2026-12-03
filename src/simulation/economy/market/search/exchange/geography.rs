@@ -32,11 +32,6 @@ fn salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn zone_salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
-    salt(broker, good, seed, day)
-}
-
-#[cube]
 impl Sample {
     pub(super) fn empty() -> Self {
         Sample {
@@ -86,18 +81,19 @@ fn market_salt(input: &SearchInput, broker: u32) -> u32 {
 pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, demand: u32) {
     let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
     let at = broker_row(&input.config, broker)
-        + comptime!(BROKER_HEADER)
-        + comptime!(ZONE_WORDS) * (zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
+        + comptime!(BrokerRow::CUSTOMERS)
+        + comptime!(CustomerZone::WORDS)
+            * (zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
     let customers = &input.config.commercial().brokers;
     let low = customers[at].fetch_add(demand);
     if low > u32::MAX - demand {
-        customers[at + 1].fetch_add(1);
+        customers[at + comptime!(CustomerZone::DEMAND + 1)].fetch_add(1);
     }
     let salt = market_salt(input, broker);
     let candidate = Sample::new(buyer, demand, salt);
     let mut selecting = true;
     while selecting {
-        let previous = customers[at + 2].load();
+        let previous = customers[at + comptime!(CustomerZone::BUYER)].load();
         selecting = previous == NO_ACTOR;
         if previous < input.config.actors {
             selecting = candidate.precedes(&Sample::new(
@@ -107,41 +103,70 @@ pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, de
             ));
         }
         if selecting {
-            customers[at + 2].compare_exchange_weak(previous, buyer);
+            customers[at + comptime!(CustomerZone::BUYER)].compare_exchange_weak(previous, buyer);
         }
     }
 }
 
 #[cube]
 pub(super) fn merge(config: &EconomyConfig, searches: &[u32], broker: u32, good: u32, day: u32) {
-    let customers = &config.commercial().brokers;
-    let zones = broker_row(config, broker) + comptime!(BROKER_HEADER);
+    let zones = broker_row(config, broker) + comptime!(BrokerRow::CUSTOMERS);
     let salt = salt(broker, good, config.checkout_seed, day);
     for zone in 0..comptime!(CUSTOMER_ZONES) {
-        let at = zones + zone * comptime!(ZONE_WORDS);
-        let mut total = 0u64;
-        let mut best = Sample {
-            buyer: NO_ACTOR,
-            weight: 0,
-            log: 1,
-        };
-        for shard in 0..comptime!(CUSTOMER_SHARDS) {
-            let from = at + shard * comptime!(ZONE_WORDS * CUSTOMER_ZONES);
-            let buyer = customers[from + 2].load();
-            if buyer < config.actors {
-                total += native(ticks(customers[from].load(), customers[from + 1].load()));
-                let candidate = Sample::new(buyer, weight(searches, config.actors, buyer), salt);
-                if candidate.precedes(&best) {
-                    best.buyer = candidate.buyer;
-                    best.log = candidate.log;
-                    best.weight = candidate.weight;
-                }
+        merge_shards(
+            config,
+            searches,
+            zones + zone * comptime!(CustomerZone::WORDS),
+            salt,
+        );
+    }
+}
+
+#[cube]
+pub(super) fn merge_zone(
+    config: &EconomyConfig,
+    searches: &[u32],
+    broker: u32,
+    good: u32,
+    day: u32,
+    zone: u32,
+) {
+    let at = broker_row(config, broker)
+        + comptime!(BrokerRow::CUSTOMERS)
+        + zone as usize * comptime!(CustomerZone::WORDS);
+    merge_shards(
+        config,
+        searches,
+        at,
+        salt(broker, good, config.checkout_seed, day),
+    );
+}
+
+#[cube]
+fn merge_shards(config: &EconomyConfig, searches: &[u32], at: usize, salt: u32) {
+    let customers = &config.commercial().brokers;
+    let mut total = 0u64;
+    let mut best = Sample::empty();
+    for shard in 0..comptime!(CUSTOMER_SHARDS) {
+        let from = at + shard * comptime!(CustomerZone::WORDS * CUSTOMER_ZONES);
+        let buyer = customers[from + comptime!(CustomerZone::BUYER)].load();
+        if buyer < config.actors {
+            total += native(load_tick_pair(
+                customers,
+                from,
+                comptime!(CustomerZone::DEMAND),
+            ));
+            let candidate = Sample::new(buyer, weight(searches, config.actors, buyer), salt);
+            if candidate.precedes(&best) {
+                best.buyer = candidate.buyer;
+                best.log = candidate.log;
+                best.weight = candidate.weight;
             }
         }
-        customers[at].store(total as u32);
-        customers[at + 1].store((total >> 32) as u32);
-        customers[at + 2].store(best.buyer);
     }
+    customers[at].store(total as u32);
+    customers[at + comptime!(CustomerZone::DEMAND + 1)].store((total >> 32) as u32);
+    customers[at + comptime!(CustomerZone::BUYER)].store(best.buyer);
 }
 
 #[cfg(test)]
