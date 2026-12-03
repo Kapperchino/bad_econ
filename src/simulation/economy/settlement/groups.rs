@@ -1,4 +1,5 @@
 use super::super::*;
+use super::{OrderScratch, order_slot};
 use crate::simulation::parallel::{
     search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
     sort::{BitonicStep, BitonicStepExpand, MergeRun, bitonic_network},
@@ -147,7 +148,7 @@ impl<'a> GroupedOrders<'a> {
             peer = self.proposals
                 [(parameters.offset + id) as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
             KernelEventStatus::new(comptime!(EventStatus::Inactive))
-                .store(self.scratch, 4 * count + id);
+                .store(self.scratch, order_slot(OrderScratch::Statuses, count, id));
         }
         let prefix = parallel::prefix_sum::<u32>(u32::cast_from(peer != NO_ACTOR));
         let mut first = Shared::<u32>::new();
@@ -231,7 +232,8 @@ impl<'a> GroupedOrders<'a> {
         if comptime!(parameters.discovery == Discovery::Indexed) {
             invocation = active_count;
             if id < control[RANGE_SLOTS_WORD].load() {
-                invocation = self.scratch[(5 * count + id) as usize];
+                invocation =
+                    self.scratch[order_slot(OrderScratch::RangeStarts, count, id) as usize];
             }
         }
         let id = invocation;
@@ -281,10 +283,15 @@ impl<'a> GroupedOrders<'a> {
                                 actor,
                                 comptime!(EventStorage::Local),
                             );
-                            apply(economy.ledger.words, &event[..], control, 0)
-                                .store(self.scratch, 4 * count + actor);
+                            apply(economy.ledger.words, &event[..], control, 0).store(
+                                self.scratch,
+                                order_slot(OrderScratch::Statuses, count, actor),
+                            );
                         } else {
-                            let prior = KernelEventStatus::load(self.scratch, 4 * count + actor);
+                            let prior = KernelEventStatus::load(
+                                self.scratch,
+                                order_slot(OrderScratch::Statuses, count, actor),
+                            );
                             let status = peer.offer(
                                 economy,
                                 self.proposals,
@@ -296,7 +303,10 @@ impl<'a> GroupedOrders<'a> {
                                     status: prior,
                                 },
                             );
-                            status.store(self.scratch, 4 * count + actor);
+                            status.store(
+                                self.scratch,
+                                order_slot(OrderScratch::Statuses, count, actor),
+                            );
                         }
                         cursor += 1;
                         if deferred {
@@ -305,8 +315,11 @@ impl<'a> GroupedOrders<'a> {
                     }
                 }
                 if remainder {
-                    self.scratch[(7 * count + key) as usize] = cursor;
-                    cursor = low + self.scratch[(6 * count + range) as usize];
+                    self.scratch[order_slot(OrderScratch::Remainders, count, key) as usize] =
+                        cursor;
+                    cursor = low
+                        + self.scratch
+                            [order_slot(OrderScratch::RangeLengths, count, range) as usize];
                 }
                 if comptime!(parameters.market == MarketFlag::Household)
                     && lt(peer.available_stock(), opening_stock)
@@ -326,9 +339,12 @@ impl<'a> GroupedOrders<'a> {
         let count = parameters.count;
         if id < orders::active(control, parameters) {
             let key = self.scratch[(parameters.sort_source + id) as usize];
-            if id >= self.scratch[(7 * count + key) as usize] {
+            if id >= self.scratch[order_slot(OrderScratch::Remainders, count, key) as usize] {
                 let actor = self.scratch[(parameters.sort_source + count + id) as usize];
-                let prior = KernelEventStatus::load(self.scratch, 4 * count + actor);
+                let prior = KernelEventStatus::load(
+                    self.scratch,
+                    order_slot(OrderScratch::Statuses, count, actor),
+                );
                 let mut peer =
                     PeerBalances::new(economy, parameters, key, &*self.proposals, control);
                 peer.offer(
@@ -342,7 +358,10 @@ impl<'a> GroupedOrders<'a> {
                         status: prior,
                     },
                 )
-                .store(self.scratch, 4 * count + actor);
+                .store(
+                    self.scratch,
+                    order_slot(OrderScratch::Statuses, count, actor),
+                );
             }
         }
     }

@@ -27,8 +27,8 @@ impl Kernel for PayrollSettlement {
         while job < jobs {
             let count = input.parameters.count;
             let source = input.parameters.sort_source;
-            let start = input.scratch[(5 * count + job) as usize];
-            let length = input.scratch[(6 * count + job) as usize];
+            let start = input.scratch[order_slot(OrderScratch::RangeStarts, count, job) as usize];
+            let length = input.scratch[order_slot(OrderScratch::RangeLengths, count, job) as usize];
             let peer = input.scratch[(source + start) as usize];
             let balance = economy.ledger.value(Field::Escrow, peer);
             let mut escrow = Shared::<[u64]>::new_slice(1usize);
@@ -100,7 +100,10 @@ impl Kernel for PayrollSettlement {
                     ));
                 }
                 if index < start + length {
-                    status.store(&mut input.scratch, 4 * count + actor);
+                    status.store(
+                        &mut input.scratch,
+                        order_slot(OrderScratch::Statuses, count, actor),
+                    );
                 }
                 sync_storage();
                 cursor += CUBE_DIM;

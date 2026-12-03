@@ -1,3 +1,4 @@
+use super::{INPUT_SLOTS, OrderScratch, input_cost_field, input_good_field, order_slot};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;
@@ -26,7 +27,10 @@ pub(in crate::simulation::economy) fn actor_settlement(
     if id < parameters.count {
         let actor = id + parameters.offset;
         let other = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-        let status = KernelEventStatus::load(scratch, 4 * parameters.count + id);
+        let status = KernelEventStatus::load(
+            scratch,
+            order_slot(OrderScratch::Statuses, parameters.count, id),
+        );
         let eligible = match comptime!(posting) {
             Posting::CheckActor => other != NO_ACTOR,
             _ => status.contains(comptime!(EventStatus::Accepted)),
@@ -40,7 +44,10 @@ pub(in crate::simulation::economy) fn actor_settlement(
                 ),
                 _ => event_settlement(economy, proposals, control, parameters, id, posting),
             };
-            status.store(scratch, 4 * parameters.count + id);
+            status.store(
+                scratch,
+                order_slot(OrderScratch::Statuses, parameters.count, id),
+            );
         }
     }
 }
@@ -117,13 +124,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
         let stock = plus(economy.ledger.value_at(good, actor), quantity);
         let purchased = plus(economy.ledger.value(Field::Purchased, actor), quantity);
         let faults = stock.faults.union(purchased.faults);
-        if !lt(cash, total) {
-            status.set(comptime!(EventStatus::Accepted));
-        }
-        if !faults.is_empty() {
-            faults.record(control);
-            status.set(comptime!(EventStatus::Faulted));
-        }
+        status.replace(KernelEventStatus::decide(!lt(cash, total), faults, control));
         if comptime!(posting == Posting::ApplyActor)
             && status.contains(comptime!(EventStatus::Accepted))
         {
@@ -198,14 +199,7 @@ fn receive_shipment(
         waiting = orders.value;
         payable = fees.value;
     }
-    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if !lt(cash, cost) {
-        status.set(comptime!(EventStatus::Accepted));
-    }
-    if !faults.is_empty() {
-        faults.record(control);
-        status.set(comptime!(EventStatus::Faulted));
-    }
+    let status = KernelEventStatus::decide(!lt(cash, cost), faults, control);
     if comptime!(posting == Posting::ApplyActor)
         && status.contains(comptime!(EventStatus::Accepted))
     {
@@ -221,17 +215,11 @@ fn receive_shipment(
             price,
             cartage::road_price(config, control, price, trip, route.days),
         );
-        for input in 0u32..2 {
-            if economy
-                .ledger
-                .number_at(comptime!(Field::FirstInput as u32) + input, actor)
-                == good
-            {
-                economy.ledger.set_at(
-                    comptime!(Field::FirstInputCost as u32) + input,
-                    actor,
-                    delivered,
-                );
+        for input in 0u32..INPUT_SLOTS {
+            if economy.ledger.number_at(input_good_field(input), actor) == good {
+                economy
+                    .ledger
+                    .set_at(input_cost_field(input), actor, delivered);
             }
         }
         if pricing::merchant(&economy.ledger, actor) {
@@ -338,12 +326,7 @@ pub(in crate::simulation::economy) fn empty_seller_settlement(
     let sales = plus(economy.ledger.value_at(terms.sales, peer), quantity);
     let expense = plus(economy.ledger.value(Field::OutboundFreight, peer), freight);
     let faults = cash.faults.union(sales.faults).union(expense.faults);
-    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
-        faults.record(control);
-        status.set(comptime!(EventStatus::Faulted));
-    }
-    status
+    KernelEventStatus::decide_after(prior, false, faults, control)
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -664,14 +647,7 @@ impl PeerBalances {
                 next_sales = sales.value;
             }
         }
-        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-        if valid {
-            status.set(comptime!(EventStatus::Accepted));
-        }
-        if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
-            faults.record(control);
-            status.set(comptime!(EventStatus::Faulted));
-        }
+        let status = KernelEventStatus::decide_after(&prior, valid, faults, control);
         if status.contains(comptime!(EventStatus::Accepted)) {
             self.cash = next_cash;
             self.escrow = next_escrow;

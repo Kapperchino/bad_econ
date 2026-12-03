@@ -1,3 +1,4 @@
+use super::{OrderScratch, order_slot};
 use crate::simulation::economy::*;
 
 pub(in crate::simulation) mod labor;

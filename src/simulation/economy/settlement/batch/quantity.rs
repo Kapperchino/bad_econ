@@ -121,16 +121,9 @@ impl QuantityBalances {
         let cash = plus(self.cash, cost);
         let sales = plus(self.sales, quantity);
         let faults = cash.faults.union(sales.faults);
-        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-        if prior.contains(comptime!(EventStatus::Accepted))
-            && !lt(positive(self.stock, self.reserve), quantity)
-        {
-            status.set(comptime!(EventStatus::Accepted));
-        }
-        if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
-            faults.record(control);
-            status.set(comptime!(EventStatus::Faulted));
-        }
+        let valid = prior.contains(comptime!(EventStatus::Accepted))
+            && !lt(positive(self.stock, self.reserve), quantity);
+        let status = KernelEventStatus::decide_after(&prior, valid, faults, control);
         if status.contains(comptime!(EventStatus::Accepted)) {
             self.cash = cash.value;
             self.stock = minus(self.stock, quantity);
@@ -171,8 +164,8 @@ impl Kernel for QuantitySettlement {
         while job < jobs {
             let count = input.parameters.count;
             let source = input.parameters.sort_source;
-            let start = input.scratch[(5 * count + job) as usize];
-            let length = input.scratch[(6 * count + job) as usize];
+            let start = input.scratch[order_slot(OrderScratch::RangeStarts, count, job) as usize];
+            let length = input.scratch[order_slot(OrderScratch::RangeLengths, count, job) as usize];
             let end = start + length;
             let peer = input.scratch[(source + start) as usize];
             let good = input.parameters.traded_good();
@@ -195,7 +188,7 @@ impl Kernel for QuantitySettlement {
 
                     prior.replace(KernelEventStatus::load(
                         &mut input.scratch,
-                        4 * count + actor,
+                        order_slot(OrderScratch::Statuses, count, actor),
                     ));
                 }
                 let mut total = zero();
@@ -209,15 +202,18 @@ impl Kernel for QuantitySettlement {
                     0 => {
                         balances.aggregate(total);
                         if index < end {
-                            KernelEventStatus::new(comptime!(EventStatus::Accepted))
-                                .store(&mut input.scratch, 4 * count + actor);
+                            KernelEventStatus::new(comptime!(EventStatus::Accepted)).store(
+                                &mut input.scratch,
+                                order_slot(OrderScratch::Statuses, count, actor),
+                            );
                         }
                     }
                     1 => {
                         if index < end {
-                            balances
-                                .offer(quantity, prior, &input.control)
-                                .store(&mut input.scratch, 4 * count + actor);
+                            balances.offer(quantity, prior, &input.control).store(
+                                &mut input.scratch,
+                                order_slot(OrderScratch::Statuses, count, actor),
+                            );
                         }
                     }
                     _ => {
@@ -232,11 +228,14 @@ impl Kernel for QuantitySettlement {
                                     input.proposals[base + ProposalLayout::QUANTITY_HIGH],
                                 );
 
-                                let prior =
-                                    KernelEventStatus::load(&mut input.scratch, 4 * count + actor);
-                                balances
-                                    .offer(quantity, prior, &input.control)
-                                    .store(&mut input.scratch, 4 * count + actor);
+                                let prior = KernelEventStatus::load(
+                                    &mut input.scratch,
+                                    order_slot(OrderScratch::Statuses, count, actor),
+                                );
+                                balances.offer(quantity, prior, &input.control).store(
+                                    &mut input.scratch,
+                                    order_slot(OrderScratch::Statuses, count, actor),
+                                );
                             }
                             shared[0usize] = balances.cash;
                             shared[1usize] = balances.stock;
@@ -253,7 +252,8 @@ impl Kernel for QuantitySettlement {
             }
             if UNIT_POS == 0 {
                 if deferred {
-                    input.scratch[(7 * count + peer) as usize] = min(cursor, end);
+                    input.scratch[order_slot(OrderScratch::Remainders, count, peer) as usize] =
+                        min(cursor, end);
                 }
                 balances.store(&mut economy.ledger, peer, good);
                 input.control[PROGRESS_WORD].fetch_max(length);

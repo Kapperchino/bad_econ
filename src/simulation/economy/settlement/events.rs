@@ -1,3 +1,4 @@
+use super::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::simulation::economy::*;
 
 #[derive(CubeType, Clone, Copy)]
@@ -53,6 +54,25 @@ impl<'a> EventBuilder<'a> {
             credit,
             authorization: KernelAuthorization::new(comptime!(AuthorizationFlags::empty())),
             guard: ticks(0u32, 0u32),
+        });
+    }
+
+    fn guarded(
+        &mut self,
+        field: u32,
+        actor: u32,
+        debit: Ticks,
+        credit: Ticks,
+        guard: Ticks,
+        #[comptime] authorization: AuthorizationFlags,
+    ) {
+        self.leg(KernelLeg {
+            field,
+            actor,
+            debit,
+            credit,
+            authorization: KernelAuthorization::new(authorization),
+            guard,
         });
     }
 }
@@ -125,16 +145,14 @@ pub(in crate::simulation::economy) fn construct(
                         ticks(other + 1u32, 0u32),
                     );
                     event.transfer(comptime!(Field::Due as u32), actor, zero, wage);
-                    event.leg(KernelLeg {
-                        field: comptime!(Field::Employed as u32),
+                    event.guarded(
+                        comptime!(Field::Employed as u32),
                         actor,
-                        debit: zero,
-                        credit: ticks(shifts, 0u32),
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::EQUAL
-                        )),
-                        guard: zero,
-                    });
+                        zero,
+                        ticks(shifts, 0u32),
+                        zero,
+                        comptime!(AuthorizationFlags::EQUAL),
+                    );
                     event.transfer(
                         comptime!(Field::Hours as u32),
                         actor,
@@ -150,21 +168,17 @@ pub(in crate::simulation::economy) fn construct(
                             0u32,
                         ),
                     );
-                    event.leg(KernelLeg {
-                        field: comptime!(Field::Wage as u32),
-                        actor: other,
-                        debit: zero,
-                        credit: zero,
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::EQUAL
-                        )),
-                        guard: economy.ledger.value(Field::Wage, other),
-                    });
+                    event.guarded(
+                        comptime!(Field::Wage as u32),
+                        other,
+                        zero,
+                        zero,
+                        economy.ledger.value(Field::Wage, other),
+                        comptime!(AuthorizationFlags::EQUAL),
+                    );
                     let mut total_used = zero;
-                    for input in 0u32..2 {
-                        let good = economy
-                            .ledger
-                            .number_at(comptime!(Field::FirstInput as u32) + input, other);
+                    for input in 0u32..INPUT_SLOTS {
+                        let good = economy.ledger.number_at(input_good_field(input), other);
                         if good > 0 {
                             let amount =
                                 times(economy.ledger.value(Field::InputTicks, other), shifts)
@@ -179,32 +193,28 @@ pub(in crate::simulation::economy) fn construct(
                 MarketFlag::Payroll => {
                     let mut net = quantity;
                     let prior = economy.ledger.value(Field::GrossIncome, actor);
-                    event.leg(KernelLeg {
-                        field: comptime!(Field::GrossIncome as u32),
+                    event.guarded(
+                        comptime!(Field::GrossIncome as u32),
                         actor,
-                        debit: zero,
-                        credit: quantity,
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::EQUAL
-                        )),
-                        guard: prior,
-                    });
+                        zero,
+                        quantity,
+                        prior,
+                        comptime!(AuthorizationFlags::EQUAL),
+                    );
                     if comptime!(config.payroll == Feature::Enabled) {
                         let accrued = plus(prior, quantity).record(control);
                         let members = employment::payroll_members(&economy.actors, config, actor);
                         let before = PayrollAccrual::new(prior, members, config, control);
                         let after = PayrollAccrual::new(accrued, members, config, control);
                         net = minus(after.net, before.net);
-                        event.leg(KernelLeg {
-                            field: comptime!(Field::PayrollReserve as u32),
+                        event.guarded(
+                            comptime!(Field::PayrollReserve as u32),
                             actor,
-                            debit: before.reserve,
-                            credit: after.reserve,
-                            authorization: KernelAuthorization::new(comptime!(
-                                AuthorizationFlags::EQUAL
-                            )),
-                            guard: before.reserve,
-                        });
+                            before.reserve,
+                            after.reserve,
+                            before.reserve,
+                            comptime!(AuthorizationFlags::EQUAL),
+                        );
                         event.transfer(
                             comptime!(Field::TaxTreasury as u32),
                             actor,
@@ -221,16 +231,14 @@ pub(in crate::simulation::economy) fn construct(
                     event.transfer(comptime!(Field::Escrow as u32), other, quantity, zero);
                     event.transfer(comptime!(Field::Due as u32), actor, quantity, zero);
                     event.transfer(comptime!(Field::Cash as u32), actor, zero, net);
-                    event.leg(KernelLeg {
-                        field: comptime!(Field::Employer as u32),
+                    event.guarded(
+                        comptime!(Field::Employer as u32),
                         actor,
-                        debit: zero,
-                        credit: zero,
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::EQUAL
-                        )),
-                        guard: ticks(other + 1u32, 0u32),
-                    });
+                        zero,
+                        zero,
+                        ticks(other + 1u32, 0u32),
+                        comptime!(AuthorizationFlags::EQUAL),
+                    );
                 }
                 MarketFlag::Distribution => {
                     event.transfer(comptime!(Field::Cash as u32), actor, quantity, zero);
@@ -265,16 +273,14 @@ pub(in crate::simulation::economy) fn construct(
                     let price = economy.ledger.value_at(terms.price, other);
                     let cost = times(quantity, price.extract(LOW_WORD)).record(control);
                     let retained = household_production::reserve(&*economy, other, good);
-                    event.leg(KernelLeg {
-                        field: good,
-                        actor: other,
-                        debit: quantity,
-                        credit: zero,
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::AT_LEAST
-                        )),
-                        guard: plus(retained, quantity).record(control),
-                    });
+                    event.guarded(
+                        good,
+                        other,
+                        quantity,
+                        zero,
+                        plus(retained, quantity).record(control),
+                        comptime!(AuthorizationFlags::AT_LEAST),
+                    );
                     if market_is_purchase_for_household(
                         &economy.actors,
                         actor,
@@ -345,13 +351,9 @@ pub(in crate::simulation::economy) fn construct(
                             economy.ledger.value_at(terms.price, other),
                             delivered,
                         );
-                        for input in 0u32..2 {
-                            if economy
-                                .ledger
-                                .number_at(comptime!(Field::FirstInput as u32) + input, actor)
-                                == good
-                            {
-                                let cost_field = comptime!(Field::FirstInputCost as u32) + input;
+                        for input in 0u32..INPUT_SLOTS {
+                            if economy.ledger.number_at(input_good_field(input), actor) == good {
+                                let cost_field = input_cost_field(input);
                                 event.transfer(
                                     cost_field,
                                     actor,
@@ -378,16 +380,14 @@ pub(in crate::simulation::economy) fn construct(
                     }
                     event.transfer(terms.sales, other, zero, quantity);
                     event.transfer(comptime!(Field::Purchased as u32), actor, zero, quantity);
-                    event.leg(KernelLeg {
-                        field: terms.price,
-                        actor: other,
-                        debit: zero,
-                        credit: zero,
-                        authorization: KernelAuthorization::new(comptime!(
-                            AuthorizationFlags::EQUAL
-                        )),
-                        guard: economy.ledger.value_at(terms.price, other),
-                    });
+                    event.guarded(
+                        terms.price,
+                        other,
+                        zero,
+                        zero,
+                        economy.ledger.value_at(terms.price, other),
+                        comptime!(AuthorizationFlags::EQUAL),
+                    );
                 }
             }
         }

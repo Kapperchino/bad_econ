@@ -17,8 +17,6 @@ use crate::simulation::{
 };
 use cubecl::prelude::*;
 
-#[enumflags2::bitflags]
-#[repr(u32)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum SchedulerStage {
     Initialize,
@@ -324,14 +322,7 @@ pub(in crate::simulation) fn settle(
             }
         }
     }
-    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if valid {
-        status.set(comptime!(EventStatus::Accepted));
-    }
-    if !faults.is_empty() {
-        status.set(comptime!(EventStatus::Faulted));
-        faults.record(control);
-    }
+    let status = KernelEventStatus::decide(valid, faults, control);
     if comptime!(posting != Posting::CheckActor && posting != Posting::CheckAll)
         && status.contains(comptime!(EventStatus::Accepted))
     {

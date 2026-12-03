@@ -1,6 +1,9 @@
 use super::super::layout::StationAccess;
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::*;
+use crate::simulation::economy::settlement::{
+    INPUT_SLOTS, OrderScratch, input_cost_field, input_good_field, order_slot,
+};
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> usize {
@@ -255,13 +258,9 @@ impl FreightSettlementInput {
                 ticks(allocation.buyer_rate, 0),
             )
             .record(&self.control);
-            for input in 0u32..2 {
-                if ledger.number_at(comptime!(Field::FirstInput as u32) + input, buyer) == good {
-                    ledger.set_at(
-                        comptime!(Field::FirstInputCost as u32) + input,
-                        buyer,
-                        price,
-                    );
+            for input in 0u32..INPUT_SLOTS {
+                if ledger.number_at(input_good_field(input), buyer) == good {
+                    ledger.set_at(input_cost_field(input), buyer, price);
                 }
             }
             if pricing::merchant(&ledger, buyer) {
@@ -357,7 +356,8 @@ impl FreightSettlementInput {
             let buyer = self.booking_buyer(invocation);
             let status = KernelEventStatus::load(
                 &mut self.scratch,
-                4 * self.parameters.count + buyer - self.parameters.offset,
+                order_slot(OrderScratch::Statuses, self.parameters.count, buyer)
+                    - self.parameters.offset,
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))
                 && !ActorTable::new(&self.actors).kind(buyer).is_household();
