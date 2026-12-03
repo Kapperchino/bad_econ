@@ -18,7 +18,10 @@ use crate::{
         Simulation, Trace,
         economy::{
             EconomyStage, EconomySystem,
-            market::{orders, search::ConsumerReserves},
+            market::{
+                orders,
+                search::{self, ConsumerReserves},
+            },
             parameters::{Discovery, EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
             transport::railway::RouteAvailability,
@@ -186,7 +189,120 @@ struct InputOrders {
     routing: RouteAvailability,
 }
 
+struct ControlWords {
+    first: usize,
+    words: Vec<u32>,
+}
+
+impl ControlWords {
+    fn read(simulation: &Simulation, first: usize, last: usize) -> Result<Self> {
+        Ok(Self {
+            first,
+            words: simulation
+                .device
+                .read_range(&simulation.control, first, last + 1 - first)?,
+        })
+    }
+
+    fn single(simulation: &Simulation, word: usize) -> Result<u32> {
+        Ok(Self::read(simulation, word, word)?.word(word))
+    }
+
+    fn word(&self, word: usize) -> u32 {
+        self.words[word - self.first]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RoundContext {
+    pub(super) provisioning: Provisioning,
+    pub(super) round: usize,
+}
+
+impl RoundContext {
+    pub(super) fn enter(self, simulation: &mut Simulation) {
+        simulation.modes.provisioning = self.provisioning;
+        simulation.matching_round = self.round;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BidRequest {
+    Open(Phase),
+    Continue(EconomyParameters),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BidTiming<'p> {
+    Untimed,
+    Daily,
+    Round(&'p MarketProfile),
+}
+
 impl Simulation {
+    pub(super) fn provision_parameters(&self, market: Market) -> Result<EconomyParameters> {
+        self.parameters(
+            Phase::ProvisionPurchase,
+            market,
+            0,
+            self.metadata.actors.len(),
+        )
+    }
+
+    pub(super) fn retail_feedback(&self, market: Market) -> Result<()> {
+        let parameters = self.provision_parameters(market)?;
+        self.feedback_operation(
+            EconomyStage::RetailOrders,
+            self.metadata.actors.len() - self.config.first_firm as usize,
+            &parameters,
+        );
+        Ok(())
+    }
+
+    pub(super) fn collect_producer_bids(
+        &self,
+        market: Market,
+        request: BidRequest,
+        timing: BidTiming<'_>,
+    ) -> Result<()> {
+        SellerDirectory::for_market(
+            self.config.commercial_networks,
+            market,
+            self.config.home_mode,
+        )
+        .map_or(Ok(()), |sellers| {
+            let (parameters, round) = match request {
+                BidRequest::Open(phase) => (
+                    self.parameters(phase, market, 0, self.metadata.actors.len())?,
+                    BidRound::Open,
+                ),
+                BidRequest::Continue(parameters) => (parameters, BidRound::Continue),
+            };
+            let collect = || {
+                self.config.producer_orders.collect(
+                    self.gpu(),
+                    &self.spatial,
+                    &self.control,
+                    &parameters,
+                    round,
+                    sellers,
+                );
+            };
+            match timing {
+                BidTiming::Untimed => collect(),
+                BidTiming::Daily => crate::simulation::runtime::profiling::commercial_stage(
+                    self,
+                    "ProducerOrders",
+                    collect,
+                ),
+                BidTiming::Round(profile) => {
+                    profile.measure(&self.device, "COMMERCIAL", "ProducerOrders", collect)
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn market_result(&mut self, evidence: &mut PhaseEvidence) -> Result<()> {
         let counters = self.read_market_control()?;
         self.record_market_result(counters, evidence)
@@ -220,23 +336,7 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        if let Some(sellers) = SellerDirectory::for_market(
-            self.config.commercial_networks,
-            market,
-            self.config.home_mode,
-        ) {
-            let parameters = self.parameters(phase, market, 0, self.metadata.actors.len())?;
-            crate::simulation::runtime::profiling::commercial_stage(self, "ProducerOrders", || {
-                self.config.producer_orders.collect(
-                    self.gpu(),
-                    &self.spatial,
-                    &self.control,
-                    &parameters,
-                    BidRound::Open,
-                    sellers,
-                );
-            });
-        }
+        self.collect_producer_bids(market, BidRequest::Open(phase), BidTiming::Daily)?;
         match self.modes.market_execution {
             _ if self.market_has_freight(market) => {
                 self.device_market(market, phase, trace, evidence)
@@ -275,9 +375,7 @@ impl Simulation {
     ) -> Result<MatchingState> {
         let timer = self.stage_timer(ProfileChannel::Submission);
         let profile = MarketProfile::new(&self.device, self.day + 1, market);
-        let mut round = MarketRound::new(self, market, phase, trace, &profile)?;
-        round.initialize(self);
-        round.parameters.clock = round.clock(self, self.modes.market_replay);
+        let mut round = MarketRound::open(self, market, phase, trace, &profile)?;
         let submission = round.submit(self, buyers)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(self, submission.activity)?;
@@ -298,20 +396,8 @@ impl Simulation {
     }
 
     fn continue_input(&mut self, market: Market, capacity: usize) -> Result<MatchingState> {
-        use crate::simulation::economy::market::MarketStart;
         let profile = MarketProfile::new(&self.device, self.day + 1, market);
-        let mut round = MarketRound::new(
-            self,
-            market,
-            Phase::ProvisionPurchase,
-            Trace::Discard,
-            &profile,
-        )?;
-        let window = profile.start(&self.device);
-        MarketStart::ContinueInput.launch(self.market_buffers(), &round.parameters);
-        profile.end(&self.device, window, "SEARCH", "ContinueInput");
-        round.parameters.clock = MarketClock::Device;
-        round.resources = crate::simulation::settlement::ResourceSelection::RoutedInputs;
+        let mut round = MarketRound::reopen_input(self, market, &profile)?;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
         round.finish_commercial(self)?;
         round.record_feedback(self, FeedbackTiming::Terminal);
@@ -373,9 +459,11 @@ impl Simulation {
         count: usize,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        let statuses = self
-            .device
-            .read_range(&self.work.scratch, 4 * count, count)?;
+        let statuses = self.device.read_range(
+            &self.work.scratch,
+            orders::ScratchRegion::Statuses.start(count),
+            count,
+        )?;
         evidence.decisions.extend(
             statuses
                 .into_iter()
@@ -449,6 +537,52 @@ impl<'a> MarketRound<'a> {
         })
     }
 
+    fn open(
+        simulation: &Simulation,
+        market: Market,
+        phase: Phase,
+        trace: Trace,
+        profile: &'a MarketProfile,
+    ) -> Result<Self> {
+        let mut round = Self::new(simulation, market, phase, trace, profile)?;
+        round.initialize(simulation);
+        round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
+        Ok(round)
+    }
+
+    fn reopen_input(
+        simulation: &Simulation,
+        market: Market,
+        profile: &'a MarketProfile,
+    ) -> Result<Self> {
+        let round = Self::new(
+            simulation,
+            market,
+            Phase::ProvisionPurchase,
+            Trace::Discard,
+            profile,
+        )?;
+        profile.measure(&simulation.device, "SEARCH", "ContinueInput", || {
+            crate::simulation::economy::market::MarketStart::ContinueInput
+                .launch(simulation.market_buffers(), &round.parameters)
+        });
+        Ok(Self {
+            parameters: EconomyParameters {
+                clock: MarketClock::Device,
+                ..round.parameters
+            },
+            ..round
+        }
+        .routed())
+    }
+
+    fn routed(self) -> Self {
+        Self {
+            resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
+            ..self
+        }
+    }
+
     fn pools_checkout(&self, simulation: &Simulation) -> bool {
         self.count >= 4096
             && matches!(
@@ -482,17 +616,24 @@ impl<'a> MarketRound<'a> {
             (Market::Input(_) | Market::Consumer(_), _, Trace::Record) => MarketStart::ResetOrders,
             _ => MarketStart::Standard,
         };
-        let window = self.profile.start(&simulation.device);
-        start.launch(simulation.market_buffers(), &self.parameters);
         self.profile
-            .end(&simulation.device, window, "SEARCH", "MarketStart");
+            .measure(&simulation.device, "SEARCH", "MarketStart", || {
+                start.launch(simulation.market_buffers(), &self.parameters)
+            });
     }
 
     fn launch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
+        let started = Instant::now();
+        self.profile
+            .measure(&simulation.device, "MARKET", stage, || {
+                self.dispatch_stage(simulation, stage, invocations)
+            });
+        self.report_stage(simulation, "MARKET", stage, started);
+    }
+
+    fn dispatch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
         use EconomyStage::*;
         let device = &simulation.device;
-        let started = Instant::now();
-        let window = self.profile.start(device);
         let groups = invocations.div_ceil(device.workgroup as usize);
         let dispatch = match stage {
             GroupExecute => orders::dispatch(
@@ -544,8 +685,6 @@ impl<'a> MarketRound<'a> {
                     .launch_input(stage, &self.parameters),
             ),
         }
-        self.profile.end(device, window, "MARKET", stage);
-        self.report_stage(simulation, "MARKET", stage, started);
     }
 
     fn report_stage(
@@ -593,54 +732,44 @@ impl<'a> MarketRound<'a> {
                 let batched =
                     self.pools_checkout(simulation) && self.parameters.clock == MarketClock::Device;
                 let first_word = match batched {
-                    true => orders::SEARCHES_WORD,
-                    false => orders::BREAD_FILLED_WORD,
+                    true => flags::SEARCHES_WORD,
+                    false => flags::BREAD_FILLED_WORD,
                 };
-                let filled = orders::BREAD_FILLED_WORD - first_word;
-                let words =
-                    simulation
-                        .device
-                        .read_range(&simulation.control, first_word, filled + 1)?;
-                Ok(match (words[filled], batched) {
+                let words = ControlWords::read(simulation, first_word, flags::BREAD_FILLED_WORD)?;
+                Ok(match (words.word(flags::BREAD_FILLED_WORD), batched) {
                     (0, _) => MatchingState::Exhausted,
-                    (_, true) => MatchingState::BreadOrders {
-                        queue: match (
-                            simulation.config.spatial_side,
-                            simulation.device.capabilities.backend,
-                            words[crate::simulation::economy::market::search::BREAD_INDEX_WORD
-                                - first_word],
-                            words[0] as usize,
-                        ) {
-                            (
-                                1,
-                                Backend::Metal,
-                                1,
-                                1..=crate::simulation::economy::market::search::MAX_CHECKOUT_ORDERS,
-                            ) => CheckoutQueue::Tile,
-                            _ => CheckoutQueue::Bitmap,
-                        },
-                        capacity: (words[0] as usize)
-                            .max(1)
-                            .next_power_of_two()
-                            .min(self.count),
-                    },
+                    (_, true) => {
+                        let orders = words.word(flags::SEARCHES_WORD) as usize;
+                        MatchingState::BreadOrders {
+                            queue: match (
+                                simulation.config.spatial_side,
+                                simulation.device.capabilities.backend,
+                                words.word(flags::BREAD_INDEX_WORD),
+                                orders,
+                            ) {
+                                (1, Backend::Metal, 1, 1..=search::MAX_CHECKOUT_ORDERS) => {
+                                    CheckoutQueue::Tile
+                                }
+                                _ => CheckoutQueue::Bitmap,
+                            },
+                            capacity: submission::rounded_capacity(orders, self.count),
+                        }
+                    }
                     _ => MatchingState::Searching,
                 })
             }
             (Trace::Discard, Market::Input(_), true) => {
                 let count = match &activity {
                     Some(activity) => activity.orders.count,
-                    None => simulation.device.read_range(
-                        &simulation.control,
-                        flags::CONSTRUCTED_EVENTS_WORD,
-                        1,
-                    )?[0] as usize,
+                    None => {
+                        ControlWords::single(simulation, flags::CONSTRUCTED_EVENTS_WORD)? as usize
+                    }
                 };
                 Ok(match (count, activity) {
                     (0, _) => MatchingState::Exhausted,
                     (_, Some(activity)) if self.parameters.clock == MarketClock::Device => {
                         MatchingState::DeviceInput {
-                            capacity: activity.candidates.next_power_of_two().min(self.count),
+                            capacity: submission::rounded_capacity(activity.candidates, self.count),
                         }
                     }
                     _ => matching,
@@ -710,20 +839,24 @@ impl<'a> MarketRound<'a> {
     }
 
     fn record_feedback_from(mut self, simulation: &Simulation, source: orders::FeedbackSource) {
-        let window = self.profile.start(&simulation.device);
-        self.parameters.status_start = 4 * self.count as u32;
-        orders::feedback_boundary(
+        self.parameters.status_start = orders::ScratchRegion::Statuses.start(self.count) as u32;
+        self.profile.measure(
             &simulation.device,
-            &simulation.control,
-            &simulation.work.feedback,
-            source,
-        );
-        simulation.feedback_operation(EconomyStage::RecordFeedback, self.count, &self.parameters);
-        self.profile.end(
-            &simulation.device,
-            window,
             "MARKET",
             EconomyStage::RecordFeedback,
+            || {
+                orders::feedback_boundary(
+                    &simulation.device,
+                    &simulation.control,
+                    &simulation.work.feedback,
+                    source,
+                );
+                simulation.feedback_operation(
+                    EconomyStage::RecordFeedback,
+                    self.count,
+                    &self.parameters,
+                );
+            },
         );
     }
 }

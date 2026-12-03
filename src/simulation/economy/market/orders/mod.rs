@@ -1,3 +1,4 @@
+use crate::domain::codes::word_codes;
 use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::lanes::grid_cube;
 use crate::simulation::{
@@ -6,7 +7,7 @@ use crate::simulation::{
         parameters::*,
     },
     parallel,
-    storage::{flags::*, words::ceildiv},
+    storage::{codes::code_word, flags::*, rows::word_layout, words::ceildiv},
     system::{AsBufferArg, Kernel, System},
 };
 use cubecl::prelude::*;
@@ -14,32 +15,76 @@ use cubecl::prelude::*;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::simulation) const LATCH_WORD: usize = CONTROL_WORDS;
-pub(in crate::simulation) const RANGE_SLOTS_WORD: usize = CONTROL_WORDS + 1;
-pub(in crate::simulation) const SEARCHES_WORD: usize = CONTROL_WORDS + 2;
-pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize = CONTROL_WORDS + 3;
-pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = CONTROL_WORDS + 4;
-pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = PROGRESS_WORD;
-pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = COMPLETED_WORD;
-pub(in crate::simulation) const BREAD_FILLED_WORD: usize = CONTROL_WORDS + 10;
+pub(in crate::simulation) use crate::simulation::storage::flags::{
+    BREAD_FILLED_WORD, FEEDBACK_EVENTS_WORD, FEEDBACK_LATCHED_FAULTS_WORD, FEEDBACK_SOURCE_WORD,
+    LATCH_WORD, PREPARATION_ACTORS_WORD, RANGE_SLOTS_WORD, SEARCHES_WORD, WIDE_ORDERS_WORD,
+};
 const MAX_RANGE_SPACING: u32 = 32;
-pub(in crate::simulation) const SEARCH_DISPATCH: usize = 0;
-pub(in crate::simulation) const SORT_DISPATCH: usize = 3;
-pub(in crate::simulation) const RANGE_DISPATCH: usize = 6;
-pub(in crate::simulation) const HISTOGRAM_DISPATCH: usize = 9;
-pub(in crate::simulation) const QUEUE_DISPATCH: usize = 27;
-pub(in crate::simulation) const SEARCH_COMPACT_DISPATCH: usize = 30;
-pub(in crate::simulation) const PREPARATION_DISPATCH: usize = 33;
+const HISTOGRAM_LEVELS: usize = 6;
+word_layout!(
+    pub(in crate::simulation) struct DispatchGroups {
+        x: u32 => X,
+        y: u32 => Y,
+        z: u32 => Z,
+    }
+);
+word_layout!(
+    pub(in crate::simulation) struct DispatchLayout {
+        search: DispatchGroups => SEARCH,
+        sort: DispatchGroups => SORT,
+        range: DispatchGroups => RANGE,
+        histograms: [DispatchGroups; HISTOGRAM_LEVELS] => HISTOGRAMS,
+        queue: DispatchGroups => QUEUE,
+        search_compact: DispatchGroups => SEARCH_COMPACT,
+        preparation: DispatchGroups => PREPARATION,
+    }
+);
+pub(in crate::simulation) const SEARCH_DISPATCH: usize = DispatchLayout::SEARCH;
+pub(in crate::simulation) const SORT_DISPATCH: usize = DispatchLayout::SORT;
+pub(in crate::simulation) const RANGE_DISPATCH: usize = DispatchLayout::RANGE;
+pub(in crate::simulation) const HISTOGRAM_DISPATCH: usize = DispatchLayout::HISTOGRAMS;
+pub(in crate::simulation) const QUEUE_DISPATCH: usize = DispatchLayout::QUEUE;
+pub(in crate::simulation) const SEARCH_COMPACT_DISPATCH: usize = DispatchLayout::SEARCH_COMPACT;
+pub(in crate::simulation) const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub(in crate::simulation) enum ScratchRegion {
+    Peers = 0,
+    Buyers = 1,
+    AlternatePeers = 2,
+    AlternateBuyers = 3,
+    Statuses = 4,
+    RangeStarts = 5,
+    RangeLengths = 6,
+    Totals = 7,
+}
+
+impl ScratchRegion {
+    pub(in crate::simulation) const fn start(self, count: usize) -> usize {
+        self as usize * count
+    }
+}
+
+pub(in crate::simulation) const fn alternate_source(source: u32, count: u32) -> u32 {
+    2 * count - source
+}
+
+#[cube]
+pub(in crate::simulation) fn scratch_region(#[comptime] region: ScratchRegion, count: u32) -> u32 {
+    comptime!(region as u32) * count
+}
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-#[repr(u32)]
-pub(in crate::simulation) enum FeedbackSource {
-    Constructed,
-    Searches,
-    UnfilledCheckout,
-    ObserveStaples,
+word_codes! {
+    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+    pub(in crate::simulation) enum FeedbackSource {
+        Constructed = 0,
+        Searches = 1,
+        UnfilledCheckout = 2,
+        ObserveStaples = 3,
+    }
 }
 
 #[cube]
@@ -96,7 +141,9 @@ impl SearchBuffers {
     ) -> burn_wgpu::CubeTensor {
         device
             .client
-            .memory_dedicated_allocation(144, |_| device.empty(36))
+            .memory_dedicated_allocation((DispatchLayout::WORDS * size_of::<u32>()) as u64, |_| {
+                device.empty(DispatchLayout::WORDS)
+            })
     }
 }
 
@@ -297,17 +344,21 @@ pub(super) fn store_histogram_dispatches(
     mut count: u32,
     #[comptime] span: u32,
 ) {
-    for level in 0..6usize {
+    for level in 0..HISTOGRAM_LEVELS {
         count = ceildiv(count, span);
-        store_dispatch(dispatches, HISTOGRAM_DISPATCH + level * 3, count);
+        store_dispatch(
+            dispatches,
+            HISTOGRAM_DISPATCH + level * DispatchGroups::WORDS,
+            count,
+        );
     }
 }
 
 #[cube]
 pub(in crate::simulation) fn store_dispatch(dispatches: &mut [u32], offset: usize, groups: u32) {
-    dispatches[offset] = min(groups, 65535);
-    dispatches[offset + 1] = ceildiv(max(groups, 1), 65535);
-    dispatches[offset + 2] = 1;
+    dispatches[offset + DispatchGroups::X] = min(groups, 65535);
+    dispatches[offset + DispatchGroups::Y] = ceildiv(max(groups, 1), 65535);
+    dispatches[offset + DispatchGroups::Z] = 1;
 }
 
 pub(in crate::simulation) fn scratch_words(actors: usize) -> usize {
@@ -378,8 +429,8 @@ impl<'a> OrderRanges<'a> {
 
     fn store(&mut self, slot: u32, start: u32, length: u32) {
         let count = self.parameters.count;
-        self.scratch[(5 * count + slot) as usize] = start;
-        self.scratch[(6 * count + slot) as usize] = length;
+        self.scratch[(scratch_region(ScratchRegion::RangeStarts, count) + slot) as usize] = start;
+        self.scratch[(scratch_region(ScratchRegion::RangeLengths, count) + slot) as usize] = length;
     }
 
     pub(in crate::simulation::economy) fn record_supplier(
@@ -404,7 +455,8 @@ impl<'a> OrderRanges<'a> {
                 let after = self.after_peer(start, orders, peer);
                 let slot = self.control[RANGE_SLOTS_WORD].fetch_add(1);
                 self.store(slot, start, after - start);
-                self.scratch[(7 * self.parameters.count + peer) as usize] = after;
+                self.scratch[(scratch_region(ScratchRegion::Totals, self.parameters.count) + peer)
+                    as usize] = after;
             }
         }
     }
@@ -426,7 +478,7 @@ impl<'a> OrderRanges<'a> {
             let peer = self.peer(id);
             let after = self.after_peer(id, active, peer);
             length = after - id;
-            self.scratch[(7 * count + peer) as usize] = after;
+            self.scratch[(scratch_region(ScratchRegion::Totals, count) + peer) as usize] = after;
             slots = min(length, MAX_RANGE_SPACING);
             if comptime!(
                 matches!(
@@ -448,7 +500,9 @@ impl<'a> OrderRanges<'a> {
             let slot = *base + prefix.inclusive - slots;
             self.store(slot, id, length);
             for gap in 1..slots {
-                self.scratch[(5 * count + slot + gap) as usize] = u32::MAX;
+                self.scratch
+                    [(scratch_region(ScratchRegion::RangeStarts, count) + slot + gap) as usize] =
+                    u32::MAX;
             }
         }
     }
@@ -465,15 +519,18 @@ pub(in crate::simulation) fn compact_proposal(
     let mut present = 0u32;
     if id < count {
         present = u32::cast_from(peer != u32::MAX);
-        KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(scratch, 4 * count + id);
-        scratch[(5 * count + id) as usize] = u32::MAX;
+        KernelEventStatus::new(comptime!(EventStatus::Inactive))
+            .store(scratch, scratch_region(ScratchRegion::Statuses, count) + id);
+        scratch[(scratch_region(ScratchRegion::RangeStarts, count) + id) as usize] = u32::MAX;
     }
     let prefix = parallel::scan_prefix(present, comptime!(parameters.scan));
     if id < count {
-        scratch[(6 * count + id) as usize] = prefix.inclusive;
+        scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] =
+            prefix.inclusive;
     }
     if UNIT_POS == 0 {
-        scratch[(7 * count + grid_cube() as u32) as usize] = prefix.total;
+        scratch[(scratch_region(ScratchRegion::Totals, count) + grid_cube() as u32) as usize] =
+            prefix.total;
     }
 }
 
@@ -489,16 +546,19 @@ pub(in crate::simulation) fn compact_fill(
     let block = grid_cube() as u32;
     if id == 0 {
         let blocks = ceildiv(count, CUBE_DIM);
-        control[CONSTRUCTED_EVENTS_WORD].store(scratch[(7 * count + blocks - 1) as usize]);
+        control[CONSTRUCTED_EVENTS_WORD]
+            .store(scratch[(scratch_region(ScratchRegion::Totals, count) + blocks - 1) as usize]);
     }
     if id < count {
         let actor = (id + parameters.settlement_rotation) % count;
         let peer =
             proposals[actor as usize * crate::simulation::storage::layout::ProposalLayout::WORDS];
         if peer != u32::MAX {
-            let mut slot = scratch[(6 * count + id) as usize] - 1;
+            let mut slot =
+                scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] - 1;
             if block > 0 {
-                slot += scratch[(7 * count + block - 1) as usize];
+                slot +=
+                    scratch[(scratch_region(ScratchRegion::Totals, count) + block - 1) as usize];
             }
             scratch[slot as usize] = peer;
             scratch[(count + slot) as usize] = actor;
@@ -513,7 +573,13 @@ pub(in crate::simulation) fn radix_local(
     parameters: &EconomyParameters,
     id: u32,
 ) {
-    radix_local_keys(scratch, control, parameters, id, 0);
+    let size = RadixPassSize::new(control, parameters);
+    radix_local_digits(scratch, &size, parameters, id, 0, 4u32, 16u32);
+}
+
+#[cube]
+fn alternate_sort_buffer(source: u32, count: u32) -> u32 {
+    2 * count - source
 }
 
 #[cube]
@@ -536,18 +602,6 @@ impl RadixPassSize {
             blocks: ceildiv(active, CUBE_DIM),
         }
     }
-}
-
-#[cube]
-pub(in crate::simulation) fn radix_local_keys(
-    scratch: &mut [u32],
-    control: &[Atomic<u32>],
-    parameters: &EconomyParameters,
-    id: u32,
-    key_base: u32,
-) {
-    let size = RadixPassSize::new(control, parameters);
-    radix_local_digits(scratch, &size, parameters, id, key_base, 4u32, 16u32);
 }
 
 #[cube]
@@ -622,10 +676,12 @@ pub(in crate::simulation) fn radix_local_digits(
         if id < active_count {
             scratch[(source + id) as usize] = key;
             scratch[(source + count + id) as usize] = item;
-            scratch[(6 * count + id) as usize] = UNIT_POS - starts[digit as usize];
+            scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] =
+                UNIT_POS - starts[digit as usize];
         }
         if UNIT_POS < histogram_bins {
-            scratch[(7 * count + UNIT_POS * blocks + block) as usize] = ends[lane] - starts[lane];
+            scratch[(scratch_region(ScratchRegion::Totals, count) + UNIT_POS * blocks + block)
+                as usize] = ends[lane] - starts[lane];
         }
     }
 }
@@ -637,48 +693,16 @@ pub(in crate::simulation) fn radix_scatter(
     parameters: &EconomyParameters,
     id: u32,
 ) {
-    radix_scatter_histogram(
-        scratch,
-        control,
-        parameters,
-        id,
-        comptime!(parallel::HistogramScan::Complete),
-        1u32,
-    );
-}
-
-#[cube]
-pub(in crate::simulation) fn radix_scatter_histogram(
-    scratch: &mut [u32],
-    control: &[Atomic<u32>],
-    parameters: &EconomyParameters,
-    id: u32,
-    #[comptime] output: parallel::HistogramScan,
-    #[comptime] items: u32,
-) {
-    radix_scatter_keys(scratch, control, parameters, id, 0, output, items);
-}
-
-#[cube]
-pub(in crate::simulation) fn radix_scatter_keys(
-    scratch: &mut [u32],
-    control: &[Atomic<u32>],
-    parameters: &EconomyParameters,
-    id: u32,
-    key_base: u32,
-    #[comptime] output: parallel::HistogramScan,
-    #[comptime] items: u32,
-) {
     let size = RadixPassSize::new(control, parameters);
     radix_scatter_digits(
         scratch,
         &size,
         parameters,
         id,
-        key_base,
-        comptime!(output),
+        0,
+        comptime!(parallel::HistogramScan::Complete),
         4u32,
-        CUBE_DIM * items,
+        CUBE_DIM,
         16 * ceildiv(parameters.count, CUBE_DIM),
     );
 }
@@ -699,13 +723,15 @@ pub(in crate::simulation) fn radix_scatter_digits(
     if id < size.active {
         let blocks = size.blocks;
         let source = parameters.sort_source;
-        let destination = 2 * count - source;
+        let destination = alternate_sort_buffer(source, count);
         let key = scratch[(source + id) as usize];
         let digit = (radix_key(key, key_base) >> parameters.sort_width) & ((1u32 << bits) - 1);
         let histogram = digit * blocks + id / CUBE_DIM;
-        let mut target = scratch[(6 * count + id) as usize];
+        let mut target =
+            scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize];
         if histogram > 0 {
-            target += scratch[(7 * count + histogram - 1) as usize];
+            target +=
+                scratch[(scratch_region(ScratchRegion::Totals, count) + histogram - 1) as usize];
         }
         target += radix_histogram_offset(
             scratch,
@@ -735,7 +761,9 @@ fn radix_histogram_offset(
             let tile = (max(histogram, 1) - 1) / histogram_span;
             let mut offset = 0u32;
             if tile > 0 {
-                offset = scratch[(7 * count + histogram_bound + tile - 1) as usize];
+                offset =
+                    scratch[(scratch_region(ScratchRegion::Totals, count) + histogram_bound + tile
+                        - 1) as usize];
             }
             offset
         }
@@ -784,25 +812,25 @@ fn latch_feedback(
     #[comptime] requested: FeedbackSource,
 ) {
     let source = match comptime!(requested) {
-        FeedbackSource::Constructed => u32::new(comptime!(FeedbackSource::Constructed as i64)),
+        FeedbackSource::Constructed => code_word::<FeedbackSource>(FeedbackSource::Constructed),
         FeedbackSource::ObserveStaples => {
-            u32::new(comptime!(FeedbackSource::ObserveStaples as i64))
+            code_word::<FeedbackSource>(FeedbackSource::ObserveStaples)
         }
         FeedbackSource::UnfilledCheckout => select(
             control[BREAD_FILLED_WORD].load() == 0,
-            comptime!(FeedbackSource::Constructed as u32),
-            comptime!(FeedbackSource::ObserveStaples as u32),
+            code_word::<FeedbackSource>(FeedbackSource::Constructed),
+            code_word::<FeedbackSource>(FeedbackSource::ObserveStaples),
         ),
         FeedbackSource::Searches => select(
             control[WIDE_ORDERS_WORD].load() == 0,
-            comptime!(FeedbackSource::Searches as u32),
-            comptime!(FeedbackSource::Constructed as u32),
+            code_word::<FeedbackSource>(FeedbackSource::Searches),
+            code_word::<FeedbackSource>(FeedbackSource::Constructed),
         ),
     };
-    feedback[CONSTRUCTED_EVENTS_WORD].store(control[FAULT_WORD].load());
+    feedback[FEEDBACK_LATCHED_FAULTS_WORD].store(control[FAULT_WORD].load());
     feedback[FEEDBACK_SOURCE_WORD].store(source);
     let count = select(
-        source == comptime!(FeedbackSource::Searches as u32),
+        source == code_word::<FeedbackSource>(FeedbackSource::Searches),
         control[SEARCHES_WORD].load(),
         control[CONSTRUCTED_EVENTS_WORD].load(),
     );

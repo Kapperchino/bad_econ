@@ -1,3 +1,4 @@
+use crate::domain::enterprise::EnterpriseState;
 use crate::simulation::economy::*;
 use crate::simulation::system::Pipeline;
 
@@ -65,18 +66,15 @@ pub(super) fn discoverable(
             let good = parameters.traded_good();
             let distributor = pricing::merchant(&economy.ledger, firm);
             let k = economy.actors.kind(firm);
-            let status = economy.ledger.number(Field::EnterpriseStatus, firm);
+            let status = economy.ledger.code::<EnterpriseState>(firm);
             let producer = !k.is_household()
                 && k.output() == good
-                && status
-                    < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32);
+                && status.before(EnterpriseState::Liquidating);
             if comptime!(
                 matches!(market, MarketFlag::Consumer(_) | MarketFlag::Household)
                     && economy.ledger.config.separate_stores == Feature::Enabled
             ) {
-                pricing::shop(&economy.ledger, firm)
-                    && status
-                        < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
+                pricing::shop(&economy.ledger, firm) && status.before(EnterpriseState::Liquidating)
             } else if comptime!(market == MarketFlag::Input(InputMarket::Construction)) {
                 producer && !distributor
             } else {
@@ -96,10 +94,7 @@ pub(super) fn discoverable(
                                 ),
                                 zero(),
                             ))
-                        && status
-                            < comptime!(
-                                crate::domain::enterprise::EnterpriseState::Liquidating as u32
-                            ))
+                        && status.before(EnterpriseState::Liquidating))
             }
         }
         MarketFlag::Payroll | MarketFlag::Distribution => false,
@@ -137,7 +132,8 @@ pub(in crate::simulation::economy) fn index_count(
 fn index_segment(config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
     let cells = config.spatial_side * config.spatial_side;
     let good = parameters.traded_good();
-    let households = good == Good::Bread as u32 && comptime!(config.home_mode == Feature::Disabled);
+    let households =
+        good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Disabled);
     (cells + 1 + config.actors) * select(households, 1u32, 2u32)
 }
 

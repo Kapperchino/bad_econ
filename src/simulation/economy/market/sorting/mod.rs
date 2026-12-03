@@ -109,7 +109,7 @@ impl SortPlan {
     fn output(self) -> u32 {
         match (self.keys.span(self.count).max(1).ilog2() + 1).div_ceil(self.radix.bits()) % 2 {
             0 => self.source,
-            _ => 2 * self.count - self.source,
+            _ => orders::alternate_source(self.source, self.count),
         }
     }
 }
@@ -138,6 +138,107 @@ pub(in crate::simulation) fn sort_input_tile(
     );
 }
 
+#[cube]
+trait TileOrders {
+    fn key(&self, scratch: &mut [u32], slot: u32) -> u64;
+    fn emit(&self, scratch: &mut [u32], keys: &Shared<[u64]>, slot: u32, orders: u32);
+}
+
+#[cube]
+fn sort_tile<T: TileOrders>(
+    tile: &T,
+    scratch: &mut [u32],
+    orders: u32,
+    #[comptime] capacity: usize,
+) {
+    let length = next_power_of_two(orders);
+    let mut keys = Shared::<[u64]>::new_slice(capacity);
+    let mut slot = UNIT_POS;
+    while slot < length {
+        let mut key = u64::cast_from(-1i64);
+        if slot < orders {
+            key = tile.key(scratch, slot);
+        }
+        keys[slot as usize] = key;
+        slot += CUBE_DIM;
+    }
+    sync_cube();
+    sort_pairs(&mut keys, length);
+    let mut slot = UNIT_POS;
+    while slot < orders {
+        tile.emit(scratch, &keys, slot, orders);
+        slot += CUBE_DIM;
+    }
+}
+
+#[derive(CubeType)]
+struct InputTileOrders<'a> {
+    searches: &'a [u32],
+    proposals: &'a [u32],
+    rotation: u32,
+    count: u32,
+}
+
+#[cube]
+impl<'a> InputTileOrders<'a> {
+    fn new(searches: &'a [u32], proposals: &'a [u32], clock: &[u32], count: u32) -> Self {
+        InputTileOrders::<'a> {
+            searches,
+            proposals,
+            rotation: clock[crate::simulation::economy::market::ROTATION_CLOCK_WORD],
+            count,
+        }
+    }
+}
+
+#[cube]
+impl<'a> TileOrders for InputTileOrders<'a> {
+    fn key(&self, scratch: &mut [u32], slot: u32) -> u64 {
+        let count = self.count;
+        let rotation = self.rotation;
+        let actor = self.searches[(comptime!(
+            crate::simulation::economy::market::search::INPUT_BUYERS_FIELD
+        ) * count
+            + slot) as usize];
+        let peer = self.proposals[actor as usize
+            * crate::simulation::storage::layout::ProposalLayout::WORDS
+            + crate::simulation::storage::layout::ProposalLayout::ACTOR];
+        crate::simulation::storage::flags::KernelEventStatus::new(comptime!(
+            crate::simulation::storage::flags::EventStatus::Inactive
+        ))
+        .store(
+            scratch,
+            orders::scratch_region(orders::ScratchRegion::Statuses, count) + actor,
+        );
+        let priority = select(
+            actor >= rotation,
+            actor - rotation,
+            actor + count - rotation,
+        );
+        pack_pair(peer, priority)
+    }
+
+    fn emit(&self, scratch: &mut [u32], keys: &Shared<[u64]>, slot: u32, orders: u32) {
+        let count = self.count;
+        let key = keys[slot as usize];
+        let peer = pair_high(key);
+        let rotated = pair_low(key) + self.rotation;
+        let previous = keys[(max(slot, 1) - 1) as usize];
+        let first = slot == 0 || pair_high(previous) != peer;
+        scratch[(orders::scratch_region(orders::ScratchRegion::Peers, count) + slot) as usize] =
+            peer;
+        scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count) + slot) as usize] =
+            select(rotated < count, rotated, rotated - count);
+        scratch
+            [(orders::scratch_region(orders::ScratchRegion::RangeStarts, count) + slot) as usize] =
+            select(first, slot, u32::MAX);
+        if first {
+            scratch[(orders::scratch_region(orders::ScratchRegion::RangeLengths, count) + slot)
+                as usize] = seller_range_length(keys, slot, orders, peer);
+        }
+    }
+}
+
 #[cube(launch)]
 fn input_tile(
     searches: &[u32],
@@ -148,51 +249,8 @@ fn input_tile(
     count: u32,
 ) {
     let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let rotation = clock[crate::domain::Good::COUNT + 1usize];
-    let length = next_power_of_two(orders);
-    let mut keys = Shared::<[u64]>::new_slice(INPUT_TILE);
-    let mut slot = UNIT_POS;
-    while slot < length {
-        let mut key = u64::cast_from(-1i64);
-        if slot < orders {
-            let actor =
-                searches[(comptime!(crate::simulation::economy::market::search::INPUT_BUYERS_FIELD)
-                    * count
-                    + slot) as usize];
-            let peer = proposals[actor as usize
-                * crate::simulation::storage::layout::ProposalLayout::WORDS
-                + crate::simulation::storage::layout::ProposalLayout::ACTOR];
-            crate::simulation::storage::flags::KernelEventStatus::new(comptime!(
-                crate::simulation::storage::flags::EventStatus::Inactive
-            ))
-            .store(scratch, 4 * count + actor);
-            let priority = select(
-                actor >= rotation,
-                actor - rotation,
-                actor + count - rotation,
-            );
-            key = pack_pair(peer, priority);
-        }
-        keys[slot as usize] = key;
-        slot += CUBE_DIM;
-    }
-    sync_cube();
-    sort_pairs(&mut keys, length);
-    let mut slot = UNIT_POS;
-    while slot < orders {
-        let key = keys[slot as usize];
-        let peer = pair_high(key);
-        let rotated = pair_low(key) + rotation;
-        let previous = keys[(max(slot, 1) - 1) as usize];
-        let first = slot == 0 || pair_high(previous) != peer;
-        scratch[slot as usize] = peer;
-        scratch[(count + slot) as usize] = select(rotated < count, rotated, rotated - count);
-        scratch[(5 * count + slot) as usize] = select(first, slot, u32::MAX);
-        if first {
-            scratch[(6 * count + slot) as usize] = seller_range_length(&keys, slot, orders, peer);
-        }
-        slot += CUBE_DIM;
-    }
+    let tile = InputTileOrders::new(searches, proposals, clock, count);
+    sort_tile::<InputTileOrders<'_>>(&tile, scratch, orders, INPUT_TILE);
     if UNIT_POS == 0 {
         control[orders::RANGE_SLOTS_WORD].store(orders);
     }
@@ -216,29 +274,37 @@ pub(in crate::simulation) fn sort_checkout(
     );
 }
 
+#[derive(CubeType)]
+struct CheckoutTileOrders {
+    count: u32,
+}
+
+#[cube]
+impl TileOrders for CheckoutTileOrders {
+    fn key(&self, scratch: &mut [u32], slot: u32) -> u64 {
+        pack_pair(
+            scratch[(orders::scratch_region(orders::ScratchRegion::Peers, self.count) + slot)
+                as usize],
+            slot,
+        )
+    }
+
+    fn emit(&self, scratch: &mut [u32], keys: &Shared<[u64]>, slot: u32, _orders: u32) {
+        let count = self.count;
+        let key = keys[slot as usize];
+        scratch[(orders::scratch_region(orders::ScratchRegion::AlternatePeers, count) + slot)
+            as usize] = pair_high(key);
+        scratch[(orders::scratch_region(orders::ScratchRegion::AlternateBuyers, count) + slot)
+            as usize] = scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count)
+            + pair_low(key)) as usize];
+    }
+}
+
 #[cube(launch)]
 fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let length = next_power_of_two(orders);
-    let mut keys = Shared::<[u64]>::new_slice(CHECKOUT_TILE);
-    let mut slot = UNIT_POS;
-    while slot < length {
-        let mut key = u64::cast_from(-1i64);
-        if slot < orders {
-            key = pack_pair(scratch[slot as usize], slot);
-        }
-        keys[slot as usize] = key;
-        slot += CUBE_DIM;
-    }
-    sync_cube();
-    sort_pairs(&mut keys, length);
-    let mut slot = UNIT_POS;
-    while slot < orders {
-        let key = keys[slot as usize];
-        scratch[(2 * count + slot) as usize] = pair_high(key);
-        scratch[(3 * count + slot) as usize] = scratch[(count + pair_low(key)) as usize];
-        slot += CUBE_DIM;
-    }
+    let tile = CheckoutTileOrders { count };
+    sort_tile::<CheckoutTileOrders>(&tile, scratch, orders, CHECKOUT_TILE);
 }
 
 #[cube]
@@ -467,7 +533,7 @@ fn encode_keys(
             Radix::Nibble => parallel::scan_active(
                 device,
                 scratch,
-                7 * count,
+                orders::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 dispatches,
@@ -476,7 +542,7 @@ fn encode_keys(
             _ => parallel::scan_histogram(
                 device,
                 scratch,
-                7 * count,
+                orders::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 dispatches,
@@ -485,7 +551,7 @@ fn encode_keys(
             ),
         }
         launch(SortStage::Scatter);
-        parameters.sort_source = 2 * parameters.count - parameters.sort_source;
+        parameters.sort_source = orders::alternate_source(parameters.sort_source, parameters.count);
     }
     if radix != Radix::Nibble {
         let native = Radix::Nibble.layout(device);

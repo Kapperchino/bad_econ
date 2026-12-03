@@ -1,6 +1,7 @@
-use super::staple_feedback::{StapleJournal, StapleOrder};
+use super::staple_feedback::{StapleJournal, StapleOrder, unfilled_offset};
 use crate::domain::enterprise::FoodAccess;
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::code_word;
 
 #[allow(
     clippy::collapsible_if,
@@ -21,11 +22,11 @@ pub(in crate::simulation::economy) fn record_feedback(
         #[cfg(test)]
         _ => parameters.count,
     };
-    if id < count && feedback[CONSTRUCTED_EVENTS_WORD].load() == 0 {
+    if id < count && feedback[orders::FEEDBACK_LATCHED_FAULTS_WORD].load() == 0 {
         let source = feedback[orders::FEEDBACK_SOURCE_WORD].load();
         let index = match comptime!(parameters.discovery) {
             Discovery::Indexed => {
-                if source == comptime!(orders::FeedbackSource::Searches as u32) {
+                if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
                     requests[id as usize]
                 } else {
                     outcomes[(parameters.sort_source + parameters.count + id) as usize]
@@ -63,7 +64,8 @@ pub(in crate::simulation::economy) fn record_feedback(
         }
         let ledger = &mut economy.ledger;
         let mut unfilled = zero();
-        let terminal = source != comptime!(orders::FeedbackSource::ObserveStaples as u32);
+        let terminal =
+            source != code_word::<orders::FeedbackSource>(orders::FeedbackSource::ObserveStaples);
         if terminal
             && firm != NO_ACTOR
             && status.contains(comptime!(EventStatus::Accepted))
@@ -79,19 +81,13 @@ pub(in crate::simulation::economy) fn record_feedback(
             );
 
             if comptime!(parameters.market == MarketFlag::Household)
-                && ledger.number(Field::FoodAccess, actor)
-                    == comptime!(FoodAccess::Satisfied as u32)
+                && ledger.code::<FoodAccess>(actor).is(FoodAccess::Satisfied)
             {
-                ledger.set_number(
-                    Field::FoodAccess,
-                    actor,
-                    comptime!(FoodAccess::MatchingFailure as u32),
-                );
+                ledger.set_code(actor, Code::<FoodAccess>::of(FoodAccess::MatchingFailure));
             }
         }
         if !equal(unfilled, zero()) {
-            let base = CONTROL_WORDS as u32 + firm * TICK_WORDS as u32;
-            add_count(feedback, base, unfilled);
+            add_count(feedback, unfilled_offset(firm), unfilled);
             if observed {
                 let journal = StapleJournal::new(ledger.config.actors);
                 add_count(feedback, journal.terminal_offset(firm), unfilled);
@@ -176,7 +172,7 @@ pub(in crate::simulation::economy) fn apply_feedback(
 ) {
     let config = ledger.config;
     if id < config.actors {
-        let base = CONTROL_WORDS as u32 + id * TICK_WORDS as u32;
+        let base = unfilled_offset(id);
         ledger.set(
             Field::Unfilled,
             id,

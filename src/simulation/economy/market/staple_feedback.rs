@@ -1,9 +1,17 @@
-use crate::simulation::{economy::*, storage::flags::FAULT_WORD};
+use crate::simulation::{
+    economy::*,
+    storage::flags::{FAULT_WORD, FeedbackHeader},
+};
 
 pub(in crate::simulation) const RECORD_WORDS: usize = 4;
 
 pub(in crate::simulation) fn fixed_words(actors: usize) -> usize {
-    CONTROL_WORDS + 6 * actors
+    FeedbackHeader::WORDS + 6 * actors
+}
+
+#[cube]
+pub(in crate::simulation) fn unfilled_offset(firm: u32) -> u32 {
+    comptime!(FeedbackHeader::WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
 }
 
 pub(in crate::simulation) fn initial_words(actors: usize) -> usize {
@@ -30,7 +38,7 @@ pub(super) struct StapleOrder {
 #[cube]
 impl StapleJournal {
     pub fn new(actors: u32) -> Self {
-        let terminal = comptime!(CONTROL_WORDS as u32) + 2 * actors;
+        let terminal = comptime!(FeedbackHeader::WORDS as u32) + 2 * actors;
         let observations = terminal + 2 * actors;
         let heads = observations + 2 * actors;
         let cursor = heads + actors;

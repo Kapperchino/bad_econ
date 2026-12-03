@@ -95,17 +95,21 @@ fn bakery_flour_demand(
     let baker = config.first_firm + index as u32;
     if baker < config.actors {
         let mut economy = EconomyView::new(state, actors, &config);
-        let bread = comptime!(Good::Bread as u32);
-        let flour = comptime!(Good::Flour as u32);
+        let bread = good_word(Good::Bread);
+        let flour = good_word(Good::Flour);
         let start = index * comptime!(METRICS);
         for field in 0..comptime!(METRICS) {
             output[start + field] = 0;
         }
         if economy.actors.kind(baker).output() == bread
-            && economy.ledger.number(Field::EnterpriseModel, baker)
-                == comptime!(EnterpriseModel::Producer as u32)
-            && economy.ledger.number(Field::EnterpriseStatus, baker)
-                == comptime!(EnterpriseState::Operating as u32)
+            && economy
+                .ledger
+                .code::<EnterpriseModel>(baker)
+                .is(EnterpriseModel::Producer)
+            && economy
+                .ledger
+                .code::<EnterpriseState>(baker)
+                .is(EnterpriseState::Operating)
             && economy.ledger.number(Field::FirstInput, baker) == flour
         {
             let order = PurchaseRequest::new(

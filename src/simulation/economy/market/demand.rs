@@ -1,5 +1,6 @@
-use crate::domain::enterprise::FoodAccess;
+use crate::domain::enterprise::{EnterpriseModel, EnterpriseState, FoodAccess};
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::code_word;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum ConsumerReserves {
@@ -21,14 +22,14 @@ impl FoodSearchResult {
         let access = if self.seller == NO_ACTOR && !equal(wanted, zero()) {
             select(
                 self.seen_supply || equal(budget, zero()),
-                comptime!(FoodAccess::Unaffordable as u32),
-                comptime!(FoodAccess::MissingSupply as u32),
+                code_word::<FoodAccess>(FoodAccess::Unaffordable),
+                code_word::<FoodAccess>(FoodAccess::MissingSupply),
             )
         } else {
             select(
                 self.used_fallback,
-                comptime!(FoodAccess::MissingSupply as u32),
-                comptime!(FoodAccess::Satisfied as u32),
+                code_word::<FoodAccess>(FoodAccess::MissingSupply),
+                code_word::<FoodAccess>(FoodAccess::Satisfied),
             )
         };
         ledger.set_number(Field::FoodAccess, buyer, access);
@@ -86,7 +87,7 @@ impl PurchaseRequest {
                 let ledger = &economy.ledger;
                 let project = property::PropertySite::new(id).construction_due(ledger);
                 let maintenance = select(
-                    kind.output() == comptime!(Good::Housing as u32),
+                    kind.output() == good_word(Good::Housing),
                     landlords::maintenance_due(ledger, id),
                     zero(),
                 );
@@ -110,7 +111,7 @@ impl PurchaseRequest {
                 order.wanted = times32(ration.purchase(config, parameters), days);
                 if food::HomeKitchen::available(ledger, id) {
                     let flour = ledger
-                        .stock_with_transit(comptime!(Good::Flour as u32), id)
+                        .stock_with_transit(good_word(Good::Flour), id)
                         .record(control);
                     let usable = minimum(
                         minimum(order.wanted, flour),
@@ -133,12 +134,12 @@ impl PurchaseRequest {
                         MarketFlag::Input(_) | MarketFlag::Household
                     )
             ) && kind.is_household()
-                && (good == Good::Flour as u32 || good == Good::Bread as u32)
+                && (good == good_word(Good::Flour) || good == good_word(Good::Bread))
             {
                 let daily =
                     food::HouseholdRation::new(&economy.ledger, id).purchase(config, parameters);
                 let cycle = times32(daily, config.coverage);
-                let reorder_gap = if good == Good::Flour as u32 {
+                let reorder_gap = if good == good_word(Good::Flour) {
                     food::HomeKitchen::new(&economy.ledger, id).flour_for_bread(control, cycle)
                 } else {
                     cycle
@@ -149,7 +150,7 @@ impl PurchaseRequest {
             if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
                 let dealer = pricing::distributor(&economy.ledger, id);
                 let mill = comptime!(config.economy == crate::domain::Economy::Industrial)
-                    && kind.output() == comptime!(Good::Flour as u32)
+                    && kind.output() == good_word(Good::Flour)
                     && !dealer
                     && economy.ledger.number(Field::FirstInput, id) == good;
                 let units = select(
@@ -233,18 +234,18 @@ impl PurchaseRequest {
                 .units(comptime!(ReplenishmentMargin::Apply));
         }
         if k.is_household()
-            && (good == comptime!(Good::Grain as u32) || good == comptime!(Good::Flour as u32))
+            && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
             && food::HomeKitchen::available(&economy.ledger, id)
             && economy.ledger.number(Field::LivingMembers, id) > 0
         {
             search = true;
-            wanted = if good == comptime!(Good::Grain as u32) {
+            wanted = if good == good_word(Good::Grain) {
                 household_production::seed_reserve(&economy.ledger, control, id)
             } else {
                 let days = food::HouseholdRation::shopping_days(config);
                 let bread = economy
                     .ledger
-                    .stock_with_transit(comptime!(Good::Bread as u32), id)
+                    .stock_with_transit(good_word(Good::Bread), id)
                     .record(control);
                 let needed = positive(
                     times32(economy.ledger.number(Field::FoodNeed, id), days),
@@ -262,7 +263,7 @@ impl PurchaseRequest {
             && comptime!(
                 config.home_mode == Feature::Enabled && config.property_mode == Feature::Disabled
             )
-            && good == comptime!(Good::Wood as u32)
+            && good == good_word(Good::Wood)
             && economy.ledger.number(Field::Slots, id) == 0
             && economy.ledger.number(Field::Plan, id) > 0
             && !lt(economy.ledger.value(Field::Cash, id), ticks(10_000, 0))
@@ -271,17 +272,17 @@ impl PurchaseRequest {
             search = true;
         }
         if !k.is_household()
-            && k.bits() != comptime!(Good::Railway as u32)
-            && good == comptime!(Good::Tools as u32)
+            && k.bits() != good_word(Good::Railway)
+            && good == good_word(Good::Tools)
             && comptime!(config.home_mode == Feature::Enabled)
         {
             wanted = select(search, maximum(wanted, ticks(2, 0)), ticks(2, 0));
             search = true;
         }
-        if (good == comptime!(Good::Grain as u32) || good == comptime!(Good::Coal as u32))
+        if (good == good_word(Good::Grain) || good == good_word(Good::Coal))
             && milling::historical(&*economy, id)
         {
-            if good == comptime!(Good::Coal as u32) && milling::steam_eligible(&*economy, id) {
+            if good == good_word(Good::Coal) && milling::steam_eligible(&*economy, id) {
                 search = true;
                 wanted = maximum(
                     wanted,
@@ -376,9 +377,12 @@ pub(in crate::simulation::economy) fn trial_packet(
     let empty = comptime!(
         config.economy == crate::domain::Economy::Industrial
             && config.home_mode == Feature::Enabled
-    ) && ledger.number(Field::EnterpriseModel, firm) == 0
-        && ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32)
+    ) && ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Producer)
+        && ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating)
         && !farming::FarmSite::new(firm, good).is_farm(ledger)
         && equal(ledger.value_at(good, firm), zero())
         && equal(ledger.value(Field::Pipeline, firm), zero());
