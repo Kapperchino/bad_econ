@@ -2,8 +2,7 @@ use super::{CapabilityClosure, CapabilityGraph, padded, propagate_until_stable};
 use crate::simulation::{
     Device,
     analytics::SparseMatrix,
-    pass::GpuPass,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::{Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -264,16 +263,9 @@ pub(super) struct PositiveSupportInput {
 
 pub(super) struct PositiveSupport;
 
-pub(super) struct CollectPositiveSupport;
-
-impl System for PositiveSupport {
-    type Input = PositiveSupportInput;
-    type Passes = gpu_passes![CollectPositiveSupport];
-}
-
 #[cube]
-impl GpuPass<PositiveSupportInput> for CollectPositiveSupport {
-    type Output = ();
+impl Kernel for PositiveSupport {
+    type Input = PositiveSupportInput;
 
     fn execute(input: PositiveSupportInput) {
         positive_support(&input.input, &input.output, input.entries, input.row_words);
@@ -291,16 +283,9 @@ pub(super) struct BoundaryEliminationInput {
 
 pub(super) struct BoundaryElimination;
 
-pub(super) struct EliminateNode;
-
-impl System for BoundaryElimination {
-    type Input = BoundaryEliminationInput;
-    type Passes = gpu_passes![EliminateNode];
-}
-
 #[cube]
-impl GpuPass<BoundaryEliminationInput> for EliminateNode {
-    type Output = ();
+impl Kernel for BoundaryElimination {
+    type Input = BoundaryEliminationInput;
 
     fn execute(mut input: BoundaryEliminationInput) {
         eliminate(
@@ -326,16 +311,9 @@ pub(super) struct BoundaryProjectionInput {
 
 pub(super) struct BoundaryProjection;
 
-pub(super) struct ProjectBoundary;
-
-impl System for BoundaryProjection {
-    type Input = BoundaryProjectionInput;
-    type Passes = gpu_passes![ProjectBoundary];
-}
-
 #[cube]
-impl GpuPass<BoundaryProjectionInput> for ProjectBoundary {
-    type Output = ();
+impl Kernel for BoundaryProjection {
+    type Input = BoundaryProjectionInput;
 
     fn execute(mut input: BoundaryProjectionInput) {
         project(
@@ -361,16 +339,9 @@ pub(super) struct BoundaryPropagationInput {
 
 pub(super) struct BoundaryPropagation;
 
-pub(super) struct PropagateBoundary;
-
-impl System for BoundaryPropagation {
-    type Input = BoundaryPropagationInput;
-    type Passes = gpu_passes![PropagateBoundary];
-}
-
 #[cube]
-impl GpuPass<BoundaryPropagationInput> for PropagateBoundary {
-    type Output = ();
+impl Kernel for BoundaryPropagation {
+    type Input = BoundaryPropagationInput;
 
     fn execute(input: BoundaryPropagationInput) {
         propagate(

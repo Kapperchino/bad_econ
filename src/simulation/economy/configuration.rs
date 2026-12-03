@@ -1,5 +1,7 @@
 use super::{market::search::exchange::BrokerDirectory, transport::railway};
 use crate::domain::{ActorKind, Good, Scenario, State};
+use crate::runtime::{ProfileChannel, StageTimer};
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::{
     Device, gpu::tensor, negotiation::BargainingConfig, parallel::ScanMode,
     storage::layout::WORD_BITS, system::AsBufferArg,
@@ -613,25 +615,22 @@ impl Configuration {
     }
 
     pub(in crate::simulation) fn initialize_ring_occupancy(&mut self, device: &Device) {
-        let hardware = &device.client.properties().hardware;
         match (
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
-            &device.cube,
+            device.capabilities.backend,
             self.actors,
             self.state_stride % 32,
             ScanMode::new(device),
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.plane_width(),
             Good::COUNT,
         ) {
             (
                 true,
-                cubecl::Device::Metal(_),
+                Backend::Metal,
                 RING_OCCUPANCY_MIN_ACTORS..,
                 0,
                 ScanMode::Plane,
-                32,
-                32,
+                PlaneWidth::Fixed(32),
                 1..=32,
             ) => self.enable_ring_occupancy(device),
             _ => (),
@@ -702,8 +701,7 @@ impl Configuration {
         changes: crate::domain::landlords::RentalChanges<'_>,
         directory: BrokerDirectory,
     ) -> Self {
-        let profile = std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
-        let started = std::time::Instant::now();
+        let mut timer = StageTimer::start(ProfileChannel::Stages);
         let cartage = match changes {
             crate::domain::landlords::RentalChanges::Selected(_)
                 if state.actors.iter_from(previous.len()).all(|actor| {
@@ -718,21 +716,9 @@ impl Configuration {
             _ => CartageAccounts::new(device, state),
         };
         let rentals = self.rentals.updated(scenario, previous, state, changes);
-        if profile {
-            eprintln!(
-                "CONFIG_PART Rentals {:.3}",
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        let started = std::time::Instant::now();
+        timer.lap("CONFIG_PART Rentals");
         let railway = self.railway.updated(device, scenario, state);
-        if profile {
-            eprintln!(
-                "CONFIG_PART Railway {:.3}",
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        let started = std::time::Instant::now();
+        timer.lap("CONFIG_PART Railway");
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
@@ -769,12 +755,7 @@ impl Configuration {
             },
             directory,
         );
-        if profile {
-            eprintln!(
-                "CONFIG_PART Buffers {:.3}",
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        timer.report("CONFIG_PART Buffers");
         updated
     }
 
@@ -969,10 +950,7 @@ impl Configuration {
                 config.commercial_networks,
                 state.actors.len() - scenario.population_rows(),
             ),
-            wholesale_layout: match std::env::var("BAD_ECON_WAREHOUSE_LAYOUT").as_deref() {
-                Ok("contiguous") => crate::domain::wholesale::WarehouseLayout::Contiguous,
-                _ => crate::domain::wholesale::WarehouseLayout::Linked,
-            },
+            wholesale_layout: crate::runtime::warehouse_layout(),
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
@@ -1188,7 +1166,7 @@ mod tests {
             assert_eq!(simulation.config.state_stride % 32, 0);
             assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
             simulation.config.enable_ring_occupancy(&device);
-            simulation.market_execution = execution;
+            simulation.modes.market_execution = execution;
             simulation.advance()?;
             let tracked = simulation.observe_rings(RingValidation::Occupied)?;
             let tracked_mask =

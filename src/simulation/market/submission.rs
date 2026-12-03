@@ -1,6 +1,8 @@
 use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
 use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
     simulation::{
@@ -15,7 +17,7 @@ use crate::{
             transport::railway::RouteAvailability,
         },
         runtime::profiling::MarketProfile,
-        storage::{flags, layout::WORD_BYTES},
+        storage::flags,
     },
 };
 use anyhow::Result;
@@ -65,17 +67,15 @@ impl MarketRound<'_> {
             self.count,
             self.profile,
             self.timing,
-            &simulation.device.cube,
+            simulation.device.capabilities.backend,
         ) {
             (
                 Trace::Discard,
                 4096..,
                 MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
-                cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),
-            ) if !self.has_unallocated_freight(simulation)
-                && std::env::var_os("BAD_ECON_PROFILE_SUPPLY").is_none() =>
-            {
+                Backend::Wgpu | Backend::Metal,
+            ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
                 replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
@@ -86,15 +86,15 @@ impl MarketRound<'_> {
         match (
             self.market,
             self.trace,
-            simulation.freight_execution,
-            &simulation.device.cube,
+            simulation.modes.freight_execution,
+            simulation.device.capabilities.backend,
             self.count,
         ) {
             (
                 Market::Input(_),
                 Trace::Discard,
                 FreightExecution::Buffered,
-                cubecl::Device::Metal(_),
+                Backend::Metal,
                 4096..,
             ) => match (
                 simulation.matching_rounds(self.market),
@@ -314,7 +314,6 @@ impl Simulation {
         let start = flags::CONSTRUCTED_EVENTS_WORD;
         let rail = INPUT_RAIL_WORD - start;
         let words = self.device.read_range(&self.control, start, rail + 1)?;
-        self.readback_bytes += (words.len() * WORD_BYTES) as u64;
         Ok(InputActivity {
             candidates: words
                 [crate::simulation::economy::market::orders::PREPARATION_ACTORS_WORD - start]

@@ -4,6 +4,7 @@ use super::{
     request::{RequestKind, RequestWord},
     settlement::SettlementBatch,
 };
+use crate::runtime::ProfileChannel;
 use crate::{
     domain::{ActorRows, demography::PopulationObservation},
     simulation::{
@@ -11,7 +12,7 @@ use crate::{
         enterprise, runtime::profiling,
     },
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 
 enum RegistryChange {
@@ -170,7 +171,7 @@ impl Simulation {
         births: &[PendingRecord],
     ) -> Result<demography::DemographyRuntime> {
         #[cfg(test)]
-        let grown = match self.registry_execution {
+        let grown = match self.modes.registry_execution {
             RegistryExecution::Reference => {
                 let mut dense = vec![0; self.metadata.actors.len()];
                 for record in births {
@@ -208,9 +209,8 @@ impl Simulation {
             records,
             &self.searches.requests,
         )?;
-        self.readback_bytes += pending.readback_bytes;
         #[cfg(test)]
-        let pending = match self.registry_execution {
+        let pending = match self.modes.registry_execution {
             RegistryExecution::Gpu => pending,
             RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
                 bytemuck::cast_slice(&self.device.read(&self.enterprise_requests)?),
@@ -219,7 +219,7 @@ impl Simulation {
         };
         checkpoint("PendingRecords");
         let records = &pending.records;
-        if std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some() {
+        if ProfileChannel::Registry.enabled() {
             let requests = records
                 .iter()
                 .filter(|record| record.request.is_some())
@@ -264,7 +264,7 @@ impl Simulation {
             }
         };
         #[cfg(test)]
-        let change = match (self.registry_execution, change) {
+        let change = match (self.modes.registry_execution, change) {
             (
                 RegistryExecution::Reference,
                 RegistryChange::Transitions(_) | RegistryChange::Entries(_),
@@ -286,12 +286,8 @@ impl Simulation {
         let next_identity = self.identity_after_births(newborns)?;
         let grown = self.grow_births(records)?;
         let population = self.observe_grown_population(&grown)?;
-        match self.device.reclaim_memory(0)?.bytes_reserved <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted while observing growth"
-            ))?,
-        }
+        self.device
+            .admit("person registry capacity while observing growth", 0)?;
         self.demography = grown;
         self.metadata.next_identity = next_identity;
         self.snapshot.population = population;
@@ -307,12 +303,9 @@ impl Simulation {
         let mut state = self.download()?;
         let estimated = (state.actors.len() + count) as u64 * self.scenario.fields() as u64 * 24
             + (state.people.len() + newborns) as u64 * 144;
-        match estimated <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "registry capacity exhausted: {estimated} bytes exceed device budget"
-            ))?,
-        }
+        self.device
+            .memory_budget
+            .admit_estimate("registry rebuild", estimated)?;
         for record in records.iter().filter(|record| record.birth > 0) {
             let identity = state.next_identity;
             state.next_identity = identity
@@ -342,10 +335,10 @@ impl Simulation {
         enterprise::enter(&mut state, &self.scenario, &requests)?;
         enterprise::transitions(&mut state, &self.scenario, &requests)?;
         let timings = self.timings.clone();
-        let readback = self.readback_bytes;
+        let readback = self.readback_bytes();
         self.replace(self.scenario.clone(), state)?;
         self.timings = timings;
-        self.readback_bytes += readback;
+        self.device.readbacks.carry(readback);
         Ok(())
     }
 }

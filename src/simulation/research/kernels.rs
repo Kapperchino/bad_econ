@@ -1,8 +1,5 @@
 use super::{access::ResearchView, layout::KernelResearchConfig};
-use crate::simulation::{
-    pass::GpuPass,
-    system::{System, gpu_passes},
-};
+use crate::simulation::system::Kernel;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,16 +49,10 @@ pub(super) struct ResearchInput {
 }
 
 pub(super) struct ResearchSystem;
-pub(super) struct EvaluateResearch;
-
-impl System for ResearchSystem {
-    type Input = ResearchInput;
-    type Passes = gpu_passes![EvaluateResearch];
-}
 
 #[cube]
-impl GpuPass<ResearchInput> for EvaluateResearch {
-    type Output = ();
+impl Kernel for ResearchSystem {
+    type Input = ResearchInput;
 
     fn execute(mut input: ResearchInput) {
         let stage = comptime!(input.stage);

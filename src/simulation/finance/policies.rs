@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::storage::flags::KernelFaults;
+use crate::simulation::system::Kernel;
 
 #[derive(Clone, Debug)]
 pub struct LendingInput {
@@ -489,23 +490,9 @@ pub(super) struct LendingEvaluation;
 
 pub(super) struct BudgetEvaluation;
 
-pub(super) struct EvaluateLending;
-
-pub(super) struct EvaluateBudget;
-
-impl System for LendingEvaluation {
-    type Input = PolicyInput;
-    type Passes = gpu_passes![EvaluateLending];
-}
-
-impl System for BudgetEvaluation {
-    type Input = PolicyInput;
-    type Passes = gpu_passes![EvaluateBudget];
-}
-
 #[cube]
-impl GpuPass<PolicyInput> for EvaluateLending {
-    type Output = ();
+impl Kernel for LendingEvaluation {
+    type Input = PolicyInput;
 
     fn execute(mut input: PolicyInput) {
         let id = ABSOLUTE_POS as u32;
@@ -540,8 +527,8 @@ impl GpuPass<PolicyInput> for EvaluateLending {
 }
 
 #[cube]
-impl GpuPass<PolicyInput> for EvaluateBudget {
-    type Output = ();
+impl Kernel for BudgetEvaluation {
+    type Input = PolicyInput;
 
     fn execute(mut input: PolicyInput) {
         let id = ABSOLUTE_POS as u32;
@@ -586,23 +573,9 @@ pub(super) struct FundingEvaluation;
 
 pub(super) struct DiscountEvaluation;
 
-pub(super) struct EvaluateFunding;
-
-pub(super) struct EvaluateDiscounts;
-
-impl System for FundingEvaluation {
-    type Input = FlowInput;
-    type Passes = gpu_passes![EvaluateFunding];
-}
-
-impl System for DiscountEvaluation {
-    type Input = FlowInput;
-    type Passes = gpu_passes![EvaluateDiscounts];
-}
-
 #[cube]
-impl GpuPass<FlowInput> for EvaluateFunding {
-    type Output = ();
+impl Kernel for FundingEvaluation {
+    type Input = FlowInput;
 
     fn execute(mut input: FlowInput) {
         let id = ABSOLUTE_POS as u32;
@@ -637,8 +610,8 @@ impl GpuPass<FlowInput> for EvaluateFunding {
 }
 
 #[cube]
-impl GpuPass<FlowInput> for EvaluateDiscounts {
-    type Output = ();
+impl Kernel for DiscountEvaluation {
+    type Input = FlowInput;
 
     fn execute(mut input: FlowInput) {
         let id = ABSOLUTE_POS as u32;
@@ -705,16 +678,9 @@ pub(super) struct PoolInput {
 
 pub(super) struct PoolAllocation;
 
-pub(super) struct AllocatePool;
-
-impl System for PoolAllocation {
-    type Input = PoolInput;
-    type Passes = gpu_passes![AllocatePool];
-}
-
 #[cube]
-impl GpuPass<PoolInput> for AllocatePool {
-    type Output = ();
+impl Kernel for PoolAllocation {
+    type Input = PoolInput;
 
     fn execute(mut input: PoolInput) {
         let id = ABSOLUTE_POS as u32;

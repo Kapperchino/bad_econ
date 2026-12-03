@@ -1,6 +1,7 @@
 use super::request::{RequestKind, RequestWord};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
+use crate::simulation::system::{GroupSpan, MAX_GRID_GROUPS};
 use crate::simulation::{encode, enterprise, storage::layout::TICK_WORDS};
 use std::collections::BTreeSet;
 
@@ -96,7 +97,6 @@ impl EntryGrowth {
 
 pub(in crate::simulation) struct EntryBatch {
     pub metadata: State,
-    pub readback_bytes: u64,
     pub formations: Vec<enterprise::HouseholdFormation>,
     pub brokers: Vec<u32>,
     indices: CubeTensor,
@@ -144,7 +144,7 @@ impl EntryBatch {
                     .iter()
                     .map(|&index| metadata.actors.at(index))
                     .collect(),
-                gathered.values,
+                gathered,
             )
         };
         let compact_requests = entries.entries.iter().fold(
@@ -248,7 +248,6 @@ impl EntryBatch {
                 .map(|i| global_actor(i) as u32)
                 .collect(),
             metadata: grown,
-            readback_bytes: gathered.readback_bytes,
             formations,
             indices: device.tensor(&indices),
             values: device.tensor(bytemuck::cast_slice(&encode(&values))),
@@ -278,11 +277,11 @@ impl EntryBatch {
                 };
                 let old_width = before * TICK_WORDS / width;
                 let new_width = stride * TICK_WORDS / width;
-                let groups = new_width.div_ceil(device.workgroup as usize * 4);
+                let span = GroupSpan::new(new_width.div_ceil(device.workgroup as usize * 4));
                 let grid = CubeCount::Static(
-                    groups.min(65535) as u32,
-                    fields.min(65535) as u32,
-                    groups.div_ceil(65535) as u32,
+                    span.columns as u32,
+                    fields.min(MAX_GRID_GROUPS) as u32,
+                    span.layers as u32,
                 );
                 let dimensions = CubeDim::new_1d(device.workgroup);
                 grow_fields::launch(

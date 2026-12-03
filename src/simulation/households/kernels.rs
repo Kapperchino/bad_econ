@@ -8,7 +8,7 @@ use crate::simulation::{
         layout::{HIGH_WORD, LOW_WORD},
         words::*,
     },
-    system::{System, gpu_passes},
+    system::{Pipeline, gpu_passes},
 };
 use cubecl::prelude::*;
 
@@ -165,21 +165,20 @@ pub(super) struct HouseholdInput {
     pub count: u32,
 }
 
-pub(super) struct HouseholdPolicy;
 pub(super) struct MeasureDeficits;
 pub(super) struct EvaluateCapacity;
 pub(super) struct UpdateFatigue;
 pub(super) struct UpdateForecast;
 
-impl System for HouseholdPolicy {
-    type Input = HouseholdInput;
-    type Passes = gpu_passes![
+pub(super) type HouseholdPolicy = Pipeline<
+    HouseholdInput,
+    gpu_passes![
         MeasureDeficits,
         EvaluateCapacity,
         UpdateFatigue,
         UpdateForecast,
-    ];
-}
+    ],
+>;
 
 #[cube]
 impl GpuPass<HouseholdInput> for MeasureDeficits {

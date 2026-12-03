@@ -1,7 +1,7 @@
 use crate::domain::{Checkpoint, State};
-use crate::simulation::{Simulation, gpu::tensor, profiling_day, storage::layout::TICK_BYTES};
+use crate::runtime::{ProfileChannel, StageTimer};
+use crate::simulation::{Simulation, gpu::tensor};
 use anyhow::Result;
-use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(in crate::simulation) enum CopyDirection {
@@ -19,7 +19,6 @@ impl Simulation {
             }
             CopyDirection::Restore => self.audited.read_ticks(&self.device, &self.state)?,
         };
-        self.readback_bytes += (values.len() * TICK_BYTES) as u64;
         let count = self.metadata.actors.len();
         let stride = self.config.state_stride as usize;
         if stride != count {
@@ -43,7 +42,6 @@ impl Simulation {
                 CopyDirection::Restore => research.audited_snapshot(&self.device),
             })
             .transpose()?;
-        self.account_research_readbacks();
         Ok(State {
             people: self
                 .demography
@@ -62,18 +60,15 @@ impl Simulation {
         self.state_snapshot(CopyDirection::Save)
     }
     pub(in crate::simulation) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
-        let started = Instant::now();
-        let profile =
-            profiling_day(self.day) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
-        if profile {
+        let started = StageTimer::on_day(ProfileChannel::Stages, self.day);
+        if started.is_running() {
             eprintln!(
                 "COPYSHAPE words={} modulo={}",
                 self.state.meta.num_elements(),
                 self.state.meta.num_elements() % 4
             );
-            self.device.sync()?;
-            eprintln!("COPYWAIT {:.3}", started.elapsed().as_secs_f64() * 1000.0);
         }
+        started.synced(&self.device)?.report("COPYWAIT");
         match direction {
             CopyDirection::Save => self.snapshot_copy.save_state(
                 &self.device,
@@ -101,39 +96,22 @@ impl Simulation {
                 }
             }
         }
-        if profile {
-            self.device.sync()?;
-            eprintln!("COPYSTATE {:.3}", started.elapsed().as_secs_f64() * 1000.0);
-        }
-        let research_started = Instant::now();
+        started.synced(&self.device)?.report("COPYSTATE");
+        let research_started = started.restarted();
         if let Some(research) = &self.research {
             match direction {
                 CopyDirection::Save => research.save_audited(&self.device)?,
                 CopyDirection::Restore => research.restore_audited(&self.device)?,
             }
         }
-        self.account_research_readbacks();
-        if profile {
-            self.device.sync()?;
-            eprintln!(
-                "COPYRESEARCH {:.3}",
-                research_started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        let demography_started = Instant::now();
+        research_started
+            .synced(&self.device)?
+            .report("COPYRESEARCH");
+        let demography_started = started.restarted();
         self.demography.copy(&self.device, direction);
         self.device.sync()?;
-        if profile {
-            eprintln!(
-                "COPYDEMOGRAPHY {:.3}",
-                demography_started.elapsed().as_secs_f64() * 1000.0
-            );
-            eprintln!(
-                "AUDIT {} Copy {:.3}",
-                self.day,
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        demography_started.report("COPYDEMOGRAPHY");
+        started.report(format_args!("AUDIT {} Copy", self.day));
         Ok(())
     }
 

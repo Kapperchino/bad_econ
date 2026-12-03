@@ -145,10 +145,10 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     inspect(&mut simulation, &publisher, request)?;
     assert!(publisher.data.lock().inspection.is_none());
 
-    let readback_bytes = simulation.readback_bytes;
+    let readback_bytes = simulation.readback_bytes();
     let revisions = publisher.data.lock().revisions;
     publish(&mut simulation, &publisher, Publication::Snapshot, None)?;
-    assert_eq!(simulation.readback_bytes, readback_bytes);
+    assert_eq!(simulation.readback_bytes(), readback_bytes);
     assert_eq!(publisher.data.lock().revisions.map, revisions.map);
     assert_eq!(
         publisher.data.lock().revisions.observation,

@@ -1,31 +1,22 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
-#[cfg(test)]
-use crate::simulation::{AuditExecution, RegistryExecution};
 use crate::simulation::{
-    CopyDirection, Device, Simulation, demography,
+    CopyDirection, Device, ExecutionModes, Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
-    management,
-    market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning},
-    orders, ownership, registry, research,
+    management, orders, ownership, registry, research,
     storage::{buffers::PhaseBuffers, layout::*},
 };
 use crate::{domain::*, runtime::RuntimeState};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bytemuck::Zeroable;
 
 impl Simulation {
     pub fn new(scenario: Scenario, device: Device) -> Result<Self> {
-        match scenario.memory_estimate() <= device.memory_budget.bytes() {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "scenario needs an estimated {} bytes, exceeding the device memory budget of {} bytes",
-                scenario.memory_estimate(),
-                device.memory_budget.bytes()
-            )),
-        }?;
+        device
+            .memory_budget
+            .admit_estimate("scenario", scenario.memory_estimate())?;
         let initial = scenario.initial()?;
         Self::from_state(scenario, initial, device)
     }
@@ -36,8 +27,9 @@ impl Simulation {
     pub(in crate::simulation) fn from_state(
         scenario: Scenario,
         mut initial: State,
-        mut device: Device,
+        device: Device,
     ) -> Result<Self> {
+        let mut device = device.metered();
         unsafe {
             device.client.set_stream(burn::tensor::StreamId::current());
         }
@@ -46,14 +38,7 @@ impl Simulation {
                 + initial.people.len() as u64 * 144
                 + initial.actors.len() as u64 * 160,
         );
-        match required <= device.memory_budget.bytes() {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "scenario needs an estimated {} bytes, exceeding the device memory budget of {} bytes",
-                required,
-                device.memory_budget.bytes()
-            )),
-        }?;
+        device.memory_budget.admit_estimate("scenario", required)?;
         device.reclaim_memory(required)?;
         let _ = AuditedState::new(&scenario, &initial)?;
         let snapshot = ObservationSnapshot::default();
@@ -156,7 +141,6 @@ impl Simulation {
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
-            readback_bytes: 0,
             metadata: initial,
             day,
             audited_day: day,
@@ -169,42 +153,26 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_replay: MarketReplay::Reusable,
-            freight_activity: FreightActivity::Active,
-            freight_execution: FreightExecution::Synchronous,
-            market_execution: MarketExecution::Grouped,
+            modes: ExecutionModes::initial(),
             control,
             summary,
             audit,
-            #[cfg(test)]
-            audit_execution: AuditExecution::Tiled,
             finance,
             research,
-            research_readback: 0,
             demography,
             enterprise_requests,
             ownership,
             management,
             migrations,
-            #[cfg(test)]
-            registry_execution: RegistryExecution::Gpu,
             procurement_profile: None,
             matching_round: 0,
-            provisioning: Provisioning::Standard,
             lanes: Default::default(),
         };
         simulation.snapshot = simulation.observe()?;
         simulation.copy_audited(CopyDirection::Save)?;
         simulation.device.client.memory_cleanup()?;
-        match simulation.device.reclaim_memory(0)?.bytes_reserved
-            <= simulation.device.memory_budget.bytes()
-        {
-            true => Ok(simulation),
-            false => Err(anyhow!(
-                "simulation memory exceeded the device memory budget of {} bytes",
-                simulation.device.memory_budget.bytes()
-            )),
-        }
+        simulation.device.admit("simulation memory", 0)?;
+        Ok(simulation)
     }
 
     pub(in crate::simulation) fn replace(
@@ -214,11 +182,11 @@ impl Simulation {
     ) -> Result<()> {
         let device = self.device.clone();
         #[cfg(test)]
-        let registry_execution = self.registry_execution;
+        let registry_execution = self.modes.registry_execution;
         *self = Self::from_state(scenario, state, device)?;
         #[cfg(test)]
         {
-            self.registry_execution = registry_execution;
+            self.modes.registry_execution = registry_execution;
         }
         Ok(())
     }

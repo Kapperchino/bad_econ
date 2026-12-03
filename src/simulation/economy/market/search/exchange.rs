@@ -7,6 +7,8 @@ use crate::domain::{
     commerce::{PORTFOLIO_SLOTS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::bits::pack_pair;
 use crate::simulation::{Simulation, storage::flags::FAULT_WORD};
 
@@ -3517,12 +3519,11 @@ pub(in crate::simulation) fn pending_seller_retries(
         + wholesale::fare_words(config.search_radius)
         + wholesale::quote_words(firms);
     let start = simulation
-        .market_profiling("BAD_ECON_PROFILE_RECOVERY")
+        .profiling(ProfileChannel::Recovery)
         .then(std::time::Instant::now);
     let retry = simulation
         .device
         .read_range(&config.price_table, base + SELLER_RETRIES, 1)?;
-    simulation.readback_bytes += size_of::<u32>() as u64;
     if let Some(start) = start {
         eprintln!(
             "RECOVERY_READ day={} ns={}",
@@ -3618,13 +3619,8 @@ pub(in crate::simulation) fn finish(
     let device = &simulation.device;
     let dim = CubeDim::new_1d(device.workgroup);
     let brokers = simulation.config.broker_directory.actors.len();
-    let hardware = &device.client.properties().hardware;
-    let (lanes, groups) = match (
-        hardware.plane_size_min,
-        hardware.plane_size_max,
-        parameters.market,
-    ) {
-        (32, 32, MarketFlag::Input(InputMarket::Other)) => (
+    let (lanes, groups) = match (device.capabilities.plane_width(), parameters.market) {
+        (PlaneWidth::Fixed(32), MarketFlag::Input(InputMarket::Other)) => (
             pricing::SearchLanes::Plane,
             parameters.count.div_ceil(device.workgroup).clamp(1, 1024),
         ),
@@ -3991,7 +3987,7 @@ pub(in crate::simulation) fn report(
     simulation: &Simulation,
     market: crate::domain::Market,
     round: usize,
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<()> {
     use crate::domain::wholesale;
     let config = &simulation.config;
     let firms = (config.actors - config.first_firm) as usize;
@@ -4122,5 +4118,5 @@ pub(in crate::simulation) fn report(
         words[RETRY_REQUESTS - DISCOVERY_COUNT],
         requests.len(),
     );
-    Ok(((words.len() + broker_words.len()) * size_of::<u32>()) as u64)
+    Ok(())
 }

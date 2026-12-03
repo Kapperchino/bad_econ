@@ -8,6 +8,7 @@ use crate::simulation::storage::{
     rows::{RecordView, word_layout},
     state::ActorTable,
 };
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialGrowth {
@@ -79,16 +80,10 @@ struct SpatialGrowthInput {
 }
 
 struct SpatialGrowthSystem;
-struct MergeSpatialRows;
-
-impl System for SpatialGrowthSystem {
-    type Input = SpatialGrowthInput;
-    type Passes = gpu_passes![MergeSpatialRows];
-}
 
 #[cube]
-impl GpuPass<SpatialGrowthInput> for MergeSpatialRows {
-    type Output = ();
+impl Kernel for SpatialGrowthSystem {
+    type Input = SpatialGrowthInput;
 
     fn execute(mut input: SpatialGrowthInput) {
         merge(
@@ -326,16 +321,10 @@ struct SpatialMigrationInput {
 }
 
 struct SpatialMigrationSystem;
-struct MigrateSpatialRows;
-
-impl System for SpatialMigrationSystem {
-    type Input = SpatialMigrationInput;
-    type Passes = gpu_passes![MigrateSpatialRows];
-}
 
 #[cube]
-impl GpuPass<SpatialMigrationInput> for MigrateSpatialRows {
-    type Output = ();
+impl Kernel for SpatialMigrationSystem {
+    type Input = SpatialMigrationInput;
 
     fn execute(mut input: SpatialMigrationInput) {
         migrate_rows(

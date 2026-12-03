@@ -173,13 +173,7 @@ pub(super) fn claim_work(
 ) -> anyhow::Result<ClaimWork> {
     if count > config.railway.freight.claim_capacity as u64 {
         let allocation = ClaimAllocation::new(count, config)?;
-        let reserved = device.reclaim_memory(allocation.bytes())?.bytes_reserved;
-        match reserved.saturating_add(allocation.bytes()) <= device.memory_budget.bytes() {
-            true => Ok(()),
-            false => Err(anyhow::anyhow!(
-                "freight claims exceed the device memory budget"
-            )),
-        }?;
+        device.admit("freight claims", allocation.bytes())?;
         let buffers = &mut config.railway.freight;
         buffers.claims = device.empty(allocation.words);
         buffers.claim_capacity = allocation.capacity;
@@ -196,12 +190,7 @@ pub fn reserve_active_market(device: &Device, config: &mut Configuration) -> any
         && config.railway.freight.claim_capacity == 0
     {
         let allocation = ClaimAllocation::new(records, config)?;
-        if device
-            .memory_usage()
-            .bytes_reserved
-            .saturating_add(allocation.bytes())
-            <= device.memory_budget.bytes()
-        {
+        if device.has_room(allocation.bytes()) {
             claim_work(device, config, records)?;
         }
     }
@@ -215,14 +204,7 @@ pub fn reserve_claims_for_replay(
 ) -> anyhow::Result<()> {
     let reserve = config.railway.freight.sorting.tile() as u64;
     let records = match ClaimAllocation::new(reserve, config) {
-        Ok(allocation)
-            if (1..reserve).contains(&count)
-                && device
-                    .memory_usage()
-                    .bytes_reserved
-                    .saturating_add(allocation.bytes())
-                    <= device.memory_budget.bytes() =>
-        {
+        Ok(allocation) if (1..reserve).contains(&count) && device.has_room(allocation.bytes()) => {
             reserve
         }
         _ => count,
@@ -254,8 +236,6 @@ pub struct WaveBookings {
 }
 
 impl WaveBookings {
-    pub const BYTES: usize = 3 * size_of::<u32>();
-
     pub fn read(
         device: &Device,
         config: &Configuration,

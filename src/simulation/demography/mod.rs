@@ -9,7 +9,7 @@ use super::registry::records::PendingRecord;
 use super::{
     Device,
     storage::layout::WORD_BYTES,
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, LaunchShape, System},
 };
 use crate::domain::{Phase, Scenario, State, demography::*};
 use anyhow::{Context, Result, anyhow};
@@ -509,8 +509,7 @@ impl DemographyRuntime {
         )?;
         PopulationTotals::launch(
             device,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::groups(device, 1),
             PopulationTotalsInputLaunch {
                 sums: sums.into_arg().into_buffer_arg(),
                 output: output.buffer_arg(),
@@ -595,13 +594,8 @@ impl DemographyRuntime {
         let actors = self.range_counts.len();
         let growth =
             count as u64 * ((PersonLayout::WORDS * 2 + 5) * WORD_BYTES) as u64 + actors as u64 * 8;
-        let required = growth.saturating_add(device.reclaim_memory(growth)?.bytes_reserved);
-        match count <= u32::MAX as usize && required <= device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted: {required} bytes exceed device budget"
-            ))?,
-        }
+        device.admit("person registry capacity exhausted", growth)?;
+        u32::try_from(count).context("person registry capacity exhausted: too many people")?;
         let mut range_counts = self.range_counts.clone();
         for record in births.iter().filter(|record| record.birth > 0) {
             range_counts[record.actor as usize] += 1;
@@ -621,8 +615,7 @@ impl DemographyRuntime {
         let cube_count = device.count(actors);
         BirthCounting::launch(
             device,
-            cube_count.clone(),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count.clone()),
             BirthCountInputLaunch {
                 births: self.births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
@@ -636,8 +629,7 @@ impl DemographyRuntime {
         );
         BirthRanges::launch(
             device,
-            cube_count.clone(),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count.clone()),
             BirthRangeInputLaunch {
                 old: self.ranges.buffer_arg(),
                 births: self.births.buffer_arg(),
@@ -659,8 +651,7 @@ impl DemographyRuntime {
         );
         NewbornInitialization::launch(
             device,
-            cube_count,
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count),
             NewbornInputLaunch {
                 target: grown.people.buffer_arg(),
                 audited: grown.audited.buffer_arg(),
@@ -671,10 +662,8 @@ impl DemographyRuntime {
                 next_high: (next_identity >> 32) as u32,
             },
         );
-        match device.reclaim_memory(0)?.bytes_reserved <= device.memory_budget.bytes() {
-            true => Ok(grown),
-            false => Err(anyhow!("person registry allocation exceeded device budget")),
-        }
+        device.admit("person registry allocation", 0)?;
+        Ok(grown)
     }
     #[cfg(test)]
     pub fn reference_births(
@@ -686,13 +675,8 @@ impl DemographyRuntime {
         let count = self.count + births.iter().filter(|&&birth| birth > 0).count();
         let growth = count as u64 * ((PersonLayout::WORDS * 2 + 5) * WORD_BYTES) as u64
             + births.len() as u64 * 8;
-        let required = growth.saturating_add(device.reclaim_memory(growth)?.bytes_reserved);
-        match count <= u32::MAX as usize && required <= device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted: {required} bytes exceed device budget"
-            ))?,
-        }
+        device.admit("person registry capacity exhausted", growth)?;
+        u32::try_from(count).context("person registry capacity exhausted: too many people")?;
         let mut offset = 0u32;
         let mut ranges = Vec::with_capacity(births.len() * 2);
         let range_counts = self
@@ -730,10 +714,8 @@ impl DemographyRuntime {
             next_identity as u32,
             (next_identity >> 32) as u32,
         );
-        match device.reclaim_memory(0)?.bytes_reserved <= device.memory_budget.bytes() {
-            true => Ok(grown),
-            false => Err(anyhow!("person registry allocation exceeded device budget")),
-        }
+        device.admit("person registry allocation", 0)?;
+        Ok(grown)
     }
     pub fn extend_firms(&mut self, device: &Device, count: usize) {
         self.range_counts.resize(count, 0);

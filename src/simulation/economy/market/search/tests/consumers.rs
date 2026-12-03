@@ -9,16 +9,10 @@ struct FuelRotationInput {
 }
 
 struct FuelRotationCheck;
-struct CompareFuelRotation;
-
-impl System for FuelRotationCheck {
-    type Input = FuelRotationInput;
-    type Passes = gpu_passes![CompareFuelRotation];
-}
 
 #[cube]
-impl GpuPass<FuelRotationInput> for CompareFuelRotation {
-    type Output = ();
+impl Kernel for FuelRotationCheck {
+    type Input = FuelRotationInput;
 
     fn execute(mut input: FuelRotationInput) {
         let index = ABSOLUTE_POS;

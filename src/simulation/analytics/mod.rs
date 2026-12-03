@@ -23,7 +23,7 @@ use super::{
 };
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
-use cubecl::{CubeCount, CubeDim, prelude::Scalar, std::tensor::TensorHandle};
+use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::components::instructions::ReduceOperationConfig;
 use serde::{Deserialize, Serialize};
 use systems::*;

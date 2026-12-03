@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::LaunchShape;
 use crate::{
     domain::Phase,
     simulation::{
@@ -19,16 +20,10 @@ struct DispatchProbeInput {
 }
 
 struct DispatchProbe;
-struct CountDispatches;
-
-impl System for DispatchProbe {
-    type Input = DispatchProbeInput;
-    type Passes = gpu_passes![CountDispatches];
-}
 
 #[cube]
-impl GpuPass<DispatchProbeInput> for CountDispatches {
-    type Output = ();
+impl Kernel for DispatchProbe {
+    type Input = DispatchProbeInput;
 
     fn execute(input: DispatchProbeInput) {
         if UNIT_POS == 0 {
@@ -51,12 +46,14 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch(
             &device,
-            dispatch(
-                &dispatches,
-                SORT_DISPATCH,
-                129u32.div_ceil(device.workgroup) as usize,
+            LaunchShape::dispatched(
+                &device,
+                dispatch(
+                    &dispatches,
+                    SORT_DISPATCH,
+                    129u32.div_ceil(device.workgroup) as usize,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
@@ -292,16 +289,10 @@ struct ProposalInput {
 }
 
 struct ProposalSystem;
-struct ProposalPass;
-
-impl System for ProposalSystem {
-    type Input = ProposalInput;
-    type Passes = gpu_passes![ProposalPass];
-}
 
 #[cube]
-impl GpuPass<ProposalInput> for ProposalPass {
-    type Output = ();
+impl Kernel for ProposalSystem {
+    type Input = ProposalInput;
 
     fn execute(mut input: ProposalInput) {
         let id = ABSOLUTE_POS as u32;
@@ -443,8 +434,7 @@ impl ProposalCase {
             };
             ProposalSystem::launch(
                 device,
-                dispatch,
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::dispatched(device, dispatch),
                 ProposalInputLaunch {
                     proposals: proposals.buffer_arg(),
                     searches: searches.buffer_arg(),

@@ -8,7 +8,6 @@ use crate::simulation::{
             Wave,
         },
     },
-    storage::layout::WORD_BYTES,
 };
 use anyhow::Result;
 
@@ -40,8 +39,8 @@ impl MarketRound<'_> {
     pub(super) fn has_unallocated_freight(&self, simulation: &Simulation) -> bool {
         match (
             simulation.market_has_freight(self.market),
-            simulation.freight_activity,
-            simulation.freight_execution,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
             ClaimStorage::new(&simulation.config),
         ) {
             (true, FreightActivity::Dormant, _, _) => false,
@@ -58,8 +57,8 @@ impl MarketRound<'_> {
         match (
             simulation.market_has_freight(self.market),
             observed.map(|orders| orders.routing),
-            simulation.freight_activity,
-            simulation.freight_execution,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
             self.trace,
         ) {
             (false, _, _, _, _)
@@ -116,8 +115,8 @@ impl MarketRound<'_> {
     pub(super) fn finish_freight(&self, simulation: &mut Simulation) -> Result<MatchingState> {
         let matching = match (
             self.trace,
-            simulation.freight_activity,
-            simulation.freight_execution,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
         ) {
             (Trace::Discard, FreightActivity::Dormant, _) => {
                 self.commit_freight(simulation, Execution::Immediate(Wave::Initial));
@@ -132,7 +131,7 @@ impl MarketRound<'_> {
         self.launch_freight(
             simulation,
             Stage::Accounts,
-            simulation.freight_execution.initial(self.trace),
+            simulation.modes.freight_execution.initial(self.trace),
         );
         Ok(matching)
     }
@@ -144,7 +143,6 @@ impl MarketRound<'_> {
                 &mut simulation.config,
                 &simulation.control,
             )?;
-            simulation.readback_bytes += (3 * WORD_BYTES) as u64;
         }
         let storage = ClaimStorage::new(&simulation.config);
         for &execution in storage.executions() {
@@ -168,7 +166,6 @@ impl MarketRound<'_> {
                 &mut simulation.config,
                 &simulation.control,
             )?;
-            simulation.readback_bytes += (4 * WORD_BYTES) as u64;
             matching = match searches {
                 0 => MatchingState::Exhausted,
                 _ => MatchingState::Searching,

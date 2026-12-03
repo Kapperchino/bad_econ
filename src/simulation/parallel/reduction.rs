@@ -1,17 +1,16 @@
+use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
     parallel::workgroup::{self, WorkgroupTree},
-    pass::GpuPass,
     storage::{
         flags::{FaultFlags, KernelFaults},
         words::{Ticks, ticks},
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::{
-    features::Plane,
     ir::{FloatKind, UIntKind},
     prelude::*,
     std::tensor::TensorHandle,
@@ -43,14 +42,7 @@ impl ReductionPlanes {
                     ElemType::Float(FloatKind::F32) | ElemType::UInt(UIntKind::U32)
                 )
             });
-        match supported_types
-            && device
-                .client
-                .properties()
-                .features
-                .plane
-                .contains(Plane::Ops)
-        {
+        match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
             true => Self::Available,
             false => Self::Unavailable,
         }
@@ -85,7 +77,7 @@ impl ReductionShape {
     }
 
     fn strategy(&self, device: &Device, dtypes: ReduceDtypes) -> ReduceStrategy {
-        let plane_size = device.client.properties().hardware.plane_size_max.max(1) as usize;
+        let plane_size = device.capabilities.planes.max.max(1) as usize;
         let planes = ReductionPlanes::new(device, dtypes);
         let routine = match (self.length, &self.layout, planes) {
             (length, _, _) if length < plane_size => {
@@ -250,16 +242,10 @@ struct SummaryInput {
 }
 
 struct SummaryReduction;
-struct SummarizeTiles;
-
-impl System for SummaryReduction {
-    type Input = SummaryInput;
-    type Passes = gpu_passes![SummarizeTiles];
-}
 
 #[cube]
-impl GpuPass<SummaryInput> for SummarizeTiles {
-    type Output = ();
+impl Kernel for SummaryReduction {
+    type Input = SummaryInput;
 
     fn execute(mut input: SummaryInput) {
         summary_tiles(
@@ -476,16 +462,10 @@ struct SumInput {
 }
 
 struct WideSum;
-struct FinishSum;
-
-impl System for WideSum {
-    type Input = SumInput;
-    type Passes = gpu_passes![FinishSum];
-}
 
 #[cube]
-impl GpuPass<SumInput> for FinishSum {
-    type Output = ();
+impl Kernel for WideSum {
+    type Input = SumInput;
 
     fn execute(mut input: SumInput) {
         finish_sum(&input.sums, &mut input.output, &input.control);

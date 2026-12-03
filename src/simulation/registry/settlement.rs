@@ -5,6 +5,7 @@ use super::{
     request::{RequestKind, RequestWord},
 };
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
+use crate::runtime::ProfileChannel;
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -21,7 +22,6 @@ pub(in crate::simulation) struct SettlementBatch {
     pub ownership: Option<Vec<Ownership>>,
     pub companies: Option<Vec<crate::domain::company::Company>>,
     pub owners: Vec<OwnerChange>,
-    pub readback_bytes: u64,
     indices: CubeTensor,
     values: SettlementValues,
     moves: moves::IndependentMoves,
@@ -103,9 +103,7 @@ impl SettlementBatch {
             .collect::<BTreeSet<_>>();
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        if crate::simulation::profiling_day(day)
-            && std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some()
-        {
+        if ProfileChannel::Registry.on_day(day) {
             let tiles = selected
                 .iter()
                 .map(|actor| actor / crate::simulation::economy::accounting::audit::TILE_ACTORS)
@@ -148,10 +146,6 @@ impl SettlementBatch {
                 )
             })
             .transpose()?;
-        let readback_bytes = living.readback_bytes()
-            + tiles
-                .as_ref()
-                .map_or(staged.readback_bytes(), |tiles| tiles.readback_bytes());
         let values = match &tiles {
             Some(tiles) => tiles.unpack(staged.elements),
             None => staged.read(device, state)?,
@@ -225,7 +219,6 @@ impl SettlementBatch {
             companies,
             ownership,
             owners,
-            readback_bytes,
             indices: staged.indices,
             moves,
             values: match tiles {

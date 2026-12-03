@@ -54,7 +54,10 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     assert!(scenario.memory_estimate() > 4 * 1024 * 1024 * 1024);
     let mut device = support::device(64)?;
     #[cfg(target_os = "macos")]
-    assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+    assert_eq!(
+        device.capabilities.backend,
+        bad_econ::simulation::capabilities::Backend::Metal
+    );
     eprintln!("{} memory budget: {:?}", device.name, device.memory_budget);
     assert!(matches!(
         device.memory_budget,

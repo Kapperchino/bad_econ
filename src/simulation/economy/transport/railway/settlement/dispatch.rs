@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
@@ -21,16 +22,10 @@ pub enum ResourceSelection {
 }
 
 struct FreightDispatch;
-struct PrepareDispatch;
-
-impl System for FreightDispatch {
-    type Input = DispatchInput;
-    type Passes = gpu_passes![PrepareDispatch];
-}
 
 #[cube]
-impl GpuPass<DispatchInput> for PrepareDispatch {
-    type Output = ();
+impl Kernel for FreightDispatch {
+    type Input = DispatchInput;
 
     fn execute(mut input: DispatchInput) {
         input.parameters.refresh(&input.config);
@@ -78,16 +73,10 @@ struct QueueInput {
 }
 
 struct FreightQueue;
-struct PrepareQueue;
-
-impl System for FreightQueue {
-    type Input = QueueInput;
-    type Passes = gpu_passes![PrepareQueue];
-}
 
 #[cube]
-impl GpuPass<QueueInput> for PrepareQueue {
-    type Output = ();
+impl Kernel for FreightQueue {
+    type Input = QueueInput;
 
     fn execute(mut input: QueueInput) {
         let mut groups = 0u32;
@@ -111,13 +100,7 @@ impl GpuPass<QueueInput> for PrepareQueue {
     }
 }
 
-struct FreightSettlement;
 pub(super) struct SettleFreight;
-
-impl System for FreightSettlement {
-    type Input = FreightSettlementInput;
-    type Passes = gpu_passes![SettleFreight];
-}
 
 #[cfg(test)]
 pub fn launch(
@@ -235,7 +218,7 @@ pub fn launch_buffered(
                         offset,
                     );
                 }
-                grid => FreightSettlement::launch(device, grid, dimensions, input),
+                grid => SettleFreight::launch(device, LaunchShape::new(grid, dimensions), input),
             }
             1 + usize::from(stage == Stage::Snapshot)
         }
@@ -360,16 +343,10 @@ pub(super) fn admit_claims(
 }
 
 struct FreightAdmission;
-struct AdmitFreightClaims;
-
-impl System for FreightAdmission {
-    type Input = AdmissionInput;
-    type Passes = gpu_passes![AdmitFreightClaims];
-}
 
 #[cube]
-impl GpuPass<AdmissionInput> for AdmitFreightClaims {
-    type Output = ();
+impl Kernel for FreightAdmission {
+    type Input = AdmissionInput;
 
     fn execute(mut input: AdmissionInput) {
         let mut count = 0u32;

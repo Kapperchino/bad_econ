@@ -1,7 +1,9 @@
 use super::*;
-use crate::simulation::{pass::GpuPass, system::gpu_passes};
+use crate::simulation::{
+    pass::GpuPass,
+    system::{Pipeline, gpu_passes},
+};
 use cubecl::prelude::*;
-use std::marker::PhantomData;
 
 pub(super) struct IterationBuffers {
     pub current: CubeTensor,
@@ -89,14 +91,9 @@ struct RescaledIterate<N: Size> {
     value: Vector<f32, N>,
 }
 
-struct IterationUpdate<N: Size>(PhantomData<N>);
+type IterationUpdate<N> = Pipeline<IterationInput<N>, gpu_passes![RescaleIterate, AddForcing]>;
 struct RescaleIterate;
 struct AddForcing;
-
-impl<N: Size> System for IterationUpdate<N> {
-    type Input = IterationInput<N>;
-    type Passes = gpu_passes![RescaleIterate, AddForcing];
-}
 
 #[cube]
 impl<N: Size> GpuPass<IterationInput<N>> for RescaleIterate {

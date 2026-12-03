@@ -1,6 +1,7 @@
 use super::market::MarketStart;
 use super::*;
 use crate::simulation::storage::flags::FAULT_WORD;
+use crate::simulation::system::LaunchShape;
 
 #[derive(Debug, PartialEq, Eq)]
 struct PreparedRequests {
@@ -156,8 +157,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 };
                 MarketSearch::launch(
                     &device,
-                    dispatch,
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(dispatch, CubeDim::new_1d(workgroup)),
                     SearchInputLaunch {
                         state: simulation.state.buffer_arg(),
                         actors: simulation.actors.buffer_arg(),

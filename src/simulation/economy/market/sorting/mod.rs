@@ -1,13 +1,13 @@
-use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use super::orders;
+use crate::simulation::capabilities::Backend;
+use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 use crate::simulation::{
     Device,
     economy::parameters::EconomyParameters,
     parallel,
-    pass::GpuPass,
     storage::words::ceildiv,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, LaunchShape, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -448,14 +448,16 @@ fn encode_keys(
             };
             let groups = capacity.div_ceil(layout.source_workgroup as usize);
             let dim = CubeDim::new_1d(layout.source_workgroup);
-            match (&device.cube, groups) {
-                (cubecl::Device::Metal(_), 257..) => {
+            match (device.capabilities.backend, groups) {
+                (Backend::Metal, 257..) => {
                     sort_blocks::launch(&device.client, CubeCount::Static(256, 1, 1), dim, input)
                 }
                 _ => RadixSort::launch(
                     device,
-                    orders::dispatch(dispatches, orders::SORT_DISPATCH, groups),
-                    dim,
+                    LaunchShape::new(
+                        orders::dispatch(dispatches, orders::SORT_DISPATCH, groups),
+                        dim,
+                    ),
                     input,
                 ),
             }
@@ -505,16 +507,10 @@ struct SortDispatchInput {
 }
 
 struct SortDispatch;
-struct PrepareSort;
-
-impl System for SortDispatch {
-    type Input = SortDispatchInput;
-    type Passes = gpu_passes![PrepareSort];
-}
 
 #[cube]
-impl GpuPass<SortDispatchInput> for PrepareSort {
-    type Output = ();
+impl Kernel for SortDispatch {
+    type Input = SortDispatchInput;
 
     fn execute(mut input: SortDispatchInput) {
         let active =
@@ -577,16 +573,10 @@ struct SortInput {
 }
 
 struct RadixSort;
-struct Sort;
-
-impl System for RadixSort {
-    type Input = SortInput;
-    type Passes = gpu_passes![Sort];
-}
 
 #[cube]
-impl GpuPass<SortInput> for Sort {
-    type Output = ();
+impl Kernel for RadixSort {
+    type Input = SortInput;
 
     fn execute(mut input: SortInput) {
         if orders::faults_clear(&input.control) {

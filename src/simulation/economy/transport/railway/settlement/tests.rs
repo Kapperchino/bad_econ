@@ -122,16 +122,10 @@ struct FitCheckInput {
 }
 
 struct FitCheck;
-struct CheckRouteFit;
-
-impl System for FitCheck {
-    type Input = FitCheckInput;
-    type Passes = gpu_passes![CheckRouteFit];
-}
 
 #[cube]
-impl GpuPass<FitCheckInput> for CheckRouteFit {
-    type Output = ();
+impl Kernel for FitCheck {
+    type Input = FitCheckInput;
 
     fn execute(mut input: FitCheckInput) {
         let worker = ABSOLUTE_POS as u32;
@@ -279,16 +273,10 @@ struct GeometryInput {
 }
 
 struct RouteGeometry;
-struct CheckRouteGeometry;
-
-impl System for RouteGeometry {
-    type Input = GeometryInput;
-    type Passes = gpu_passes![CheckRouteGeometry];
-}
 
 #[cube]
-impl GpuPass<GeometryInput> for CheckRouteGeometry {
-    type Output = ();
+impl Kernel for RouteGeometry {
+    type Input = GeometryInput;
 
     fn execute(input: GeometryInput) {
         let index = ABSOLUTE_POS as u32;
@@ -1623,7 +1611,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
                 grown_capacity >= buffered.config.railway.freight.sorting.tile().max(2),
                 "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                 recovered.day,
-                buffered.freight_activity,
+                buffered.modes.freight_activity,
                 (0..seller)
                     .map(|actor| recovered.get(Field::Purchased, actor))
                     .sum::<u64>(),

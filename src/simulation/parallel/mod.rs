@@ -6,8 +6,9 @@ pub(super) mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, LaunchShape, System},
 };
+use crate::simulation::capabilities::PlaneOps;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
@@ -137,8 +138,7 @@ mod tests {
                     let buffer = device.tensor(&words);
                     BlockScan::launch(
                         &device,
-                        device.count(count),
-                        CubeDim::new_1d(workgroup),
+                        LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
                         BlockScanInputLaunch {
                             buffer: buffer.buffer_arg(),
                             offset: offset as u32,
@@ -360,12 +360,14 @@ pub(super) fn scan_histogram(
     for (index, level) in hierarchy.levels.iter().enumerate() {
         ActiveBlockScan::launch(
             device,
-            crate::simulation::orders::dispatch(
-                dispatches,
-                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                level.blocks,
+            LaunchShape::dispatched(
+                device,
+                crate::simulation::orders::dispatch(
+                    dispatches,
+                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
+                    level.blocks,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             ActiveScanInputLaunch {
                 buffer: buffer.buffer_arg(),
                 control: control.buffer_arg(),
@@ -391,12 +393,14 @@ pub(super) fn scan_histogram(
     {
         ActiveBlockOffsets::launch(
             device,
-            crate::simulation::orders::dispatch(
-                dispatches,
-                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                level.blocks,
+            LaunchShape::dispatched(
+                device,
+                crate::simulation::orders::dispatch(
+                    dispatches,
+                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
+                    level.blocks,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             ActiveOffsetInputLaunch {
                 buffer: buffer.buffer_arg(),
                 control: control.buffer_arg(),
@@ -500,15 +504,9 @@ pub enum ScanMode {
 
 impl ScanMode {
     pub fn new(device: &Device) -> Self {
-        match device
-            .client
-            .properties()
-            .features
-            .plane
-            .contains(cubecl::features::Plane::Ops)
-        {
-            true => Self::Plane,
-            false => Self::Shared,
+        match device.capabilities.plane_ops {
+            PlaneOps::Supported => Self::Plane,
+            PlaneOps::Unsupported => Self::Shared,
         }
     }
 }

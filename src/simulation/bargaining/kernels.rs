@@ -1,8 +1,7 @@
 use super::{BARGAINING_SCALE, RequestLayout, ResultLayout};
 use crate::simulation::{
-    pass::GpuPass,
     storage::{flags::KernelFaults, words::*},
-    system::{System, gpu_passes},
+    system::Kernel,
 };
 use cubecl::prelude::*;
 
@@ -232,16 +231,10 @@ pub(super) struct BargainingInput {
 }
 
 pub(super) struct BargainingEvaluation;
-pub(super) struct EvaluateBargaining;
-
-impl System for BargainingEvaluation {
-    type Input = BargainingInput;
-    type Passes = gpu_passes![EvaluateBargaining];
-}
 
 #[cube]
-impl GpuPass<BargainingInput> for EvaluateBargaining {
-    type Output = ();
+impl Kernel for BargainingEvaluation {
+    type Input = BargainingInput;
 
     fn execute(mut input: BargainingInput) {
         let index = ABSOLUTE_POS;

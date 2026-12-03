@@ -1,5 +1,6 @@
-use crate::simulation::gpu::lanes::{grid_position};
 use super::{demand::PurchaseRequest, pricing::QuoteSource};
+use crate::runtime::ProfileChannel;
+use crate::simulation::gpu::lanes::grid_position;
 use crate::{
     domain::{Field, Market, Phase},
     simulation::{
@@ -20,9 +21,6 @@ use burn_wgpu::CubeTensor;
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 use std::mem::offset_of;
-
-pub(in crate::simulation) const STAPLE_HOUSEHOLDS_PROFILE: &str =
-    "BAD_ECON_PROFILE_STAPLE_HOUSEHOLDS";
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -97,8 +95,6 @@ impl HouseholdMarketOpen {
             purchased,
             (&self.faults, 0, CONTROL_WORDS),
         ])?;
-        sim.readback_bytes +=
-            ((words.len() + closed_purchases.len() + faults.len()) * WORD_BYTES) as u64;
         FaultFlags::read(&faults)?.into_result()?;
         let orders: &[OpeningOrder] = bytemuck::cast_slice(&words);
         let totals = orders
@@ -135,7 +131,7 @@ impl HouseholdMarketOpen {
                     Ok::<_, anyhow::Error>(totals)
                 },
             )?;
-        let stage = match sim.provisioning {
+        let stage = match sim.modes.provisioning {
             Provisioning::Minimum => "minimum",
             Provisioning::Choice => "choice",
             Provisioning::Standard | Provisioning::Nonfuel { .. } => "standard",
@@ -180,7 +176,7 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn profile_staple_household_nutrition(&mut self) -> Result<()> {
-        if self.market_profiling(STAPLE_HOUSEHOLDS_PROFILE) {
+        if self.profiling(ProfileChannel::StapleHouseholds) {
             let [minimum, desired, shortage, living] = self.device.read_ranges(
                 [
                     Field::NutritionNeed,
@@ -190,8 +186,6 @@ impl Simulation {
                 ]
                 .map(|field| self.state_field_range(field)),
             )?;
-            self.readback_bytes += ((minimum.len() + desired.len() + shortage.len() + living.len())
-                * WORD_BYTES) as u64;
             let totals = self
                 .actors()
                 .iter()

@@ -1,5 +1,6 @@
 use super::request::{KernelRequest, RequestKind};
 use super::*;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct TransitionInput {
@@ -14,16 +15,10 @@ pub(super) struct TransitionInput {
 }
 
 pub(super) struct RegistryTransitions;
-pub(super) struct ApplyTransition;
-
-impl System for RegistryTransitions {
-    type Input = TransitionInput;
-    type Passes = gpu_passes![ApplyTransition];
-}
 
 #[cube]
-impl GpuPass<TransitionInput> for ApplyTransition {
-    type Output = ();
+impl Kernel for RegistryTransitions {
+    type Input = TransitionInput;
 
     fn execute(mut input: TransitionInput) {
         transition(
@@ -44,16 +39,10 @@ pub(super) struct CapacityInput {
 }
 
 pub(super) struct CapacityPatching;
-pub(super) struct PatchCapacity;
-
-impl System for CapacityPatching {
-    type Input = CapacityInput;
-    type Passes = gpu_passes![PatchCapacity];
-}
 
 #[cube]
-impl GpuPass<CapacityInput> for PatchCapacity {
-    type Output = ();
+impl Kernel for CapacityPatching {
+    type Input = CapacityInput;
 
     fn execute(mut input: CapacityInput) {
         let index = ABSOLUTE_POS;
@@ -80,16 +69,10 @@ pub(super) struct ActorGrowthInput {
 }
 
 pub(super) struct ActorGrowth;
-pub(super) struct ExtendActors;
-
-impl System for ActorGrowth {
-    type Input = ActorGrowthInput;
-    type Passes = gpu_passes![ExtendActors];
-}
 
 #[cube]
-impl GpuPass<ActorGrowthInput> for ExtendActors {
-    type Output = ();
+impl Kernel for ActorGrowth {
+    type Input = ActorGrowthInput;
 
     fn execute(mut input: ActorGrowthInput) {
         let index = ABSOLUTE_POS;

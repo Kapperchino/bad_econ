@@ -2,6 +2,7 @@ pub(in crate::simulation) use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use crate::simulation::{
     orders::{LATCH_WORD, SEARCHES_WORD},
     storage::flags::InputMarket,
@@ -258,31 +259,57 @@ pub(in crate::simulation) struct SearchInput {
 }
 
 pub(in crate::simulation) struct MarketSearch;
-pub(in crate::simulation) struct Search;
 
 #[cube]
 impl SearchInput {
     fn rebase_lane(&mut self) {
-        self.control = lane_window(&self.control, self.config.lane_table(), comptime!(LaneSlot::Control as u32));
-        self.proposals = lane_window(&self.proposals, self.config.lane_table(), comptime!(LaneSlot::Proposals as u32));
-        self.scratch = lane_window(&self.scratch, self.config.lane_table(), comptime!(LaneSlot::Scratch as u32));
-        self.searches = lane_window(&self.searches, self.config.lane_table(), comptime!(LaneSlot::Requests as u32));
-        self.successes = lane_window(&self.successes, self.config.lane_table(), comptime!(LaneSlot::Successes as u32));
-        self.spatial = lane_window(&self.spatial, self.config.lane_table(), comptime!(LaneSlot::Spatial as u32));
-        self.config.price_table = lane_window(&self.config.price_table, self.config.lane_table(), comptime!(LaneSlot::Prices as u32));
-        self.config.market_table = lane_window(&self.config.market_table, self.config.lane_table(), comptime!(LaneSlot::Markets as u32));
+        self.control = lane_window(
+            &self.control,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Control as u32),
+        );
+        self.proposals = lane_window(
+            &self.proposals,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Proposals as u32),
+        );
+        self.scratch = lane_window(
+            &self.scratch,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Scratch as u32),
+        );
+        self.searches = lane_window(
+            &self.searches,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Requests as u32),
+        );
+        self.successes = lane_window(
+            &self.successes,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Successes as u32),
+        );
+        self.spatial = lane_window(
+            &self.spatial,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Spatial as u32),
+        );
+        self.config.price_table = lane_window(
+            &self.config.price_table,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Prices as u32),
+        );
+        self.config.market_table = lane_window(
+            &self.config.market_table,
+            self.config.lane_table(),
+            comptime!(LaneSlot::Markets as u32),
+        );
         self.config.rebase_brokers();
     }
 }
 
-impl System for MarketSearch {
-    type Input = SearchInput;
-    type Passes = gpu_passes![Search];
-}
-
 #[cube]
-impl GpuPass<SearchInput> for Search {
-    type Output = ();
+impl Kernel for MarketSearch {
+    type Input = SearchInput;
 
     fn execute(mut input: SearchInput) {
         if comptime!(input.config.lane_mode == LaneMode::Batched) {

@@ -1,6 +1,7 @@
 use super::booking::ReadyBooking;
 use super::*;
 use crate::simulation::parallel::bits::pack_pair;
+use crate::simulation::system::{Kernel, LaunchShape};
 
 #[cfg(test)]
 mod tests;
@@ -105,12 +106,6 @@ struct SortInput {
 }
 
 struct ClaimSort;
-struct SortClaims;
-
-impl System for ClaimSort {
-    type Input = SortInput;
-    type Passes = gpu_passes![SortClaims];
-}
 
 pub(super) fn settlement_source(buffers: &Buffers) -> u32 {
     let capacity = buffers.claim_capacity;
@@ -143,12 +138,14 @@ pub(super) fn sort_buffered(
         if let SortMethod::Block2048 = buffers.sorting {
             ClaimBlocks::launch(
                 device,
-                orders::dispatch(
-                    &buffers.dispatches,
-                    BLOCK_SORT_DISPATCH,
-                    buffers.claim_capacity.div_ceil(tile),
+                LaunchShape::new(
+                    orders::dispatch(
+                        &buffers.dispatches,
+                        BLOCK_SORT_DISPATCH,
+                        buffers.claim_capacity.div_ceil(tile),
+                    ),
+                    CubeDim::new_1d(256),
                 ),
-                CubeDim::new_1d(256),
                 BlockInputLaunch {
                     claims: buffers.claims.buffer_arg(),
                     progress: buffers.progress.buffer_arg(),
@@ -177,12 +174,14 @@ fn merge_passes(
     while width < buffers.claim_capacity {
         ClaimSort::launch(
             device,
-            orders::dispatch(
-                &buffers.dispatches,
-                MERGE_SORT_DISPATCH,
-                buffers.claim_capacity.div_ceil(device.workgroup as usize),
+            LaunchShape::dispatched(
+                device,
+                orders::dispatch(
+                    &buffers.dispatches,
+                    MERGE_SORT_DISPATCH,
+                    buffers.claim_capacity.div_ceil(device.workgroup as usize),
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             SortInputLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
@@ -213,16 +212,10 @@ struct BlockInput {
 }
 
 struct ClaimBlocks;
-struct SortClaimBlocks;
-
-impl System for ClaimBlocks {
-    type Input = BlockInput;
-    type Passes = gpu_passes![SortClaimBlocks];
-}
 
 #[cube]
-impl GpuPass<BlockInput> for SortClaimBlocks {
-    type Output = ();
+impl Kernel for ClaimBlocks {
+    type Input = BlockInput;
 
     fn execute(mut input: BlockInput) {
         let count = input.progress[CLAIM_COUNT].load();
@@ -290,8 +283,8 @@ impl GpuPass<BlockInput> for SortClaimBlocks {
 }
 
 #[cube]
-impl GpuPass<SortInput> for SortClaims {
-    type Output = ();
+impl Kernel for ClaimSort {
+    type Input = SortInput;
 
     fn execute(mut input: SortInput) {
         let invocation = ABSOLUTE_POS as u32;

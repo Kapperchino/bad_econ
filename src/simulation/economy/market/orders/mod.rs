@@ -1,13 +1,13 @@
-use crate::simulation::gpu::lanes::{grid_cube};
+use crate::simulation::capabilities::Backend;
+use crate::simulation::gpu::lanes::grid_cube;
 use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
         parameters::*,
     },
     parallel,
-    pass::GpuPass,
     storage::{flags::*, words::ceildiv},
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use cubecl::prelude::*;
 
@@ -120,8 +120,8 @@ pub(in crate::simulation) fn dispatch(
 ) -> crate::simulation::system::Dispatch {
     use crate::simulation::system::Dispatch;
 
-    match control.device {
-        cubecl::Device::Metal(_) => Dispatch::Bounded {
+    match Backend::of(&control.device) {
+        Backend::Metal => Dispatch::Bounded {
             counts: control.buffer_arg(),
             offset: u32::try_from(offset).expect("dispatch offset exceeds GPU indexing capacity"),
             max_groups: u32::try_from(max_groups).expect("dispatch exceeds GPU indexing capacity"),
@@ -145,8 +145,8 @@ pub(in crate::simulation) fn job_dispatch(
     offset: usize,
     capacity: usize,
 ) -> crate::simulation::system::Dispatch {
-    match dispatches.device {
-        cubecl::Device::Metal(_) => {
+    match Backend::of(&dispatches.device) {
+        Backend::Metal => {
             const WORKGROUPS_PER_CORE: usize = 32;
             let cores = dispatches
                 .client
@@ -237,16 +237,10 @@ struct DispatchInput {
 }
 
 struct DispatchPreparation;
-struct PrepareCounts;
-
-impl System for DispatchPreparation {
-    type Input = DispatchInput;
-    type Passes = gpu_passes![PrepareCounts];
-}
 
 #[cube]
-impl GpuPass<DispatchInput> for PrepareCounts {
-    type Output = ();
+impl Kernel for DispatchPreparation {
+    type Input = DispatchInput;
 
     fn execute(mut input: DispatchInput) {
         prepare_counts(
@@ -773,16 +767,10 @@ struct FeedbackInput {
 }
 
 struct FeedbackBoundary;
-struct LatchFeedback;
-
-impl System for FeedbackBoundary {
-    type Input = FeedbackInput;
-    type Passes = gpu_passes![LatchFeedback];
-}
 
 #[cube]
-impl GpuPass<FeedbackInput> for LatchFeedback {
-    type Output = ();
+impl Kernel for FeedbackBoundary {
+    type Input = FeedbackInput;
 
     fn execute(input: FeedbackInput) {
         latch_feedback(&input.control, &input.feedback, comptime!(input.source));

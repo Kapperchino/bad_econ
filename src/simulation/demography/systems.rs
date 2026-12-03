@@ -5,13 +5,12 @@ use super::{
 use crate::domain::{Field, demography::Occupation, enterprise::EnterpriseState};
 use crate::simulation::{
     economy::configuration::{EconomyConfig, Feature},
-    pass::GpuPass,
     storage::{
         codes::{assigned_row, code_word},
         state::{ActorBalances, Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
     },
-    system::{System, gpu_passes},
+    system::Kernel,
 };
 use cubecl::prelude::*;
 
@@ -33,16 +32,10 @@ pub(super) struct DemographyInput {
 }
 
 pub(super) struct HouseholdDemography;
-pub(super) struct AdvanceHouseholds;
-
-impl System for HouseholdDemography {
-    type Input = DemographyInput;
-    type Passes = gpu_passes![AdvanceHouseholds];
-}
 
 #[cube]
-impl GpuPass<DemographyInput> for AdvanceHouseholds {
-    type Output = ();
+impl Kernel for HouseholdDemography {
+    type Input = DemographyInput;
 
     fn execute(mut input: DemographyInput) {
         input.advance();
@@ -60,16 +53,10 @@ pub(super) struct PopulationInput {
 }
 
 pub(super) struct PopulationCounting;
-pub(super) struct CountPopulation;
-
-impl System for PopulationCounting {
-    type Input = PopulationInput;
-    type Passes = gpu_passes![CountPopulation];
-}
 
 #[cube]
-impl GpuPass<PopulationInput> for CountPopulation {
-    type Output = ();
+impl Kernel for PopulationCounting {
+    type Input = PopulationInput;
 
     fn execute(mut input: PopulationInput) {
         let ledger = Ledger::new(&mut input.state, &input.config);
@@ -181,16 +168,10 @@ pub(super) struct WorkerRemappingInput {
 }
 
 pub(super) struct WorkerRemappingSystem;
-pub(super) struct RemapWorkers;
-
-impl System for WorkerRemappingSystem {
-    type Input = WorkerRemappingInput;
-    type Passes = gpu_passes![RemapWorkers];
-}
 
 #[cube]
-impl GpuPass<WorkerRemappingInput> for RemapWorkers {
-    type Output = ();
+impl Kernel for WorkerRemappingSystem {
+    type Input = WorkerRemappingInput;
 
     fn execute(mut input: WorkerRemappingInput) {
         let household = ABSOLUTE_POS;
@@ -252,16 +233,10 @@ impl GpuPass<WorkerRemappingInput> for RemapWorkers {
 }
 
 pub(super) struct PopulationTotals;
-pub(super) struct WritePopulationTotals;
-
-impl System for PopulationTotals {
-    type Input = PopulationTotalsInput;
-    type Passes = gpu_passes![WritePopulationTotals];
-}
 
 #[cube]
-impl GpuPass<PopulationTotalsInput> for WritePopulationTotals {
-    type Output = ();
+impl Kernel for PopulationTotals {
+    type Input = PopulationTotalsInput;
 
     fn execute(mut input: PopulationTotalsInput) {
         let metric = ABSOLUTE_POS;
@@ -284,16 +259,10 @@ pub(super) struct BirthCountInput {
 }
 
 pub(super) struct BirthCounting;
-pub(super) struct CountBirths;
-
-impl System for BirthCounting {
-    type Input = BirthCountInput;
-    type Passes = gpu_passes![CountBirths];
-}
 
 #[cube]
-impl GpuPass<BirthCountInput> for CountBirths {
-    type Output = ();
+impl Kernel for BirthCounting {
+    type Input = BirthCountInput;
 
     fn execute(mut input: BirthCountInput) {
         let actor = ABSOLUTE_POS;
@@ -320,16 +289,10 @@ pub(super) struct BirthRangeInput {
 }
 
 pub(super) struct BirthRanges;
-pub(super) struct AssignBirthRanges;
-
-impl System for BirthRanges {
-    type Input = BirthRangeInput;
-    type Passes = gpu_passes![AssignBirthRanges];
-}
 
 #[cube]
-impl GpuPass<BirthRangeInput> for AssignBirthRanges {
-    type Output = ();
+impl Kernel for BirthRanges {
+    type Input = BirthRangeInput;
 
     fn execute(mut input: BirthRangeInput) {
         let actor = ABSOLUTE_POS;
@@ -354,16 +317,10 @@ pub(super) struct FirmExtensionInput {
 }
 
 pub(super) struct FirmRegistryExtension;
-pub(super) struct ExtendFirmRanges;
-
-impl System for FirmRegistryExtension {
-    type Input = FirmExtensionInput;
-    type Passes = gpu_passes![ExtendFirmRanges];
-}
 
 #[cube]
-impl GpuPass<FirmExtensionInput> for ExtendFirmRanges {
-    type Output = ();
+impl Kernel for FirmRegistryExtension {
+    type Input = FirmExtensionInput;
 
     fn execute(mut input: FirmExtensionInput) {
         let actor = ABSOLUTE_POS;
@@ -411,16 +368,10 @@ pub(super) struct PopulationGrowthInput {
 }
 
 pub(super) struct PopulationGrowth;
-pub(super) struct CopyPeople;
-
-impl System for PopulationGrowth {
-    type Input = PopulationGrowthInput;
-    type Passes = gpu_passes![CopyPeople];
-}
 
 #[cube]
-impl GpuPass<PopulationGrowthInput> for CopyPeople {
-    type Output = ();
+impl Kernel for PopulationGrowth {
+    type Input = PopulationGrowthInput;
 
     fn execute(mut input: PopulationGrowthInput) {
         let index = ABSOLUTE_POS;
@@ -448,16 +399,10 @@ pub(super) struct NewbornInput {
 }
 
 pub(super) struct NewbornInitialization;
-pub(super) struct WriteNewborns;
-
-impl System for NewbornInitialization {
-    type Input = NewbornInput;
-    type Passes = gpu_passes![WriteNewborns];
-}
 
 #[cube]
-impl GpuPass<NewbornInput> for WriteNewborns {
-    type Output = ();
+impl Kernel for NewbornInitialization {
+    type Input = NewbornInput;
 
     fn execute(mut input: NewbornInput) {
         let household = ABSOLUTE_POS;

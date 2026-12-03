@@ -1,5 +1,7 @@
 use crate::simulation::DeviceEconomy;
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use burn_wgpu::CubeTensor;
 
 use crate::domain::railway::{CART_BILLABLE_MINUTES_PER_UNIT_DAY, CART_MINUTES_PER_UNIT_DAY};
@@ -203,12 +205,6 @@ struct CartageInput {
 }
 
 struct Cartage;
-struct HaulGoods;
-
-impl System for Cartage {
-    type Input = CartageInput;
-    type Passes = gpu_passes![HaulGoods];
-}
 
 #[cube(launch)]
 fn available_carters(
@@ -388,8 +384,11 @@ fn haul_plane(
     let mut base = 0u32;
     while base < slots && working == 1 {
         let client = first + ((base + lane + shift) % slots) * count;
-        let eligible = base + lane < slots && client < config.actors && (client != driver || count == 1);
-        let freight = economy.ledger.value(Field::RoadFreight, select(eligible, client, driver));
+        let eligible =
+            base + lane < slots && client < config.actors && (client != driver || count == 1);
+        let freight = economy
+            .ledger
+            .value(Field::RoadFreight, select(eligible, client, driver));
         let mut pending = plane_sum(u32::cast_from(eligible && !equal(freight, zero())) << lane);
         while pending != 0 && working == 1 {
             let next = pending.trailing_zeros();
@@ -416,8 +415,8 @@ fn haul_plane(
 }
 
 #[cube]
-impl GpuPass<CartageInput> for HaulGoods {
-    type Output = ();
+impl Kernel for Cartage {
+    type Input = CartageInput;
 
     fn execute(mut input: CartageInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -541,13 +540,11 @@ pub(in crate::simulation) fn dispatch(
             config.cartage_firms,
         );
     }
-    let hardware = &device.client.properties().hardware;
     let fleet_stage = match (
-        &device.cube,
-        hardware.plane_size_min,
-        hardware.plane_size_max,
+        device.capabilities.backend,
+        device.capabilities.plane_width(),
     ) {
-        (cubecl::Device::Metal(_), FLEET_PLANE, FLEET_PLANE) => CartageStage::FleetPlane,
+        (Backend::Metal, PlaneWidth::Fixed(FLEET_PLANE)) => CartageStage::FleetPlane,
         _ => CartageStage::Fleet,
     };
     let fleet = (config.cartage_firms > 0).then_some((

@@ -1,21 +1,20 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
 use super::{self as registry, records::PendingRecord};
+use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
-        DeviceEconomy, MarketReplay, Simulation, economy,
+        DeviceEconomy, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
         runtime::profiling,
         storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
-use anyhow::{Result, anyhow};
-use std::time::Instant;
+use anyhow::Result;
 
 struct EntryAllocation {
     stride: usize,
-    budget: u64,
 }
 
 impl EntryAllocation {
@@ -24,22 +23,17 @@ impl EntryAllocation {
         let scenario = &simulation.scenario;
         let count = actors.len();
         let previous_stride = simulation.config.state_stride as usize;
-        let budget = device.memory_budget.bytes();
         let actor_bytes = count as u64 * 192;
         let state_bytes = |stride| {
             let words = stride * scenario.fields() * TICK_WORDS;
             ((words + simulation.audited.additional_words(words)) * WORD_BYTES) as u64
         };
         let stride = match count > previous_stride {
-            true => {
-                let minimum = state_bytes(count) + actor_bytes;
-                let reserved = device.reclaim_memory(minimum)?.bytes_reserved;
-                registry::entries::registry_stride(
-                    scenario,
-                    actors,
-                    budget.saturating_sub(reserved.saturating_add(minimum)),
-                )
-            }
+            true => registry::entries::registry_stride(
+                scenario,
+                actors,
+                device.headroom(state_bytes(count) + actor_bytes)?,
+            ),
             false => previous_stride,
         };
         let additional = actor_bytes
@@ -47,24 +41,15 @@ impl EntryAllocation {
                 true => 0,
                 false => state_bytes(stride),
             };
-        let reserved = device.reclaim_memory(additional)?.bytes_reserved;
-        match reserved.saturating_add(additional) <= budget {
-            true => Ok(Self { stride, budget }),
-            false => Err(anyhow!(
-                "registry growth exceeds the device memory budget of {budget} bytes: {reserved} reserved and {additional} estimated for growth"
-            )),
-        }
+        device.admit("registry growth", additional)?;
+        Ok(Self { stride })
     }
 
     fn check_reserved(&self, simulation: &Simulation) -> Result<()> {
-        let reserved = simulation.device.reclaim_memory(0)?.bytes_reserved;
-        let budget = self.budget;
-        match reserved <= budget {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "registry allocation exceeds the device memory budget of {budget} bytes: {reserved} reserved"
-            )),
-        }
+        simulation
+            .device
+            .admit("registry allocation", 0)
+            .map(|_| ())
     }
 }
 
@@ -122,7 +107,7 @@ impl Simulation {
         let rental_changes = plan
             .changed_rentals(settlement.as_ref())
             .collect::<Vec<_>>();
-        let started = Instant::now();
+        let timer = StageTimer::start(ProfileChannel::Stages);
         let (mut config, runtimes) = std::thread::scope(|scope| {
             let runtimes =
                 scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
@@ -143,13 +128,7 @@ impl Simulation {
             scenario,
         } = runtimes?;
         config.set_state_stride(&self.device, stride as u32);
-        if std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
-            eprintln!(
-                "CONFIG {} {:.3}",
-                self.day,
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        timer.report(format_args!("CONFIG {}", self.day));
         checkpoint("Configuration");
         let additions = metadata
             .actors
@@ -212,9 +191,6 @@ impl Simulation {
             status: self.status.clone(),
             snapshot: self.snapshot.clone(),
             timings: self.timings.clone(),
-            readback_bytes: self.readback_bytes
-                + batch.readback_bytes
-                + settlement.as_ref().map_or(0, |batch| batch.readback_bytes),
             metadata,
             day: self.day,
             audited_day: self.audited_day,
@@ -235,31 +211,21 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_replay: match self.device.cube {
-                cubecl::Device::Metal(_) => MarketReplay::Reusable,
-                _ => MarketReplay::RegistryGrowth,
-            },
-            freight_activity: self.freight_activity,
-            freight_execution: self.freight_execution,
-            market_execution: self.market_execution,
+            modes: self
+                .modes
+                .after_registry_growth(self.device.capabilities.backend),
             control: self.control.clone(),
             summary: self.summary.clone(),
             audit,
-            #[cfg(test)]
-            audit_execution: self.audit_execution,
             finance: None,
             research,
-            research_readback: self.research_readback,
             demography,
             enterprise_requests,
             ownership,
             management,
             migrations: plan.migrations,
-            #[cfg(test)]
-            registry_execution: self.registry_execution,
             procurement_profile: None,
             matching_round: self.matching_round,
-            provisioning: self.provisioning,
             lanes: std::mem::take(&mut self.lanes),
         };
         checkpoint("Buffers");

@@ -21,16 +21,10 @@ struct EmptyPreparationInput {
 }
 
 struct EmptyPreparationCheck;
-struct CheckEmptyPreparation;
-
-impl System for EmptyPreparationCheck {
-    type Input = EmptyPreparationInput;
-    type Passes = gpu_passes![CheckEmptyPreparation];
-}
 
 #[cube]
-impl GpuPass<EmptyPreparationInput> for CheckEmptyPreparation {
-    type Output = ();
+impl Kernel for EmptyPreparationCheck {
+    type Input = EmptyPreparationInput;
 
     fn execute(mut input: EmptyPreparationInput) {
         let actors = ActorTable::new(&input.actors);

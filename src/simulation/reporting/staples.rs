@@ -1,3 +1,4 @@
+use crate::runtime::ProfileChannel;
 use crate::{
     domain::{
         Field, Good, RetailAccount,
@@ -5,7 +6,7 @@ use crate::{
     },
     simulation::{
         Simulation,
-        storage::layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, WORD_BYTES},
+        storage::layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     },
 };
 use anyhow::{Result, anyhow};
@@ -88,7 +89,7 @@ fn tick(words: &[u32], row: usize) -> u64 {
 
 impl Simulation {
     pub(in crate::simulation) fn report_staple_supply(&mut self) -> Result<()> {
-        if self.market_profiling("BAD_ECON_PROFILE_STAPLE_SUPPLY") {
+        if self.profiling(ProfileChannel::StapleSupply) {
             let count = self.metadata.actors.len();
             let first_firm = self.config.first_firm as usize;
             let stride = self.config.state_stride as usize;
@@ -125,8 +126,6 @@ impl Simulation {
                 firms(quote(Good::Flour)),
                 firms(quote(Good::Bread)),
             ])?;
-            self.readback_bytes +=
-                (columns.iter().map(Vec::len).sum::<usize>() * WORD_BYTES) as u64;
             let [
                 cash,
                 grain,

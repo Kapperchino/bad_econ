@@ -2,12 +2,11 @@ use crate::domain::{Field, State, enterprise::EnterpriseState};
 use crate::simulation::economy::configuration::{Configuration, EconomyConfig, Feature};
 use crate::simulation::{
     Device,
-    pass::GpuPass,
     storage::{
         state::{Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -27,16 +26,9 @@ pub(in crate::simulation) struct AssignmentInput {
     day: u32,
 }
 
-pub(in crate::simulation) struct AssignOwners;
-
-impl System for EnterpriseManagement {
-    type Input = AssignmentInput;
-    type Passes = gpu_passes![AssignOwners];
-}
-
 #[cube]
-impl GpuPass<AssignmentInput> for AssignOwners {
-    type Output = ();
+impl Kernel for EnterpriseManagement {
+    type Input = AssignmentInput;
 
     fn execute(mut input: AssignmentInput) {
         assign(

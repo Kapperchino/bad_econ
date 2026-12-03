@@ -3,12 +3,11 @@ use crate::domain::{ActorRows, Scenario};
 use crate::simulation::{
     Device,
     gpu::tensor,
-    pass::GpuPass,
     storage::{
         layout::ActorLayout,
         rows::{RecordView, word_layout},
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -78,16 +77,10 @@ struct PatchInput {
 }
 
 struct MetadataPatching;
-struct ApplyPatches;
-
-impl System for MetadataPatching {
-    type Input = PatchInput;
-    type Passes = gpu_passes![ApplyPatches];
-}
 
 #[cube]
-impl GpuPass<PatchInput> for ApplyPatches {
-    type Output = ();
+impl Kernel for MetadataPatching {
+    type Input = PatchInput;
 
     fn execute(mut input: PatchInput) {
         let patch = ABSOLUTE_POS;

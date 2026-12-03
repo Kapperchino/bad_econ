@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
+use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{MarketExecution, Simulation, encode};
 use anyhow::Result;
 
@@ -40,7 +41,6 @@ struct BuyerProbeInput {
 }
 
 struct BuyerProbe;
-struct CompareBuyer;
 
 #[derive(Debug, PartialEq, Eq)]
 struct BuyerOutcome {
@@ -49,14 +49,9 @@ struct BuyerOutcome {
     statuses: Vec<u32>,
 }
 
-impl System for BuyerProbe {
-    type Input = BuyerProbeInput;
-    type Passes = gpu_passes![CompareBuyer];
-}
-
 #[cube]
-impl GpuPass<BuyerProbeInput> for CompareBuyer {
-    type Output = ();
+impl Kernel for BuyerProbe {
+    type Input = BuyerProbeInput;
 
     fn execute(mut input: BuyerProbeInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -220,16 +215,10 @@ struct EmptySellerProbeInput {
 }
 
 struct EmptySellerProbe;
-struct CompareEmptySeller;
-
-impl System for EmptySellerProbe {
-    type Input = EmptySellerProbeInput;
-    type Passes = gpu_passes![CompareEmptySeller];
-}
 
 #[cube]
-impl GpuPass<EmptySellerProbeInput> for CompareEmptySeller {
-    type Output = ();
+impl Kernel for EmptySellerProbe {
+    type Input = EmptySellerProbeInput;
 
     fn execute(mut input: EmptySellerProbeInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -591,7 +580,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
     let device = crate::simulation::tests::device(workgroup)?;
     let actual = Simulation::new(scenario.clone(), device.clone())?;
     let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-    expected.market_execution = MarketExecution::Original;
+    expected.modes.market_execution = MarketExecution::Original;
     for seller in [Seller::Producer, Seller::Household, Seller::Retailer] {
         for case in &cases {
             let peer = match seller {
@@ -653,7 +642,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 let mut parameters =
                     simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
                 parameters.sort_count = 512;
-                let stages: &[EconomyStage] = match simulation.market_execution {
+                let stages: &[EconomyStage] = match simulation.modes.market_execution {
                     MarketExecution::Grouped => {
                         &[EconomyStage::GroupExecute, EconomyStage::GroupRemainder]
                     }
@@ -662,8 +651,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 for &stage in stages {
                     EconomySystem::launch(
                         &device,
-                        device.count(512),
-                        CubeDim::new_1d(workgroup),
+                        LaunchShape::new(device.count(512), CubeDim::new_1d(workgroup)),
                         EconomyInputLaunch {
                             state: simulation.state.buffer_arg(),
                             actors: simulation.actors.buffer_arg(),

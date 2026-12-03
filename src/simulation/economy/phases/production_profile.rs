@@ -1,3 +1,4 @@
+use crate::runtime::ProfileChannel;
 use crate::{
     domain::{
         Field, Good,
@@ -14,7 +15,6 @@ use burn_wgpu::CubeTensor;
 use bytemuck::{Pod, Zeroable};
 use std::mem::offset_of;
 
-pub(in crate::simulation) const PRODUCTION_PROFILE: &str = "BAD_ECON_PROFILE_STAPLE_PRODUCTION";
 const ENTERPRISE_STATES: usize = EnterpriseState::Closed as usize + 1;
 
 #[repr(C)]
@@ -121,10 +121,9 @@ impl Simulation {
         buffer: &CubeTensor,
     ) -> Result<()> {
         let words = self.device.read(buffer)?;
-        self.readback_bytes += size_of_val(words.as_slice()) as u64;
         let rows: &[ProducerPlanRecord] = bytemuck::cast_slice(&words);
         let day = self.day + 1;
-        if self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") {
+        if self.profiling(ProfileChannel::Commercial) {
             let mut totals = [0u128; Good::COUNT];
             let actors = self.actors().iter_from(self.config.first_firm as usize);
             for (row, good) in rows
@@ -138,7 +137,7 @@ impl Simulation {
                 eprintln!("INPUT_LIMIT day={day} good={good:?} output_units={total}");
             }
         }
-        if self.market_profiling(PRODUCTION_PROFILE) {
+        if self.profiling(ProfileChannel::StapleProduction) {
             let mut totals: [BakeryPlan; ENTERPRISE_STATES] = Default::default();
             for row in rows.iter().filter(|row| row.bakery_status > 0) {
                 let state = EnterpriseState::try_from(row.bakery_status - 1)?;
@@ -158,7 +157,7 @@ impl Simulation {
     pub(in crate::simulation) fn report_bakery_production(&mut self) -> Result<()> {
         let first_firm = self.config.first_firm as usize;
         let count = self.metadata.actors.len() - first_firm;
-        if self.market_profiling(PRODUCTION_PROFILE) && count > 0 {
+        if self.profiling(ProfileChannel::StapleProduction) && count > 0 {
             let stride = self.config.state_stride as usize;
             let [models, plans, slots, per_shift, finished] = self.device.read_ranges(
                 [
@@ -176,7 +175,6 @@ impl Simulation {
                     )
                 }),
             )?;
-            self.readback_bytes += (5 * count * size_of::<TickLayout>()) as u64;
             let value = |column: &[u32], index: usize| {
                 u64::from(bytemuck::cast_slice::<u32, TickLayout>(column)[index])
             };

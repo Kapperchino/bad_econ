@@ -164,7 +164,7 @@ fn measure(people: u32, preflight_days: u32, args: &Arguments) -> Result<Measure
     simulation.device.sync()?;
     let starting_day = simulation.snapshot.day;
     let calls_before = Device::thread_readback_calls();
-    let readback_before = simulation.readback_bytes;
+    let readback_before = simulation.readback_bytes();
     let start = Instant::now();
     let daily = (0..days)
         .map(|_| {
@@ -187,7 +187,7 @@ fn measure(people: u32, preflight_days: u32, args: &Arguments) -> Result<Measure
     durations.sort_unstable();
     let slowest = durations[durations.len() - 1];
     let median = (durations[(durations.len() - 1) / 2] + durations[durations.len() / 2]) / 2;
-    let readback_bytes = simulation.readback_bytes - readback_before;
+    let readback_bytes = simulation.readback_bytes() - readback_before;
     let read_calls = Device::thread_readback_calls() - calls_before;
     let final_state_hash = simulation.download()?.digest();
     match final_state_hash == expected_hash {

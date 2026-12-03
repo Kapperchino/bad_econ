@@ -1,6 +1,6 @@
 use super::*;
-use crate::simulation::system::AsBufferArg;
-use crate::simulation::{enterprise::HouseholdFormation, pass::GpuPass, system::gpu_passes};
+use crate::simulation::enterprise::HouseholdFormation;
+use crate::simulation::system::{AsBufferArg, Kernel};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -39,17 +39,7 @@ impl DemographyRuntime {
     ) -> Result<Self> {
         let required =
             (self.count.max(1) * PersonLayout::WORDS * 2 + actors * 3) as u64 * WORD_BYTES as u64;
-        match device
-            .reclaim_memory(required)?
-            .bytes_reserved
-            .saturating_add(required)
-            <= device.memory_budget.bytes()
-        {
-            true => (),
-            false => Err(anyhow!(
-                "household formation exceeds the device memory budget"
-            ))?,
-        }
+        device.admit("household formation", required)?;
         let mut range_counts = self.range_counts.clone();
         range_counts.resize(actors, 0);
         for formation in formations {
@@ -122,16 +112,10 @@ struct FormationInput {
 }
 
 struct HouseholdFormationSystem;
-struct MoveMembers;
-
-impl System for HouseholdFormationSystem {
-    type Input = FormationInput;
-    type Passes = gpu_passes![MoveMembers];
-}
 
 #[cube]
-impl GpuPass<FormationInput> for MoveMembers {
-    type Output = ();
+impl Kernel for HouseholdFormationSystem {
+    type Input = FormationInput;
 
     fn execute(mut input: FormationInput) {
         let household = ABSOLUTE_POS;

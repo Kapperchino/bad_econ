@@ -52,8 +52,6 @@ impl Simulation {
             let [words, faults] = self
                 .device
                 .read_prefixes([(&output, 2 * METRICS * firms), (&faults, CONTROL_WORDS)])?;
-            self.readback_bytes +=
-                size_of_val(words.as_slice()) as u64 + size_of_val(faults.as_slice()) as u64;
             FaultFlags::read(&faults)?.into_result()?;
             let mut totals = [0u128; METRICS];
             for row in words.chunks_exact(2 * METRICS) {

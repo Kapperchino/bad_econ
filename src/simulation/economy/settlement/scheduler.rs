@@ -1,7 +1,6 @@
 use crate::ledger::{EMPTY, LEG_WORDS, LegLayout, MAX_LEGS};
 use crate::simulation::{
     economy::parameters::SchedulerParameters,
-    pass::GpuPass,
     storage::{
         flags::{
             COMPLETED_WORD, CONTROL_WORDS, DependencyFlag, EventStatus, FaultFlags,
@@ -10,7 +9,7 @@ use crate::simulation::{
         layout::*,
         words::*,
     },
-    system::{System, gpu_passes},
+    system::Kernel,
 };
 use cubecl::prelude::*;
 
@@ -40,16 +39,10 @@ pub(in crate::simulation) struct ScheduleInput {
 }
 
 pub(in crate::simulation) struct EventScheduling;
-pub(in crate::simulation) struct ScheduleEvents;
-
-impl System for EventScheduling {
-    type Input = ScheduleInput;
-    type Passes = gpu_passes![ScheduleEvents];
-}
 
 #[cube]
-impl GpuPass<ScheduleInput> for ScheduleEvents {
-    type Output = ();
+impl Kernel for EventScheduling {
+    type Input = ScheduleInput;
 
     fn execute(mut input: ScheduleInput) {
         schedule(

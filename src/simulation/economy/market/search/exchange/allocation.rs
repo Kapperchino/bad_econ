@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::capabilities::Backend;
 use crate::simulation::{
     Device, DeviceEconomy,
     economy::market::sorting::{self, SortKeys},
@@ -183,7 +184,7 @@ impl BrokerOrders {
                 },
                 SortKeys::Actors,
             );
-            if !matches!(device.cube, cubecl::Device::Metal(_)) {
+            if !device.capabilities.metal() {
                 amount_dispatches::launch(
                     &device.client,
                     CubeCount::Static(1, 1, 1),
@@ -194,8 +195,8 @@ impl BrokerOrders {
                     levels as u32,
                 );
             }
-            let dispatch = |level: usize| match device.cube {
-                cubecl::Device::Metal(_) => CubeCount::Static(
+            let dispatch = |level: usize| match device.capabilities.backend {
+                Backend::Metal => CubeCount::Static(
                     hierarchy
                         .levels
                         .get(level)

@@ -350,7 +350,7 @@ mod workloads {
                 snapshot: &simulation.snapshot,
                 opening: simulation.scenario.opening_totals(),
                 last_day_phases: &simulation.timings,
-                readback_bytes: simulation.readback_bytes,
+                readback_bytes: simulation.readback_bytes(),
                 memory: simulation.memory_usage(),
                 memory_budget_bytes: simulation.device.memory_budget.bytes(),
                 memory_budget: &simulation.device.memory_budget,
@@ -424,7 +424,7 @@ mod workloads {
         let warmup_seconds = warm_up(&mut simulation, args.warmup)?;
         let starting_day = simulation.snapshot.day;
         let start = Instant::now();
-        let readback_before = simulation.readback_bytes;
+        let readback_before = simulation.readback_bytes();
         let daily = (0..days.get())
             .map(|_| {
                 let record = DayTiming::measure(&mut simulation, Simulation::benchmark_day)?
@@ -444,7 +444,7 @@ mod workloads {
                 .first()
                 .map(|record| record.timing.seconds.as_secs_f64())
         });
-        let readback_bytes = simulation.readback_bytes - readback_before;
+        let readback_bytes = simulation.readback_bytes() - readback_before;
         let final_state_hash = simulation.download()?.digest();
         canonical(&BenchmarkReport {
             population_rows,

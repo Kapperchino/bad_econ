@@ -19,16 +19,10 @@ struct DeliveryScoreFixtureInput {
 }
 
 struct DeliveryScoreFixture;
-struct ConfigureDeliveryScore;
-
-impl System for DeliveryScoreFixture {
-    type Input = DeliveryScoreFixtureInput;
-    type Passes = gpu_passes![ConfigureDeliveryScore];
-}
 
 #[cube]
-impl GpuPass<DeliveryScoreFixtureInput> for ConfigureDeliveryScore {
-    type Output = ();
+impl Kernel for DeliveryScoreFixture {
+    type Input = DeliveryScoreFixtureInput;
 
     fn execute(mut input: DeliveryScoreFixtureInput) {
         if ABSOLUTE_POS == 0 {
@@ -224,16 +218,10 @@ struct DeliveryFloorInput {
 }
 
 struct DeliveryFloorCheck;
-struct CompareDeliveryFloor;
-
-impl System for DeliveryFloorCheck {
-    type Input = DeliveryFloorInput;
-    type Passes = gpu_passes![CompareDeliveryFloor];
-}
 
 #[cube]
-impl GpuPass<DeliveryFloorInput> for CompareDeliveryFloor {
-    type Output = ();
+impl Kernel for DeliveryFloorCheck {
+    type Input = DeliveryFloorInput;
 
     fn execute(input: DeliveryFloorInput) {
         let actors = ActorTable::new(&input.actors);

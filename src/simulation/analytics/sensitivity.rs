@@ -1,6 +1,6 @@
 use super::kernels::{Bounds, UNRESOLVED, checked, scaled, sum};
 use super::*;
-use crate::simulation::{pass::GpuPass, system::gpu_passes};
+use crate::simulation::system::Kernel;
 use cubecl::prelude::*;
 
 pub struct DeviceSignedMatrix {
@@ -564,16 +564,9 @@ pub(super) struct AbsoluteValueInput {
 
 pub(super) struct AbsoluteValue;
 
-pub(super) struct BoundAbsoluteValue;
-
-impl System for AbsoluteValue {
-    type Input = AbsoluteValueInput;
-    type Passes = gpu_passes![BoundAbsoluteValue];
-}
-
 #[cube]
-impl GpuPass<AbsoluteValueInput> for BoundAbsoluteValue {
-    type Output = ();
+impl Kernel for AbsoluteValue {
+    type Input = AbsoluteValueInput;
 
     fn execute(mut input: AbsoluteValueInput) {
         let index = ABSOLUTE_POS;
@@ -600,16 +593,9 @@ pub(super) struct NormalizedDerivativeInput {
 
 pub(super) struct NormalizedDerivative;
 
-pub(super) struct NormalizeDerivative;
-
-impl System for NormalizedDerivative {
-    type Input = NormalizedDerivativeInput;
-    type Passes = gpu_passes![NormalizeDerivative];
-}
-
 #[cube]
-impl GpuPass<NormalizedDerivativeInput> for NormalizeDerivative {
-    type Output = ();
+impl Kernel for NormalizedDerivative {
+    type Input = NormalizedDerivativeInput;
 
     fn execute(mut input: NormalizedDerivativeInput) {
         let index = ABSOLUTE_POS;
@@ -682,16 +668,9 @@ pub(super) struct WeightedValuesInput {
 
 pub(super) struct WeightedValues;
 
-pub(super) struct WeightValues;
-
-impl System for WeightedValues {
-    type Input = WeightedValuesInput;
-    type Passes = gpu_passes![WeightValues];
-}
-
 #[cube]
-impl GpuPass<WeightedValuesInput> for WeightValues {
-    type Output = ();
+impl Kernel for WeightedValues {
+    type Input = WeightedValuesInput;
 
     fn execute(mut input: WeightedValuesInput) {
         let index = ABSOLUTE_POS;
@@ -719,16 +698,9 @@ pub(super) struct TailBoundInput {
 
 pub(super) struct TailBound;
 
-pub(super) struct BoundTail;
-
-impl System for TailBound {
-    type Input = TailBoundInput;
-    type Passes = gpu_passes![BoundTail];
-}
-
 #[cube]
-impl GpuPass<TailBoundInput> for BoundTail {
-    type Output = ();
+impl Kernel for TailBound {
+    type Input = TailBoundInput;
 
     fn execute(mut input: TailBoundInput) {
         if ABSOLUTE_POS == 0 {
@@ -765,16 +737,9 @@ pub(super) struct TailEnclosureInput {
 
 pub(super) struct TailEnclosure;
 
-pub(super) struct EncloseTail;
-
-impl System for TailEnclosure {
-    type Input = TailEnclosureInput;
-    type Passes = gpu_passes![EncloseTail];
-}
-
 #[cube]
-impl GpuPass<TailEnclosureInput> for EncloseTail {
-    type Output = ();
+impl Kernel for TailEnclosure {
+    type Input = TailEnclosureInput;
 
     fn execute(mut input: TailEnclosureInput) {
         let index = ABSOLUTE_POS;

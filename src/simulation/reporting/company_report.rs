@@ -3,10 +3,7 @@ use crate::domain::{
     company::{BusinessLine, CompanySize},
     enterprise::EnterpriseState,
 };
-use crate::simulation::{
-    Simulation, decode,
-    storage::layout::{TICK_BYTES, TICK_WORDS},
-};
+use crate::simulation::{Simulation, decode, storage::layout::TICK_WORDS};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
@@ -39,7 +36,6 @@ impl Simulation {
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        self.readback_bytes += (length * TICK_BYTES * 4) as u64;
         let founders = self.metadata.company_founders();
         let mut companies = BTreeMap::new();
         let mut firms = Vec::new();

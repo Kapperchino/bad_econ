@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::LaunchShape;
 
 pub(super) const SUPPLIERS: u32 = 385;
 
@@ -402,8 +403,7 @@ impl SearchProbe {
         if let SearchExecution::Grain = execution {
             MarketSearch::launch(
                 device,
-                device.count(count),
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::elements(device, count),
                 SearchInputLaunch {
                     state: simulation.state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
@@ -446,13 +446,15 @@ impl SearchProbe {
             ),
             _ => MarketSearch::launch(
                 device,
-                match execution {
-                    SearchExecution::SpatialFuel => {
-                        CubeCount::Static(count.div_ceil(workgroup as usize) as u32, 1, 1)
-                    }
-                    _ => CubeCount::Static(1, 1, 1),
-                },
-                CubeDim::new_1d(workgroup),
+                LaunchShape::new(
+                    match execution {
+                        SearchExecution::SpatialFuel => {
+                            CubeCount::Static(count.div_ceil(workgroup as usize) as u32, 1, 1)
+                        }
+                        _ => CubeCount::Static(1, 1, 1),
+                    },
+                    CubeDim::new_1d(workgroup),
+                ),
                 SearchInputLaunch {
                     state: simulation.state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
@@ -534,8 +536,7 @@ impl SearchProbe {
         };
         MarketSearch::launch(
             device,
-            dispatch,
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, dispatch),
             SearchInputLaunch {
                 state: simulation.state.buffer_arg(),
                 actors: simulation.actors.buffer_arg(),
