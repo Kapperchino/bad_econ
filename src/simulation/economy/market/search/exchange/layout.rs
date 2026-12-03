@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::codes::{WordCode, word_codes};
+use crate::domain::wholesale::TRIP_FARES;
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
 
@@ -310,13 +311,25 @@ impl PriceTable {
         }
     }
 
-    pub fn base(&self) -> usize {
-        comptime!(crate::domain::wholesale::TRIP_FARES + 1 + REGIONS * REGIONS)
-            + self.radius as usize
-            + (self.blocks * FIRM_BLOCK) as usize * comptime!(crate::domain::wholesale::QUOTE_WORDS)
+    pub fn fare(trip: u32) -> usize {
+        comptime!(TRIP_FARES) + trip as usize
     }
 
-    pub fn counter(&self, #[comptime] counter: Counter) -> usize {
+    pub fn region_freight(radius: u32, origin: usize, source: usize) -> usize {
+        comptime!(TRIP_FARES) + radius as usize + 1 + origin * comptime!(REGIONS) + source
+    }
+
+    pub fn quote_slot(radius: u32, firm: usize) -> usize {
+        comptime!(TRIP_FARES + 1 + REGIONS * REGIONS)
+            + radius as usize
+            + firm * comptime!(crate::domain::wholesale::QUOTE_WORDS)
+    }
+
+    pub fn base(&self) -> usize {
+        PriceTable::quote_slot(self.radius, (self.blocks * FIRM_BLOCK) as usize)
+    }
+
+    pub(super) fn counter(&self, #[comptime] counter: Counter) -> usize {
         self.base() + comptime!(counter as usize)
     }
 
@@ -364,7 +377,7 @@ impl PriceTable {
     }
 
     #[cfg(test)]
-    pub(in crate::simulation) fn column(self, slot: usize, column: Column) -> usize {
+    pub(super) fn column(self, slot: usize, column: Column) -> usize {
         self.firm_field(slot, column as usize)
     }
 }
