@@ -118,9 +118,9 @@ fn compare_firm_quotes(
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                 prices[(2 * member) as usize] =
-                    pricing::offer_price(&economy, actor, comptime!(Good::Coal as u32));
+                    pricing::offer_price(&economy, actor, good_word(Good::Coal));
                 prices[(2 * member + 1) as usize] =
-                    pricing::offer_price(&economy, actor, comptime!(Good::Wood as u32));
+                    pricing::offer_price(&economy, actor, good_word(Good::Wood));
             }
             _ => {
                 prices[(2 * member) as usize] =

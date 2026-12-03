@@ -29,7 +29,7 @@ use super::{
     },
     pass::GpuPass,
     storage::{
-        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, no_actor},
+        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, max_word, no_actor},
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
             FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
@@ -54,7 +54,7 @@ use configuration::{EconomyConfig, Feature};
 use cubecl::prelude::*;
 use events::{EventStorage, construct};
 use market::demand::{PurchaseRequest, trial_packet};
-use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
+use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD, ScratchRegion, alternate_source, scratch_slot};
 use parameters::{Discovery, EconomyParameters};
 use policy::*;
 use proposals::MarketProposal;

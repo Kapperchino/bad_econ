@@ -12,8 +12,8 @@ pub(in crate::simulation) mod staple_feedback;
 pub(in crate::simulation) mod staple_households;
 mod staple_procurement;
 
-use crate::simulation::economy::*;
 use super::parameters::MarketClockLayout;
+use crate::simulation::economy::*;
 
 pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
     MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
@@ -132,7 +132,7 @@ fn start_market(
     {
         KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
             outcomes,
-            orders::scratch_region(orders::ScratchRegion::Statuses, parameters.count) + id,
+            scratch_slot(ScratchRegion::Statuses, parameters.count, id),
         );
     }
 }

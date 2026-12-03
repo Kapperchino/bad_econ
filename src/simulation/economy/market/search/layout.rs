@@ -104,36 +104,12 @@ impl ConsumerColumn {
     pub(super) const ROAD_TILES: Self = Self::StockedMembers;
 }
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum SupplyRegion {
-    EmptyKeys = 5,
-    BlockStats = 6,
-    SortedMembers = 7,
-    BoundsTree = 8,
-}
-
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum OrderRegion {
-    Peers = 0,
-    Buyers = 1,
-    SortedSellers = 2,
-    SortedBuyers = 3,
-    EventStatus = 4,
-    GroupStarts = 5,
-    GroupLengths = 6,
-    FillCursors = 7,
-}
-
 column_index!(
     SearchColumn,
     ShopColumn,
     BreadColumn,
     InputColumn,
     ConsumerColumn,
-    SupplyRegion,
-    OrderRegion,
 );
 
 #[cube]

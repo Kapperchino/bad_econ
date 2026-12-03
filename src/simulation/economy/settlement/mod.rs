@@ -1,3 +1,4 @@
+use super::{ScratchRegion, scratch_slot};
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -20,15 +21,6 @@ pub(in crate::simulation::economy) fn input_cost_field(slot: u32) -> u32 {
     comptime!(crate::domain::Field::FirstInputCost as u32) + slot
 }
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation::economy) enum OrderScratch {
-    Statuses = 4,
-    RangeStarts = 5,
-    RangeLengths = 6,
-    Remainders = 7,
-}
-
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation::economy) struct JobRange {
     pub start: u32,
@@ -44,8 +36,8 @@ impl JobRange {
         source: u32,
         job: u32,
     ) -> JobRange {
-        let start = scratch[order_slot(OrderScratch::RangeStarts, count, job) as usize];
-        let length = scratch[order_slot(OrderScratch::RangeLengths, count, job) as usize];
+        let start = scratch[scratch_slot(ScratchRegion::RangeStarts, count, job) as usize];
+        let length = scratch[scratch_slot(ScratchRegion::RangeLengths, count, job) as usize];
         JobRange {
             start,
             length,
@@ -61,13 +53,4 @@ impl JobRange {
         control[crate::simulation::storage::flags::PROGRESS_WORD].fetch_max(self.length);
         control[crate::simulation::storage::flags::COMPLETED_WORD].fetch_add(self.length);
     }
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn order_slot(
-    #[comptime] region: OrderScratch,
-    count: u32,
-    row: u32,
-) -> u32 {
-    comptime!(region as u32) * count + row
 }

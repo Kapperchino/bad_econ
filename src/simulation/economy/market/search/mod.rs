@@ -1,6 +1,6 @@
 pub(in crate::simulation) use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
-use crate::domain::codes::{WordCode, word_codes};
+use crate::domain::codes::word_codes;
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::*;
 use crate::simulation::system::Kernel;
@@ -31,12 +31,12 @@ pub(in crate::simulation) mod exchange;
 mod layout;
 mod scan;
 mod success;
-use scan::{CellScan, CursorWrap, SkipBound};
+pub(in crate::simulation::economy) use scan::{CellScan, CursorWrap, SkipBound};
 use success::{SettlementRotation, SuccessBitmap};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
+pub(in crate::simulation) use layout::SearchColumn;
 use layout::*;
-pub(in crate::simulation) use layout::{SearchColumn, SupplyRegion};
 pub(in crate::simulation::economy) use stage::SupplierSearch;
 use stage::*;
 pub(in crate::simulation) use stage::{
@@ -381,11 +381,7 @@ impl SearchInput {
                         }
                         status.store(
                             &mut self.scratch,
-                            column_word::<OrderRegion>(
-                                OrderRegion::EventStatus,
-                                self.parameters.count,
-                                actor,
-                            ),
+                            scratch_slot(ScratchRegion::Statuses, self.parameters.count, actor),
                         );
                     }
                 }
@@ -401,11 +397,6 @@ fn lane_slot_window<E: CubePrimitive>(
     #[comptime] slot: LaneSlot,
 ) -> Box<[E]> {
     lane_window(buffer, lanes, comptime!(slot as u32))
-}
-
-#[cube]
-fn code_var<E: WordCode>(#[comptime] code: E) -> u32 {
-    u32::new(comptime!(i64::from(code.word())))
 }
 
 #[cube]
@@ -471,10 +462,8 @@ pub(in crate::simulation::economy) fn compact(
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
         let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
         if peer != NO_ACTOR {
-            KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
-                scratch,
-                column_word::<OrderRegion>(OrderRegion::EventStatus, count, actor),
-            );
+            KernelEventStatus::new(comptime!(EventStatus::Inactive))
+                .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
             let position = order_position(searches, parameters, actor);
             let block = position / orders::COMPACTION_BLOCK;
             let word = position / 32;
@@ -489,9 +478,9 @@ pub(in crate::simulation::economy) fn compact(
                     slot += bitmap.word(preceding).count_ones();
                 }
                 slot += (kept & (bit - 1)).count_ones();
-                let mut regions = ColumnsMut::<OrderRegion>::new(scratch, count);
-                regions.set(OrderRegion::Peers, slot, peer);
-                regions.set(OrderRegion::Buyers, slot, actor);
+                let mut regions = ColumnsMut::<ScratchRegion>::new(scratch, count);
+                regions.set(ScratchRegion::Peers, slot, peer);
+                regions.set(ScratchRegion::Buyers, slot, actor);
             }
         }
     }

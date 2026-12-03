@@ -160,7 +160,7 @@ struct SupplierBlockStats {
 #[cube]
 impl SupplierBlockStats {
     fn new() -> Self {
-        let missing = u32::new(comptime!(i64::from(u32::MAX)));
+        let missing = max_word();
         SupplierBlockStats {
             stocked_price: missing,
             empty_price: missing,
@@ -217,7 +217,7 @@ impl SupplierBlockStats {
     }
 
     fn store(&self, scratch: &mut [u32], actors: u32, block: u32) {
-        let base = comptime!(SupplyRegion::BlockStats.column() as usize) * actors as usize
+        let base = comptime!(ScratchRegion::BLOCK_STATS.column() as usize) * actors as usize
             + block as usize * FIELDS;
         scratch[base + comptime!(BlockField::StockedPrice as usize)] = self.stocked_price;
         scratch[base + comptime!(BlockField::EmptyPrice as usize)] = self.empty_price;
@@ -279,8 +279,8 @@ impl SearchInput {
                 parallel::ScanMode::Shared => 0u32,
             };
         let good = parameters.traded_good();
-        let mut minimum_quote = u32::new(comptime!(i64::from(u32::MAX)));
-        let mut minimum_eligible = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut minimum_quote = max_word();
+        let mut minimum_eligible = max_word();
         while block < end {
             let mut stats = SupplierBlockStats::new();
             let mut member = block * BLOCK + lane;
@@ -336,13 +336,13 @@ impl SearchInput {
                     matches!(parameters.market, MarketFlag::Consumer(_))
                         && self.program.directory != ShopDirectory::Reuse
                 ) {
-                    ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-                        SupplyRegion::EmptyKeys,
+                    ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+                        ScratchRegion::EMPTY_KEYS,
                         member,
                         empty::key(config, x, y),
                     );
                 }
-                let mut access = u32::new(comptime!(i64::from(u32::MAX)));
+                let mut access = max_word();
                 if config.railway.has_routes() {
                     access = rail_access(config, actor);
                 }
@@ -388,7 +388,7 @@ impl<'a> SupplierBlock<'a> {
         SupplierBlock::<'a> {
             config,
             words,
-            base: comptime!(SupplyRegion::BlockStats.column() as usize) * config.actors as usize
+            base: comptime!(ScratchRegion::BLOCK_STATS.column() as usize) * config.actors as usize
                 + block as usize * FIELDS,
         }
     }

@@ -6,14 +6,27 @@ use crate::simulation::{
         configuration::{EconomyConfig, Feature},
         parameters::*,
     },
-    parallel,
-    storage::{codes::code_word, flags::*, rows::word_layout, words::ceildiv},
+    parallel::{
+        self,
+        search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
+    },
+    storage::{
+        codes::{code_word, max_word},
+        flags::*,
+        rows::word_layout,
+        words::ceildiv,
+    },
     system::{AsBufferArg, Kernel, System},
 };
 use cubecl::prelude::*;
 
+mod scratch;
 #[cfg(test)]
 mod tests;
+
+pub(in crate::simulation) use scratch::{
+    ScratchRegion, alternate_source, scratch_slot, scratch_words,
+};
 
 pub(in crate::simulation) use crate::simulation::storage::flags::{
     BREAD_FILLED_WORD, FEEDBACK_EVENTS_WORD, FEEDBACK_LATCHED_FAULTS_WORD, FEEDBACK_SOURCE_WORD,
@@ -48,33 +61,6 @@ pub(in crate::simulation) const SEARCH_COMPACT_DISPATCH: usize = DispatchLayout:
 pub(in crate::simulation) const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub(in crate::simulation) enum ScratchRegion {
-    Peers = 0,
-    Buyers = 1,
-    AlternatePeers = 2,
-    AlternateBuyers = 3,
-    Statuses = 4,
-    RangeStarts = 5,
-    RangeLengths = 6,
-    Totals = 7,
-}
-
-impl ScratchRegion {
-    pub(in crate::simulation) const fn start(self, count: usize) -> usize {
-        self as usize * count
-    }
-}
-
-pub(in crate::simulation) const fn alternate_source(source: u32, count: u32) -> u32 {
-    2 * count - source
-}
-
-#[cube]
-pub(in crate::simulation) fn scratch_region(#[comptime] region: ScratchRegion, count: u32) -> u32 {
-    comptime!(region as u32) * count
-}
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
 
 word_codes! {
@@ -361,10 +347,6 @@ pub(in crate::simulation) fn store_dispatch(dispatches: &mut [u32], offset: usiz
     dispatches[offset + DispatchGroups::Z] = 1;
 }
 
-pub(in crate::simulation) fn scratch_words(actors: usize) -> usize {
-    actors * 9 + 512
-}
-
 #[cube]
 pub(in crate::simulation) fn active(
     control: &[Atomic<u32>],
@@ -388,6 +370,50 @@ pub(in crate::simulation::economy) fn active_count(
         #[cfg(test)]
         _ => _sort_count,
     }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum PeerBound {
+    First,
+    PastLast,
+}
+
+#[derive(CubeType)]
+struct SortedPeers<'a> {
+    scratch: &'a [u32],
+    source: u32,
+    peer: u32,
+    #[cube(comptime)]
+    bound: PeerBound,
+}
+
+#[cube]
+impl<'a> SortedProbe for SortedPeers<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        let other = self.scratch[(self.source + index) as usize];
+        match comptime!(self.bound) {
+            PeerBound::First => other < self.peer,
+            PeerBound::PastLast => other == self.peer,
+        }
+    }
+}
+
+#[cube]
+fn peer_bound<'a>(
+    scratch: &'a [u32],
+    source: u32,
+    peer: u32,
+    start: u32,
+    end: u32,
+    #[comptime] bound: PeerBound,
+) -> u32 {
+    let probe = SortedPeers::<'a> {
+        scratch,
+        source,
+        peer,
+        bound,
+    };
+    partition_point::<SortedPeers<'a>>(&probe, start, end, comptime!(Midpoint::Offset))
 }
 
 #[derive(CubeType)]
@@ -416,21 +442,20 @@ impl<'a> OrderRanges<'a> {
     }
 
     fn after_peer(&self, start: u32, active: u32, peer: u32) -> u32 {
-        let mut low = start + 1;
-        let mut high = active;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let same = self.peer(middle) == peer;
-            low = select(same, middle + 1, low);
-            high = select(same, high, middle);
-        }
-        low
+        peer_bound(
+            &*self.scratch,
+            self.parameters.sort_source,
+            peer,
+            start + 1,
+            active,
+            PeerBound::PastLast,
+        )
     }
 
     fn store(&mut self, slot: u32, start: u32, length: u32) {
         let count = self.parameters.count;
-        self.scratch[(scratch_region(ScratchRegion::RangeStarts, count) + slot) as usize] = start;
-        self.scratch[(scratch_region(ScratchRegion::RangeLengths, count) + slot) as usize] = length;
+        self.scratch[scratch_slot(ScratchRegion::RangeStarts, count, slot) as usize] = start;
+        self.scratch[scratch_slot(ScratchRegion::RangeLengths, count, slot) as usize] = length;
     }
 
     pub(in crate::simulation::economy) fn record_supplier(
@@ -443,19 +468,19 @@ impl<'a> OrderRanges<'a> {
         let orders = active(self.control, self.parameters);
         if orders > 0 && member < spatial[cells as usize] {
             let peer = spatial[(cells + 1 + member) as usize];
-            let mut start = 0u32;
-            let mut end = orders;
-            while start < end {
-                let middle = start + (end - start) / 2;
-                let smaller = self.peer(middle) < peer;
-                start = select(smaller, middle + 1, start);
-                end = select(smaller, end, middle);
-            }
+            let start = peer_bound(
+                &*self.scratch,
+                self.parameters.sort_source,
+                peer,
+                0u32,
+                orders,
+                PeerBound::First,
+            );
             if start < orders && self.peer(start) == peer {
                 let after = self.after_peer(start, orders, peer);
                 let slot = self.control[RANGE_SLOTS_WORD].fetch_add(1);
                 self.store(slot, start, after - start);
-                self.scratch[(scratch_region(ScratchRegion::Totals, self.parameters.count) + peer)
+                self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, self.parameters.count, peer)
                     as usize] = after;
             }
         }
@@ -478,7 +503,7 @@ impl<'a> OrderRanges<'a> {
             let peer = self.peer(id);
             let after = self.after_peer(id, active, peer);
             length = after - id;
-            self.scratch[(scratch_region(ScratchRegion::Totals, count) + peer) as usize] = after;
+            self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] = after;
             slots = min(length, MAX_RANGE_SPACING);
             if comptime!(
                 matches!(
@@ -501,7 +526,7 @@ impl<'a> OrderRanges<'a> {
             self.store(slot, id, length);
             for gap in 1..slots {
                 self.scratch
-                    [(scratch_region(ScratchRegion::RangeStarts, count) + slot + gap) as usize] =
+                    [(scratch_slot(ScratchRegion::RangeStarts, count, slot) + gap) as usize] =
                     u32::MAX;
             }
         }
@@ -520,16 +545,15 @@ pub(in crate::simulation) fn compact_proposal(
     if id < count {
         present = u32::cast_from(peer != u32::MAX);
         KernelEventStatus::new(comptime!(EventStatus::Inactive))
-            .store(scratch, scratch_region(ScratchRegion::Statuses, count) + id);
-        scratch[(scratch_region(ScratchRegion::RangeStarts, count) + id) as usize] = u32::MAX;
+            .store(scratch, scratch_slot(ScratchRegion::Statuses, count, id));
+        scratch[scratch_slot(ScratchRegion::RangeStarts, count, id) as usize] = u32::MAX;
     }
     let prefix = parallel::scan_prefix(present, comptime!(parameters.scan));
     if id < count {
-        scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] =
-            prefix.inclusive;
+        scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] = prefix.inclusive;
     }
     if UNIT_POS == 0 {
-        scratch[(scratch_region(ScratchRegion::Totals, count) + grid_cube() as u32) as usize] =
+        scratch[scratch_slot(ScratchRegion::Totals, count, grid_cube() as u32) as usize] =
             prefix.total;
     }
 }
@@ -547,7 +571,7 @@ pub(in crate::simulation) fn compact_fill(
     if id == 0 {
         let blocks = ceildiv(count, CUBE_DIM);
         control[CONSTRUCTED_EVENTS_WORD]
-            .store(scratch[(scratch_region(ScratchRegion::Totals, count) + blocks - 1) as usize]);
+            .store(scratch[(scratch_slot(ScratchRegion::Totals, count, blocks) - 1) as usize]);
     }
     if id < count {
         let actor = (id + parameters.settlement_rotation) % count;
@@ -555,10 +579,9 @@ pub(in crate::simulation) fn compact_fill(
             proposals[actor as usize * crate::simulation::storage::layout::ProposalLayout::WORDS];
         if peer != u32::MAX {
             let mut slot =
-                scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] - 1;
+                scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] - 1;
             if block > 0 {
-                slot +=
-                    scratch[(scratch_region(ScratchRegion::Totals, count) + block - 1) as usize];
+                slot += scratch[(scratch_slot(ScratchRegion::Totals, count, block) - 1) as usize];
             }
             scratch[slot as usize] = peer;
             scratch[(count + slot) as usize] = actor;
@@ -575,11 +598,6 @@ pub(in crate::simulation) fn radix_local(
 ) {
     let size = RadixPassSize::new(control, parameters);
     radix_local_digits(scratch, &size, parameters, id, 0, 4u32, 16u32);
-}
-
-#[cube]
-fn alternate_sort_buffer(source: u32, count: u32) -> u32 {
-    2 * count - source
 }
 
 #[cube]
@@ -630,7 +648,7 @@ pub(in crate::simulation) fn radix_local_digits(
             starts[lane] = 0;
             ends[lane] = 0;
         }
-        let mut key = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut key = max_word();
         let mut item = 0u32;
         if id < active_count {
             key = scratch[(source + id) as usize];
@@ -676,11 +694,11 @@ pub(in crate::simulation) fn radix_local_digits(
         if id < active_count {
             scratch[(source + id) as usize] = key;
             scratch[(source + count + id) as usize] = item;
-            scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize] =
+            scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] =
                 UNIT_POS - starts[digit as usize];
         }
         if UNIT_POS < histogram_bins {
-            scratch[(scratch_region(ScratchRegion::Totals, count) + UNIT_POS * blocks + block)
+            scratch[(scratch_slot(ScratchRegion::Totals, count, UNIT_POS * blocks) + block)
                 as usize] = ends[lane] - starts[lane];
         }
     }
@@ -723,15 +741,13 @@ pub(in crate::simulation) fn radix_scatter_digits(
     if id < size.active {
         let blocks = size.blocks;
         let source = parameters.sort_source;
-        let destination = alternate_sort_buffer(source, count);
+        let destination = alternate_source(source, count);
         let key = scratch[(source + id) as usize];
         let digit = (radix_key(key, key_base) >> parameters.sort_width) & ((1u32 << bits) - 1);
         let histogram = digit * blocks + id / CUBE_DIM;
-        let mut target =
-            scratch[(scratch_region(ScratchRegion::RangeLengths, count) + id) as usize];
+        let mut target = scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize];
         if histogram > 0 {
-            target +=
-                scratch[(scratch_region(ScratchRegion::Totals, count) + histogram - 1) as usize];
+            target += scratch[(scratch_slot(ScratchRegion::Totals, count, histogram) - 1) as usize];
         }
         target += radix_histogram_offset(
             scratch,
@@ -761,9 +777,9 @@ fn radix_histogram_offset(
             let tile = (max(histogram, 1) - 1) / histogram_span;
             let mut offset = 0u32;
             if tile > 0 {
-                offset =
-                    scratch[(scratch_region(ScratchRegion::Totals, count) + histogram_bound + tile
-                        - 1) as usize];
+                offset = scratch[(scratch_slot(ScratchRegion::Totals, count, histogram_bound)
+                    + tile
+                    - 1) as usize];
             }
             offset
         }

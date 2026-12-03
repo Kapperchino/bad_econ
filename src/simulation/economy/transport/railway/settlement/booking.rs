@@ -1,9 +1,7 @@
 use super::super::layout::StationAccess;
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::*;
-use crate::simulation::economy::settlement::{
-    INPUT_SLOTS, OrderScratch, input_cost_field, input_good_field, order_slot,
-};
+use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> usize {
@@ -356,7 +354,7 @@ impl FreightSettlementInput {
             let buyer = self.booking_buyer(invocation);
             let status = KernelEventStatus::load(
                 &mut self.scratch,
-                order_slot(OrderScratch::Statuses, self.parameters.count, buyer)
+                scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer)
                     - self.parameters.offset,
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))

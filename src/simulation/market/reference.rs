@@ -3,8 +3,9 @@ use crate::{
     domain::{Good, Market, Phase, PhaseEvidence},
     simulation::{
         Execution, Simulation, Trace,
-        economy::EconomyStage,
-        execute, parallel,
+        economy::{EconomyStage, market::orders::ScratchRegion},
+        execute,
+        parallel::{self, sort::MergePasses},
         storage::{
             buffers::SchedulerBuffers,
             flags::{EventStatus, FaultFlags},
@@ -119,13 +120,18 @@ impl ReferenceRound {
             buffers.run(GroupPrepare, self.count, &parameters);
         }
         buffers.run(GroupSort, active as usize, &parameters);
-        let mut width = simulation.device.workgroup as usize;
-        while width < active as usize {
-            parameters.sort_width = width as u32;
+        let passes = MergePasses::new(
+            simulation.device.workgroup as usize,
+            active as usize,
+            parameters.sort_source as usize,
+            ScratchRegion::AlternatePeers.start(self.count),
+        );
+        passes.for_each(|pass| {
+            parameters.sort_width = pass.width as u32;
+            parameters.sort_source = pass.source as u32;
             buffers.run(GroupMerge, active as usize, &parameters);
-            parameters.sort_source = 2 * self.count as u32 - parameters.sort_source;
-            width *= 2;
-        }
+        });
+        parameters.sort_source = passes.output() as u32;
         buffers.run(GroupExecute, active as usize, &parameters);
         if let Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household =
             self.market
@@ -136,7 +142,7 @@ impl ReferenceRound {
         FaultFlags::new(counters.faults)?.into_result()?;
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
         evidence.events += counters.completed as usize;
-        parameters.status_start = 4 * self.count as u32;
+        parameters.status_start = ScratchRegion::Statuses.start(self.count) as u32;
         if simulation.records_market_feedback(self.market) {
             simulation.feedback_operation(RecordFeedback, self.count, &parameters);
         }

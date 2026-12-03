@@ -313,7 +313,7 @@ fn publish_bids(
         let mut economy = EconomyView::new(state, actors, &config);
         let mut budget = zero();
         let mut quantity = zero();
-        let mut unit_price = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut unit_price = max_word();
         let open = comptime!(round == BidRound::Open)
             || control[orders::PREPARATION_ACTORS_WORD].load() > 0;
         if open

@@ -201,7 +201,7 @@ pub(in crate::simulation::economy) fn index_prices(
     let cells = config.spatial_side * config.spatial_side;
     let count = spatial[cells as usize];
     let block = grid_cube() as u32;
-    let mut quote = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut quote = max_word();
     let mut member = block * DISCOVERY_BLOCK + UNIT_POS;
     while member < min((block + 1) * DISCOVERY_BLOCK, count) {
         let actor = spatial[(cells + 1 + member) as usize];

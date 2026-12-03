@@ -133,14 +133,14 @@ fn record_word(summary: u32, word: u32) -> u32 {
     let entries = Code::<CacheEntries>::load(summary >> CACHE_ENTRIES_SHIFT);
     let first = (summary >> CACHE_SUMMARY_SHIFT) & CACHE_WORD_MASK;
     let updated = match entries.bits() {
-        CacheEntries::EMPTY_WORD => code_var::<CacheEntries>(CacheEntries::SingleWord),
+        CacheEntries::EMPTY_WORD => code_word::<CacheEntries>(CacheEntries::SingleWord),
         CacheEntries::SINGLE_WORD => Code::<CacheEntries>::select(
             first == word,
             Code::<CacheEntries>::of(CacheEntries::SingleWord),
             Code::<CacheEntries>::of(CacheEntries::MultipleWords),
         )
         .bits(),
-        _ => code_var::<CacheEntries>(CacheEntries::MultipleWords),
+        _ => code_word::<CacheEntries>(CacheEntries::MultipleWords),
     };
     let first = select(entries.is(CacheEntries::Empty), word, first);
     (summary & !CACHE_SUMMARY_MASK)
@@ -203,8 +203,8 @@ pub(super) fn sort(
             }
         }
         if UNIT_POS == 0 {
-            ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-                SupplyRegion::SortedMembers,
+            ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+                ScratchRegion::SORTED_MEMBERS,
                 count,
                 prefix.total,
             );
@@ -214,8 +214,8 @@ pub(super) fn sort(
             while position < count {
                 let saved = Columns::<ConsumerColumn>::new(&*searches, config.actors)
                     .get(ConsumerColumn::SAVED_DIRECTORY, position);
-                ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-                    SupplyRegion::SortedMembers,
+                ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+                    ScratchRegion::SORTED_MEMBERS,
                     position,
                     saved,
                 );
@@ -226,10 +226,10 @@ pub(super) fn sort(
             let length = 1u32 << (32 - (count - 1).leading_zeros());
             let mut position = UNIT_POS;
             while position < length {
-                let mut packed = u32::new(comptime!(i64::from(u32::MAX)));
+                let mut packed = max_word();
                 if position < count {
-                    packed = (Columns::<SupplyRegion>::new(&*scratch, config.actors)
-                        .get(SupplyRegion::EmptyKeys, position)
+                    packed = (Columns::<ScratchRegion>::new(&*scratch, config.actors)
+                        .get(ScratchRegion::EMPTY_KEYS, position)
                         << 11)
                         | position;
                 }
@@ -261,8 +261,8 @@ pub(super) fn sort(
             let mut position = UNIT_POS;
             while position < count {
                 let member = members[position as usize] & (LIMIT - 1);
-                ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-                    SupplyRegion::SortedMembers,
+                ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+                    ScratchRegion::SORTED_MEMBERS,
                     position,
                     member,
                 );
@@ -290,18 +290,18 @@ pub(super) fn sort_scalar(
     let count = spatial[(config.spatial_side * config.spatial_side) as usize];
     let member = grid_position() as u32;
     if member < count && count <= LIMIT {
-        let keys = Columns::<SupplyRegion>::new(&*scratch, config.actors);
-        let key = keys.get(SupplyRegion::EmptyKeys, member);
+        let keys = Columns::<ScratchRegion>::new(&*scratch, config.actors);
+        let key = keys.get(ScratchRegion::EMPTY_KEYS, member);
         let mut rank = 0u32;
         let mut stocked_rank = 0u32;
         for other in 0..count {
-            let other_key = keys.get(SupplyRegion::EmptyKeys, other);
+            let other_key = keys.get(ScratchRegion::EMPTY_KEYS, other);
             rank += u32::cast_from(other_key < key || other_key == key && other < member);
             stocked_rank +=
                 u32::cast_from(other < member && index::Supply::load(&*scratch, other).offered);
         }
-        ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-            SupplyRegion::SortedMembers,
+        ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+            ScratchRegion::SORTED_MEMBERS,
             rank,
             member,
         );
@@ -317,8 +317,8 @@ pub(super) fn sort_scalar(
             for other in 0..count {
                 total += u32::cast_from(index::Supply::load(&*scratch, other).offered);
             }
-            ColumnsMut::<SupplyRegion>::new(scratch, config.actors).set(
-                SupplyRegion::SortedMembers,
+            ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
+                ScratchRegion::SORTED_MEMBERS,
                 count,
                 total,
             );
@@ -338,13 +338,13 @@ fn write_bound(
     #[comptime] mode: parallel::ScanMode,
 ) {
     let cells = config.spatial_side * config.spatial_side;
-    let mut price = u32::new(comptime!(i64::from(u32::MAX)));
-    let mut min_x = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut price = max_word();
+    let mut min_x = max_word();
     let mut max_x = 0u32;
-    let mut min_y = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut min_y = max_word();
     let mut max_y = 0u32;
     let mut stocked = 0u32;
-    let mut minimum_quote = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut minimum_quote = max_word();
     let mut position = start;
     let mut stride = 1u32;
     let mut writer = true;
@@ -354,8 +354,8 @@ fn write_bound(
         writer = UNIT_POS_PLANE == 0;
     }
     while position < end {
-        let member = Columns::<SupplyRegion>::new(&*scratch, config.actors)
-            .get(SupplyRegion::SortedMembers, position);
+        let member = Columns::<ScratchRegion>::new(&*scratch, config.actors)
+            .get(ScratchRegion::SORTED_MEMBERS, position);
         let supply = index::Supply::load(&*scratch, member);
         stocked += u32::cast_from(supply.offered);
         if (supply.offered || supply.producer) && supply.quote > 0 {
@@ -383,8 +383,7 @@ fn write_bound(
         minimum_quote = plane_min(minimum_quote);
     }
     if writer {
-        let base =
-            column_word::<SupplyRegion>(SupplyRegion::BoundsTree, config.actors, node * FIELDS);
+        let base = scratch_slot(ScratchRegion::BoundsTree, config.actors, node * FIELDS);
         scratch[(base + comptime!(Bound::Price as u32)) as usize] = price;
         scratch[(base + comptime!(Bound::MinX as u32)) as usize] = min_x;
         scratch[(base + comptime!(Bound::MaxX as u32)) as usize] = max_x;
@@ -488,8 +487,8 @@ impl<'a> EmptySuppliers<'a> {
     pub(super) fn affordable(&self, cash: Ticks) -> bool {
         let mut affordable = true;
         if tree(self.config, self.count) {
-            let quote = self.scratch[column_word::<SupplyRegion>(
-                SupplyRegion::BoundsTree,
+            let quote = self.scratch[scratch_slot(
+                ScratchRegion::BoundsTree,
                 self.config.actors,
                 FIELDS + comptime!(Bound::MinimumQuote as u32),
             ) as usize];
@@ -505,8 +504,8 @@ impl<'a> EmptySuppliers<'a> {
             stocked = select(
                 count == 0,
                 0u32,
-                Columns::<SupplyRegion>::new(self.scratch, self.config.actors)
-                    .get(SupplyRegion::SortedMembers, count),
+                Columns::<ScratchRegion>::new(self.scratch, self.config.actors)
+                    .get(ScratchRegion::SORTED_MEMBERS, count),
             );
         }
         stocked
@@ -518,9 +517,9 @@ impl<'a> EmptySuppliers<'a> {
         let mut high = count;
         while low < high {
             let middle = (low + high) / 2;
-            let regions = Columns::<SupplyRegion>::new(self.scratch, self.config.actors);
-            let member = regions.get(SupplyRegion::SortedMembers, middle);
-            let key = regions.get(SupplyRegion::EmptyKeys, member);
+            let regions = Columns::<ScratchRegion>::new(self.scratch, self.config.actors);
+            let member = regions.get(ScratchRegion::SORTED_MEMBERS, middle);
+            let key = regions.get(ScratchRegion::EMPTY_KEYS, member);
             if key < target {
                 low = middle + 1;
             } else {
@@ -533,8 +532,7 @@ impl<'a> EmptySuppliers<'a> {
     fn possible(&self, node: u32, buyer: &Buyer, winner: &Winner) -> bool {
         let config = self.config;
         let scratch = self.scratch;
-        let base =
-            column_word::<SupplyRegion>(SupplyRegion::BoundsTree, config.actors, node * FIELDS);
+        let base = scratch_slot(ScratchRegion::BoundsTree, config.actors, node * FIELDS);
         let price = scratch[(base + comptime!(Bound::Price as u32)) as usize];
         let mut possible = false;
         if price != u32::MAX && !lt(buyer.cash, ticks(price, 0)) {
@@ -566,8 +564,8 @@ impl<'a> EmptySuppliers<'a> {
         let count = self.count;
         let rotation = buyer.rotation % max(count, 1);
         for position in block * BLOCK..min((block + 1) * BLOCK, count) {
-            let member = Columns::<SupplyRegion>::new(scratch, config.actors)
-                .get(SupplyRegion::SortedMembers, position);
+            let member = Columns::<ScratchRegion>::new(scratch, config.actors)
+                .get(ScratchRegion::SORTED_MEMBERS, position);
             let supply = index::Supply::load(scratch, member);
             let seller = spatial[(cells + 1 + member) as usize];
             let empty_listing = supply.empty_listing();
@@ -636,9 +634,9 @@ impl<'a> EmptySuppliers<'a> {
         let mut winner = Winner {
             actor: no_actor(),
             trip: 0u32,
-            score: u32::new(comptime!(i64::from(u32::MAX))),
-            cell: u32::new(comptime!(i64::from(u32::MAX))),
-            rank: u32::new(comptime!(i64::from(u32::MAX))),
+            score: max_word(),
+            cell: max_word(),
+            rank: max_word(),
             summary: cache_header,
         };
         if tree(config, count) {

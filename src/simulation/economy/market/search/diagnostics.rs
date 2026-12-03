@@ -385,7 +385,8 @@ fn record_deliveries(
     let slot = grid_position() as u32;
     if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
         let buyer = scratch[(source + count + slot) as usize];
-        let status = KernelEventStatus::load(scratch, 4 * count + buyer);
+        let status =
+            KernelEventStatus::load(scratch, scratch_slot(ScratchRegion::Statuses, count, buyer));
         if status.contains(comptime!(EventStatus::Accepted)) {
             let at = buyer as usize * ProposalLayout::WORDS;
             let q = native(ticks(

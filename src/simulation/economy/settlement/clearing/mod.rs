@@ -1,4 +1,4 @@
-use super::{INPUT_SLOTS, OrderScratch, input_cost_field, input_good_field, order_slot};
+use super::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;
@@ -29,7 +29,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
         let other = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
         let status = KernelEventStatus::load(
             scratch,
-            order_slot(OrderScratch::Statuses, parameters.count, id),
+            scratch_slot(ScratchRegion::Statuses, parameters.count, id),
         );
         let eligible = match comptime!(posting) {
             Posting::CheckActor => other != NO_ACTOR,
@@ -46,7 +46,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
             };
             status.store(
                 scratch,
-                order_slot(OrderScratch::Statuses, parameters.count, id),
+                scratch_slot(ScratchRegion::Statuses, parameters.count, id),
             );
         }
     }
@@ -131,7 +131,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
             economy.ledger.set(Field::Cash, actor, minus(cash, total));
             economy.ledger.set_at(good, actor, stock.value);
             economy.ledger.set(Field::Purchased, actor, purchased.value);
-            if good == comptime!(Good::Bread as u32) {
+            if good == good_word(Good::Bread) {
                 economy.ledger.set(Field::FoodPrice, actor, price);
             }
         }
@@ -239,10 +239,10 @@ fn receive_shipment(
 fn empty_seller_bulk(config: &EconomyConfig, parameters: &EconomyParameters) -> bool {
     let good = parameters.traded_good();
     comptime!(config.cohorts == Feature::Enabled)
-        || good == comptime!(Good::Coal as u32)
-        || good == comptime!(Good::Wood as u32)
-        || good == comptime!(Good::LuxuryClothes as u32)
-        || good == comptime!(Good::LuxuryFurniture as u32)
+        || good == good_word(Good::Coal)
+        || good == good_word(Good::Wood)
+        || good == good_word(Good::LuxuryClothes)
+        || good == good_word(Good::LuxuryFurniture)
 }
 
 #[cube]

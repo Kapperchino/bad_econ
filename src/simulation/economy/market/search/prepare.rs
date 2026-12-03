@@ -68,8 +68,10 @@ impl SearchInput {
                     .get(SearchColumn::Prepared, invocation);
             }
             if comptime!(status_reset == StatusReset::Full) {
-                KernelEventStatus::new(comptime!(EventStatus::Inactive))
-                    .store(scratch, 4 * config.actors + invocation);
+                KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+                    scratch,
+                    scratch_slot(ScratchRegion::Statuses, config.actors, invocation),
+                );
             }
             let market = comptime!(parameters.market);
             if comptime!(
@@ -111,9 +113,7 @@ impl SearchInput {
                 _ => u32::new(1),
             };
             let preparation = match comptime!(round) {
-                PreparationRound::Selected => {
-                    Code::<Preparation>::load(code_var::<Preparation>(Preparation::Demand))
-                }
+                PreparationRound::Selected => Code::<Preparation>::of(Preparation::Demand),
                 _ => Code::<Preparation>::select(
                     household_demand == 0
                         && k.is_household()
@@ -240,7 +240,7 @@ impl SearchInput {
                     }
                     if searching {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
-                            let mut candidates = u32::new(comptime!(u32::MAX as i64));
+                            let mut candidates = max_word();
                             if comptime!(self.program.local_shops == Feature::Enabled)
                                 && k.is_household()
                             {

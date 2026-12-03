@@ -276,7 +276,8 @@ fn fulfilled_orders(
     let mut accepted = 0u32;
     while slot < constructed {
         let actor = scratch[(source + count + slot) as usize];
-        let status = KernelEventStatus::load(scratch, 4 * count + actor);
+        let status =
+            KernelEventStatus::load(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
         accepted += u32::cast_from(status.contains(comptime!(EventStatus::Accepted)));
         slot += CUBE_DIM;
     }
@@ -598,7 +599,7 @@ fn allocate_plane(
     if PLANE_POS == 0 {
         let lane = UNIT_POS_PLANE;
         let rotation = parameters.settlement_rotation;
-        let mut key = u32::new(u32::MAX as i64);
+        let mut key = max_word();
         if lane < count {
             key = scratch[(start + lane) as usize] - rotation;
         }

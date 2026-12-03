@@ -1,7 +1,10 @@
-use super::orders;
+use super::orders::{self, ScratchRegion, scratch_slot};
 use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
+use crate::simulation::parallel::search::{
+    Midpoint, SortedProbe, SortedProbeExpand, partition_point,
+};
 use crate::simulation::{
     Device,
     economy::parameters::EconomyParameters,
@@ -206,10 +209,7 @@ impl<'a> TileOrders for InputTileOrders<'a> {
         crate::simulation::storage::flags::KernelEventStatus::new(comptime!(
             crate::simulation::storage::flags::EventStatus::Inactive
         ))
-        .store(
-            scratch,
-            orders::scratch_region(orders::ScratchRegion::Statuses, count) + actor,
-        );
+        .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
         let priority = select(
             actor >= rotation,
             actor - rotation,
@@ -225,16 +225,14 @@ impl<'a> TileOrders for InputTileOrders<'a> {
         let rotated = pair_low(key) + self.rotation;
         let previous = keys[(max(slot, 1) - 1) as usize];
         let first = slot == 0 || pair_high(previous) != peer;
-        scratch[(orders::scratch_region(orders::ScratchRegion::Peers, count) + slot) as usize] =
-            peer;
-        scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count) + slot) as usize] =
+        scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
+        scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] =
             select(rotated < count, rotated, rotated - count);
-        scratch
-            [(orders::scratch_region(orders::ScratchRegion::RangeStarts, count) + slot) as usize] =
+        scratch[scratch_slot(ScratchRegion::RangeStarts, count, slot) as usize] =
             select(first, slot, u32::MAX);
         if first {
-            scratch[(orders::scratch_region(orders::ScratchRegion::RangeLengths, count) + slot)
-                as usize] = seller_range_length(keys, slot, orders, peer);
+            scratch[scratch_slot(ScratchRegion::RangeLengths, count, slot) as usize] =
+                seller_range_length(keys, slot, orders, peer);
         }
     }
 }
@@ -283,8 +281,7 @@ struct CheckoutTileOrders {
 impl TileOrders for CheckoutTileOrders {
     fn key(&self, scratch: &mut [u32], slot: u32) -> u64 {
         pack_pair(
-            scratch[(orders::scratch_region(orders::ScratchRegion::Peers, self.count) + slot)
-                as usize],
+            scratch[scratch_slot(ScratchRegion::Peers, self.count, slot) as usize],
             slot,
         )
     }
@@ -292,11 +289,9 @@ impl TileOrders for CheckoutTileOrders {
     fn emit(&self, scratch: &mut [u32], keys: &Shared<[u64]>, slot: u32, _orders: u32) {
         let count = self.count;
         let key = keys[slot as usize];
-        scratch[(orders::scratch_region(orders::ScratchRegion::AlternatePeers, count) + slot)
-            as usize] = pair_high(key);
-        scratch[(orders::scratch_region(orders::ScratchRegion::AlternateBuyers, count) + slot)
-            as usize] = scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count)
-            + pair_low(key)) as usize];
+        scratch[scratch_slot(ScratchRegion::AlternatePeers, count, slot) as usize] = pair_high(key);
+        scratch[scratch_slot(ScratchRegion::AlternateBuyers, count, slot) as usize] =
+            scratch[scratch_slot(ScratchRegion::Buyers, count, pair_low(key)) as usize];
     }
 }
 
@@ -307,22 +302,29 @@ fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     sort_tile::<CheckoutTileOrders>(&tile, scratch, orders, CHECKOUT_TILE);
 }
 
+#[derive(CubeType)]
+struct SellerKeys<'a> {
+    keys: &'a Shared<[u64]>,
+    seller: u32,
+}
+
 #[cube]
-pub(in crate::simulation::economy) fn seller_range_length(
-    keys: &Shared<[u64]>,
+impl<'a> SortedProbe for SellerKeys<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        pair_high(self.keys[index as usize]) == self.seller
+    }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn seller_range_length<'a>(
+    keys: &'a Shared<[u64]>,
     start: u32,
     orders: u32,
     seller: u32,
 ) -> u32 {
-    let mut low = start + 1;
-    let mut high = orders;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let same = pair_high(keys[middle as usize]) == seller;
-        low = select(same, middle + 1, low);
-        high = select(same, high, middle);
-    }
-    low - start
+    let probe = SellerKeys::<'a> { keys, seller };
+    partition_point::<SellerKeys<'a>>(&probe, start + 1, orders, comptime!(Midpoint::Offset))
+        - start
 }
 
 #[cube]
@@ -515,9 +517,11 @@ fn encode_keys(
             let groups = capacity.div_ceil(layout.source_workgroup as usize);
             let dim = CubeDim::new_1d(layout.source_workgroup);
             match (device.capabilities.backend, groups) {
-                (Backend::Metal, 257..) => {
-                    sort_blocks::launch(&device.client, CubeCount::Static(256, 1, 1), dim, input)
-                }
+                (Backend::Metal, 257..) => SortBlocks::launch(
+                    device,
+                    LaunchShape::new(CubeCount::Static(256, 1, 1), dim),
+                    input,
+                ),
                 _ => RadixSort::launch(
                     device,
                     LaunchShape::new(
@@ -652,17 +656,23 @@ impl Kernel for RadixSort {
     }
 }
 
-#[cube(launch)]
-fn sort_blocks(mut input: SortInput) {
-    if orders::faults_clear(&input.control) {
-        let size = orders::RadixPassSize::new(&input.control, &input.parameters);
-        let mut group = grid_cube() as u32;
-        while group < size.blocks {
-            input.sort(group * CUBE_DIM + UNIT_POS, &size);
-            if comptime!(input.stage == SortStage::Local) {
-                sync_cube();
+struct SortBlocks;
+
+#[cube]
+impl Kernel for SortBlocks {
+    type Input = SortInput;
+
+    fn execute(mut input: SortInput) {
+        if orders::faults_clear(&input.control) {
+            let size = orders::RadixPassSize::new(&input.control, &input.parameters);
+            let mut group = grid_cube() as u32;
+            while group < size.blocks {
+                input.sort(group * CUBE_DIM + UNIT_POS, &size);
+                if comptime!(input.stage == SortStage::Local) {
+                    sync_cube();
+                }
+                group += grid_cubes() as u32;
             }
-            group += grid_cubes() as u32;
         }
     }
 }

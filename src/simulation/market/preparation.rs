@@ -219,7 +219,7 @@ impl MarketRound<'_> {
         parallel::scan(
             &simulation.device,
             &simulation.work.scratch,
-            7 * self.count,
+            orders::ScratchRegion::Totals.start(self.count),
             self.count.div_ceil(simulation.device.workgroup as usize),
         );
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);

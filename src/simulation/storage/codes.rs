@@ -21,6 +21,11 @@ pub fn no_actor() -> u32 {
 }
 
 #[cube]
+pub fn max_word() -> u32 {
+    u32::new(comptime!(i64::from(u32::MAX)))
+}
+
+#[cube]
 pub fn assigned_row(assignment: u32) -> u32 {
     max(assignment, 1) - 1
 }

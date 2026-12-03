@@ -360,11 +360,11 @@ impl Relationship {
         value: Ticks,
         #[comptime] lanes: pricing::SearchLanes,
     ) -> bool {
-        let mut existing = u32::new(u32::MAX as i64);
-        let mut weakest = u32::new(0);
+        let mut existing = max_word();
+        let mut weakest = 0u32;
         let mut weakest_importance = ticks(u32::MAX, u32::MAX);
-        let mut same = u32::new(0);
-        let mut weakest_same = u32::new(0);
+        let mut same = 0u32;
+        let mut weakest_same = 0u32;
         let mut same_importance = ticks(u32::MAX, u32::MAX);
         let mut current = zero();
         let mut previous_value = zero();

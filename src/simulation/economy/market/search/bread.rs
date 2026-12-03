@@ -137,7 +137,7 @@ fn cheapest(
     let shops = Columns::<ShopColumn>::new(&input.searches, actors);
     let count = lists.get(BreadColumn::Counts, comptime!(list.count().row()));
     let cursor = (input.parameters.settlement_rotation + buyer) % max(stores, 1);
-    let mut best = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut best = max_word();
     let mut rank = stores;
     let mut pickup = Pickup {
         member: NO_ACTOR,
@@ -287,7 +287,7 @@ pub(super) fn place(input: &mut SearchInput) {
                 );
                 status.store(
                     &mut input.scratch,
-                    column_word::<OrderRegion>(OrderRegion::EventStatus, actors, buyer),
+                    scratch_slot(ScratchRegion::Statuses, actors, buyer),
                 );
             }
         } else {
@@ -314,11 +314,11 @@ pub(super) fn fill(input: &mut SearchInput) {
     let count = input.config.actors;
     let source = input.parameters.sort_source;
     while group < groups {
-        let start =
-            Columns::<OrderRegion>::new(&input.scratch, count).get(OrderRegion::GroupStarts, group);
+        let start = Columns::<ScratchRegion>::new(&input.scratch, count)
+            .get(ScratchRegion::RangeStarts, group);
         if start < count {
-            let length = Columns::<OrderRegion>::new(&input.scratch, count)
-                .get(OrderRegion::GroupLengths, group);
+            let length = Columns::<ScratchRegion>::new(&input.scratch, count)
+                .get(ScratchRegion::RangeLengths, group);
             let end = start + length;
             let seller = input.scratch[(source + start) as usize];
             let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -350,7 +350,7 @@ pub(super) fn fill(input: &mut SearchInput) {
                         }
                         let status = KernelEventStatus::load(
                             &mut input.scratch,
-                            column_word::<OrderRegion>(OrderRegion::EventStatus, count, buyer),
+                            scratch_slot(ScratchRegion::Statuses, count, buyer),
                         );
                         allowed = select(
                             status.contains(comptime!(EventStatus::Accepted)),
@@ -378,8 +378,8 @@ pub(super) fn fill(input: &mut SearchInput) {
                         shop.store(&mut economy, &input.parameters, seller);
                         input.control[orders::BREAD_FILLED_WORD].store(1);
                     }
-                    ColumnsMut::<OrderRegion>::new(&mut input.scratch, count).set(
-                        OrderRegion::FillCursors,
+                    ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
+                        ScratchRegion::FILL_CURSORS,
                         seller,
                         cursor,
                     );
