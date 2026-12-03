@@ -21,7 +21,7 @@ pub(in crate::simulation::economy) fn record_feedback(
         #[cfg(test)]
         _ => parameters.count,
     };
-    if id < count && feedback[CONSTRUCTED_EVENTS_WORD].load() == 0 {
+    if id < count && feedback[orders::FEEDBACK_LATCHED_FAULTS_WORD].load() == 0 {
         let source = feedback[orders::FEEDBACK_SOURCE_WORD].load();
         let index = match comptime!(parameters.discovery) {
             Discovery::Indexed => {

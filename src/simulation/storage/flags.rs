@@ -1,6 +1,8 @@
+use super::layout::SummaryLayout;
+use super::rows::word_layout;
 use super::words::{Ticks, equal, lt};
 use crate::domain::{Good, Market};
-use crate::ledger::{AuthorizationFlags, Decision};
+use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
@@ -12,9 +14,59 @@ pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
 pub const DEPENDENCY_FLAGS_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const CONSTRUCTED_EVENTS_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize = CONTROL_WORDS + 5;
-pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize = CONTROL_WORDS + 6;
+pub const CONSTRUCTED_EVENTS_WORD: usize = DEPENDENCY_FLAGS_WORD;
+
+word_layout!(
+    pub(in crate::simulation) struct MarketControlLayout {
+        scheduler: ControlLayout => SCHEDULER,
+        latch: u32 => LATCH,
+        range_slots: u32 => RANGE_SLOTS,
+        searches: u32 => SEARCHES,
+        preparation_actors: u32 => PREPARATION_ACTORS,
+        wide_orders: u32 => WIDE_ORDERS,
+        claim_capacity: TickLayout => CLAIM_CAPACITY,
+        minimum_quote: u32 => MINIMUM_QUOTE,
+        grain_firms: u32 => GRAIN_FIRMS,
+        unmatched: u32 => UNMATCHED,
+        bread_filled: u32 => BREAD_FILLED,
+    }
+);
+pub(in crate::simulation) const LATCH_WORD: usize = MarketControlLayout::LATCH;
+pub(in crate::simulation) const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
+pub(in crate::simulation) const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
+pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize =
+    MarketControlLayout::PREPARATION_ACTORS;
+pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
+pub(in crate::simulation) const INPUT_RAIL_WORD: usize = WIDE_ORDERS_WORD;
+pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize =
+    MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
+pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize =
+    MarketControlLayout::CLAIM_CAPACITY + TickLayout::HIGH;
+pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
+pub(in crate::simulation) const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
+pub(in crate::simulation) const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
+pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
+pub(in crate::simulation) const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
+const _: () = assert!(
+    MarketControlLayout::SCHEDULER == 0
+        && LATCH_WORD == CONTROL_WORDS
+        && MarketControlLayout::WORDS <= SummaryLayout::WEALTH_START + SummaryLayout::WEALTH_BINS
+);
+
+word_layout!(
+    pub(in crate::simulation) struct FeedbackHeader {
+        events: u32 => EVENTS,
+        faults: u32 => FAULTS,
+        source: u32 => SOURCE,
+        latched_faults: u32 => LATCHED_FAULTS,
+    }
+);
+pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
+pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
+pub(in crate::simulation) const FEEDBACK_LATCHED_FAULTS_WORD: usize =
+    FeedbackHeader::LATCHED_FAULTS;
+const _: () =
+    assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

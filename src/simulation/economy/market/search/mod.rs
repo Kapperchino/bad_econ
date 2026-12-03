@@ -39,15 +39,13 @@ mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
 pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
 
-pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = CONTROL_WORDS + 7;
-pub(in crate::simulation) const INPUT_RAIL_WORD: usize = orders::WIDE_ORDERS_WORD;
-pub(in crate::simulation) const UNMATCHED_WORD: usize = CONTROL_WORDS + 9;
+pub(in crate::simulation) use crate::simulation::storage::flags::{
+    BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
+};
 pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
-pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
 const UNMATCHED_FIELD: u32 = 13;
 pub(in crate::simulation::economy) const BREAD_PRIORITY_FIELD: u32 = 10;
 pub(in crate::simulation) const INPUT_BUYERS_FIELD: u32 = 12;
-pub(in crate::simulation) const GRAIN_FIRMS_WORD: usize = CONTROL_WORDS + 8;
 
 #[cfg(test)]
 mod tests;

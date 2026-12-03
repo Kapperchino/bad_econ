@@ -14,14 +14,10 @@ use cubecl::prelude::*;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::simulation) const LATCH_WORD: usize = CONTROL_WORDS;
-pub(in crate::simulation) const RANGE_SLOTS_WORD: usize = CONTROL_WORDS + 1;
-pub(in crate::simulation) const SEARCHES_WORD: usize = CONTROL_WORDS + 2;
-pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize = CONTROL_WORDS + 3;
-pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = CONTROL_WORDS + 4;
-pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = PROGRESS_WORD;
-pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = COMPLETED_WORD;
-pub(in crate::simulation) const BREAD_FILLED_WORD: usize = CONTROL_WORDS + 10;
+pub(in crate::simulation) use crate::simulation::storage::flags::{
+    BREAD_FILLED_WORD, FEEDBACK_EVENTS_WORD, FEEDBACK_LATCHED_FAULTS_WORD, FEEDBACK_SOURCE_WORD,
+    LATCH_WORD, PREPARATION_ACTORS_WORD, RANGE_SLOTS_WORD, SEARCHES_WORD, WIDE_ORDERS_WORD,
+};
 const MAX_RANGE_SPACING: u32 = 32;
 pub(in crate::simulation) const SEARCH_DISPATCH: usize = 0;
 pub(in crate::simulation) const SORT_DISPATCH: usize = 3;
@@ -799,7 +795,7 @@ fn latch_feedback(
             comptime!(FeedbackSource::Constructed as u32),
         ),
     };
-    feedback[CONSTRUCTED_EVENTS_WORD].store(control[FAULT_WORD].load());
+    feedback[FEEDBACK_LATCHED_FAULTS_WORD].store(control[FAULT_WORD].load());
     feedback[FEEDBACK_SOURCE_WORD].store(source);
     let count = select(
         source == comptime!(FeedbackSource::Searches as u32),
