@@ -14,7 +14,7 @@ use self::{
 };
 use super::{
     Device,
-    gpu::batch::{ControlBuffer, ControlReading},
+    gpu::control::{ControlBuffer, ControlWords},
     storage::{codes::ConsentCode, flags::CONTROL_WORDS},
     system::System,
 };
@@ -783,7 +783,7 @@ impl ResearchRuntime {
             (self.control.tensor(), CONTROL_WORDS),
             (&self.summary, SummaryLayout::WORDS),
         ])?;
-        ControlReading::from(control).faults()?;
+        ControlWords::from(control).faults()?;
         Ok(Self::decode_summary(&words))
     }
 

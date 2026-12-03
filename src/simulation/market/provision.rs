@@ -11,8 +11,9 @@ use crate::simulation::{
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
+    gpu::control::ControlWords,
     settlement,
-    storage::flags::{CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultFlags},
+    storage::flags::{CONTROL_WORDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -238,7 +239,7 @@ impl Simulation {
         self.device.write(&table, &clock);
         round.submit_checkout_continuation(self, queue)?;
         Ok(
-            match super::ControlWords::single(self, orders::BREAD_FILLED_WORD)? {
+            match ControlWords::single(&self.device, &self.control, orders::BREAD_FILLED_WORD)? {
                 0 => MatchingState::Exhausted,
                 _ => MatchingState::BreadOrders { capacity, queue },
             },
@@ -323,7 +324,7 @@ impl Simulation {
             (&self.work.feedback, FAULT_WORD + 1),
             (&self.control, CONTROL_WORDS),
         ])?;
-        self.record_market_result(*ControlLayout::new(&cartage)?, evidence)?;
+        self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;
         let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
         faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);

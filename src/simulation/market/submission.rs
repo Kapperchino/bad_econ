@@ -1,6 +1,6 @@
 use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
-use super::{ControlWords, FreightExecution, InputOrders, MarketRound, StageTiming};
+use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::Backend;
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
             parameters::MarketClock,
             transport::railway::RouteAvailability,
         },
+        gpu::control::ControlWords,
         runtime::profiling::MarketProfile,
         storage::flags,
     },
@@ -295,13 +296,16 @@ impl MarketRound<'_> {
 
 impl Simulation {
     fn observe_input_orders(&mut self) -> Result<InputActivity> {
-        let words =
-            ControlWords::read(self, flags::CONSTRUCTED_EVENTS_WORD, flags::INPUT_RAIL_WORD)?;
+        let words = ControlWords::read(
+            &self.device,
+            &self.control,
+            flags::CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
+        )?;
         Ok(InputActivity {
-            candidates: words.word(flags::PREPARATION_ACTORS_WORD) as usize,
+            candidates: words.word(flags::PREPARATION_ACTORS_WORD)? as usize,
             orders: InputOrders {
-                count: words.word(flags::CONSTRUCTED_EVENTS_WORD) as usize,
-                routing: match words.word(flags::INPUT_RAIL_WORD) {
+                count: words.word(flags::CONSTRUCTED_EVENTS_WORD)? as usize,
+                routing: match words.word(flags::INPUT_RAIL_WORD)? {
                     0 => RouteAvailability::Dormant,
                     _ => RouteAvailability::Available,
                 },

@@ -13,8 +13,9 @@ pub const CONTROL_WORDS: usize = size_of::<ControlLayout>() / size_of::<u32>();
 pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::<u32>();
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
-pub const DEPENDENCY_FLAGS_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const CONSTRUCTED_EVENTS_WORD: usize = DEPENDENCY_FLAGS_WORD;
+pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
+pub const DEPENDENCY_FLAGS_WORD: usize = PHASE_DATA_WORD;
+pub const CONSTRUCTED_EVENTS_WORD: usize = PHASE_DATA_WORD;
 
 word_layout!(
     pub(in crate::simulation) struct MarketControlLayout {
@@ -75,14 +76,6 @@ pub struct ControlLayout {
     pub faults: u32,
     pub completed: u32,
     pub phase_data: u32,
-}
-impl ControlLayout {
-    pub fn new(words: &[u32]) -> Result<&Self> {
-        let record = words
-            .get(..CONTROL_WORDS)
-            .context("incomplete scheduler control record")?;
-        Ok(bytemuck::from_bytes(bytemuck::cast_slice(record)))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -185,9 +178,10 @@ pub struct SchedulerControl {
     pub completed: usize,
     pub dependencies: BitFlags<DependencyFlag>,
 }
-impl SchedulerControl {
-    pub fn new(words: &[u32]) -> Result<Self> {
-        let record = ControlLayout::new(words)?;
+impl TryFrom<ControlLayout> for SchedulerControl {
+    type Error = anyhow::Error;
+
+    fn try_from(record: ControlLayout) -> Result<Self> {
         Ok(Self {
             progress: record.progress as usize,
             faults: FaultFlags::new(record.faults)?,
@@ -196,6 +190,9 @@ impl SchedulerControl {
                 .context("unknown dependency flags")?,
         })
     }
+}
+
+impl SchedulerControl {
     pub fn shape(&self) -> DependencyShape {
         match self.dependencies.is_empty() {
             true => DependencyShape::Chains,
@@ -371,7 +368,10 @@ impl KernelEventStatus {
 mod tests {
     use super::*;
     use crate::simulation::system::AsBufferArg;
-    use crate::simulation::{Device, gpu::device::TEST_WORKGROUP};
+    use crate::simulation::{
+        Device,
+        gpu::{control::ControlWords, device::TEST_WORKGROUP},
+    };
 
     #[cube(launch)]
     fn concurrent_flags(control: &[Atomic<u32>]) {
@@ -406,7 +406,7 @@ mod tests {
             CubeDim::new_1d(TEST_WORKGROUP),
             control.buffer_arg(),
         );
-        let result = SchedulerControl::new(&device.read(&control)?)?;
+        let result = ControlWords::from(device.read(&control)?).scheduler()?;
         assert_eq!(result.faults, FaultFlags::all());
         assert_eq!(result.dependencies, BitFlags::all());
         assert_eq!(result.progress, 0);

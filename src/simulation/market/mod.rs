@@ -26,8 +26,9 @@ use crate::{
             policy::MATCHING_ROUNDS,
             transport::railway::RouteAvailability,
         },
+        gpu::control::ControlWords,
         runtime::profiling::MarketProfile,
-        storage::flags::{self, CONTROL_WORDS, ControlLayout, EventStatus},
+        storage::flags::{self, ControlLayout, EventStatus},
         system::{LaunchShape, System},
     },
 };
@@ -187,30 +188,6 @@ enum StageTiming {
 struct InputOrders {
     count: usize,
     routing: RouteAvailability,
-}
-
-struct ControlWords {
-    first: usize,
-    words: Vec<u32>,
-}
-
-impl ControlWords {
-    fn read(simulation: &Simulation, first: usize, last: usize) -> Result<Self> {
-        Ok(Self {
-            first,
-            words: simulation
-                .device
-                .read_range(&simulation.control, first, last + 1 - first)?,
-        })
-    }
-
-    fn single(simulation: &Simulation, word: usize) -> Result<u32> {
-        Ok(Self::read(simulation, word, word)?.word(word))
-    }
-
-    fn word(&self, word: usize) -> u32 {
-        self.words[word - self.first]
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -450,8 +427,7 @@ impl Simulation {
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
-        let words = self.device.read_range(&self.control, 0, CONTROL_WORDS)?;
-        ControlLayout::new(&words).copied()
+        ControlWords::record(&self.device, &self.control)?.layout()
     }
 
     fn record_market_decisions(
@@ -735,16 +711,20 @@ impl<'a> MarketRound<'a> {
                     true => flags::SEARCHES_WORD,
                     false => flags::BREAD_FILLED_WORD,
                 };
-                let words = ControlWords::read(simulation, first_word, flags::BREAD_FILLED_WORD)?;
-                Ok(match (words.word(flags::BREAD_FILLED_WORD), batched) {
+                let words = ControlWords::read(
+                    &simulation.device,
+                    &simulation.control,
+                    first_word..=flags::BREAD_FILLED_WORD,
+                )?;
+                Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batched) {
                     (0, _) => MatchingState::Exhausted,
                     (_, true) => {
-                        let orders = words.word(flags::SEARCHES_WORD) as usize;
+                        let orders = words.word(flags::SEARCHES_WORD)? as usize;
                         MatchingState::BreadOrders {
                             queue: match (
                                 simulation.config.spatial_side,
                                 simulation.device.capabilities.backend,
-                                words.word(flags::BREAD_INDEX_WORD),
+                                words.word(flags::BREAD_INDEX_WORD)?,
                                 orders,
                             ) {
                                 (1, Backend::Metal, 1, 1..=search::MAX_CHECKOUT_ORDERS) => {
@@ -761,9 +741,11 @@ impl<'a> MarketRound<'a> {
             (Trace::Discard, Market::Input(_), true) => {
                 let count = match &activity {
                     Some(activity) => activity.orders.count,
-                    None => {
-                        ControlWords::single(simulation, flags::CONSTRUCTED_EVENTS_WORD)? as usize
-                    }
+                    None => ControlWords::single(
+                        &simulation.device,
+                        &simulation.control,
+                        flags::CONSTRUCTED_EVENTS_WORD,
+                    )? as usize,
                 };
                 Ok(match (count, activity) {
                     (0, _) => MatchingState::Exhausted,

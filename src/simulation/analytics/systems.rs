@@ -516,7 +516,7 @@ impl Kernel for SignedVectorRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::gpu::batch::ControlBuffer;
+    use crate::simulation::gpu::control::ControlBuffer;
     use anyhow::Result;
 
     #[test]

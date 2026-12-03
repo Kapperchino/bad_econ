@@ -9,7 +9,7 @@ mod systems;
 use super::storage::rows::{RowIndex, row_layout};
 use super::{
     Device,
-    gpu::batch::ControlBuffer,
+    gpu::control::ControlBuffer,
     storage::{
         codes::{ConsentCode, code_word},
         layout::{TICK_WORDS, decode},

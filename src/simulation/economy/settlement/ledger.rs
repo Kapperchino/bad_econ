@@ -3,6 +3,7 @@ use crate::simulation::{
     Device, Trace, decode,
     economy::parameters::SchedulerParameters,
     encode,
+    gpu::control::ControlWords,
     parallel::sort::MergePasses,
     scheduler::SchedulerStage,
     storage::{
@@ -26,7 +27,7 @@ pub(in crate::simulation) struct Execution {
 }
 
 fn read_counters(device: &Device, control: &CubeTensor) -> Result<SchedulerControl> {
-    let counters = SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
+    let counters = ControlWords::record(device, control)?.scheduler()?;
     counters.faults.into_result()?;
     Ok(counters)
 }

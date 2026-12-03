@@ -18,7 +18,7 @@ pub use valuation::*;
 
 use super::{
     Device,
-    gpu::{batch::ControlBuffer, tensor},
+    gpu::{control::ControlBuffer, tensor},
     reduction,
     storage::layout::MIN_BUFFER_WORDS,
     system::{AsBufferArg, System},

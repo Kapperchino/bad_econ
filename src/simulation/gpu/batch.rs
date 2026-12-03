@@ -1,72 +1,9 @@
-use super::device::Device;
-use crate::simulation::storage::{
-    flags::{CONTROL_WORDS, ControlLayout, FaultFlags},
-    layout::WORD_BYTES,
-};
+use super::{control::ControlBuffer, device::Device};
+use crate::simulation::storage::layout::WORD_BYTES;
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use std::marker::PhantomData;
-
-#[derive(Clone)]
-pub(in crate::simulation) struct ControlBuffer {
-    tensor: CubeTensor,
-}
-
-impl ControlBuffer {
-    pub fn new(device: &Device) -> Self {
-        Self {
-            tensor: device.tensor(&[0; CONTROL_WORDS]),
-        }
-    }
-
-    pub fn tensor(&self) -> &CubeTensor {
-        &self.tensor
-    }
-
-    pub fn clear(&self, device: &Device) {
-        device.clear(&self.tensor);
-    }
-
-    pub fn read(&self, device: &Device) -> Result<ControlReading> {
-        Ok(ControlReading {
-            words: device.read(&self.tensor)?,
-        })
-    }
-
-    pub fn check(&self, device: &Device) -> Result<()> {
-        self.read(device)?.faults()
-    }
-}
-
-pub(in crate::simulation) struct ControlReading {
-    words: Vec<u32>,
-}
-
-impl From<Vec<u32>> for ControlReading {
-    fn from(words: Vec<u32>) -> Self {
-        Self { words }
-    }
-}
-
-impl ControlReading {
-    pub fn faults(&self) -> Result<()> {
-        FaultFlags::read(&self.words)?.into_result()
-    }
-
-    pub fn checked(self) -> Result<Self> {
-        self.faults()?;
-        Ok(self)
-    }
-
-    pub fn progress(&self) -> Result<u32> {
-        Ok(ControlLayout::new(&self.words)?.progress)
-    }
-
-    pub fn phase_data(&self) -> Result<u32> {
-        Ok(ControlLayout::new(&self.words)?.phase_data)
-    }
-}
 
 pub(in crate::simulation) struct GpuBatch<R> {
     count: usize,
