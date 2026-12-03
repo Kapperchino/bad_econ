@@ -1,9 +1,10 @@
-use super::{SEPARATE_OWNER, opportunities};
+use super::opportunities;
 use crate::domain::{
     Actor, Field, Good, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
+use crate::simulation::registry::request::{HouseholdSplit, RequestKind, RequestWord};
 use anyhow::{Context, Result};
 use std::ops::Range;
 
@@ -63,14 +64,12 @@ fn append_actors(
 pub(in crate::simulation) fn enter(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
 ) -> Result<usize> {
     let entries = requests
         .iter()
         .enumerate()
-        .filter(|(_, request)| {
-            (1..=Good::COUNT as u32).contains(*request) || matches!(**request >> 24, 8 | 9 | 12)
-        })
+        .filter(|(_, request)| request.enters_enterprise())
         .map(|(owner, &request)| opportunities::EntryPlan::new(state, scenario, owner, request))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let rows = append_actors(
@@ -167,12 +166,12 @@ pub(in crate::simulation) struct HouseholdFormation {
 pub(in crate::simulation) fn form_households(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
 ) -> Result<Vec<HouseholdFormation>> {
     let splits = requests
         .iter()
         .enumerate()
-        .filter(|(_, action)| **action >> 24 == 1)
+        .filter(|(_, request)| request.is(RequestKind::Household))
         .map(|(household, _)| household)
         .collect::<Vec<_>>();
     let mut formations = Vec::with_capacity(splits.len());
@@ -244,7 +243,7 @@ pub(in crate::simulation) fn form_households(
                 state.set(field, household, state.get(field, parent));
             }
         }
-        if requests[parent] == SEPARATE_OWNER {
+        if requests[parent] == RequestWord::household(HouseholdSplit::SeparateOwner) {
             state.set(
                 Field::InvestmentGood,
                 household,

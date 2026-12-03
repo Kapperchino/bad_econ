@@ -1,5 +1,7 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
-use super::{self as registry, records::PendingRecord, settlement::SettlementBatch};
+use super::{
+    self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
+};
 use crate::simulation::{
     Simulation,
     economy::{self, configuration, transport::railway::Network},
@@ -177,7 +179,9 @@ impl Simulation {
         let producer_orders = plan
             .changes
             .iter()
-            .any(|record| record.request >> 24 == 3 && rows.at(record.actor as usize).kind > 0)
+            .any(|record| {
+                record.request.is(RequestKind::Arrive) && rows.at(record.actor as usize).kind > 0
+            })
             .then(|| {
                 economy::market::farm_offers::CommercialOrders::new(
                     &self.device,

@@ -1,3 +1,4 @@
+use super::request::RequestWord;
 use super::*;
 use crate::simulation::parallel;
 use bytemuck::{Pod, Zeroable};
@@ -6,25 +7,12 @@ use bytemuck::{Pod, Zeroable};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub(in crate::simulation) struct PendingRecord {
     pub actor: u32,
-    pub request: u32,
+    pub request: RequestWord,
     pub birth: u32,
 }
 
 impl PendingRecord {
     const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-    const PAYLOAD: u32 = 0x00ff_ffff;
-
-    pub(super) fn payload(self) -> u32 {
-        self.request & Self::PAYLOAD
-    }
-
-    pub(super) fn target(self) -> usize {
-        self.payload() as usize - 1
-    }
-
-    pub(super) fn remap_target(self, target: usize) -> u32 {
-        (self.request & !Self::PAYLOAD) + target as u32 + 1
-    }
 }
 
 pub(in crate::simulation) struct PendingRecords {
@@ -41,14 +29,14 @@ pub(in crate::simulation) struct RecordBuffers<'a> {
 
 impl PendingRecords {
     #[cfg(test)]
-    pub fn from_dense(requests: &[u32], births: &[u32]) -> Result<Self> {
+    pub fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Self> {
         match requests.len() == births.len() {
             true => Ok(Self {
                 records: requests
                     .iter()
                     .zip(births)
                     .enumerate()
-                    .filter(|(_, (request, birth))| **request != 0 || **birth != 0)
+                    .filter(|(_, (request, birth))| request.is_some() || **birth != 0)
                     .map(|(actor, (&request, &birth))| PendingRecord {
                         actor: actor as u32,
                         request,
@@ -330,7 +318,7 @@ mod tests {
                     .filter(|&actor| requests[actor] > 0 || births[actor] > 0)
                     .map(|actor| PendingRecord {
                         actor: actor as u32,
-                        request: requests[actor],
+                        request: RequestWord::from_bits(requests[actor]),
                         birth: births[actor],
                     })
                     .collect::<Vec<_>>();

@@ -1,4 +1,4 @@
-use super::records::PendingRecord;
+use super::{records::PendingRecord, request::RequestKind};
 use crate::domain::{ActorRows, Scenario};
 use crate::simulation::{
     Device,
@@ -36,7 +36,12 @@ pub(in crate::simulation) fn patch(
         actors,
         requests
             .iter()
-            .filter(|record| matches!(record.request >> 24, 3 | 6))
+            .filter(|record| {
+                matches!(
+                    record.request.kind(),
+                    Some(RequestKind::Arrive | RequestKind::Expand)
+                )
+            })
             .map(|record| record.actor as usize),
     )
 }

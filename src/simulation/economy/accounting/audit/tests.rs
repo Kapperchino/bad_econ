@@ -1,7 +1,11 @@
 use super::*;
 use crate::{
     domain::{Experiment, Scenario},
-    simulation::{Simulation, encode, registry, tests::device},
+    simulation::{
+        Simulation, encode, registry,
+        registry::request::{RequestKind, RequestWord},
+        tests::device,
+    },
 };
 
 #[test]
@@ -207,11 +211,12 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
         &simulation.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    let mut requests = vec![0; state.actors.len()];
-    requests[firm] = (6 << 24) | 1;
-    simulation
-        .device
-        .write(&simulation.enterprise_requests, &requests);
+    let mut requests = vec![RequestWord::NONE; state.actors.len()];
+    requests[firm] = RequestWord::new(RequestKind::Expand, 1);
+    simulation.device.write(
+        &simulation.enterprise_requests,
+        bytemuck::cast_slice(&requests),
+    );
     let pending =
         registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
     let plan = registry::RegistryPlan::new(
@@ -252,19 +257,21 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
         RegistryCase::Migration,
     ] {
         let mut initial = scenario.initial()?;
-        let mut requests = vec![0; count];
+        let mut requests = vec![RequestWord::NONE; count];
         let mut births = vec![0; count];
         match case {
             RegistryCase::Capacity => {
                 initial.set(Field::PendingCapacity, firm, 2);
-                requests[firm] = (6 << 24) | 2;
+                requests[firm] = RequestWord::new(RequestKind::Expand, 2);
                 births[0] = 1;
             }
             RegistryCase::Estate => {
                 initial.set(Field::EstateSettled, 0, 1);
-                requests[0] = 5 << 24;
+                requests[0] = RequestWord::bare(RequestKind::Estate);
             }
-            RegistryCase::Migration => requests[0] = (2 << 24) | (firm as u32 + 1),
+            RegistryCase::Migration => {
+                requests[0] = RequestWord::targeting(RequestKind::Move, firm);
+            }
         }
         let records = registry::records::PendingRecords::from_dense(&requests, &births)?;
         let mut outcomes = Vec::new();
@@ -277,9 +284,10 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
                 &simulation.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
-            simulation
-                .device
-                .write(&simulation.enterprise_requests, &requests);
+            simulation.device.write(
+                &simulation.enterprise_requests,
+                bytemuck::cast_slice(&requests),
+            );
             simulation
                 .device
                 .write(simulation.demography.birth_buffer(), &births);
@@ -316,12 +324,13 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
 fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()> {
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-    let mut requests = vec![0; scenario.actors()];
+    let mut requests = vec![RequestWord::NONE; scenario.actors()];
     let firm = scenario.config().households as usize;
-    requests[firm] = (6 << 24) | 1;
-    simulation
-        .device
-        .write(&simulation.enterprise_requests, &requests);
+    requests[firm] = RequestWord::new(RequestKind::Expand, 1);
+    simulation.device.write(
+        &simulation.enterprise_requests,
+        bytemuck::cast_slice(&requests),
+    );
     let records =
         registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
     let plan = registry::RegistryPlan::new(

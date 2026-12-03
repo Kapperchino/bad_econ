@@ -1,0 +1,312 @@
+use crate::domain::Good;
+use bytemuck::{Pod, Zeroable};
+use cubecl::prelude::*;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::simulation) enum RequestKind {
+    Produce = 0,
+    Household = 1,
+    Move = 2,
+    Arrive = 3,
+    Close = 4,
+    Estate = 5,
+    Expand = 6,
+    Invest = 7,
+    ProducerEntry = 8,
+    DistributorEntry = 9,
+    WageDependency = 10,
+    Purchase = 11,
+    StoreEntry = 12,
+}
+
+impl RequestKind {
+    pub const ALL: [Self; 13] = [
+        Self::Produce,
+        Self::Household,
+        Self::Move,
+        Self::Arrive,
+        Self::Close,
+        Self::Estate,
+        Self::Expand,
+        Self::Invest,
+        Self::ProducerEntry,
+        Self::DistributorEntry,
+        Self::WageDependency,
+        Self::Purchase,
+        Self::StoreEntry,
+    ];
+
+    pub const fn code(self) -> u32 {
+        self as u32
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.code() << RequestWord::KIND_SHIFT
+    }
+
+    pub fn from_code(code: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+
+    pub const fn is_sourced_entry(self) -> bool {
+        matches!(
+            self,
+            Self::ProducerEntry | Self::DistributorEntry | Self::StoreEntry
+        )
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::simulation) enum HouseholdSplit {
+    Form = 1,
+    SeparateOwner = 2,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod, Zeroable)]
+pub(in crate::simulation) struct RequestWord(u32);
+
+impl RequestWord {
+    pub const NONE: Self = Self(0);
+    pub const KIND_SHIFT: u32 = 24;
+    pub const PAYLOAD_MASK: u32 = (1 << Self::KIND_SHIFT) - 1;
+
+    pub const fn new(kind: RequestKind, payload: u32) -> Self {
+        Self(kind.bits() + payload)
+    }
+
+    #[cfg(test)]
+    pub const fn bare(kind: RequestKind) -> Self {
+        Self(kind.bits())
+    }
+
+    #[cfg(test)]
+    pub const fn targeting(kind: RequestKind, row: usize) -> Self {
+        Self::new(kind, row as u32 + 1)
+    }
+
+    #[cfg(test)]
+    pub const fn produce(good: Good) -> Self {
+        Self::new(RequestKind::Produce, good as u32)
+    }
+
+    pub const fn household(split: HouseholdSplit) -> Self {
+        Self::new(RequestKind::Household, split as u32)
+    }
+
+    #[cfg(test)]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn code(self) -> u32 {
+        self.0 >> Self::KIND_SHIFT
+    }
+
+    pub fn kind(self) -> Option<RequestKind> {
+        RequestKind::from_code(self.code())
+    }
+
+    pub const fn is(self, kind: RequestKind) -> bool {
+        self.code() == kind.code()
+    }
+
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn is_some(self) -> bool {
+        self.0 > 0
+    }
+
+    pub const fn payload(self) -> u32 {
+        self.0 & Self::PAYLOAD_MASK
+    }
+
+    pub const fn target(self) -> usize {
+        self.payload() as usize - 1
+    }
+
+    pub const fn checked_target(self) -> Option<usize> {
+        (self.payload() as usize).checked_sub(1)
+    }
+
+    pub const fn retarget(self, row: usize) -> Self {
+        Self((self.0 & !Self::PAYLOAD_MASK) + row as u32 + 1)
+    }
+
+    pub const fn produces_good(self) -> bool {
+        self.0 >= 1 && self.0 <= Good::COUNT as u32
+    }
+
+    pub fn is_sourced_entry(self) -> bool {
+        self.kind().is_some_and(RequestKind::is_sourced_entry)
+    }
+
+    pub fn enters_enterprise(self) -> bool {
+        self.produces_good() || self.is_sourced_entry()
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation) struct KernelRequest {
+    bits: u32,
+}
+
+#[cube]
+impl KernelRequest {
+    pub fn new(#[comptime] kind: RequestKind, payload: u32) -> KernelRequest {
+        KernelRequest {
+            bits: comptime!(kind.bits()) + payload,
+        }
+    }
+
+    pub fn targeting(#[comptime] kind: RequestKind, row: u32) -> KernelRequest {
+        KernelRequest {
+            bits: comptime!(kind.bits()) + row + 1,
+        }
+    }
+
+    pub fn bare(#[comptime] kind: RequestKind) -> KernelRequest {
+        KernelRequest {
+            bits: comptime!(kind.bits()),
+        }
+    }
+
+    pub fn household(#[comptime] split: HouseholdSplit) -> KernelRequest {
+        KernelRequest {
+            bits: comptime!(RequestWord::household(split).bits()),
+        }
+    }
+
+    pub fn load(bits: u32) -> KernelRequest {
+        KernelRequest { bits }
+    }
+
+    pub fn bits(&self) -> u32 {
+        self.bits
+    }
+
+    pub fn kind(&self) -> u32 {
+        self.bits >> comptime!(RequestWord::KIND_SHIFT)
+    }
+
+    pub fn payload(&self) -> u32 {
+        self.bits & comptime!(RequestWord::PAYLOAD_MASK)
+    }
+
+    pub fn target(&self) -> u32 {
+        self.payload() - 1
+    }
+
+    pub fn is(&self, #[comptime] kind: RequestKind) -> bool {
+        self.kind() == comptime!(kind.code())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::system::AsBufferArg;
+
+    #[test]
+    fn request_words_round_trip_kind_payload_and_targets() {
+        for kind in RequestKind::ALL {
+            for payload in [0, 1, 2, 4097, RequestWord::PAYLOAD_MASK] {
+                let word = RequestWord::new(kind, payload);
+                assert_eq!(word.bits(), (kind.code() << 24) + payload);
+                assert_eq!(word.kind(), Some(kind));
+                assert!(word.is(kind));
+                assert_eq!(word.payload(), payload);
+                assert_eq!(RequestWord::from_bits(word.bits()), word);
+                assert_eq!(
+                    word.checked_target(),
+                    payload.checked_sub(1).map(|row| row as usize)
+                );
+            }
+            for row in [0usize, 1, 31, 0x00ff_fffe] {
+                let word = RequestWord::targeting(kind, row);
+                assert_eq!(word.bits(), (kind.code() << 24) + row as u32 + 1);
+                assert_eq!(word.target(), row);
+                assert_eq!(word.retarget(7), RequestWord::targeting(kind, 7));
+            }
+            assert_eq!(RequestWord::bare(kind), RequestWord::new(kind, 0));
+        }
+        assert_eq!(RequestKind::from_code(13), None);
+        assert_eq!(RequestWord::from_bits(13 << 24).kind(), None);
+        assert_eq!(
+            RequestWord::household(HouseholdSplit::Form).bits(),
+            0x0100_0001
+        );
+        assert_eq!(
+            RequestWord::household(HouseholdSplit::SeparateOwner).bits(),
+            0x0100_0002
+        );
+        assert_eq!(
+            RequestWord::bare(RequestKind::WageDependency).bits(),
+            10 << 24
+        );
+        assert!(RequestWord::NONE.is_none());
+        assert!(!RequestWord::NONE.produces_good());
+        assert!(RequestWord::produce(Good::Bread).produces_good());
+        assert!(RequestWord::produce(Good::Bread).enters_enterprise());
+        assert!(RequestWord::targeting(RequestKind::StoreEntry, 3).enters_enterprise());
+        assert!(!RequestWord::household(HouseholdSplit::Form).enters_enterprise());
+        assert!(!RequestWord::new(RequestKind::Produce, Good::COUNT as u32 + 1).produces_good());
+    }
+
+    #[cube(launch)]
+    fn encode_requests(rows: &[u32], output: &mut [u32]) {
+        let row = rows[ABSOLUTE_POS];
+        let base = ABSOLUTE_POS * 8;
+        output[base] = KernelRequest::targeting(RequestKind::Invest, row).bits();
+        output[base + 1] = KernelRequest::new(RequestKind::Expand, row).bits();
+        output[base + 2] = KernelRequest::bare(RequestKind::Close).bits();
+        output[base + 3] = KernelRequest::household(HouseholdSplit::SeparateOwner).bits();
+        let decoded = KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
+        output[base + 4] = decoded.kind();
+        output[base + 5] = decoded.payload();
+        output[base + 6] = decoded.target();
+        output[base + 7] = u32::cast_from(decoded.is(RequestKind::Move))
+            + 2 * u32::cast_from(decoded.is(RequestKind::Arrive));
+    }
+
+    #[test]
+    fn kernel_requests_encode_the_host_request_words_on_gpu() -> anyhow::Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let rows = [0u32, 1, 63, 0x00ff_fffe];
+        let input = device.tensor(&rows);
+        let output = device.empty(rows.len() * 8);
+        encode_requests::launch(
+            &device.client,
+            CubeCount::Static(1, 1, 1),
+            CubeDim::new_1d(rows.len() as u32),
+            input.buffer_arg(),
+            output.buffer_arg(),
+        );
+        let expected = rows
+            .iter()
+            .flat_map(|&row| {
+                let target = RequestWord::targeting(RequestKind::Move, row as usize);
+                [
+                    RequestWord::targeting(RequestKind::Invest, row as usize).bits(),
+                    RequestWord::new(RequestKind::Expand, row).bits(),
+                    RequestWord::bare(RequestKind::Close).bits(),
+                    RequestWord::household(HouseholdSplit::SeparateOwner).bits(),
+                    target.code(),
+                    target.payload(),
+                    target.target() as u32,
+                    1,
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(device.read(&output)?, expected);
+        Ok(())
+    }
+}

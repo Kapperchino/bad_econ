@@ -1,3 +1,4 @@
+use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::{add, mul},
     domain::{
@@ -80,7 +81,7 @@ pub(in crate::simulation) fn nearest_living_household(
 }
 
 impl<'a> Settlement<'a> {
-    pub fn new(scenario: &'a Scenario, state: &State, requests: &[u32]) -> Result<Self> {
+    pub fn new(scenario: &'a Scenario, state: &State, requests: &[RequestWord]) -> Result<Self> {
         let mut heirs = HashMap::new();
         for actor in 0..state.actors.len() {
             let parent = state.get(Field::ParentHousehold, actor);
@@ -99,7 +100,7 @@ impl<'a> Settlement<'a> {
         for (row, _) in requests
             .iter()
             .enumerate()
-            .filter(|(_, action)| *action >> 24 == 5)
+            .filter(|(_, request)| request.is(RequestKind::Estate))
         {
             let successor = match heirs.get(&state.actors.at(row).identity) {
                 Some(&heir) => Some(heir),

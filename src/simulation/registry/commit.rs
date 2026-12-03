@@ -1,5 +1,7 @@
 use super::{
-    self as registry, RegistryPlan, RegistryTransition, records::PendingRecord,
+    self as registry, RegistryPlan, RegistryTransition,
+    records::PendingRecord,
+    request::{RequestKind, RequestWord},
     settlement::SettlementBatch,
 };
 use crate::{
@@ -56,7 +58,7 @@ impl RegistryPlan {
     ) -> impl Iterator<Item = usize> + 'a {
         self.changes
             .iter()
-            .filter(|record| record.request >> 24 == 3)
+            .filter(|record| record.request.is(RequestKind::Arrive))
             .map(|record| record.actor as usize)
             .chain(
                 settlement
@@ -188,23 +190,29 @@ impl Simulation {
         let pending = match self.registry_execution {
             RegistryExecution::Gpu => pending,
             RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
-                &self.device.read(&self.enterprise_requests)?,
+                bytemuck::cast_slice(&self.device.read(&self.enterprise_requests)?),
                 &self.device.read(self.demography.birth_buffer())?,
             )?,
         };
         checkpoint("PendingRecords");
         let records = &pending.records;
         if std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some() {
-            let requests = records.iter().filter(|record| record.request > 0).fold(
-                std::collections::BTreeMap::<u32, usize>::new(),
-                |mut counts, record| {
-                    *counts.entry(record.request >> 24).or_default() += 1;
-                    counts
-                },
-            );
+            let requests = records
+                .iter()
+                .filter(|record| record.request.is_some())
+                .fold(
+                    std::collections::BTreeMap::<u32, usize>::new(),
+                    |mut counts, record| {
+                        *counts.entry(record.request.code()).or_default() += 1;
+                        counts
+                    },
+                );
             eprintln!("REGISTRY {} Requests {requests:?}", self.day);
         }
-        let count = records.iter().filter(|record| record.request > 0).count();
+        let count = records
+            .iter()
+            .filter(|record| record.request.is_some())
+            .count();
         let newborns = newborn_count(records);
         let change = match (count, newborns) {
             (0, 0) => RegistryChange::Unchanged,
@@ -304,7 +312,7 @@ impl Simulation {
                 birth_cooldown: 0,
             });
         }
-        let mut requests = vec![0; state.actors.len()];
+        let mut requests = vec![RequestWord::NONE; state.actors.len()];
         for record in records {
             requests[record.actor as usize] = record.request;
         }

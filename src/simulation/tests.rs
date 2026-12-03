@@ -2,7 +2,10 @@ use super::*;
 use super::{
     economy::EconomyStage,
     enterprise,
-    registry::records::PendingRecord,
+    registry::{
+        records::PendingRecord,
+        request::{HouseholdSplit, RequestKind, RequestWord},
+    },
     storage::{
         flags::{CONTROL_WORDS, FaultFlags},
         layout::*,
@@ -396,10 +399,11 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     let ownership = issued.clone();
     initial.actors.set(destination, firm);
     let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
-    let mut requests = vec![0; gpu.actors().len()];
-    requests[0] = 5 << 24;
-    requests[1] = (2 << 24) + destination as u32 + 1;
-    gpu.device.write(&gpu.enterprise_requests, &requests);
+    let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+    requests[0] = RequestWord::bare(RequestKind::Estate);
+    requests[1] = RequestWord::targeting(RequestKind::Move, destination);
+    gpu.device
+        .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
     let pending =
         registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
     let plan =
@@ -615,12 +619,12 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
     initial.values[delivery] += 1;
     initial.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * initial.actors.len()] += 1;
     initial.set(Field::Transit, 0, initial.get(Field::Transit, 0) + 1);
-    let mut requests = vec![0; initial.actors.len()];
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
     for actor in [0, 1, 31, 40, 41] {
-        requests[actor] = 5 << 24;
+        requests[actor] = RequestWord::bare(RequestKind::Estate);
     }
-    requests[5] = (2 << 24) + 3003;
-    requests[3001] = (6 << 24) + 2;
+    requests[5] = RequestWord::targeting(RequestKind::Move, 3002);
+    requests[3001] = RequestWord::new(RequestKind::Expand, 2);
     initial.set(Field::PendingCapacity, 3001, 2);
     initial.set(Field::InstalledCapital, 3001, 1);
     for formation in [None, Some(6)] {
@@ -635,14 +639,15 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
                 .context("forming household member")?
                 .identity;
             initial.set(Field::SplitPerson, parent, person);
-            requests[parent] = (1 << 24) + 1;
+            requests[parent] = RequestWord::household(HouseholdSplit::Form);
         }
         let mut births = vec![0; requests.len()];
         births[5] = 1;
         let pending = registry::records::PendingRecords::from_dense(&requests, &births)?;
         let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)
             .context("initial inheritance state")?;
-        gpu.device.write(&gpu.enterprise_requests, &requests);
+        gpu.device
+            .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
         gpu.device.write(gpu.demography.birth_buffer(), &births);
         let mut expected = gpu.download()?;
         let people = gpu
@@ -762,14 +767,14 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     initial.set(Field::InstalledCapital, 302, 1);
     let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
     let mut reference = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
-    let mut requests = vec![0; initial.actors.len()];
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
     for parent in parents {
-        requests[parent] = 1 << 24 | 1;
+        requests[parent] = RequestWord::household(HouseholdSplit::Form);
     }
-    requests[1] = Good::Bread as u32;
-    requests[5] = (2 << 24) + 302;
-    requests[300] = 4 << 24;
-    requests[302] = (6 << 24) + 2;
+    requests[1] = RequestWord::produce(Good::Bread);
+    requests[5] = RequestWord::targeting(RequestKind::Move, 301);
+    requests[300] = RequestWord::bare(RequestKind::Close);
+    requests[302] = RequestWord::new(RequestKind::Expand, 2);
     let mut births = vec![0; requests.len()];
     births[0] = 1;
     births[1] = 2;
@@ -814,7 +819,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         for actor in [0, 31, 299, 2] {
             let records = [PendingRecord {
                 actor,
-                request: 5 << 24,
+                request: RequestWord::bare(RequestKind::Estate),
                 birth: 0,
             }];
             let plan = registry::RegistryPlan::new(
@@ -904,17 +909,17 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
     let mut reference = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
     for day in 0..4 {
         let source = scenario.config().households as usize + 2;
-        let mut requests = vec![0; gpu.actors().len()];
-        requests[0] = Good::Bread as u32;
-        requests[1] = (8 << 24) + source as u32 + 1;
-        requests[2] = (9 << 24) + source as u32 + 1;
+        let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
+        requests[0] = RequestWord::produce(Good::Bread);
+        requests[1] = RequestWord::targeting(RequestKind::ProducerEntry, source);
+        requests[2] = RequestWord::targeting(RequestKind::DistributorEntry, source);
         let closing = scenario.config().households as usize + day;
-        requests[3] = (2 << 24) + closing as u32 + 1;
+        requests[3] = RequestWord::targeting(RequestKind::Move, closing);
         match day {
-            0 => requests[4] = 3 << 24,
+            0 => requests[4] = RequestWord::bare(RequestKind::Arrive),
             _ => {
-                requests[10] = (7 << 24) + closing as u32 + 1;
-                requests[closing] = 4 << 24;
+                requests[10] = RequestWord::targeting(RequestKind::Invest, closing);
+                requests[closing] = RequestWord::bare(RequestKind::Close);
             }
         }
         let mut births = vec![0; requests.len()];
@@ -1074,16 +1079,17 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
         initial.set(Field::Transit, firm, 7);
         let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
         initial = gpu.download()?;
-        let mut requests = vec![0; initial.actors.len()];
-        requests[4] = (2 << 24) + 6;
-        requests[5] = 3 << 24;
-        requests[6] = (7 << 24) + firm as u32 + 1;
-        requests[8] = (7 << 24) + firm as u32 + 2;
-        requests[firm] = 4 << 24;
-        requests[firm + 2] = (6 << 24) + 3;
+        let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+        requests[4] = RequestWord::targeting(RequestKind::Move, 5);
+        requests[5] = RequestWord::bare(RequestKind::Arrive);
+        requests[6] = RequestWord::targeting(RequestKind::Invest, firm);
+        requests[8] = RequestWord::targeting(RequestKind::Invest, firm + 1);
+        requests[firm] = RequestWord::bare(RequestKind::Close);
+        requests[firm + 2] = RequestWord::new(RequestKind::Expand, 3);
         let pending =
             registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-        gpu.device.write(&gpu.enterprise_requests, &requests);
+        gpu.device
+            .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
         let plan = registry::RegistryPlan::new(
             &scenario,
             &gpu.metadata,
@@ -1151,12 +1157,13 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     let scenario = Scenario::new(config)?;
     let mut expected = scenario.initial()?;
     let mut gpu = Simulation::from_state(scenario.clone(), expected.clone(), device(64)?)?;
-    let mut requests = vec![0; expected.actors.len()];
-    requests[2] = (7 << 24) + 10;
-    requests[9] = 4 << 24;
+    let mut requests = vec![RequestWord::NONE; expected.actors.len()];
+    requests[2] = RequestWord::targeting(RequestKind::Invest, 9);
+    requests[9] = RequestWord::bare(RequestKind::Close);
     let pending =
         registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-    gpu.device.write(&gpu.enterprise_requests, &requests);
+    gpu.device
+        .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
     let plan =
         registry::RegistryPlan::new(&scenario, &gpu.metadata, &gpu.migrations, &pending.records)?
             .context("company settlement")?;
@@ -1318,8 +1325,8 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
     let scenario = Scenario::industrial(97, 42, Experiment::Baseline)?;
     let actor = 97;
     let initial = scenario.initial()?;
-    let mut requests = vec![0; initial.actors.len()];
-    requests[actor] = (6 << 24) | 5;
+    let mut requests = vec![RequestWord::NONE; initial.actors.len()];
+    requests[actor] = RequestWord::new(RequestKind::Expand, 5);
     let pending =
         registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
     for capacity in [initial.actors.at(actor).capacity, 0] {
@@ -1333,9 +1340,10 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device(64)?)?;
         let mut expected = simulation.download()?;
         let spatial = simulation.device.read(&simulation.spatial)?;
-        simulation
-            .device
-            .write(&simulation.enterprise_requests, &requests);
+        simulation.device.write(
+            &simulation.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
         let plan = |simulation: &Simulation| {
             registry::RegistryPlan::new(
                 &scenario,

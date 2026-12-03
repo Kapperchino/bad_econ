@@ -71,8 +71,8 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     rebuilt.advance()?;
     assert_eq!(reused.snapshot, rebuilt.snapshot);
     let count = reused.metadata.actors.len();
-    let mut requests = vec![0; count];
-    requests[0] = Good::Bread as u32;
+    let mut requests = vec![registry::request::RequestWord::NONE; count];
+    requests[0] = registry::request::RequestWord::produce(Good::Bread);
     let pending = registry::records::PendingRecords::from_dense(&requests, &vec![0; count])?;
     let entries = registry::entries::EntryRequests::new(&scenario, count, &pending.records)
         .expect("firm entry");
@@ -1530,8 +1530,8 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
 
     fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
         let count = simulation.metadata.actors.len();
-        let mut requests = vec![0; count];
-        requests[0] = Good::Bread as u32;
+        let mut requests = vec![registry::request::RequestWord::NONE; count];
+        requests[0] = registry::request::RequestWord::produce(Good::Bread);
         let pending = registry::records::PendingRecords::from_dense(&requests, &vec![0; count])?;
         let entries =
             registry::entries::EntryRequests::new(&simulation.scenario, count, &pending.records)

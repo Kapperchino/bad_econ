@@ -54,9 +54,16 @@ impl RegistryObservation {
         match (
             audit,
             settlement,
-            records
-                .iter()
-                .all(|record| matches!(record.request >> 24, 0 | 5 | 6)),
+            records.iter().all(|record| {
+                matches!(
+                    record.request.kind(),
+                    Some(
+                        crate::simulation::registry::request::RequestKind::Produce
+                            | crate::simulation::registry::request::RequestKind::Estate
+                            | crate::simulation::registry::request::RequestKind::Expand
+                    )
+                )
+            }),
         ) {
             #[cfg(test)]
             (crate::simulation::RegistryAudit::Full, _, _) => Self::Updated,

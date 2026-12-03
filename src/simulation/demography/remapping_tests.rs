@@ -58,7 +58,7 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
         .device
         .write(simulation.demography.birth_buffer(), &births);
     let records = crate::simulation::registry::records::PendingRecords::from_dense(
-        &vec![0; births.len()],
+        &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
         &births,
     )?;
     let grown = simulation.demography.grow_births(
@@ -143,7 +143,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                     .device
                     .write(simulation.demography.birth_buffer(), &births);
                 let records = crate::simulation::registry::records::PendingRecords::from_dense(
-                    &vec![0; births.len()],
+                    &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
                     &births,
                 )?;
                 expected.people.push(Person {
@@ -169,8 +169,11 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
             }
         };
         expected.set(Field::SplitPerson, parent, identity);
-        let mut requests = vec![0; original.actors.len()];
-        requests[parent] = (1 << 24) + 1;
+        let mut requests =
+            vec![crate::simulation::registry::request::RequestWord::NONE; original.actors.len()];
+        requests[parent] = crate::simulation::registry::request::RequestWord::household(
+            crate::simulation::registry::request::HouseholdSplit::Form,
+        );
         crate::simulation::enterprise::transitions(&mut expected, &simulation.scenario, &requests)?;
         let household = original.actors.len();
         let formed = grown.form_households(

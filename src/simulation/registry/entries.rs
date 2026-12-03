@@ -1,6 +1,6 @@
+use super::request::{RequestKind, RequestWord};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
-use crate::domain::Good;
 use crate::simulation::{encode, enterprise, storage::layout::TICK_WORDS};
 use std::collections::BTreeSet;
 
@@ -40,9 +40,9 @@ impl EntryRequests {
             .copied()
             .filter(|record| Self::is_entry(record.request))
             .collect::<Vec<_>>();
-        let sources = entries.iter().all(|record| match record.request >> 24 {
-            8 | 9 | 12 => (1..=actors as u32).contains(&record.payload()),
-            _ => true,
+        let sources = entries.iter().all(|record| {
+            !record.request.is_sourced_entry()
+                || (1..=actors as u32).contains(&record.request.payload())
         });
         match (
             scenario.config().finance.as_ref(),
@@ -61,8 +61,8 @@ impl EntryRequests {
         }
     }
 
-    fn is_entry(action: u32) -> bool {
-        (1..=Good::COUNT as u32).contains(&action) || matches!(action >> 24, 1 | 8 | 9 | 12)
+    fn is_entry(request: RequestWord) -> bool {
+        request.enters_enterprise() || request.is(RequestKind::Household)
     }
 }
 
@@ -117,10 +117,10 @@ impl EntryBatch {
             .entries
             .iter()
             .flat_map(|record| {
-                let source = match record.request >> 24 {
-                    8 | 9 | 12 => Some(record.target()),
-                    _ => None,
-                };
+                let source = record
+                    .request
+                    .is_sourced_entry()
+                    .then(|| record.request.target());
                 std::iter::once(record.actor as usize).chain(source)
             })
             .collect::<BTreeSet<_>>()
@@ -146,17 +146,17 @@ impl EntryBatch {
             people: metadata.people.clone(),
             initial_population: metadata.initial_population,
         };
-        let mut compact_requests = vec![0; selected.len()];
+        let mut compact_requests = vec![RequestWord::NONE; selected.len()];
         for record in &entries.entries {
             let owner = record.actor as usize;
             let index = selected.binary_search(&owner).expect("selected owner");
-            compact_requests[index] = match record.request >> 24 {
-                8 | 9 | 12 => record.remap_target(
+            compact_requests[index] = match record.request.is_sourced_entry() {
+                true => record.request.retarget(
                     selected
-                        .binary_search(&record.target())
+                        .binary_search(&record.request.target())
                         .expect("selected source"),
                 ),
-                _ => record.request,
+                false => record.request,
             };
         }
         enterprise::enter(&mut compact, scenario, &compact_requests)?;
@@ -219,7 +219,7 @@ impl EntryBatch {
         for (offset, record) in entries
             .entries
             .iter()
-            .filter(|record| record.request >> 24 != 1)
+            .filter(|record| !record.request.is(RequestKind::Household))
             .enumerate()
         {
             compact.set(

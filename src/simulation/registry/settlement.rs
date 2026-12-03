@@ -1,7 +1,10 @@
 use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
-use super::{MigrationRegistry, records::PendingRecord};
+use super::{
+    MigrationRegistry,
+    records::PendingRecord,
+    request::{RequestKind, RequestWord},
+};
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
-use crate::simulation::enterprise::acquisitions::PURCHASE;
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -31,9 +34,17 @@ pub(in crate::simulation) struct OwnerChange {
 
 impl SettlementBatch {
     pub fn required(requests: &[PendingRecord]) -> bool {
-        requests
-            .iter()
-            .any(|record| matches!(record.request >> 24, 4 | 5 | 7 | PURCHASE))
+        requests.iter().any(|record| {
+            matches!(
+                record.request.kind(),
+                Some(
+                    RequestKind::Close
+                        | RequestKind::Estate
+                        | RequestKind::Invest
+                        | RequestKind::Purchase
+                )
+            )
+        })
     }
 
     pub fn new(
@@ -64,24 +75,30 @@ impl SettlementBatch {
         let mut selected = BTreeSet::new();
         let mut firms = BTreeSet::new();
         let mut estates = BTreeSet::new();
-        let living = match requests.iter().any(|record| record.request >> 24 == 5) {
+        let living = match requests
+            .iter()
+            .any(|record| record.request.is(RequestKind::Estate))
+        {
             true => LivingRows::read(device, state, scenario.fields(), metadata.actors.len())?,
             false => LivingRows::default(),
         };
-        for record in requests
-            .iter()
-            .filter(|record| record.request > 0 && !matches!(record.request >> 24, 2 | 3))
-        {
+        for record in requests.iter().filter(|record| {
+            record.request.is_some()
+                && !matches!(
+                    record.request.kind(),
+                    Some(RequestKind::Move | RequestKind::Arrive)
+                )
+        }) {
             selected.insert(record.actor as usize);
-            match record.request >> 24 {
-                7 | PURCHASE => {
-                    selected.insert(record.target());
-                    firms.insert(record.target());
+            match record.request.kind() {
+                Some(RequestKind::Invest | RequestKind::Purchase) => {
+                    selected.insert(record.request.target());
+                    firms.insert(record.request.target());
                 }
-                4 => {
+                Some(RequestKind::Close) => {
                     firms.insert(record.actor as usize);
                 }
-                5 => {
+                Some(RequestKind::Estate) => {
                     let identity = metadata.actors.at(record.actor as usize).identity;
                     estates.insert(identity);
                     let successor = match migrations
@@ -214,10 +231,12 @@ impl SettlementBatch {
                     .div_ceil(crate::simulation::economy::accounting::audit::TILE_ACTORS),
             );
         }
-        let fields = match requests
-            .iter()
-            .any(|record| matches!(record.request >> 24, 4 | 5))
-        {
+        let fields = match requests.iter().any(|record| {
+            matches!(
+                record.request.kind(),
+                Some(RequestKind::Close | RequestKind::Estate)
+            )
+        }) {
             true => BASE_FIELDS + 2 * scenario.ring() * Good::COUNT,
             false => BASE_FIELDS,
         };
@@ -270,16 +289,18 @@ impl SettlementBatch {
             people: Vec::new(),
             research: None,
         };
-        let mut actions = vec![0; selected.len()];
-        for record in requests.iter().filter(|record| record.request > 0) {
+        let mut actions = vec![RequestWord::NONE; selected.len()];
+        for record in requests.iter().filter(|record| record.request.is_some()) {
             if let Ok(actor) = selected.binary_search(&(record.actor as usize)) {
-                actions[actor] = match record.request >> 24 {
-                    2 | 7 | PURCHASE => record.remap_target(
-                        selected
-                            .binary_search(&record.target())
-                            .ok()
-                            .context("missing settlement target")?,
-                    ),
+                actions[actor] = match record.request.kind() {
+                    Some(RequestKind::Move | RequestKind::Invest | RequestKind::Purchase) => {
+                        record.request.retarget(
+                            selected
+                                .binary_search(&record.request.target())
+                                .ok()
+                                .context("missing settlement target")?,
+                        )
+                    }
                     _ => record.request,
                 };
             }

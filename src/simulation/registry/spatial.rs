@@ -241,7 +241,7 @@ pub(in crate::simulation) fn migrate(
     let arrivals = migration
         .requests
         .iter()
-        .filter(|record| record.request >> 24 == 3)
+        .filter(|record| record.request.is(super::request::RequestKind::Arrive))
         .map(|record| record.actor as usize)
         .collect::<Vec<_>>();
     let records = |actors: &ActorRows, indices: &[usize], population| {
@@ -550,7 +550,9 @@ mod tests {
                 .iter()
                 .map(|&actor| PendingRecord {
                     actor: actor as u32,
-                    request: 3 << 24,
+                    request: super::super::request::RequestWord::bare(
+                        super::super::request::RequestKind::Arrive,
+                    ),
                     birth: 0,
                 })
                 .collect::<Vec<_>>();
