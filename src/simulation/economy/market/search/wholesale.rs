@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::{enterprise::EnterpriseState, wholesale::*};
 use crate::simulation::DeviceEconomy;
+use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
 #[cube]
 fn region_freight(radius: u32, origin: usize, source: usize) -> usize {
@@ -505,7 +506,7 @@ fn rank_regions(table: &mut [u32], actors: u32, radius: u32, first_firm: u32, pr
         let row = dir.row(good, CUBE_POS_X as usize);
         if UNIT_POS == 0 {
             table[row] = count;
-            table[row + 1] = u32::cast_from(keys[0] >> 32);
+            table[row + 1] = pair_high(keys[0]);
             table[row + 2] = u32::cast_from(keys[0]);
         }
         let mut word = UNIT_POS;
@@ -799,10 +800,10 @@ fn search_regions(
         }
         if let RegionSearch::Workgroup = comptime!(search) {
             if comptime!(scan == parallel::ScanMode::Plane) && CUBE_DIM <= PLANE_DIM {
-                let cost = u32::cast_from(best >> 32);
+                let cost = pair_high(best);
                 let cheapest = plane_min(cost);
-                let seller = plane_min(select(cost == cheapest, u32::cast_from(best), NO_ACTOR));
-                best = (u64::cast_from(cheapest) << 32) | u64::cast_from(seller);
+                let seller = plane_min(select(cost == cheapest, pair_low(best), NO_ACTOR));
+                best = pack_pair(cheapest, seller);
             } else {
                 best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum));
                 sync_cube();
@@ -949,7 +950,7 @@ pub(super) fn source(
                 sync_cube();
             }
             if comptime!(matches!(search, RegionSearch::Buyer)) || UNIT_POS == 0 {
-                config.price_table[slot + 1].store(u32::cast_from(best >> 32));
+                config.price_table[slot + 1].store(pair_high(best));
                 config.price_table[slot + 2].store(u32::cast_from(best));
                 config.price_table[slot + 3].store(budget);
                 config.price_table[slot].store(good);
@@ -958,7 +959,7 @@ pub(super) fn source(
     }
     WarehouseQuote {
         seller: u32::cast_from(best),
-        delivered: u32::cast_from(best >> 32),
+        delivered: pair_high(best),
     }
 }
 

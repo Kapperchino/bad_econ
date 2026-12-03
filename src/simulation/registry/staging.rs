@@ -1,5 +1,8 @@
 use super::*;
-use crate::simulation::{decode, storage::layout::TICK_WORDS};
+use crate::simulation::{
+    decode,
+    storage::{layout::TICK_WORDS, rows::SelectedRows},
+};
 use anyhow::anyhow;
 
 #[derive(Default)]
@@ -188,13 +191,13 @@ fn gather_entry_pairs(
     let pair = ABSOLUTE_POS as u32;
     let pairs = ceildiv(elements, 2);
     if pair < pairs {
-        let rows = indices.len() as u32;
+        let selected = SelectedRows::new(indices, stride);
         let mut narrow = 0u32;
         #[unroll]
         for part in 0..2u32 {
             let id = 2 * pair + part;
             if id < elements {
-                let value = state[(id / rows * stride + indices[(id % rows) as usize]) as usize];
+                let value = state[selected.coordinate(id) as usize];
                 let low = value.extract(0usize);
                 let high = value.extract(1usize);
                 narrow |= (low & 0xffff) << (part * 16);

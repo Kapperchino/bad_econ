@@ -4,23 +4,21 @@ use crate::simulation::{
     Device,
     gpu::tensor,
     pass::GpuPass,
-    storage::layout::ActorLayout,
+    storage::{
+        layout::ActorLayout,
+        rows::{RecordView, word_layout},
+    },
     system::{AsBufferArg, System, gpu_passes},
 };
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ActorPatch {
-    index: u32,
-    metadata: ActorLayout,
-}
-
-impl ActorPatch {
-    const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-}
+word_layout!(
+    struct ActorPatch {
+        index: u32 => INDEX,
+        metadata: ActorLayout => METADATA,
+    }
+);
 
 pub(in crate::simulation) fn patch(
     device: &Device,
@@ -94,12 +92,12 @@ impl GpuPass<PatchInput> for ApplyPatches {
     fn execute(mut input: PatchInput) {
         let patch = ABSOLUTE_POS;
         if patch < input.patches.len() / ActorPatch::WORDS {
-            let base = patch * ActorPatch::WORDS;
-            let actor = input.patches[base] as usize;
+            let record = RecordView::at(&input.patches, patch * ActorPatch::WORDS);
+            let actor = record.number(ActorPatch::INDEX) as usize;
             let count = input.actors.len() / ActorLayout::WORDS;
             #[unroll]
             for field in 0..ActorLayout::WORDS {
-                input.actors[field * count + actor] = input.patches[base + 1 + field];
+                input.actors[field * count + actor] = record.word(ActorPatch::METADATA + field);
             }
         }
     }

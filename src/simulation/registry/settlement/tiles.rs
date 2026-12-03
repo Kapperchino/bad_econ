@@ -2,6 +2,7 @@ use super::super::{AsBufferArg, Device, Ticks, zero};
 #[cfg(test)]
 use crate::simulation::decode;
 use crate::simulation::encode;
+use crate::simulation::storage::rows::SelectedRows;
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -147,8 +148,7 @@ fn gather_tiles(
     let id = ABSOLUTE_POS as u32;
     let mut value = zero();
     if id < elements {
-        let rows = indices.len() as u32;
-        value = state[(id / rows * stride + indices[(id % rows) as usize]) as usize];
+        value = state[SelectedRows::new(indices, stride).coordinate(id) as usize];
     }
     #[unroll]
     for half in 0..2usize {
@@ -177,9 +177,8 @@ fn scatter_tiles(
     if offset < packed.len() {
         let id = packed[offset].extract(0usize) * WIDTH as u32 + UNIT_POS;
         if id < elements {
-            let rows = indices.len() as u32;
-            state[(id / rows * stride + indices[(id % rows) as usize]) as usize] =
-                packed[offset + 1 + UNIT_POS as usize];
+            let coordinate = SelectedRows::new(indices, stride).coordinate(id);
+            state[coordinate as usize] = packed[offset + 1 + UNIT_POS as usize];
         }
     }
 }

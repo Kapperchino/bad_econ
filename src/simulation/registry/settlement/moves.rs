@@ -8,6 +8,7 @@ use crate::simulation::{
     economy::configuration::EconomyConfig,
     storage::{
         flags::{FaultFlags, KernelFaults},
+        rows::{RecordView, word_layout},
         state::{EconomyView, ReadLedger, ReadLedgerExpand},
         words::*,
     },
@@ -17,17 +18,14 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[repr(C)]
-#[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MoveAccount {
-    actor: u32,
-    earlier: u32,
-    later: u32,
-}
-
-impl MoveAccount {
-    const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-}
+word_layout!(
+    #[derive(Default)]
+    struct MoveAccount {
+        actor: u32 => ACTOR,
+        earlier: u32 => EARLIER,
+        later: u32 => LATER,
+    }
+);
 
 pub(super) struct IndependentMoves {
     accounts: Option<CubeTensor>,
@@ -119,9 +117,10 @@ fn post_moves(
 ) {
     let base = ABSOLUTE_POS * comptime!(MoveAccount::WORDS);
     if base < accounts.len() {
-        let actor = accounts[base];
-        let earlier = accounts[base + 1];
-        let later = accounts[base + 2];
+        let account = RecordView::at(accounts, base);
+        let actor = account.number(MoveAccount::ACTOR);
+        let earlier = account.number(MoveAccount::EARLIER);
+        let later = account.number(MoveAccount::LATER);
         let mut economy = EconomyView::new(state, actors, config);
         let cash = economy.ledger.value(Field::Cash, actor);
         let available = plus(cash, times32(earlier, 100)).record(control);

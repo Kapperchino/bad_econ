@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
 const MEMBERS: u32 = 6;
 
@@ -159,32 +160,32 @@ pub(super) fn search(
     #[unroll]
     for _ in 0..GRAIN_MARKET_QUOTES {
         let item = first[head];
-        let rank = plane_min(u32::cast_from(item >> 32));
-        if item != u64::MAX && u32::cast_from(item >> 32) == rank {
+        let rank = plane_min(pair_high(item));
+        if item != u64::MAX && pair_high(item) == rank {
             full = min(full, (item << 32) | u64::cast_from(rank));
             head = min(head + 1, comptime!(GRAIN_MARKET_QUOTES as usize - 1));
         }
     }
-    let full_price = plane_min(u32::cast_from(full >> 32));
+    let full_price = plane_min(pair_high(full));
     let full_rank = plane_min(select(
-        u32::cast_from(full >> 32) == full_price,
+        pair_high(full) == full_price,
         u32::cast_from(full),
         u32::MAX,
     ));
-    let missing = plane_min(u32::cast_from(partial >> 32));
+    let missing = plane_min(pair_high(partial));
     let price = plane_min(select(
-        u32::cast_from(partial >> 32) == missing,
-        u32::cast_from(partial),
+        pair_high(partial) == missing,
+        pair_low(partial),
         u32::MAX,
     ));
     let partial_best = plane_min(select(
-        partial == ((u64::cast_from(missing) << 32) | u64::cast_from(price)),
+        partial == pack_pair(missing, price),
         partial_rank,
         u32::MAX,
     ));
-    let empty_price = plane_min(u32::cast_from(empty >> 32));
+    let empty_price = plane_min(pair_high(empty));
     let empty_rank = plane_min(select(
-        u32::cast_from(empty >> 32) == empty_price,
+        pair_high(empty) == empty_price,
         u32::cast_from(empty),
         u32::MAX,
     ));

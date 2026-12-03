@@ -1,6 +1,7 @@
 use crate::domain::{Field, Good, enterprise::EnterpriseState};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
+use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
 use cubecl::prelude::*;
@@ -168,14 +169,14 @@ impl EntryPlan {
 
 #[cube]
 fn firms(spatial: &[u32], config: &EconomyConfig) -> u32 {
-    let cells = config.spatial_side * config.spatial_side;
-    spatial[(2 * (cells + 1 + config.actors) + cells) as usize]
+    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+    spatial[segments.total(SpatialSegment::Firms) as usize]
 }
 
 #[cube]
 fn firm_at(spatial: &[u32], config: &EconomyConfig, offset: u32) -> u32 {
-    let cells = config.spatial_side * config.spatial_side;
-    spatial[(2 * (cells + 1 + config.actors) + cells + 1 + offset % max(firms(spatial, config), 1))
+    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+    spatial[(segments.members(SpatialSegment::Firms) + offset % max(firms(spatial, config), 1))
         as usize]
 }
 

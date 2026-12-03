@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high};
 
 const SHOP_LIMIT: usize = 2048;
 const PRICE_ORDER: u32 = 11;
@@ -14,14 +15,14 @@ pub(super) fn order_shops(input: &mut SearchInput) {
     }
     if count <= comptime!(SHOP_LIMIT as u32) {
         let actors = input.config.actors;
-        let length = 1u32 << (32 - (max(count, 1) - 1).leading_zeros());
+        let length = next_power_of_two(count);
         let mut keys = Shared::<[u64]>::new_slice(SHOP_LIMIT);
         let mut i = UNIT_POS;
         while i < length {
             let mut key = u64::cast_from(-1i64);
             if i < count {
                 let quote = index::Supply::load(&input.scratch, i).quote;
-                key = (u64::cast_from(quote) << 32) | u64::cast_from(i);
+                key = pack_pair(quote, i);
             }
             keys[i as usize] = key;
             i += CUBE_DIM;
@@ -34,8 +35,7 @@ pub(super) fn order_shops(input: &mut SearchInput) {
             i += CUBE_DIM;
         }
         if UNIT_POS == 0 {
-            let sentinel =
-                count > 0 && u32::cast_from(keys[(max(count, 1) - 1) as usize] >> 32) == u32::MAX;
+            let sentinel = count > 0 && pair_high(keys[(max(count, 1) - 1) as usize]) == u32::MAX;
             input.searches[(COUNTS * actors + 2) as usize] = u32::cast_from(sentinel);
             input.control[BREAD_INDEX_WORD].store(u32::cast_from(!sentinel));
         }

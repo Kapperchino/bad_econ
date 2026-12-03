@@ -111,6 +111,24 @@ pub(in crate::simulation) fn reduce<T: Numeric>(value: T, #[comptime] operation:
     values.lanes[0]
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+#[cube]
+pub(in crate::simulation) fn reserve_slots(
+    counters: &[Atomic<u32>],
+    word: usize,
+    total: u32,
+) -> u32 {
+    let mut base = Shared::<u32>::new();
+    if UNIT_POS == 0 {
+        *base = match total {
+            0 => 0u32,
+            _ => counters[word].fetch_add(total),
+        };
+    }
+    sync_cube();
+    *base
+}
+
 #[derive(CubeType)]
 pub(in crate::simulation) struct PrefixSum<T: CubePrimitive = u32> {
     pub inclusive: T,
@@ -193,5 +211,64 @@ impl TickTree {
             values: WorkgroupTree::lanes::<Ticks>(value),
             faults: KernelFaults::none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::{
+        parallel::{ScanMode, scan_prefix},
+        system::AsBufferArg,
+    };
+
+    #[cube(launch)]
+    fn append_flagged(
+        flags: &[u32],
+        counters: &[Atomic<u32>],
+        output: &mut [u32],
+        #[comptime] mode: ScanMode,
+    ) {
+        let id = ABSOLUTE_POS;
+        let mut flagged = 0u32;
+        if id < flags.len() {
+            flagged = flags[id];
+        }
+        let prefix = scan_prefix(flagged, mode);
+        let base = reserve_slots(counters, 1, prefix.total);
+        if flagged > 0 {
+            output[(base + prefix.inclusive - 1) as usize] = id as u32;
+        }
+    }
+
+    #[test]
+    fn reserved_workgroup_slots_append_every_flagged_lane_once_on_gpu() -> anyhow::Result<()> {
+        let workgroup = 64;
+        let device = crate::simulation::tests::device(workgroup)?;
+        for mode in [ScanMode::Shared, ScanMode::new(&device)] {
+            let flags = (0..300u32)
+                .map(|id| u32::from(id % 3 == 0 || id % 7 == 1))
+                .collect::<Vec<_>>();
+            let flagged = flags.iter().filter(|&&flag| flag > 0).count();
+            let counters = device.tensor(&[0, 0]);
+            let output = device.tensor(&vec![u32::MAX; flagged]);
+            append_flagged::launch(
+                &device.client,
+                device.count(flags.len()),
+                CubeDim::new_1d(workgroup),
+                device.tensor(&flags).into_buffer_arg(),
+                counters.buffer_arg(),
+                output.buffer_arg(),
+                mode,
+            );
+            let mut appended = device.read(&output)?;
+            appended.sort_unstable();
+            let expected = (0..flags.len() as u32)
+                .filter(|&id| flags[id as usize] > 0)
+                .collect::<Vec<_>>();
+            assert_eq!(appended, expected, "{mode:?}");
+            assert_eq!(device.read(&counters)?, [0, flagged as u32], "{mode:?}");
+        }
+        Ok(())
     }
 }
