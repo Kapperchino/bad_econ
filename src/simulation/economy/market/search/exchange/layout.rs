@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::codes::WordCode;
+use crate::domain::codes::{WordCode, word_codes};
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
 
@@ -28,6 +28,63 @@ pub(super) enum Counter {
     InitialBrokers,
     SellerRetries,
     SellerSource,
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DiscoveryPlan {
+    Skip = 0,
+    Compare = 1,
+    Fill = 2,
+    Retry = 3,
+    Unset = u32::MAX,
+}
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListingClass {
+    All = 0,
+    Distributors = LISTINGS as u32,
+    Factories = 2 * LISTINGS as u32,
+    Farms = 3 * LISTINGS as u32,
+}
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettlementOutcome {
+    Unsettled = 0,
+    Discovered = 1,
+    Known = 2,
+}
+}
+
+const _: () = assert!(SettlementOutcome::Known as u32 == SettlementOutcome::Discovered as u32 + 1);
+
+impl SettlementOutcome {
+    pub(super) fn lenient(word: u32) -> Self {
+        Self::try_from(word).unwrap_or(Self::Discovered)
+    }
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SellerConstraint {
+    Inventory = 1,
+    FreightFunds = 2,
+    Handling = 4,
+    Brokerage = 8,
+    ProtectedStock = 16,
+}
+}
+
+pub(super) const SELLER_DECIDED: u32 = 1;
+
+impl SellerConstraint {
+    pub(super) const fn mask(self) -> usize {
+        self as usize
+    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

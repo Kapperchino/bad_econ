@@ -3,7 +3,7 @@ use crate::simulation::capabilities::Backend;
 use crate::simulation::{
     Device, DeviceEconomy,
     economy::market::sorting::{self, SortKeys},
-    parallel::{self, ScanHierarchy},
+    parallel::{self, ScanHierarchy, bits::SetBits},
 };
 use burn_wgpu::CubeTensor;
 
@@ -326,11 +326,11 @@ fn request_flags(mut config: EconomyConfig, flags: &mut [u32], mut parameters: E
     let word = grid_position() as u32;
     if word < ceildiv(config.actors - config.first_firm, 32) {
         let at = request_mask(&config) + word as usize;
-        let mut mask = config.price_table[at].load();
-        let mut large = mask;
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
+        let requested = config.price_table[at].load();
+        let mut large = requested;
+        let mut requests = SetBits::new(requested);
+        while requests.any() {
+            let bit = requests.next();
             let buyer = rotated_buyer(&config, &parameters, word * 32 + bit);
             let broker = read(&config, buyer, comptime!(Column::Matched));
             let requests = broker_value(&config, broker, comptime!(BrokerField::RequestCount));
@@ -378,12 +378,12 @@ fn encode_orders(
     let word = grid_position() as u32;
     let firms = config.actors - config.first_firm;
     if word < ceildiv(firms, 32) {
-        let mut mask = config.price_table[request_mask(&config) + word as usize].load();
+        let requested = config.price_table[request_mask(&config) + word as usize].load();
         let end = prefix[word as usize];
-        let mut pos = end - mask.count_ones();
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
+        let mut pos = end - requested.count_ones();
+        let mut requests = SetBits::new(requested);
+        while requests.any() {
+            let bit = requests.next();
             let buyer = rotated_buyer(&config, &parameters, word * 32 + bit);
             scratch[pos as usize] =
                 read(&config, buyer, comptime!(Column::Matched)) - config.first_firm;

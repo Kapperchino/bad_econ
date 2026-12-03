@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{ActorRows, State, enterprise::EnterpriseModel};
+use crate::simulation::parallel::bits::SetBits;
 use std::sync::Arc;
 
 #[cube]
@@ -31,8 +32,9 @@ pub(super) fn index(input: &SearchInput) {
             if word < words {
                 brokers[ranks + word as usize].store(rank);
             }
-            while mask != 0 {
-                let slot = word * 32 + mask.trailing_zeros();
+            let mut members = SetBits::new(mask);
+            while members.any() {
+                let slot = word * 32 + members.next();
                 let broker = broker_at(config, slot);
                 brokers[list + rank as usize].store(broker);
                 brokers[table.masks() + rank as usize].store(broker_value(
@@ -40,7 +42,6 @@ pub(super) fn index(input: &SearchInput) {
                     broker,
                     comptime!(BrokerField::EligibleListings),
                 ));
-                mask &= mask - 1;
                 rank += 1;
             }
             total += scan.total;
