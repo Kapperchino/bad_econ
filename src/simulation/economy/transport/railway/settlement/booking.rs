@@ -1,14 +1,10 @@
+use super::super::layout::StationAccess;
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::*;
 
-#[derive(Clone, Copy)]
-#[repr(usize)]
-enum Account {
-    Cost = 0,
-    Revenue = 2,
-    Used = 4,
-    Sold = 6,
-    Refund = 8,
+#[cube]
+fn booking_word(buyer: u32, #[comptime] word: usize) -> usize {
+    buyer as usize * BookingWords::WORDS + word
 }
 
 #[derive(CubeType)]
@@ -24,12 +20,9 @@ pub(super) struct ReadyBooking {
 
 #[cube]
 impl FreightSettlementInput {
-    fn account(&self, actor: u32, amount: Ticks, #[comptime] field: Account) {
-        AtomicBalance::at(
-            &self.accounts,
-            actor as usize * ACCOUNT_WORDS + comptime!(field as usize),
-        )
-        .add(amount, &self.control);
+    fn account(&self, actor: u32, amount: Ticks, #[comptime] word: usize) {
+        AtomicBalance::at(&self.accounts, actor as usize * ACCOUNT_WORDS + word)
+            .add(amount, &self.control);
     }
 
     fn quantity(&self, buyer: u32) -> Ticks {
@@ -58,7 +51,7 @@ impl FreightSettlementInput {
     }
 
     fn active_bookings(&self) -> u32 {
-        self.progress[comptime!(self.execution.wave() as usize)].load()
+        self.progress[comptime!(self.execution.wave().progress())].load()
     }
 
     fn booking_priority(&self, slot: u32) -> u32 {
@@ -78,10 +71,10 @@ impl FreightSettlementInput {
         if invocation < self.active_bookings() {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
-            let state = self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS];
-            if comptime!(self.stage == Stage::Propose) {
+            let state = self.bookings[booking_word(buyer, BookingWords::STATE)];
+            if comptime!(self.stage == KernelStage::Propose) {
                 self.propose(buyer, state);
-            } else if state == comptime!(BookingState::Ready as u32) {
+            } else if state == code_word::<BookingState>(BookingState::Ready) {
                 let seller = self.seller(buyer);
                 let request = FreightRequest::new(
                     &ActorTable::new(&self.actors),
@@ -99,13 +92,13 @@ impl FreightSettlementInput {
                     quantity,
                     path: request.candidate(
                         &self.config,
-                        self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1],
+                        self.bookings[booking_word(buyer, BookingWords::CARRIER)],
                     ),
                     road_days: request.animal_days,
                 };
                 match comptime!(self.stage) {
-                    Stage::EmitClaims => self.emit_claims(&booking),
-                    Stage::Commit => self.commit(&booking),
+                    KernelStage::EmitClaims => self.emit_claims(&booking),
+                    KernelStage::Commit => self.commit(&booking),
                     _ => (),
                 }
             }
@@ -113,8 +106,8 @@ impl FreightSettlementInput {
     }
 
     fn propose(&mut self, buyer: u32, booking: u32) {
-        if booking != comptime!(BookingState::Complete as u32) {
-            self.accounts[buyer as usize * ACCOUNT_WORDS + DENIED].store(0);
+        if booking != code_word::<BookingState>(BookingState::Complete) {
+            self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED].store(0);
             let seller = self.seller(buyer);
             let amount = self.quantity(buyer);
             let deposit = self.deposit(buyer, seller, amount);
@@ -129,28 +122,33 @@ impl FreightSettlementInput {
                 while record < self.config.railway.region_count {
                     claims::add_demand(
                         &self.resources,
-                        (self.config.actors + record) as usize * RESOURCE_WORDS + PREFERRED,
                         (self.config.actors + record) as usize * RESOURCE_WORDS
-                            + PREFERRED_OVERFLOW,
+                            + ResourceWords::PREFERRED,
+                        (self.config.actors + record) as usize * RESOURCE_WORDS
+                            + ResourceWords::PREFERRED_OVERFLOW,
                         amount,
                     );
                     record = cursor.next(&self.config);
                 }
             }
-            let origin = self.config.railway.access[seller as usize * 2];
+            let origin = self
+                .config
+                .railway
+                .station_access(seller, StationAccess::STATION);
             let mut start = 0u32;
             let mut end = 0u32;
             if (quoted < self.config.railway.company_count
                 || request.animal_days > self.config.ring)
                 && origin < self.config.railway.nodes
             {
-                start = self.config.railway.station_companies[origin as usize];
-                end = self.config.railway.station_companies[origin as usize + 1];
+                let carriers = self.config.railway.station_carriers(origin);
+                start = carriers.start;
+                end = carriers.end;
             }
-            if booking == comptime!(BookingState::Retrying as u32) {
+            if booking == code_word::<BookingState>(BookingState::Retrying) {
                 let previous = request.candidate(
                     &self.config,
-                    self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1],
+                    self.bookings[booking_word(buyer, BookingWords::CARRIER)],
                 );
                 if CapacityRequest::new(&*self, &previous, amount, seller, deposit).fits() {
                     selected.replace(&previous);
@@ -158,12 +156,12 @@ impl FreightSettlementInput {
                 }
             }
             let tested_carrier = select(
-                booking == comptime!(BookingState::Pending as u32)
+                booking == code_word::<BookingState>(BookingState::Pending)
                     && amount.extract(HIGH_WORD) == 0
                     && request.animal_days <= self.config.ring
                     && preferred.carrier < self.config.railway.company_count,
                 preferred.carrier,
-                u32::MAX,
+                ROAD,
             );
             if tested_carrier < self.config.railway.company_count
                 && CapacityRequest::new(&*self, &preferred, amount, seller, deposit).fits()
@@ -172,7 +170,7 @@ impl FreightSettlementInput {
                 start = end;
             }
             for entry in start..end {
-                let company = self.config.railway.station_companies[entry as usize];
+                let company = self.config.railway.table_entry(entry);
                 let path = request.candidate(&self.config, company);
                 if company != tested_carrier
                     && path.carrier < self.config.railway.company_count
@@ -182,12 +180,12 @@ impl FreightSettlementInput {
                     selected.replace(&path);
                 }
             }
-            self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] =
-                comptime!(BookingState::Complete as u32);
+            self.bookings[booking_word(buyer, BookingWords::STATE)] =
+                code_word::<BookingState>(BookingState::Complete);
             if selected.carrier < self.config.railway.company_count {
-                self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] =
-                    comptime!(BookingState::Ready as u32);
-                self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS + 1] = selected.carrier;
+                self.bookings[booking_word(buyer, BookingWords::STATE)] =
+                    code_word::<BookingState>(BookingState::Ready);
+                self.bookings[booking_word(buyer, BookingWords::CARRIER)] = selected.carrier;
                 let cost = times(amount, selected.fee).record(&self.control);
                 self.claim(seller, positive(cost, deposit));
                 let mut cursor = RegionCursor::new(&selected);
@@ -205,9 +203,9 @@ impl FreightSettlementInput {
         let fee = railway.access_fare(access.owner, carrier, access.units);
         if fee > 0 {
             self.account(
-                railway.companies[access.owner as usize * COMPANY_WORDS],
+                railway.company(access.owner, CompanyRecord::FIRM),
                 times(quantity, fee).record(&self.control),
-                comptime!(Account::Revenue),
+                AccountWords::REVENUE,
             );
         }
     }
@@ -224,7 +222,7 @@ impl FreightSettlementInput {
                 }
                 for entry in 0..cursor.length {
                     let record = cursor.record(railway, entry);
-                    access.visit(railway.regions[record as usize * REGION_WORDS + 1]);
+                    access.visit(railway.region(record, RegionRecord::REGION));
                 }
             }
         }
@@ -236,9 +234,10 @@ impl FreightSettlementInput {
         let seller = booking.seller;
         let path = &booking.path;
         let amount = booking.quantity;
-        let allowed = self.accounts[buyer as usize * ACCOUNT_WORDS + DENIED].load() == 0;
-        self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] =
-            comptime!(BookingState::Retrying as u32);
+        let allowed =
+            self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED].load() == 0;
+        self.bookings[booking_word(buyer, BookingWords::STATE)] =
+            code_word::<BookingState>(BookingState::Retrying);
         if allowed {
             let good = self.parameters.good;
             let base = BASE_FIELDS as u32 + (good - 1) * self.config.ring;
@@ -297,24 +296,30 @@ impl FreightSettlementInput {
                 ledger.increase(&self.control, Field::Cash, buyer, refund);
             }
             self.consume_resource(seller, due);
-            self.account(seller, due, comptime!(Account::Cost));
+            self.account(seller, due, AccountWords::COST);
             if !pickup {
-                self.account(seller, refund, comptime!(Account::Refund));
+                self.account(seller, refund, AccountWords::REFUND);
             }
             let mut cursor = RegionCursor::new(path);
             let mut record = cursor.next(&self.config);
             let mut units = 0u32;
             while record < self.config.railway.region_count {
                 self.consume_resource(self.config.actors + record, amount);
-                let owner = self.config.railway.regions[record as usize * REGION_WORDS];
-                let firm = self.config.railway.companies[owner as usize * COMPANY_WORDS];
-                self.account(firm, amount, comptime!(Account::Sold));
+                let owner = self.config.railway.region(record, RegionRecord::COMPANY);
+                let firm = self.config.railway.company(owner, CompanyRecord::FIRM);
+                self.account(firm, amount, AccountWords::SOLD);
                 units += 1;
                 record = cursor.next(&self.config);
             }
             let total = times(amount, units).record(&self.control);
-            let carrier = self.config.railway.companies[path.carrier as usize * COMPANY_WORDS];
-            let rate = self.config.railway.companies[path.carrier as usize * COMPANY_WORDS + 1];
+            let carrier = self
+                .config
+                .railway
+                .company(path.carrier, CompanyRecord::FIRM);
+            let rate = self
+                .config
+                .railway
+                .company(path.carrier, CompanyRecord::FREIGHT_RATE);
             if pickup {
                 record_use(
                     &mut Ledger::new(&mut self.state, &self.config),
@@ -323,25 +328,25 @@ impl FreightSettlementInput {
                     total,
                 );
             } else {
-                self.account(seller, total, comptime!(Account::Used));
+                self.account(seller, total, AccountWords::USED);
             }
             self.account(
                 carrier,
                 times(total, rate).record(&self.control),
-                comptime!(Account::Revenue),
+                AccountWords::REVENUE,
             );
             self.credit_tolls(path, amount);
-            self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] =
-                comptime!(BookingState::Complete as u32);
+            self.bookings[booking_word(buyer, BookingWords::STATE)] =
+                code_word::<BookingState>(BookingState::Complete);
         } else {
             match comptime!(self.execution.wave()) {
                 Wave::Initial => {
-                    let next = self.progress[comptime!(Wave::Retry as usize)].fetch_add(1);
+                    let next = self.progress[comptime!(Wave::Retry.progress())].fetch_add(1);
                     self.queue[(self.config.actors + next) as usize] = booking.priority;
                 }
                 _ => {
-                    self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] =
-                        comptime!(BookingState::Complete as u32)
+                    self.bookings[booking_word(buyer, BookingWords::STATE)] =
+                        code_word::<BookingState>(BookingState::Complete)
                 }
             }
         }
@@ -356,13 +361,13 @@ impl FreightSettlementInput {
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))
                 && !ActorTable::new(&self.actors).kind(buyer).is_household();
-            self.bookings[buyer as usize * FREIGHT_BOOKING_WORDS] = select(
+            self.bookings[booking_word(buyer, BookingWords::STATE)] = select(
                 shipment,
-                comptime!(BookingState::Pending as u32),
-                comptime!(BookingState::Complete as u32),
+                code_word::<BookingState>(BookingState::Pending),
+                code_word::<BookingState>(BookingState::Complete),
             );
             if shipment {
-                let slot = self.progress[comptime!(Wave::Initial as usize)].fetch_add(1);
+                let slot = self.progress[comptime!(Wave::Initial.progress())].fetch_add(1);
                 self.queue[slot as usize] = invocation;
             }
         }
@@ -373,24 +378,12 @@ impl FreightSettlementInput {
         let actors = self.config.actors;
         if id < actors {
             let offset = id as usize * ACCOUNT_WORDS;
-            let cost =
-                AtomicBalance::at(&self.accounts, offset + comptime!(Account::Cost as usize))
-                    .load();
-            let revenue = AtomicBalance::at(
-                &self.accounts,
-                offset + comptime!(Account::Revenue as usize),
-            )
-            .load();
-            let used =
-                AtomicBalance::at(&self.accounts, offset + comptime!(Account::Used as usize))
-                    .load();
-            let sold =
-                AtomicBalance::at(&self.accounts, offset + comptime!(Account::Sold as usize))
-                    .load();
+            let cost = AtomicBalance::at(&self.accounts, offset + AccountWords::COST).load();
+            let revenue = AtomicBalance::at(&self.accounts, offset + AccountWords::REVENUE).load();
+            let used = AtomicBalance::at(&self.accounts, offset + AccountWords::USED).load();
+            let sold = AtomicBalance::at(&self.accounts, offset + AccountWords::SOLD).load();
             let cash = ledger.value(Field::Cash, id);
-            let refund =
-                AtomicBalance::at(&self.accounts, offset + comptime!(Account::Refund as usize))
-                    .load();
+            let refund = AtomicBalance::at(&self.accounts, offset + AccountWords::REFUND).load();
             let cash = plus(
                 minus(cash, cost),
                 plus(revenue, refund).record(&self.control),

@@ -1,19 +1,16 @@
 mod topology;
 
 use super::*;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use topology::NetworkTopology;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RouteCacheState {
-    Unknown,
-    Dirty,
-    Clean,
-}
 
 #[derive(CubeType, CubeLaunch)]
 pub struct RailNetwork {
     #[cube(comptime)]
     pub enabled: Feature,
+    #[cube(comptime)]
+    pub indexing: RouteIndexing,
     pub route_nodes: u32,
     pub nodes: u32,
     pub route_index: u32,
@@ -40,10 +37,9 @@ pub struct RailNetwork {
     pub units_per_level: u32,
 }
 
-pub struct Network {
-    availability: RouteAvailability,
-    pub(super) freight: settlement::Buffers,
-    pub(super) firms: u32,
+#[derive(Clone)]
+pub(super) struct RailTopology {
+    pub(super) indexing: RouteIndexing,
     pub(super) nodes: u32,
     pub(super) route_index: u32,
     pub(super) route_rows: u32,
@@ -52,11 +48,7 @@ pub struct Network {
     speed_multiplier: u32,
     pub(super) length_unit: u32,
     pub(super) stations: CubeTensor,
-    pub(super) access: CubeTensor,
-    pub(super) companies: CubeTensor,
-    company_records: CompanyRecords,
     pub(super) station_companies: CubeTensor,
-    pub(super) access_rights: CubeTensor,
     pub(super) segments: CubeTensor,
     pub(super) materials: CubeTensor,
     pub(super) routes: CubeTensor,
@@ -70,30 +62,37 @@ pub struct Network {
     units_per_level: u32,
 }
 
+pub struct Network {
+    availability: RouteAvailability,
+    pub(super) freight: settlement::Buffers,
+    pub(super) firms: u32,
+    pub(super) topology: RailTopology,
+    pub(super) companies: CompanyBuffers,
+    pub(super) access: CubeTensor,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::simulation) enum RouteAvailability {
     Available,
     Dormant,
 }
 
-struct CompanyBuffers {
-    companies: CubeTensor,
-    access_rights: CubeTensor,
+pub(super) struct CompanyBuffers {
+    pub(super) companies: CubeTensor,
+    pub(super) access_rights: CubeTensor,
     records: CompanyRecords,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CompanyRecord {
-    firm: u32,
-    freight_rate: u32,
-    access_fee: u32,
-    founder: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CompanyRecords {
     companies: Vec<CompanyRecord>,
     identities: Vec<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TrackRight {
+    owner: u64,
+    carrier: u64,
 }
 
 impl CompanyRecords {
@@ -110,22 +109,20 @@ impl CompanyRecords {
                     .unwrap_or(company.firm)
             })
             .collect::<Vec<_>>();
-        let mut fallback = std::collections::BTreeMap::new();
-        let mut site = |identity| {
+        let fallback = OnceCell::new();
+        let site = |identity| {
             scenario
                 .index_of(identity)
                 .filter(|&row| state.actors.identities().get(row) == Some(&identity))
                 .map(|row| row as u32)
                 .unwrap_or_else(|| {
-                    if fallback.is_empty() {
-                        fallback.extend(
-                            state
-                                .actors
-                                .firm_indices()
-                                .map(|row| (state.actors.at(row).identity, row as u32)),
-                        );
-                    }
-                    fallback[&identity]
+                    fallback.get_or_init(|| {
+                        state
+                            .actors
+                            .firm_indices()
+                            .map(|row| (state.actors.at(row).identity, row as u32))
+                            .collect::<BTreeMap<_, _>>()
+                    })[&identity]
                 })
         };
         let companies = config
@@ -144,6 +141,24 @@ impl CompanyRecords {
             identities,
         }
     }
+
+    fn words(&self) -> Vec<u32> {
+        let unknown = u32::from(RouteCacheState::Unknown);
+        bytemuck::cast_slice::<CompanyRecord, u32>(&self.companies)
+            .iter()
+            .copied()
+            .chain(
+                bytemuck::cast_slice::<RouteCacheHeader, u32>(&[RouteCacheHeader {
+                    routes: unknown,
+                    quotes: unknown,
+                }])
+                .iter()
+                .copied(),
+            )
+            .chain(std::iter::repeat_n(0, self.companies.len()))
+            .chain(std::iter::repeat_n(unknown, self.companies.len()))
+            .collect()
+    }
 }
 
 impl CompanyBuffers {
@@ -152,8 +167,11 @@ impl CompanyBuffers {
         let agreements = config
             .sharing_agreements
             .iter()
-            .map(|agreement| (agreement.owner, agreement.carrier))
-            .collect::<std::collections::BTreeSet<_>>();
+            .map(|agreement| TrackRight {
+                owner: agreement.owner,
+                carrier: agreement.carrier,
+            })
+            .collect::<BTreeSet<_>>();
         let identities = &records.identities;
         let agreements = &agreements;
         let access_rights = config
@@ -169,37 +187,34 @@ impl CompanyBuffers {
                         u32::from(
                             owner.sharing == crate::domain::railway::RailSharing::Shared
                                 || identities[owner_index] == identities[carrier_index]
-                                || agreements.contains(&(owner.firm, carrier.firm)),
+                                || agreements.contains(&TrackRight {
+                                    owner: owner.firm,
+                                    carrier: carrier.firm,
+                                }),
                         )
                     })
             })
             .collect::<Vec<_>>();
         Self {
-            companies: device.tensor(
-                &records
-                    .companies
-                    .iter()
-                    .flat_map(|company| {
-                        [
-                            company.firm,
-                            company.freight_rate,
-                            company.access_fee,
-                            company.founder,
-                        ]
-                    })
-                    .chain([
-                        RouteCacheState::Unknown as u32,
-                        RouteCacheState::Unknown as u32,
-                    ])
-                    .chain(std::iter::repeat_n(0, records.companies.len()))
-                    .chain(std::iter::repeat_n(
-                        RouteCacheState::Unknown as u32,
-                        records.companies.len(),
-                    ))
-                    .collect::<Vec<_>>(),
-            ),
+            companies: device.tensor(&records.words()),
             access_rights: device.tensor(&access_rights),
             records,
+        }
+    }
+
+    fn updated(
+        &self,
+        device: &Device,
+        scenario: &crate::domain::Scenario,
+        records: CompanyRecords,
+    ) -> Self {
+        match records == self.records {
+            true => Self {
+                companies: self.companies.clone(),
+                access_rights: self.access_rights.clone(),
+                records,
+            },
+            false => Self::new(device, scenario, records),
         }
     }
 }
@@ -207,17 +222,25 @@ impl CompanyBuffers {
 impl Network {
     fn station_access(device: &Device, actors: usize) -> CubeTensor {
         let capacity = crate::simulation::registry::entries::state_capacity(actors);
-        device.tensor(&vec![0; 4 * capacity])
+        device.tensor(&vec![0; 2 * StationAccess::WORDS * capacity])
+    }
+
+    fn freight_actors(&self, actors: usize) -> usize {
+        match self.topology.company_count {
+            0 => 0,
+            _ => actors,
+        }
     }
 
     pub(in crate::simulation) fn operating_counts(
         &self,
         device: &Device,
     ) -> anyhow::Result<Vec<u32>> {
+        let companies = self.topology.company_count as usize;
         device.read_range(
-            &self.companies,
-            self.company_count as usize * COMPANY_WORDS + 2,
-            self.company_count as usize,
+            &self.companies.companies,
+            companies * CompanyRecord::WORDS + RouteCacheHeader::WORDS,
+            companies,
         )
     }
 
@@ -251,7 +274,6 @@ impl Network {
     ) -> Self {
         let config = &scenario.config().railway;
         let geography = scenario.rail_geography();
-        let dynamic = CompanyBuffers::new(device, scenario, CompanyRecords::new(scenario, state));
         let topology = NetworkTopology::new(config, geography, stations);
         let tables = topology.route_tables(device, config.companies.len(), storage);
         Self {
@@ -265,44 +287,45 @@ impl Network {
                 },
                 geography.regions.len(),
             ),
-            nodes: stations.len() as u32,
-            company_count: config.companies.len() as u32,
-            segment_count: config.segments.len() as u32,
-            speed_multiplier: config.speed_multiplier,
-            length_unit: config.length_unit,
-            stations: device.tensor(
-                &stations
-                    .iter()
-                    .flat_map(|position| [position.x, position.y])
-                    .collect::<Vec<_>>(),
-            ),
+            topology: RailTopology {
+                indexing: tables.indexing,
+                nodes: stations.len() as u32,
+                route_index: tables.index as u32,
+                route_rows: tables.rows as u32,
+                company_count: config.companies.len() as u32,
+                segment_count: config.segments.len() as u32,
+                speed_multiplier: config.speed_multiplier,
+                length_unit: config.length_unit,
+                stations: device.tensor(
+                    &stations
+                        .iter()
+                        .flat_map(|position| [position.x, position.y])
+                        .collect::<Vec<_>>(),
+                ),
+                station_companies: device.tensor(&tables.offsets),
+                segments: device.tensor(&topology.segments),
+                materials: device.tensor(
+                    &config
+                        .construction
+                        .quantities()
+                        .into_iter()
+                        .chain(config.maintenance.quantities())
+                        .collect::<Vec<_>>(),
+                ),
+                routes: tables.routes,
+                quotes: device.empty(
+                    (4 * stations.len() * stations.len() * scenario.ring() + stations.len()).max(1),
+                ),
+                regions: device.tensor(&topology.regions),
+                segment_regions: device.tensor(&topology.segment_regions),
+                region_count: geography.regions.len() as u32,
+                region_base: crate::domain::StateColumn::ring_end(scenario.ring()) as u32,
+                region_blocks: geography.blocks(scenario.actors()) as u32,
+                initial_actors: scenario.actors() as u32,
+                units_per_level: config.units_per_level,
+            },
+            companies: CompanyBuffers::new(device, scenario, CompanyRecords::new(scenario, state)),
             access: Self::station_access(device, state.actors.len()),
-            companies: dynamic.companies,
-            company_records: dynamic.records,
-            station_companies: device.tensor(&tables.offsets),
-            access_rights: dynamic.access_rights,
-            segments: device.tensor(&topology.segments),
-            materials: device.tensor(
-                &config
-                    .construction
-                    .quantities()
-                    .into_iter()
-                    .chain(config.maintenance.quantities())
-                    .collect::<Vec<_>>(),
-            ),
-            routes: tables.routes,
-            route_index: tables.index as u32,
-            route_rows: tables.rows as u32,
-            quotes: device.empty(
-                (4 * stations.len() * stations.len() * scenario.ring() + stations.len()).max(1),
-            ),
-            regions: device.tensor(&topology.regions),
-            segment_regions: device.tensor(&topology.segment_regions),
-            region_count: geography.regions.len() as u32,
-            region_base: (BASE_FIELDS + 2 * scenario.ring() * Good::COUNT) as u32,
-            region_blocks: geography.blocks(scenario.actors()) as u32,
-            initial_actors: scenario.actors() as u32,
-            units_per_level: config.units_per_level,
         }
     }
 
@@ -312,90 +335,64 @@ impl Network {
         scenario: &crate::domain::Scenario,
         state: &crate::domain::State,
     ) -> Self {
-        let records = CompanyRecords::new(scenario, state);
-        let dynamic = match records == self.company_records {
-            true => CompanyBuffers {
-                companies: self.companies.clone(),
-                access_rights: self.access_rights.clone(),
-                records,
-            },
-            false => CompanyBuffers::new(device, scenario, records),
-        };
-        let access = match self.access.meta.num_elements() >= state.actors.len() * 4 {
-            true => self.access.clone(),
-            false => Self::station_access(device, state.actors.len()),
-        };
         Self {
             availability: RouteAvailability::Available,
             firms: state.actors.firms() as u32,
             freight: self.freight.updated(
                 device,
-                match self.company_count {
-                    0 => 0,
-                    _ => state.actors.len(),
-                },
-                self.region_count as usize,
+                self.freight_actors(state.actors.len()),
+                self.topology.region_count as usize,
             ),
-            nodes: self.nodes,
-            route_index: self.route_index,
-            route_rows: self.route_rows,
-            company_count: self.company_count,
-            segment_count: self.segment_count,
-            speed_multiplier: self.speed_multiplier,
-            length_unit: self.length_unit,
-            stations: self.stations.clone(),
-            access,
-            companies: dynamic.companies,
-            company_records: dynamic.records,
-            station_companies: self.station_companies.clone(),
-            access_rights: dynamic.access_rights,
-            segments: self.segments.clone(),
-            materials: self.materials.clone(),
-            routes: self.routes.clone(),
-            quotes: self.quotes.clone(),
-            regions: self.regions.clone(),
-            segment_regions: self.segment_regions.clone(),
-            region_count: self.region_count,
-            region_base: self.region_base,
-            region_blocks: self.region_blocks,
-            initial_actors: self.initial_actors,
-            units_per_level: self.units_per_level,
+            topology: self.topology.clone(),
+            companies: self.companies.updated(
+                device,
+                scenario,
+                CompanyRecords::new(scenario, state),
+            ),
+            access: match self.access.meta.num_elements()
+                >= state.actors.len() * StationAccess::WORDS * 2
+            {
+                true => self.access.clone(),
+                false => Self::station_access(device, state.actors.len()),
+            },
         }
     }
 
     pub fn launch(&self) -> RailNetworkLaunch {
+        let topology = &self.topology;
         RailNetworkLaunch {
-            enabled: match self.company_count {
+            enabled: match topology.company_count {
                 0 => Feature::Disabled,
                 _ => Feature::Enabled,
             },
+            indexing: topology.indexing,
             route_nodes: match self.availability {
-                RouteAvailability::Available => self.nodes,
+                RouteAvailability::Available => topology.nodes,
                 RouteAvailability::Dormant => 0,
             },
-            nodes: self.nodes,
-            route_index: self.route_index,
-            route_rows: self.route_rows,
-            company_count: self.company_count,
-            segment_count: self.segment_count,
-            speed_multiplier: self.speed_multiplier,
-            length_unit: self.length_unit,
-            stations: self.stations.buffer_arg(),
+            nodes: topology.nodes,
+            route_index: topology.route_index,
+            route_rows: topology.route_rows,
+            company_count: topology.company_count,
+            segment_count: topology.segment_count,
+            speed_multiplier: topology.speed_multiplier,
+            length_unit: topology.length_unit,
+            stations: topology.stations.buffer_arg(),
             access: self.access.buffer_arg(),
-            companies: self.companies.buffer_arg(),
-            station_companies: self.station_companies.buffer_arg(),
-            access_rights: self.access_rights.buffer_arg(),
-            segments: self.segments.buffer_arg(),
-            materials: self.materials.buffer_arg(),
-            routes: self.routes.buffer_arg(),
-            quotes: self.quotes.buffer_arg(),
-            regions: self.regions.buffer_arg(),
-            segment_regions: self.segment_regions.buffer_arg(),
-            region_count: self.region_count,
-            region_base: self.region_base,
-            region_blocks: self.region_blocks,
-            initial_actors: self.initial_actors,
-            units_per_level: self.units_per_level,
+            companies: self.companies.companies.buffer_arg(),
+            station_companies: topology.station_companies.buffer_arg(),
+            access_rights: self.companies.access_rights.buffer_arg(),
+            segments: topology.segments.buffer_arg(),
+            materials: topology.materials.buffer_arg(),
+            routes: topology.routes.buffer_arg(),
+            quotes: topology.quotes.buffer_arg(),
+            regions: topology.regions.buffer_arg(),
+            segment_regions: topology.segment_regions.buffer_arg(),
+            region_count: topology.region_count,
+            region_base: topology.region_base,
+            region_blocks: topology.region_blocks,
+            initial_actors: topology.initial_actors,
+            units_per_level: topology.units_per_level,
         }
     }
 }

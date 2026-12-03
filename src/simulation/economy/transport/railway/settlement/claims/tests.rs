@@ -19,8 +19,8 @@ fn request_totals(records: &[u32], resources: &[Atomic<u32>], count: u32) {
         let base = claim.resource as usize * RESOURCE_WORDS;
         add_demand(
             resources,
-            base + REQUESTED,
-            base + REQUEST_OVERFLOW,
+            base + ResourceWords::REQUESTED,
+            base + ResourceWords::REQUEST_OVERFLOW,
             claim.amount,
         );
     }
@@ -90,9 +90,9 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
     let mut initial = vec![0; cases.len() * RESOURCE_WORDS];
     for (resource, case) in cases.iter().enumerate() {
         let base = resource * RESOURCE_WORDS;
-        initial[base + REQUESTED] = case.opening as u32;
-        initial[base + REQUESTED + 1] = (case.opening >> 32) as u32;
-        initial[base + REQUEST_OVERFLOW] = case.overflow;
+        initial[base + ResourceWords::REQUESTED] = case.opening as u32;
+        initial[base + ResourceWords::REQUESTED + 1] = (case.opening >> 32) as u32;
+        initial[base + ResourceWords::REQUEST_OVERFLOW] = case.overflow;
     }
     for workgroup in [32, 64, 256] {
         let device = crate::simulation::tests::device(workgroup)?;
@@ -117,13 +117,13 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
                     .sum::<u128>();
             let base = resource * RESOURCE_WORDS;
             assert_eq!(
-                u64::from(actual[base + REQUESTED])
-                    | (u64::from(actual[base + REQUESTED + 1]) << 32),
+                u64::from(actual[base + ResourceWords::REQUESTED])
+                    | (u64::from(actual[base + ResourceWords::REQUESTED + 1]) << 32),
                 sum as u64,
                 "workgroup {workgroup}, resource {resource}"
             );
             assert_eq!(
-                actual[base + REQUEST_OVERFLOW],
+                actual[base + ResourceWords::REQUEST_OVERFLOW],
                 case.overflow | u32::from(sum > u128::from(u64::MAX)),
                 "workgroup {workgroup}, resource {resource}"
             );
@@ -158,7 +158,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let device = crate::simulation::tests::device(workgroup)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         let actors = simulation.config.actors;
-        let regions = simulation.config.railway.region_count;
+        let regions = simulation.config.railway.topology.region_count;
         simulation.config.railway.freight =
             Buffers::new(&device, actors as usize, regions as usize);
         simulation.config.railway.freight.sorting = sorting.for_device(&device);
@@ -206,11 +206,13 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                     device: &device,
                     ..simulation.gpu()
                 },
-                &simulation.spatial,
-                &simulation.work.proposals,
-                &simulation.work.scratch,
-                &simulation.control,
-                &parameters,
+                FreightLaunch {
+                    spatial: &simulation.spatial,
+                    proposals: &simulation.work.proposals,
+                    scratch: &simulation.work.scratch,
+                    control: &simulation.control,
+                    parameters: &parameters,
+                },
                 stage,
             )
         };
@@ -360,7 +362,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         assert_eq!(
             accounts
                 .chunks_exact(ACCOUNT_WORDS)
-                .map(|account| account[DENIED])
+                .map(|account| account[AccountWords::DENIED])
                 .collect::<Vec<_>>(),
             denied
         );
@@ -370,11 +372,12 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             let sum = sums.get(resource).copied().unwrap_or(0);
             assert_eq!(u64::from(words[0]) | (u64::from(words[1]) << 32), budget);
             assert_eq!(
-                words[REQUEST_OVERFLOW],
+                words[ResourceWords::REQUEST_OVERFLOW],
                 u32::from(sum > u128::from(u64::MAX))
             );
             assert_eq!(
-                u64::from(words[REQUESTED]) | (u64::from(words[REQUESTED + 1]) << 32),
+                u64::from(words[ResourceWords::REQUESTED])
+                    | (u64::from(words[ResourceWords::REQUESTED + 1]) << 32),
                 sum as u64
             );
         }

@@ -169,7 +169,7 @@ impl Kernel for FitCheck {
             input.freight.bookings[(4 * worker + 1) as usize] = count;
             let nodes = input.freight.config.railway.nodes;
             let base = ((path.carrier * nodes + path.origin) * nodes + path.destination) as usize
-                * ROUTE_WORDS;
+                * RouteCell::WORDS;
             input.freight.bookings[(4 * worker + 2) as usize] =
                 input.freight.config.railway.routes[base + 4];
             input.freight.bookings[(4 * worker + 3) as usize] = multiplicity;
@@ -284,13 +284,13 @@ impl Kernel for RouteGeometry {
         match comptime!(input.check) {
             GeometryCheck::Segments => {
                 if index < config.railway.segment_count {
-                    let base = index as usize * SEGMENT_WORDS;
+                    let base = index as usize * SegmentRecord::WORDS;
                     let owner = config.railway.segments[base + 2];
                     let start = config.railway.segments[base + 5];
                     let count = config.railway.segments[base + 6];
                     for position in 0..count {
                         let record = config.railway.segment_regions[(start + position) as usize];
-                        if config.railway.regions[record as usize * REGION_WORDS] != owner {
+                        if config.railway.regions[record as usize * RegionRecord::WORDS] != owner {
                             input.failures[0usize].fetch_add(1);
                         }
                         for earlier in 0..position {
@@ -305,7 +305,7 @@ impl Kernel for RouteGeometry {
             GeometryCheck::Routes => {
                 let nodes = config.railway.nodes;
                 if index < config.railway.company_count * nodes * nodes {
-                    let base = index as usize * ROUTE_WORDS;
+                    let base = index as usize * RouteCell::WORDS;
                     if config.railway.routes[base + 2] < config.railway.company_count {
                         let path = FreightRoute {
                             days: 0,
@@ -429,7 +429,7 @@ impl FitFixture {
                     claim_offsets: claims::offsets_start(buffers.claim_capacity),
                     progress: buffers.progress.buffer_arg(),
                     parameters: (&self.parameters).into(),
-                    stage: Stage::Propose,
+                    stage: KernelStage::Propose,
                     resource_selection: ResourceSelection::AllFirms,
                     execution: Execution::Immediate(Wave::Initial),
                 },
@@ -573,9 +573,10 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
         let failures = device.tensor(&[0]);
         for check in [GeometryCheck::Segments, GeometryCheck::Routes] {
             let count = match check {
-                GeometryCheck::Segments => simulation.config.railway.segment_count,
+                GeometryCheck::Segments => simulation.config.railway.topology.segment_count,
                 GeometryCheck::Routes => {
-                    simulation.config.railway.company_count * simulation.config.railway.nodes.pow(2)
+                    simulation.config.railway.topology.company_count
+                        * simulation.config.railway.topology.nodes.pow(2)
                 }
             };
             RouteGeometry::launch_elements(
@@ -613,17 +614,20 @@ fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu
     let device = &simulation.device;
     let access = device.read(&simulation.config.railway.access)?;
     let seller = simulation.config.actors as usize - 9;
-    let nodes = simulation.config.railway.nodes as usize;
+    let nodes = simulation.config.railway.topology.nodes as usize;
     let origin = access[2 * seller] as usize;
     let destination = access[0] as usize;
-    let base = (origin * nodes + destination) * ROUTE_WORDS;
-    let original = device.read(&simulation.config.railway.routes)?;
+    let base = (origin * nodes + destination) * RouteCell::WORDS;
+    let original = device.read(&simulation.config.railway.topology.routes)?;
     assert_eq!(original[base + 4], 2);
     for _ in 0..2 {
         simulation.railways(RailStage::Routes);
-        assert_eq!(device.read(&simulation.config.railway.routes)?, original);
+        assert_eq!(
+            device.read(&simulation.config.railway.topology.routes)?,
+            original
+        );
     }
-    let companies = device.read(&simulation.config.railway.companies)?;
+    let companies = device.read(&simulation.config.railway.companies.companies)?;
     let operator = companies[0] as usize;
     let operating =
         (Field::RailOperating as usize * simulation.config.state_stride as usize + operator) * 2;
@@ -633,23 +637,29 @@ fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu
     suspended[operating + 1] = 0;
     device.write(&simulation.state, &suspended);
     simulation.railways(RailStage::Routes);
-    let stopped = device.read(&simulation.config.railway.routes)?;
+    let stopped = device.read(&simulation.config.railway.topology.routes)?;
     assert_eq!(stopped[base + 2], u32::MAX);
     assert_eq!(stopped[base + 4], 0);
     device.write(&simulation.state, &state);
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
-    assert_eq!(device.read(&simulation.config.railway.routes)?, original);
-    fixture.simulation.config.railway.region_count = 0;
+    assert_eq!(
+        device.read(&simulation.config.railway.topology.routes)?,
+        original
+    );
+    fixture.simulation.config.railway.topology.region_count = 0;
     let simulation = &fixture.simulation;
     let device = &simulation.device;
-    let mut companies = device.read(&simulation.config.railway.companies)?;
-    companies[simulation.config.railway.company_count as usize * COMPANY_WORDS] =
-        RouteCacheState::Unknown as u32;
-    device.write(&simulation.config.railway.companies, &companies);
+    let mut companies = device.read(&simulation.config.railway.companies.companies)?;
+    companies[simulation.config.railway.topology.company_count as usize * CompanyRecord::WORDS] =
+        u32::from(RouteCacheState::Unknown);
+    device.write(&simulation.config.railway.companies.companies, &companies);
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
-    assert_eq!(device.read(&simulation.config.railway.routes)?[base + 4], 1);
+    assert_eq!(
+        device.read(&simulation.config.railway.topology.routes)?[base + 4],
+        1
+    );
     for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
         let mut observations = Vec::new();
         for method in [FitMethod::Tracked, FitMethod::Bounded] {
@@ -884,11 +894,13 @@ fn freight_execution(
                 device: &device,
                 ..simulation.gpu()
             },
-            &simulation.spatial,
-            &simulation.work.proposals,
-            &simulation.work.scratch,
-            &simulation.control,
-            &parameters,
+            FreightLaunch {
+                spatial: &simulation.spatial,
+                proposals: &simulation.work.proposals,
+                scratch: &simulation.work.scratch,
+                control: &simulation.control,
+                parameters: &parameters,
+            },
             stage,
             wave.get(),
             ResourceSelection::AllFirms,
@@ -996,9 +1008,9 @@ fn freight_execution(
             let ticks =
                 |offset| u64::from(resource[offset]) | (u64::from(resource[offset + 1]) << 32);
             assert!(
-                ticks(CONSUMED) <= ticks(0),
+                ticks(ResourceWords::CONSUMED) <= ticks(0),
                 "source {source:?}, load {load:?}, execution {execution:?}, wave {waves}, resource {resource_id}, consumed {}, budget {}, claims {claims}",
-                ticks(CONSUMED),
+                ticks(ResourceWords::CONSUMED),
                 ticks(0),
             );
         }
@@ -1267,11 +1279,13 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
                 device: &device,
                 ..simulation.gpu()
             },
-            &simulation.spatial,
-            &simulation.work.proposals,
-            &simulation.work.scratch,
-            &simulation.control,
-            &parameters,
+            FreightLaunch {
+                spatial: &simulation.spatial,
+                proposals: &simulation.work.proposals,
+                scratch: &simulation.work.scratch,
+                control: &simulation.control,
+                parameters: &parameters,
+            },
             Stage::AdmitClaims,
             Execution::Buffered(Wave::Initial),
             ResourceSelection::AllFirms,
@@ -1352,11 +1366,13 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             device: &device,
             ..simulation.gpu()
         },
-        &simulation.spatial,
-        &simulation.work.proposals,
-        &simulation.work.scratch,
-        &simulation.control,
-        &parameters,
+        FreightLaunch {
+            spatial: &simulation.spatial,
+            proposals: &simulation.work.proposals,
+            scratch: &simulation.work.scratch,
+            control: &simulation.control,
+            parameters: &parameters,
+        },
         Stage::Snapshot,
     );
     let initial_dispatches = device.read(&buffers.dispatches)?;
@@ -1408,11 +1424,13 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
                     device: &device,
                     ..simulation.gpu()
                 },
-                &simulation.spatial,
-                &simulation.work.proposals,
-                &simulation.work.scratch,
-                &simulation.control,
-                &parameters,
+                FreightLaunch {
+                    spatial: &simulation.spatial,
+                    proposals: &simulation.work.proposals,
+                    scratch: &simulation.work.scratch,
+                    control: &simulation.control,
+                    parameters: &parameters,
+                },
                 stage,
                 Execution::Buffered(Wave::Retry),
                 ResourceSelection::AllFirms,
@@ -1456,11 +1474,13 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             device: &device,
             ..simulation.gpu()
         },
-        &simulation.spatial,
-        &simulation.work.proposals,
-        &simulation.work.scratch,
-        &simulation.control,
-        &parameters,
+        FreightLaunch {
+            spatial: &simulation.spatial,
+            proposals: &simulation.work.proposals,
+            scratch: &simulation.work.scratch,
+            control: &simulation.control,
+            parameters: &parameters,
+        },
         Stage::Queue,
         Execution::Buffered(Wave::Retry),
         ResourceSelection::AllFirms,
@@ -1480,11 +1500,13 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         device.write(&buffers.progress, &[7, 3]);
         launch_buffered(
             simulation.gpu(),
-            &simulation.spatial,
-            &simulation.work.proposals,
-            &simulation.work.scratch,
-            &simulation.control,
-            &parameters,
+            FreightLaunch {
+                spatial: &simulation.spatial,
+                proposals: &simulation.work.proposals,
+                scratch: &simulation.work.scratch,
+                control: &simulation.control,
+                parameters: &parameters,
+            },
             Stage::Snapshot,
             Execution::Buffered(Wave::Initial),
             ResourceSelection::RoutedInputs,

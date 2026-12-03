@@ -91,13 +91,18 @@ impl Buffers {
         }
     }
 
-    pub fn updated(&self, device: &Device, actors: usize, regions: usize) -> Self {
+    fn capacity(&self, actors: usize, regions: usize) -> BufferCapacity {
         let capacity = self.accounts.meta.num_elements() / ACCOUNT_WORDS;
-        match (
-            actors <= capacity,
-            (actors + regions) * RESOURCE_WORDS <= self.resources.meta.num_elements(),
-        ) {
-            (true, true) => {
+        let resources = (actors + regions) * RESOURCE_WORDS <= self.resources.meta.num_elements();
+        match actors <= capacity && resources {
+            true => BufferCapacity::Sufficient { actors: capacity },
+            false => BufferCapacity::Exceeded,
+        }
+    }
+
+    pub fn updated(&self, device: &Device, actors: usize, regions: usize) -> Self {
+        match self.capacity(actors, regions) {
+            BufferCapacity::Sufficient { actors: capacity } => {
                 let required_claim_words = Self::claim_words(self.claim_capacity, actors + regions);
                 let claims = match required_claim_words <= self.claims.meta.num_elements() {
                     true => self.claims.clone(),
@@ -117,7 +122,7 @@ impl Buffers {
                     dispatches: self.dispatches.clone(),
                 }
             }
-            _ => {
+            BufferCapacity::Exceeded => {
                 let mut updated = Self::new(device, actors, regions);
                 updated.sorting = self.sorting;
                 if self.claim_capacity > updated.claim_capacity {
@@ -127,6 +132,60 @@ impl Buffers {
                 }
                 updated
             }
+        }
+    }
+}
+
+enum BufferCapacity {
+    Sufficient { actors: usize },
+    Exceeded,
+}
+
+#[derive(Clone, Copy)]
+struct ClaimCount(u64);
+
+impl ClaimCount {
+    fn new(words: &[u32]) -> Self {
+        Self(u64::from(words[0]) | (u64::from(words[1]) << 32))
+    }
+}
+
+enum ClaimReservation {
+    Unneeded,
+    Records(u64),
+}
+
+impl ClaimReservation {
+    fn active_market(device: &Device, config: &Configuration) -> anyhow::Result<Self> {
+        let records = u64::from(config.actors) / 8;
+        let sparse = config.railway.freight.claim_capacity == 0;
+        match records > config.railway.freight.sorting.tile() as u64 && sparse {
+            true => ClaimAllocation::new(records, config).map(|allocation| {
+                match device.has_room(allocation.bytes()) {
+                    true => Self::Records(records),
+                    false => Self::Unneeded,
+                }
+            }),
+            false => Ok(Self::Unneeded),
+        }
+    }
+
+    fn replay(device: &Device, config: &Configuration, count: u64) -> Self {
+        let reserve = config.railway.freight.sorting.tile() as u64;
+        Self::Records(match ClaimAllocation::new(reserve, config) {
+            Ok(allocation)
+                if (1..reserve).contains(&count) && device.has_room(allocation.bytes()) =>
+            {
+                reserve
+            }
+            _ => count,
+        })
+    }
+
+    fn reserve(self, device: &Device, config: &mut Configuration) -> anyhow::Result<()> {
+        match self {
+            Self::Unneeded => Ok(()),
+            Self::Records(records) => claim_work(device, config, records).map(|_| ()),
         }
     }
 }
@@ -149,7 +208,7 @@ pub(super) struct ClaimAllocation {
 impl ClaimAllocation {
     pub(super) fn new(count: u64, config: &Configuration) -> anyhow::Result<Self> {
         use anyhow::Context;
-        let resources = (config.actors + config.railway.region_count) as usize;
+        let resources = (config.actors + config.railway.topology.region_count) as usize;
         let capacity = usize::try_from(count)?
             .checked_next_power_of_two()
             .context("too many freight claims")?;
@@ -185,16 +244,7 @@ pub(super) fn claim_work(
 }
 
 pub fn reserve_active_market(device: &Device, config: &mut Configuration) -> anyhow::Result<()> {
-    let records = u64::from(config.actors) / 8;
-    if records > config.railway.freight.sorting.tile() as u64
-        && config.railway.freight.claim_capacity == 0
-    {
-        let allocation = ClaimAllocation::new(records, config)?;
-        if device.has_room(allocation.bytes()) {
-            claim_work(device, config, records)?;
-        }
-    }
-    Ok(())
+    ClaimReservation::active_market(device, config)?.reserve(device, config)
 }
 
 pub fn reserve_claims_for_replay(
@@ -202,14 +252,7 @@ pub fn reserve_claims_for_replay(
     config: &mut Configuration,
     count: u64,
 ) -> anyhow::Result<()> {
-    let reserve = config.railway.freight.sorting.tile() as u64;
-    let records = match ClaimAllocation::new(reserve, config) {
-        Ok(allocation) if (1..reserve).contains(&count) && device.has_room(allocation.bytes()) => {
-            reserve
-        }
-        _ => count,
-    };
-    claim_work(device, config, records).map(|_| ())
+    ClaimReservation::replay(device, config, count).reserve(device, config)
 }
 
 pub fn reserve_market_claims(
@@ -221,12 +264,12 @@ pub fn reserve_market_claims(
         (&config.railway.freight.progress, CLAIM_COUNT, 2),
         (control, crate::simulation::storage::flags::FAULT_WORD, 1),
     ])?;
-    let count = u64::from(claims[0]) | (u64::from(claims[1]) << 32);
+    let ClaimCount(count) = ClaimCount::new(&claims);
     let faults = faults[0];
-    if count > 0 && faults == 0 {
-        reserve_claims_for_replay(device, config, count)?;
+    match count > 0 && faults == 0 {
+        true => reserve_claims_for_replay(device, config, count),
+        false => Ok(()),
     }
-    Ok(())
 }
 
 pub struct WaveBookings {
@@ -242,7 +285,11 @@ impl WaveBookings {
         control: &CubeTensor,
     ) -> anyhow::Result<Self> {
         let [bookings, faults] = device.read_ranges([
-            (&config.railway.freight.progress, Wave::Initial as usize, 2),
+            (
+                &config.railway.freight.progress,
+                Wave::Initial.progress(),
+                2,
+            ),
             (control, crate::simulation::storage::flags::FAULT_WORD, 1),
         ])?;
         Ok(Self {
@@ -263,7 +310,7 @@ pub fn prepare_market_claims(
         (control, crate::simulation::storage::flags::FAULT_WORD, 1),
         (control, orders::SEARCHES_WORD, 1),
     ])?;
-    let count = u64::from(claims[0]) | (u64::from(claims[1]) << 32);
+    let ClaimCount(count) = ClaimCount::new(&claims);
     FaultFlags::new(faults[0])?.into_result()?;
     Ok(ClaimPreparation {
         claims: claim_work(device, config, count)?,
@@ -273,10 +320,7 @@ pub fn prepare_market_claims(
 
 #[cfg(test)]
 pub fn prepare_claims(device: &Device, config: &mut Configuration) -> anyhow::Result<ClaimWork> {
-    let count = device.read_range(&config.railway.freight.progress, CLAIM_COUNT, 2)?;
-    claim_work(
-        device,
-        config,
-        u64::from(count[0]) | (u64::from(count[1]) << 32),
-    )
+    let ClaimCount(count) =
+        ClaimCount::new(&device.read_range(&config.railway.freight.progress, CLAIM_COUNT, 2)?);
+    claim_work(device, config, count)
 }

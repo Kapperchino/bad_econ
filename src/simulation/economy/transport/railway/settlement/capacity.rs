@@ -48,12 +48,26 @@ impl<'a> AtomicBalance<'a> {
     }
 }
 
-#[repr(u32)]
-enum FreightFit {
-    Tracking,
-    Allowed,
-    Denied,
-    Exhaustive,
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreightFit { Tracking = 0, Allowed = 1, Denied = 2, Exhaustive = 3 }
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionStep { Region = 0, Segment = 1, Finish = 2 }
+}
+
+impl RegionStep {
+    const REGION: u32 = Self::Region as u32;
+    const SEGMENT: u32 = Self::Segment as u32;
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum RegionCheck {
+    Bounded,
+    #[cfg_attr(not(test), expect(dead_code))]
+    Unconstrained,
 }
 
 #[derive(CubeType)]
@@ -86,13 +100,17 @@ impl RegionCursor {
         while result == u32::MAX && self.finished == 0 {
             let phase = select(
                 self.entry < self.route.length,
-                0,
-                select(self.route.has_next(&config.railway), 1u32, 2u32),
+                code_word::<RegionStep>(RegionStep::Region),
+                select(
+                    self.route.has_next(&config.railway),
+                    code_word::<RegionStep>(RegionStep::Segment),
+                    code_word::<RegionStep>(RegionStep::Finish),
+                ),
             );
             match phase {
-                0 => {
+                RegionStep::REGION => {
                     let record = self.route.record(&config.railway, self.entry);
-                    let region = config.railway.regions[record as usize * REGION_WORDS + 1];
+                    let region = config.railway.region(record, RegionRecord::REGION);
                     self.first = select(self.first == u32::MAX, record, self.first);
                     if region != self.previous && self.pending < config.railway.region_count {
                         result = self.pending;
@@ -102,7 +120,7 @@ impl RegionCursor {
                     self.previous = region;
                     self.entry += 1;
                 }
-                1 => {
+                RegionStep::SEGMENT => {
                     if self.route.advance(&config.railway) {
                         self.entry = 0;
                     } else {
@@ -151,7 +169,11 @@ impl<'a> CapacityRequest<'a> {
     }
 
     fn available(&self, resource: u32) -> Ticks {
-        AtomicBalance::at(self.resources, resource as usize * RESOURCE_WORDS).load()
+        AtomicBalance::at(
+            self.resources,
+            resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
+        )
+        .load()
     }
 
     fn funded(&self) -> bool {
@@ -164,6 +186,42 @@ impl<'a> CapacityRequest<'a> {
         )
     }
 
+    fn walk_regions(&self, initial: u32, upper: Ticks, #[comptime] check: RegionCheck) -> u32 {
+        let mut state = initial;
+        let mut cursor = RegionCursor::new(self.path);
+        let mut record = u32::new(comptime!(i64::from(u32::MAX)));
+        if state == code_word::<FreightFit>(FreightFit::Tracking) {
+            record = cursor.next(self.config);
+        }
+        while record < self.config.railway.region_count
+            && state == code_word::<FreightFit>(FreightFit::Tracking)
+        {
+            let stock = self.available(self.config.actors + record);
+            state = match comptime!(check) {
+                RegionCheck::Bounded => select(
+                    lt(stock, self.quantity),
+                    code_word::<FreightFit>(FreightFit::Denied),
+                    select(
+                        lt(stock, upper),
+                        code_word::<FreightFit>(FreightFit::Exhaustive),
+                        code_word::<FreightFit>(FreightFit::Tracking),
+                    ),
+                ),
+                RegionCheck::Unconstrained => select(
+                    lt(stock, upper),
+                    select(
+                        lt(stock, self.quantity),
+                        code_word::<FreightFit>(FreightFit::Denied),
+                        code_word::<FreightFit>(FreightFit::Exhaustive),
+                    ),
+                    code_word::<FreightFit>(FreightFit::Tracking),
+                ),
+            };
+            record = cursor.next(self.config);
+        }
+        state
+    }
+
     pub(super) fn fits_tracked(&self) -> bool {
         let funded = self.funded();
         let upper = times(self.quantity, self.config.railway.nodes).record(self.control);
@@ -171,21 +229,21 @@ impl<'a> CapacityRequest<'a> {
             funded,
             select(
                 self.quantity.extract(HIGH_WORD) == 0,
-                comptime!(FreightFit::Tracking as u32),
-                comptime!(FreightFit::Exhaustive as u32),
+                code_word::<FreightFit>(FreightFit::Tracking),
+                code_word::<FreightFit>(FreightFit::Exhaustive),
             ),
-            comptime!(FreightFit::Denied as u32),
+            code_word::<FreightFit>(FreightFit::Denied),
         );
         let mut records = Array::<u32>::new(16usize);
         let mut counts = Array::<u32>::new(16usize);
         let mut tracked = 0u32;
         let mut cursor = RegionCursor::new(self.path);
         let mut record = u32::new(comptime!(i64::from(u32::MAX)));
-        if state == comptime!(FreightFit::Tracking as u32) {
+        if state == code_word::<FreightFit>(FreightFit::Tracking) {
             record = cursor.next(self.config);
         }
         while record < self.config.railway.region_count
-            && state == comptime!(FreightFit::Tracking as u32)
+            && state == code_word::<FreightFit>(FreightFit::Tracking)
         {
             let mut slot = tracked;
             for index in 0..tracked {
@@ -195,10 +253,10 @@ impl<'a> CapacityRequest<'a> {
             }
             state = select(
                 slot < 16,
-                comptime!(FreightFit::Tracking as u32),
-                comptime!(FreightFit::Exhaustive as u32),
+                code_word::<FreightFit>(FreightFit::Tracking),
+                code_word::<FreightFit>(FreightFit::Exhaustive),
             );
-            if state == comptime!(FreightFit::Tracking as u32) {
+            if state == code_word::<FreightFit>(FreightFit::Tracking) {
                 if slot == tracked {
                     records[slot as usize] = record;
                     counts[slot as usize] = 0;
@@ -209,19 +267,19 @@ impl<'a> CapacityRequest<'a> {
                 let stock = self.available(self.config.actors + record);
                 state = select(
                     lt(stock, upper) && lt(stock, required),
-                    comptime!(FreightFit::Denied as u32),
-                    comptime!(FreightFit::Tracking as u32),
+                    code_word::<FreightFit>(FreightFit::Denied),
+                    code_word::<FreightFit>(FreightFit::Tracking),
                 );
                 record = cursor.next(self.config);
             }
         }
         state = select(
-            state == comptime!(FreightFit::Tracking as u32),
-            comptime!(FreightFit::Allowed as u32),
+            state == code_word::<FreightFit>(FreightFit::Tracking),
+            code_word::<FreightFit>(FreightFit::Allowed),
             state,
         );
-        let mut allowed = state == comptime!(FreightFit::Allowed as u32);
-        if state == comptime!(FreightFit::Exhaustive as u32) {
+        let mut allowed = state == code_word::<FreightFit>(FreightFit::Allowed);
+        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
             allowed = self.fits_exhaustive();
         }
         allowed
@@ -229,7 +287,7 @@ impl<'a> CapacityRequest<'a> {
 
     pub(super) fn fits(&self) -> bool {
         let nodes = self.config.railway.nodes;
-        let mut state = u32::new(comptime!(FreightFit::Exhaustive as i64));
+        let mut state = code_word::<FreightFit>(FreightFit::Exhaustive);
         if self.quantity.extract(HIGH_WORD) == 0
             && self.path.carrier < self.config.railway.company_count
             && self.path.origin < nodes
@@ -242,43 +300,27 @@ impl<'a> CapacityRequest<'a> {
                 self.path.origin,
                 self.path.destination,
             );
-            let visits = self.config.railway.routes[base + 4];
+            let visits = self.config.railway.routes[base + RouteCell::VISITS];
             let upper = minimum(
                 original_upper,
                 times(self.quantity, visits).record(self.control),
             );
-            state = select(
-                funded,
+            state = self.walk_regions(
                 select(
-                    visits > 0,
-                    comptime!(FreightFit::Tracking as u32),
-                    comptime!(FreightFit::Exhaustive as u32),
-                ),
-                comptime!(FreightFit::Denied as u32),
-            );
-            let mut cursor = RegionCursor::new(self.path);
-            let mut record = u32::new(comptime!(i64::from(u32::MAX)));
-            if state == comptime!(FreightFit::Tracking as u32) {
-                record = cursor.next(self.config);
-            }
-            while record < self.config.railway.region_count
-                && state == comptime!(FreightFit::Tracking as u32)
-            {
-                let stock = self.available(self.config.actors + record);
-                state = select(
-                    lt(stock, self.quantity),
-                    comptime!(FreightFit::Denied as u32),
+                    funded,
                     select(
-                        lt(stock, upper),
-                        comptime!(FreightFit::Exhaustive as u32),
-                        comptime!(FreightFit::Tracking as u32),
+                        visits > 0,
+                        code_word::<FreightFit>(FreightFit::Tracking),
+                        code_word::<FreightFit>(FreightFit::Exhaustive),
                     ),
-                );
-                record = cursor.next(self.config);
-            }
+                    code_word::<FreightFit>(FreightFit::Denied),
+                ),
+                upper,
+                comptime!(RegionCheck::Bounded),
+            );
         }
-        let mut allowed = state == comptime!(FreightFit::Tracking as u32);
-        if state == comptime!(FreightFit::Exhaustive as u32) {
+        let mut allowed = state == code_word::<FreightFit>(FreightFit::Tracking);
+        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
             allowed = self.fits_tracked();
         }
         allowed
@@ -288,37 +330,21 @@ impl<'a> CapacityRequest<'a> {
     pub(super) fn fits_unconstrained(&self) -> bool {
         let funded = self.funded();
         let upper = times(self.quantity, self.config.railway.nodes).record(self.control);
-        let mut state = select(
-            funded,
+        let state = self.walk_regions(
             select(
-                self.quantity.extract(HIGH_WORD) == 0,
-                comptime!(FreightFit::Tracking as u32),
-                comptime!(FreightFit::Exhaustive as u32),
-            ),
-            comptime!(FreightFit::Denied as u32),
-        );
-        let mut cursor = RegionCursor::new(self.path);
-        let mut record = u32::new(comptime!(i64::from(u32::MAX)));
-        if state == comptime!(FreightFit::Tracking as u32) {
-            record = cursor.next(self.config);
-        }
-        while record < self.config.railway.region_count
-            && state == comptime!(FreightFit::Tracking as u32)
-        {
-            let stock = self.available(self.config.actors + record);
-            state = select(
-                lt(stock, upper),
+                funded,
                 select(
-                    lt(stock, self.quantity),
-                    comptime!(FreightFit::Denied as u32),
-                    comptime!(FreightFit::Exhaustive as u32),
+                    self.quantity.extract(HIGH_WORD) == 0,
+                    code_word::<FreightFit>(FreightFit::Tracking),
+                    code_word::<FreightFit>(FreightFit::Exhaustive),
                 ),
-                comptime!(FreightFit::Tracking as u32),
-            );
-            record = cursor.next(self.config);
-        }
-        let mut allowed = state == comptime!(FreightFit::Tracking as u32);
-        if state == comptime!(FreightFit::Exhaustive as u32) {
+                code_word::<FreightFit>(FreightFit::Denied),
+            ),
+            upper,
+            comptime!(RegionCheck::Unconstrained),
+        );
+        let mut allowed = state == code_word::<FreightFit>(FreightFit::Tracking);
+        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
             allowed = self.fits_exhaustive();
         }
         allowed
@@ -358,17 +384,21 @@ impl FreightRoute {
 #[cube]
 impl FreightSettlementInput {
     pub(super) fn budget(&self, resource: u32) -> Ticks {
-        AtomicBalance::at(&self.resources, resource as usize * RESOURCE_WORDS).load()
+        AtomicBalance::at(
+            &self.resources,
+            resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
+        )
+        .load()
     }
 
     pub(super) fn claim(&self, resource: u32, amount: Ticks) {
         let base = resource as usize * RESOURCE_WORDS;
         if !equal(amount, zero()) {
-            self.resources[base + RESOURCE_CLAIMS].fetch_add(1);
+            self.resources[base + ResourceWords::CLAIMS].fetch_add(1);
             claims::add_demand(
                 &self.resources,
-                base + REQUESTED,
-                base + REQUEST_OVERFLOW,
+                base + ResourceWords::REQUESTED,
+                base + ResourceWords::REQUEST_OVERFLOW,
                 amount,
             );
         }
@@ -377,14 +407,14 @@ impl FreightSettlementInput {
     pub(super) fn consume_resource(&self, resource: u32, amount: Ticks) {
         AtomicBalance::at(
             &self.resources,
-            resource as usize * RESOURCE_WORDS + CONSUMED,
+            resource as usize * RESOURCE_WORDS + ResourceWords::CONSUMED,
         )
         .add(amount, &self.control);
     }
 
     pub(super) fn reset_resource(&self, id: u32) {
         if id < self.config.actors + self.config.railway.region_count {
-            for offset in 2..RESOURCE_WORDS {
+            for offset in ResourceWords::REQUESTED..RESOURCE_WORDS {
                 self.resources[id as usize * RESOURCE_WORDS + offset].store(0);
             }
         }
@@ -396,8 +426,9 @@ impl FreightSettlementInput {
         let base = id as usize * RESOURCE_WORDS;
         if id < resources {
             let available = self.budget(id);
-            let used = AtomicBalance::at(&self.resources, base + CONSUMED).load();
-            AtomicBalance::at(&self.resources, base).store(minus(available, used));
+            let used = AtomicBalance::at(&self.resources, base + ResourceWords::CONSUMED).load();
+            AtomicBalance::at(&self.resources, base + ResourceWords::BALANCE)
+                .store(minus(available, used));
         }
         if id >= actors && id < resources {
             let region = id - actors;
@@ -412,15 +443,23 @@ impl FreightSettlementInput {
             let level = capacity.level(&ledger);
             let before = plus(
                 available,
-                AtomicBalance::at(&self.resources, base + CONSUMED).load(),
+                AtomicBalance::at(&self.resources, base + ResourceWords::CONSUMED).load(),
             )
             .value;
             let used = minus(times32(level, self.config.railway.units_per_level), before);
             let wanted = claims::saturated_sum(
                 used,
                 maximum(
-                    claims::demand(&self.resources, base + REQUESTED, base + REQUEST_OVERFLOW),
-                    claims::demand(&self.resources, base + PREFERRED, base + PREFERRED_OVERFLOW),
+                    claims::demand(
+                        &self.resources,
+                        base + ResourceWords::REQUESTED,
+                        base + ResourceWords::REQUEST_OVERFLOW,
+                    ),
+                    claims::demand(
+                        &self.resources,
+                        base + ResourceWords::PREFERRED,
+                        base + ResourceWords::PREFERRED_OVERFLOW,
+                    ),
                 ),
             );
             let previous = capacity.value(&ledger, comptime!(RailCapacityField::Demand));

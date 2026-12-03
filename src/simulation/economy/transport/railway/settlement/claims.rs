@@ -320,21 +320,19 @@ impl Kernel for ClaimSort {
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum PrefixState {
-    Available,
-    Exceeded,
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefixState { Available = 0, Exceeded = 1 }
 }
 
 #[cube]
 impl FreightSettlementInput {
     pub(super) fn contested(&self, resource: u32) -> bool {
         let base = resource as usize * RESOURCE_WORDS;
-        self.resources[base + REQUEST_OVERFLOW].load() != 0
+        self.resources[base + ResourceWords::REQUEST_OVERFLOW].load() != 0
             || lt(
                 self.budget(resource),
-                AtomicBalance::at(&self.resources, base + REQUESTED).load(),
+                AtomicBalance::at(&self.resources, base + ResourceWords::REQUESTED).load(),
             )
     }
 
@@ -397,19 +395,20 @@ impl FreightSettlementInput {
             let start = self.first_claim(resource);
             let end = self.first_claim(resource + 1);
             let mut remaining = self.budget(resource);
-            let mut state = u32::new(comptime!(PrefixState::Available as i64));
+            let mut state = code_word::<PrefixState>(PrefixState::Available);
             for position in start..end {
                 let index = self.claims[(self.claim_source + position) as usize];
                 let claim = Claim::load(&self.claims, index);
                 state = select(
                     lt(remaining, claim.amount),
-                    comptime!(PrefixState::Exceeded as u32),
+                    code_word::<PrefixState>(PrefixState::Exceeded),
                     state,
                 );
-                if state == comptime!(PrefixState::Available as u32) {
+                if state == code_word::<PrefixState>(PrefixState::Available) {
                     remaining = minus(remaining, claim.amount);
                 } else {
-                    self.accounts[claim.buyer as usize * ACCOUNT_WORDS + DENIED].fetch_or(1);
+                    self.accounts[claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED]
+                        .fetch_or(1);
                 }
             }
         }
