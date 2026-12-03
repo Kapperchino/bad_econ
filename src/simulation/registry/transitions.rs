@@ -229,16 +229,7 @@ impl Simulation {
             .transpose();
         checkpoint("RegistryPopulation");
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
-        let rings = match (audit, &settlement) {
-            #[cfg(test)]
-            (RegistryAudit::Full, _) => economy::accounting::audit::RingValidation::All,
-            (RegistryAudit::Validated, Some(batch)) => {
-                economy::accounting::audit::RingValidation::Selected(batch.indices())
-            }
-            (RegistryAudit::Validated, None) => {
-                economy::accounting::audit::RingValidation::Unchanged
-            }
-        };
+        let rings = audit.rings(None, settlement.as_ref());
         let registry_observation = economy::accounting::audit::RegistryObservation::new(
             audit,
             births,

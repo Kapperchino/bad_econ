@@ -139,58 +139,22 @@ impl RegistryPlan {
         match supported {
             false => Ok(None),
             true => {
-                let mut next = migrations.clone();
-                let mut actors = requests
-                    .iter()
-                    .any(|record| {
-                        matches!(
-                            record.request.kind(),
-                            Some(RequestKind::Arrive | RequestKind::Expand)
-                        )
-                    })
-                    .then(|| metadata.actors.clone_for_growth(additions));
-                let mut capacity_update = CapacityUpdate::Patch;
-                for record in requests {
-                    let index = record.actor as usize;
-                    match record.request.kind() {
-                        Some(RequestKind::Move) => {
-                            let destination = record.request.target();
-                            next.destinations.insert(
-                                index,
-                                actors
-                                    .as_ref()
-                                    .unwrap_or(&metadata.actors)
-                                    .get(destination)
-                                    .context("unknown moving destination")?
-                                    .position,
-                            );
-                        }
-                        Some(RequestKind::Arrive) => {
-                            let position = migrations
-                                .destinations
-                                .get(&index)
-                                .context("missing migration in progress")?;
-                            let rows = actors.as_mut().context("missing arrival registry")?;
-                            let mut actor = rows.at(index);
-                            actor.position = *position;
-                            rows.set(index, actor);
-                            next.destinations.remove(&index);
-                        }
-                        Some(RequestKind::Expand) => {
-                            let rows = actors.as_mut().context("missing capacity registry")?;
-                            let mut actor = rows.at(index);
-                            if actor.capacity == 0 {
-                                capacity_update = CapacityUpdate::Rebuild;
-                            }
-                            actor.capacity = actor
-                                .capacity
-                                .checked_add(record.request.payload())
-                                .context("firm capacity exhausted")?;
-                            rows.set(index, actor);
-                        }
-                        _ => (),
-                    }
-                }
+                let initial = PlannedRegistry {
+                    migrations: migrations.clone(),
+                    actors: requests
+                        .iter()
+                        .any(|record| {
+                            matches!(
+                                record.request.kind(),
+                                Some(RequestKind::Arrive | RequestKind::Expand)
+                            )
+                        })
+                        .then(|| metadata.actors.clone_for_growth(additions)),
+                    capacity: CapacityUpdate::Patch,
+                };
+                let planned = requests.iter().try_fold(initial, |planned, record| {
+                    planned.apply(record, metadata, migrations)
+                })?;
                 let transition = match (
                     requests
                         .iter()
@@ -200,12 +164,12 @@ impl RegistryPlan {
                         .any(|record| record.request.is(RequestKind::Expand)),
                 ) {
                     (true, _) => RegistryTransition::Migration,
-                    (_, true) => RegistryTransition::Capacity(capacity_update),
+                    (_, true) => RegistryTransition::Capacity(planned.capacity),
                     _ => RegistryTransition::Unchanged,
                 };
                 Ok(Some(Self {
                     transition,
-                    actors,
+                    actors: planned.actors,
                     changes: requests
                         .iter()
                         .copied()
@@ -220,10 +184,82 @@ impl RegistryPlan {
                             )
                         })
                         .collect(),
-                    migrations: next,
+                    migrations: planned.migrations,
                 }))
             }
         }
+    }
+}
+
+fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State {
+    State {
+        day: metadata.day,
+        actors,
+        values,
+        ownership: Vec::new(),
+        companies: Vec::new(),
+        commercial_history: Vec::new(),
+        next_identity: metadata.next_identity,
+        initial_cash: metadata.initial_cash,
+        initial_goods: metadata.initial_goods,
+        initial_population: metadata.initial_population,
+        people: Vec::new(),
+        research: None,
+    }
+}
+
+struct PlannedRegistry {
+    migrations: MigrationRegistry,
+    actors: Option<ActorRows>,
+    capacity: CapacityUpdate,
+}
+
+impl PlannedRegistry {
+    fn apply(
+        mut self,
+        record: &PendingRecord,
+        metadata: &State,
+        migrations: &MigrationRegistry,
+    ) -> Result<Self> {
+        let index = record.actor as usize;
+        match record.request.kind() {
+            Some(RequestKind::Move) => {
+                let position = self
+                    .actors
+                    .as_ref()
+                    .unwrap_or(&metadata.actors)
+                    .get(record.request.target())
+                    .context("unknown moving destination")?
+                    .position;
+                self.migrations.destinations.insert(index, position);
+            }
+            Some(RequestKind::Arrive) => {
+                let position = *migrations
+                    .destinations
+                    .get(&index)
+                    .context("missing migration in progress")?;
+                let rows = self.actors.as_mut().context("missing arrival registry")?;
+                let mut actor = rows.at(index);
+                actor.position = position;
+                rows.set(index, actor);
+                self.migrations.destinations.remove(&index);
+            }
+            Some(RequestKind::Expand) => {
+                let rows = self.actors.as_mut().context("missing capacity registry")?;
+                let mut actor = rows.at(index);
+                self.capacity = match actor.capacity {
+                    0 => CapacityUpdate::Rebuild,
+                    _ => self.capacity,
+                };
+                actor.capacity = actor
+                    .capacity
+                    .checked_add(record.request.payload())
+                    .context("firm capacity exhausted")?;
+                rows.set(index, actor);
+            }
+            _ => (),
+        }
+        Ok(self)
     }
 }
 

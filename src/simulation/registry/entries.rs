@@ -129,36 +129,38 @@ impl EntryBatch {
         let fields = crate::domain::BASE_FIELDS;
         let staged = StagedRows::new(device, state, scenario.fields(), &selected, Staging::Entry)?;
         let gathered = staged.read_entry(device, state)?;
+        let owner_row = |record: &PendingRecord| {
+            selected
+                .binary_search(&(record.actor as usize))
+                .expect("selected owner")
+        };
         let mut compact = State {
-            day: metadata.day,
-            actors: selected
-                .iter()
-                .map(|&index| metadata.actors.at(index))
-                .collect(),
-            values: gathered.values,
-            ownership: Vec::new(),
-            companies: Vec::new(),
-            commercial_history: Vec::new(),
             next_identity,
-            initial_cash: metadata.initial_cash,
-            initial_goods: metadata.initial_goods,
             research: metadata.research.clone(),
             people: metadata.people.clone(),
-            initial_population: metadata.initial_population,
+            ..super::staged_state(
+                metadata,
+                selected
+                    .iter()
+                    .map(|&index| metadata.actors.at(index))
+                    .collect(),
+                gathered.values,
+            )
         };
-        let mut compact_requests = vec![RequestWord::NONE; selected.len()];
-        for record in &entries.entries {
-            let owner = record.actor as usize;
-            let index = selected.binary_search(&owner).expect("selected owner");
-            compact_requests[index] = match record.request.is_sourced_entry() {
-                true => record.request.retarget(
-                    selected
-                        .binary_search(&record.request.target())
-                        .expect("selected source"),
-                ),
-                false => record.request,
-            };
-        }
+        let compact_requests = entries.entries.iter().fold(
+            vec![RequestWord::NONE; selected.len()],
+            |mut requests, record| {
+                requests[owner_row(record)] = match record.request.is_sourced_entry() {
+                    true => record.request.retarget(
+                        selected
+                            .binary_search(&record.request.target())
+                            .expect("selected source"),
+                    ),
+                    false => record.request,
+                };
+                requests
+            },
+        );
         enterprise::enter(&mut compact, scenario, &compact_requests)?;
         let before = metadata.actors.len();
         let global_actor = |index: usize| {
@@ -182,37 +184,29 @@ impl EntryBatch {
                 true => None,
                 false => plan.actors.take(),
             };
-        let mut grown = State {
-            actors: prepared_actors.unwrap_or_else(|| {
-                metadata
-                    .actors
-                    .clone_for_growth(compact.actors.len() - selected.len())
-            }),
-            day: metadata.day,
-            next_identity: metadata.next_identity,
-            values: metadata.values.clone(),
-            initial_cash: metadata.initial_cash,
-            initial_goods: metadata.initial_goods,
+        let mut actors = prepared_actors.unwrap_or_else(|| {
+            metadata
+                .actors
+                .clone_for_growth(compact.actors.len() - selected.len())
+        });
+        actors.extend(compact.actors.iter_from(selected.len()).map(|mut actor| {
+            actor.owner = global_actor(actor.owner as usize) as u32;
+            actor
+        }));
+        let grown = State {
+            next_identity: compact.next_identity,
             research: metadata.research.clone(),
             people: metadata.people.clone(),
-            initial_population: metadata.initial_population,
-            ownership: metadata.ownership.clone(),
+            ownership: metadata
+                .ownership
+                .iter()
+                .chain(&compact.ownership)
+                .cloned()
+                .collect(),
             companies: metadata.companies.clone(),
-            commercial_history: Vec::new(),
+            ..super::staged_state(metadata, actors, metadata.values.clone())
         };
-        grown
-            .actors
-            .extend(compact.actors.iter_from(selected.len()).map(|mut actor| {
-                actor.owner = global_actor(actor.owner as usize) as u32;
-                actor
-            }));
-        grown.next_identity = compact.next_identity;
-        grown.ownership.extend(compact.ownership.iter().cloned());
-        let owners = entries.entries.iter().map(|record| {
-            selected
-                .binary_search(&(record.actor as usize))
-                .expect("selected owner")
-        });
+        let owners = entries.entries.iter().map(owner_row);
         let patches = owners
             .chain(selected.len()..compact.actors.len())
             .collect::<Vec<_>>();
@@ -224,9 +218,7 @@ impl EntryBatch {
         {
             compact.set(
                 Field::InvestmentFirm,
-                selected
-                    .binary_search(&(record.actor as usize))
-                    .expect("selected owner"),
+                owner_row(record),
                 (before + offset + 1) as u64,
             );
         }

@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     domain::{ActorRows, demography::PopulationObservation},
-    simulation::{DeviceEconomy, Simulation, demography, enterprise, runtime::profiling},
+    simulation::{
+        DeviceEconomy, Simulation, demography, economy::accounting::audit::RingValidation,
+        enterprise, runtime::profiling,
+    },
 };
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -24,6 +27,26 @@ pub(in crate::simulation) enum RegistryAudit {
     #[cfg(test)]
     Full,
     Validated,
+}
+
+impl RegistryAudit {
+    pub(super) fn rings<'a>(
+        self,
+        entries: Option<&'a CubeTensor>,
+        settlement: Option<&'a SettlementBatch>,
+    ) -> RingValidation<'a> {
+        match (self, entries, settlement) {
+            #[cfg(test)]
+            (Self::Full, _, _) => RingValidation::All,
+            (Self::Validated, None, None) => RingValidation::Unchanged,
+            (Self::Validated, None, Some(batch)) => RingValidation::Selected(batch.indices()),
+            (Self::Validated, Some(entries), None) => RingValidation::Selected(entries),
+            (Self::Validated, Some(entries), Some(batch)) => RingValidation::Changed {
+                entries,
+                settlements: batch.indices(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
