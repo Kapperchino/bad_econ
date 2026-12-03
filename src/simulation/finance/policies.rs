@@ -698,3 +698,213 @@ impl Kernel for PoolAllocation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    struct Draws(u64);
+
+    impl Draws {
+        fn next(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 17) % bound
+        }
+
+        fn word(&mut self, bound: u64) -> u32 {
+            self.next(bound) as u32
+        }
+    }
+
+    fn signed(amount: SignedAmount) -> i128 {
+        match amount {
+            SignedAmount::Negative(amount) => -i128::from(amount),
+            SignedAmount::Zero => 0,
+            SignedAmount::Positive(amount) => i128::from(amount),
+        }
+    }
+
+    fn lending_input(draws: &mut Draws) -> LendingInput {
+        LendingInput {
+            requested: draws.next(1 << 40),
+            term: 1 + draws.word(36_500),
+            rate: draws.word(1001),
+            surplus: draws.next(1 << 32),
+            debt_service: draws.next(1 << 30),
+            service_fraction: draws.word(1001),
+            advance: draws.word(1001),
+            collateral: draws.next(1 << 36),
+            secured: draws.next(1 << 30),
+            equity: draws.next(1 << 36),
+            minimum_capital: 1 + draws.word(1000),
+            risk_assets: draws.next(1 << 36),
+            risk_weight: 1 + draws.word(10_000),
+            liquidity: draws.next(1 << 40),
+        }
+    }
+
+    fn funding_plan(draws: &mut Draws) -> FundingPlan {
+        let count = draws.next(12);
+        let flows = (0..count)
+            .scan(0u32, |day, _| {
+                *day += draws.word(3);
+                Some(*day)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|day| CashFlow {
+                day,
+                outflow: draws.next(1 << 34),
+                receipt: draws.next(1 << 34),
+                cushion: draws.next(1 << 30),
+            })
+            .collect();
+        FundingPlan {
+            opening_cash: draws.next(1 << 36),
+            opening_cushion: draws.next(1 << 30),
+            flows,
+        }
+    }
+
+    fn divisible_pool(draws: &mut Draws) -> DivisiblePool {
+        let count = draws.next(10);
+        DivisiblePool {
+            capacity: draws.next(1 << 36),
+            demands: (0..count).map(|_| draws.next(1 << 34)).collect(),
+        }
+    }
+
+    fn budget_policy(draws: &mut Draws) -> BudgetPolicy {
+        BudgetPolicy {
+            replacement_target: draws.next(1 << 36),
+            earmarked: draws.next(1 << 36),
+            free_cash: draws.next(1 << 36),
+            rent_fraction: draws.word(1001),
+            before_rent: draws.next(1 << 36),
+            retained: draws.next(1 << 36),
+            rent_budget: draws.next(1 << 36),
+        }
+    }
+
+    fn discount_plan(draws: &mut Draws) -> DiscountPlan {
+        let count = draws.next(20);
+        DiscountPlan {
+            daily_rate: draws.word(1001),
+            flows: (0..count)
+                .map(|_| DiscountFlow {
+                    receipt: draws.next(1 << 34),
+                    outflow: draws.next(1 << 34),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn batch_policies_reproduce_recorded_results_on_gpu() -> Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let mut draws = Draws(7);
+        let lending = (0..97)
+            .map(|_| lending_input(&mut draws))
+            .collect::<Vec<_>>();
+        let funding = (0..23)
+            .map(|_| funding_plan(&mut draws))
+            .collect::<Vec<_>>();
+        let pools = (0..19)
+            .map(|_| divisible_pool(&mut draws))
+            .collect::<Vec<_>>();
+        let budgets = (0..31)
+            .map(|_| budget_policy(&mut draws))
+            .collect::<Vec<_>>();
+        let discounts = (0..17)
+            .map(|_| discount_plan(&mut draws))
+            .collect::<Vec<_>>();
+        let numbers = FinancePolicies::lending(&device, &lending)?
+            .into_iter()
+            .map(|result| i128::from(result.amount))
+            .chain(
+                FinancePolicies::funding(&device, &funding)?
+                    .into_iter()
+                    .flat_map(|result| [result.opening_need, result.gap].map(i128::from)),
+            )
+            .chain(
+                FinancePolicies::pools(&device, &pools)?
+                    .into_iter()
+                    .flat_map(|result| {
+                        result
+                            .fills
+                            .into_iter()
+                            .chain([result.remaining])
+                            .map(i128::from)
+                            .collect::<Vec<_>>()
+                    }),
+            )
+            .chain(
+                FinancePolicies::budgets(&device, &budgets)?
+                    .into_iter()
+                    .flat_map(|result| [result.earmark, result.rent].map(i128::from)),
+            )
+            .chain(
+                FinancePolicies::discounted_flows(&device, &discounts)?
+                    .into_iter()
+                    .flat_map(|result| [signed(result.lower), signed(result.upper)]),
+            )
+            .collect::<Vec<_>>();
+        let digest = crate::arithmetic::hex(&Sha256::digest(format!("{numbers:?}")));
+        assert_eq!(
+            (numbers.len(), digest.as_str()),
+            (
+                345,
+                "49af1679265666739ce6f0367e1bcd438c8b1c5e7b41b303060368732b001fb5"
+            )
+        );
+        let empty = (
+            FinancePolicies::lending(&device, &[])?.len(),
+            FinancePolicies::funding(&device, &[])?.len(),
+            FinancePolicies::pools(&device, &[])?.len(),
+            FinancePolicies::budgets(&device, &[])?.len(),
+            FinancePolicies::discounted_flows(&device, &[])?.len(),
+        );
+        assert_eq!(empty, (0, 0, 0, 0, 0));
+        let mut invalid = lending_input(&mut draws);
+        invalid.term = 0;
+        assert!(FinancePolicies::lending(&device, &[invalid]).is_err());
+        let mut unordered = funding_plan(&mut draws);
+        unordered.flows = vec![
+            CashFlow {
+                day: 2,
+                outflow: 1,
+                receipt: 0,
+                cushion: 0,
+            },
+            CashFlow {
+                day: 1,
+                outflow: 1,
+                receipt: 0,
+                cushion: 0,
+            },
+        ];
+        assert!(FinancePolicies::funding(&device, &[unordered]).is_err());
+        let mut excessive = budget_policy(&mut draws);
+        excessive.rent_fraction = FINANCE_SCALE + 1;
+        assert!(FinancePolicies::budgets(&device, &[excessive]).is_err());
+        let mut steep = discount_plan(&mut draws);
+        steep.daily_rate = FINANCE_SCALE + 1;
+        assert!(FinancePolicies::discounted_flows(&device, &[steep]).is_err());
+        let overflow = DivisiblePool {
+            capacity: u64::MAX,
+            demands: vec![u64::MAX, 1],
+        };
+        assert_eq!(
+            FinancePolicies::pools(&device, &[overflow])?,
+            [PoolResult {
+                fills: vec![u64::MAX, 0],
+                remaining: 0
+            }]
+        );
+        Ok(())
+    }
+}
