@@ -5,6 +5,7 @@ mod request;
 mod retained;
 pub use retained::*;
 mod sensitivity;
+mod signed;
 mod solver;
 mod systems;
 mod valuation;
@@ -12,27 +13,53 @@ pub use accounts::*;
 pub use matrices::*;
 pub use request::*;
 pub use sensitivity::*;
+pub use signed::*;
 pub use valuation::*;
 
 use super::{
     Device,
-    gpu::tensor,
+    gpu::{batch::ControlBuffer, tensor},
     reduction,
-    storage::{flags::FaultFlags, layout::WORD_BYTES},
+    storage::layout::MIN_BUFFER_WORDS,
     system::{AsBufferArg, System},
 };
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::components::instructions::ReduceOperationConfig;
+use kernels::{AnalyticStatus, ReciprocalStatus};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 use systems::*;
 
 pub const ANALYTICAL_PROFILE: &str = "CubekF32V2";
-const INTERVAL_WORDS: usize = 4;
-const CONTROL_WORDS: usize = 4;
 const MAX_DIMENSION: usize = 65_535;
 const MAX_MATRIX_CELLS: usize = 1_048_576;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scale(NonZeroU32);
+
+impl Scale {
+    const ONE: Self = Self(NonZeroU32::MIN);
+
+    fn get(self) -> u32 {
+        self.0.get()
+    }
+
+    fn units(self) -> f32 {
+        self.get() as f32
+    }
+}
+
+impl TryFrom<u32> for Scale {
+    type Error = anyhow::Error;
+
+    fn try_from(scale: u32) -> Result<Self> {
+        NonZeroU32::new(scale)
+            .map(Self)
+            .context("analytical scale must be positive")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +68,12 @@ pub struct Coefficient {
     pub column: usize,
     pub numerator: u32,
     pub denominator: u32,
+}
+
+impl Coefficient {
+    fn scaled(&self, scale: Scale) -> f32 {
+        self.numerator as f32 / self.denominator as f32 * scale.units()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +246,46 @@ impl<T> Diagnostic<T> {
     }
 }
 
+impl AnalyticStatus {
+    fn reported(word: u32) -> Self {
+        Self::try_from(word).unwrap_or(Self::Unresolved)
+    }
+
+    fn certified<T>(self, value: T) -> Diagnostic<T> {
+        match self {
+            Self::Available => Diagnostic::Available(value),
+            Self::Inadmissible => Diagnostic::Inadmissible,
+            _ => Diagnostic::UnresolvedAccuracy,
+        }
+    }
+
+    fn flagged<T>(self, value: T) -> Diagnostic<T> {
+        match self {
+            Self::Unflagged => Diagnostic::Available(value),
+            Self::Inapplicable => Diagnostic::Inapplicable,
+            _ => Diagnostic::UnresolvedAccuracy,
+        }
+    }
+}
+
+impl ReciprocalStatus {
+    fn reported(word: u32) -> Self {
+        Self::try_from(word).unwrap_or(Self::Unresolved)
+    }
+
+    fn diagnostic<T>(self, value: T) -> Diagnostic<T> {
+        match self {
+            Self::Defined => Diagnostic::Available(value),
+            Self::Inapplicable => Diagnostic::Inapplicable,
+            Self::Unresolved => Diagnostic::UnresolvedAccuracy,
+        }
+    }
+}
+
+fn status(device: &Device, control: &ControlBuffer) -> Result<u32> {
+    control.read(device)?.checked()?.progress()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Interval {
     pub lower: u64,
@@ -229,6 +302,10 @@ impl TickEstimate {
                 "analytical estimate is outside the finite tick range"
             )),
         }
+    }
+
+    fn admit(ticks: u64) -> Result<u64> {
+        Self::new(ticks as f32).map(|_| ticks)
     }
 }
 
@@ -362,34 +439,38 @@ impl DeviceVector {
             false => Err(anyhow!("analytical vector dimensions disagree")),
             true => {
                 let output = Self::empty(device, self.length);
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 Addition {
                     left: &self.data,
                     right: &other.data,
                     output: &output.data,
-                    control: &control,
+                    control: control.tensor(),
                 }
                 .launch(device);
-                faults(device, &control)?;
+                control.check(device)?;
                 Ok(output)
             }
         }
     }
 
     pub fn dot(&self, device: &Device, other: &Self, scale: u32) -> Result<Self> {
-        match self.length == other.length && scale > 0 {
-            false => Err(anyhow!(
-                "dot product requires equal dimensions and positive scale"
-            )),
+        let scale = Scale::try_from(scale)?;
+        match self.length == other.length {
+            false => Err(anyhow!("dot product requires equal dimensions")),
             true => {
                 let output = Self::empty(device, 1);
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 let left = tensor::reshape(&self.data, [2, 1, self.length]);
                 let right = tensor::reshape(&other.data, [2, self.length, 1]);
                 let product = tensor::reshape(&output.data, [2, 1, 1]);
                 tensor::matmul(device, &left, &right, &product)?;
-                VectorRescaling::launch_vectorized(device, &output.data, &control, scale as f32);
-                faults(device, &control)?;
+                VectorRescaling::launch_vectorized(
+                    device,
+                    &output.data,
+                    control.tensor(),
+                    scale.units(),
+                );
+                control.check(device)?;
                 Ok(output)
             }
         }
@@ -401,30 +482,25 @@ impl DeviceVector {
         reference: usize,
         scale: u32,
     ) -> Result<Diagnostic<Self>> {
-        match reference < self.length && scale > 0 {
-            false => Err(anyhow!(
-                "normalization requires an existing reference and positive scale"
-            )),
+        let scale = Scale::try_from(scale)?;
+        match reference < self.length {
+            false => Err(anyhow!("normalization requires an existing reference")),
             true => {
                 let output = Self::empty(device, self.length);
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 VectorNormalization::launch_elements(
                     device,
                     self.length,
                     VectorNormalizationInputLaunch {
                         input: self.data.buffer_arg(),
                         output: output.data.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         length: self.length as u32,
                         reference: reference as u32,
-                        scale,
+                        scale: scale.get(),
                     },
                 );
-                let status = faults(device, &control)?;
-                Ok(match status[0] {
-                    0 => Diagnostic::Available(output),
-                    _ => Diagnostic::UnresolvedAccuracy,
-                })
+                Ok(AnalyticStatus::reported(status(device, &control)?).flagged(output))
             }
         }
     }
@@ -439,7 +515,7 @@ pub struct DeviceOperator {
 impl DeviceOperator {
     pub fn new(device: &Device, matrix: &SparseMatrix) -> Self {
         Self {
-            matrix: DeviceMatrix::upload(device, matrix, 1),
+            matrix: DeviceMatrix::upload(device, matrix, Scale::ONE),
             rows: matrix.rows,
             columns: matrix.columns,
         }
@@ -453,7 +529,7 @@ impl DeviceOperator {
         &self,
         device: &Device,
         certificate: &Contraction,
-        control: &CubeTensor,
+        control: &ControlBuffer,
     ) -> Result<()> {
         let weights = DeviceVector::from_ticks(
             device,
@@ -473,8 +549,8 @@ impl DeviceOperator {
         VectorRescaling::launch_vectorized(
             device,
             &product.data,
-            control,
-            self.matrix.scale as f32,
+            control.tensor(),
+            self.matrix.scale.units(),
         );
         let rows = device.empty((self.rows * 2).max(2));
         CertificateRows::launch_elements(
@@ -505,7 +581,7 @@ impl DeviceOperator {
             device,
             CertificateStatusInputLaunch {
                 flags: flags.into_arg().into_buffer_arg(),
-                control: control.buffer_arg(),
+                control: control.tensor().buffer_arg(),
             },
         );
         Ok(())
@@ -549,19 +625,20 @@ impl DeviceOperator {
                 "analytical solve dimensions or iteration budget are invalid"
             )),
             true => {
-                let weights = device.tensor(&padded(certificate.weights.clone()));
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
+                let control = ControlBuffer::new(device);
                 self.certificate(device, certificate, &control)?;
                 let mut buffers = solver::IterationBuffers::new(device, initial);
                 let iterations = match self.rows {
                     0 => 0,
                     _ => budget.iterations,
                 };
-                for _ in 0..iterations {
-                    buffers.step(device, self, rhs, &control)?;
+                (0..iterations).try_for_each(|_| {
+                    buffers.step(device, self, rhs, control.tensor())?;
                     buffers.advance();
-                }
-                buffers.step(device, self, rhs, &control)?;
+                    Ok::<_, anyhow::Error>(())
+                })?;
+                buffers.step(device, self, rhs, control.tensor())?;
                 let residuals = tensor::empty(device, [self.rows]);
                 SolutionResidual::launch_elements(
                     device,
@@ -592,7 +669,7 @@ impl DeviceOperator {
                     SolutionErrorInputLaunch {
                         norm: norm.into_arg().into_buffer_arg(),
                         error: error.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         numerator: certificate.numerator,
                         denominator: certificate.denominator,
                         tolerance: budget.weighted_tolerance as f32,
@@ -607,11 +684,11 @@ impl DeviceOperator {
                         weights: weights.buffer_arg(),
                         error: error.buffer_arg(),
                         output: output.data.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         rows: self.rows as u32,
                     },
                 );
-                faults(device, &control)?;
+                control.check(device)?;
                 Ok(DeviceSolution {
                     values: output,
                     control,
@@ -625,19 +702,14 @@ impl DeviceOperator {
 
 pub struct DeviceSolution {
     values: DeviceVector,
-    control: CubeTensor,
+    control: ControlBuffer,
     error: CubeTensor,
     iterations: u32,
 }
 
 impl DeviceSolution {
     pub fn values(&self, device: &Device) -> Result<Diagnostic<&DeviceVector>> {
-        let status = faults(device, &self.control)?;
-        Ok(match status[0] {
-            kernels::AVAILABLE => Diagnostic::Available(&self.values),
-            kernels::INADMISSIBLE => Diagnostic::Inadmissible,
-            _ => Diagnostic::UnresolvedAccuracy,
-        })
+        Ok(AnalyticStatus::reported(status(device, &self.control)?).certified(&self.values))
     }
 
     pub fn read(&self, device: &Device) -> Result<Diagnostic<ApproximateValues>> {
@@ -652,31 +724,7 @@ impl DeviceSolution {
     }
 }
 
-pub struct CachedAccount<T> {
-    version: ContextVersion,
-    value: T,
-}
-
-impl<T> CachedAccount<T> {
-    pub fn new(version: ContextVersion, value: T) -> Self {
-        Self { version, value }
-    }
-    pub fn get(&self, current: ContextVersion) -> Option<&T> {
-        (self.version == current).then_some(&self.value)
-    }
-}
-
-fn padded(mut words: Vec<u32>) -> Vec<u32> {
-    words.resize(words.len().max(INTERVAL_WORDS), 0);
+fn minimum_buffer(mut words: Vec<u32>) -> Vec<u32> {
+    words.resize(words.len().max(MIN_BUFFER_WORDS), 0);
     words
-}
-
-fn faults(device: &Device, control: &CubeTensor) -> Result<Vec<u32>> {
-    let words = device.read(control)?;
-    FaultFlags::new(*words.get(1).context("missing analytical fault word")?)?.into_result()?;
-    Ok(words)
-}
-
-fn decode(words: &[u32]) -> u64 {
-    u64::from(words[0]) | (u64::from(words[1]) << (WORD_BYTES * 8))
 }

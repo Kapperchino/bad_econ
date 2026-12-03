@@ -5,7 +5,7 @@ pub struct DeviceMatrix {
     pub(super) data: CubeTensor,
     pub(super) rows: usize,
     pub(super) columns: usize,
-    pub(super) scale: u32,
+    pub(super) scale: Scale,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -26,65 +26,75 @@ impl UnitFactor {
             )),
         }
     }
-
-    pub fn inverse(self) -> Self {
-        Self {
-            numerator: self.denominator,
-            denominator: self.numerator,
-        }
-    }
 }
 
 impl DeviceMatrix {
-    pub(super) fn empty(device: &Device, rows: usize, columns: usize, scale: u32) -> Result<Self> {
+    pub(super) fn empty(
+        device: &Device,
+        rows: usize,
+        columns: usize,
+        scale: Scale,
+    ) -> Result<Self> {
         let cells = rows
             .checked_mul(columns)
             .context("analytical matrix size overflow")?;
-        match cells <= MAX_MATRIX_CELLS
-            && rows <= MAX_DIMENSION
-            && columns <= MAX_DIMENSION
-            && scale > 0
-        {
+        match cells <= MAX_MATRIX_CELLS && rows <= MAX_DIMENSION && columns <= MAX_DIMENSION {
             true => Ok(Self {
                 data: tensor::empty(device, [2, rows, columns]),
                 rows,
                 columns,
                 scale,
             }),
-            false => Err(anyhow!(
-                "interval matrix exceeds its capacity or has zero scale"
-            )),
+            false => Err(anyhow!("interval matrix exceeds its capacity")),
         }
     }
 
     pub fn new(device: &Device, matrix: &SparseMatrix, scale: u32) -> Result<Self> {
-        match scale {
-            0 => Err(anyhow!("matrix scale must be positive")),
-            _ => {
-                for entry in &matrix.entries {
-                    let _ = TickEstimate::new(
-                        entry.numerator as f32 / entry.denominator as f32 * scale as f32,
-                    )?;
-                }
-                Ok(Self::upload(device, matrix, scale))
-            }
-        }
+        Self::scaled(device, matrix, Scale::try_from(scale)?)
     }
 
-    pub(super) fn upload(device: &Device, matrix: &SparseMatrix, scale: u32) -> Self {
+    pub(super) fn scaled(device: &Device, matrix: &SparseMatrix, scale: Scale) -> Result<Self> {
+        let estimates = matrix
+            .entries
+            .iter()
+            .map(|entry| TickEstimate::new(entry.scaled(scale)).map(|estimate| estimate.0))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::from_values(device, matrix, scale, estimates))
+    }
+
+    pub(super) fn upload(device: &Device, matrix: &SparseMatrix, scale: Scale) -> Self {
+        let values = matrix.entries.iter().map(|entry| entry.scaled(scale));
+        Self::from_values(device, matrix, scale, values)
+    }
+
+    fn from_values(
+        device: &Device,
+        matrix: &SparseMatrix,
+        scale: Scale,
+        values: impl IntoIterator<Item = f32>,
+    ) -> Self {
         let cells = matrix.rows * matrix.columns;
-        let mut values = vec![0.0; cells * 2];
-        matrix.entries.iter().for_each(|entry| {
-            let index = entry.row * matrix.columns + entry.column;
-            let value = entry.numerator as f32 / entry.denominator as f32 * scale as f32;
-            values[index] = value;
-            values[cells + index] = value;
-        });
+        let bounds = matrix.entries.iter().zip(values).fold(
+            vec![0.0; cells * 2],
+            |mut bounds, (entry, value)| {
+                let index = entry.row * matrix.columns + entry.column;
+                bounds[index] = value;
+                bounds[cells + index] = value;
+                bounds
+            },
+        );
         Self {
-            data: tensor::floats(device, [2, matrix.rows, matrix.columns], &values),
+            data: tensor::floats(device, [2, matrix.rows, matrix.columns], &bounds),
             rows: matrix.rows,
             columns: matrix.columns,
             scale,
+        }
+    }
+
+    pub(super) fn flattened(&self) -> DeviceVector {
+        DeviceVector {
+            data: self.data.clone(),
+            length: self.rows * self.columns,
         }
     }
 
@@ -95,15 +105,11 @@ impl DeviceMatrix {
         self.columns
     }
     pub fn scale(&self) -> u32 {
-        self.scale
+        self.scale.get()
     }
 
     pub fn read(&self, device: &Device) -> Result<Vec<Interval>> {
-        DeviceVector {
-            data: self.data.clone(),
-            length: self.rows * self.columns,
-        }
-        .read(device)
+        self.flattened().read(device)
     }
 
     pub fn apply(&self, device: &Device, vector: &DeviceVector) -> Result<DeviceVector> {
@@ -125,17 +131,17 @@ impl DeviceMatrix {
             false => Err(anyhow!("matrix product dimensions or scales disagree")),
             true => {
                 let output = Self::empty(device, self.rows, right.columns, self.scale)?;
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 let left = tensor::reshape(&self.data, [2, self.rows, self.columns]);
                 let right = tensor::reshape(&right.data, [2, right.rows, right.columns]);
                 tensor::matmul(device, &left, &right, &output.data)?;
                 VectorRescaling::launch_vectorized(
                     device,
                     &output.data,
-                    &control,
-                    self.scale as f32,
+                    control.tensor(),
+                    self.scale.units(),
                 );
-                faults(device, &control)?;
+                control.check(device)?;
                 Ok(output)
             }
         }
@@ -146,14 +152,8 @@ impl DeviceMatrix {
         {
             false => Err(anyhow!("matrix sum dimensions or scales disagree")),
             true => {
-                let left = DeviceVector {
-                    data: self.data.clone(),
-                    length: self.rows * self.columns,
-                };
-                let right = DeviceVector {
-                    data: right.data.clone(),
-                    length: right.rows * right.columns,
-                };
+                let left = self.flattened();
+                let right = right.flattened();
                 Ok(Self {
                     data: left.add(device, &right)?.data,
                     rows: self.rows,
@@ -193,7 +193,7 @@ impl DeviceMatrix {
             false => Err(anyhow!("unit factors do not match matrix dimensions")),
             true => {
                 let encode = |factors: &[UnitFactor]| {
-                    padded(
+                    minimum_buffer(
                         factors
                             .iter()
                             .flat_map(|factor| [factor.numerator, factor.denominator])
@@ -203,7 +203,7 @@ impl DeviceMatrix {
                 let row_factors = device.tensor(&encode(rows));
                 let column_factors = device.tensor(&encode(columns));
                 let output = Self::empty(device, self.rows, self.columns, self.scale)?;
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 MatrixUnits::launch_elements(
                     device,
                     self.rows * self.columns,
@@ -212,33 +212,15 @@ impl DeviceMatrix {
                         row_factors: row_factors.buffer_arg(),
                         column_factors: column_factors.buffer_arg(),
                         output: output.data.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         rows: self.rows as u32,
                         columns: self.columns as u32,
                     },
                 );
-                faults(device, &control)?;
+                control.check(device)?;
                 Ok(output)
             }
         }
-    }
-
-    pub fn per_hour_goods(
-        device: &Device,
-        subsistence: &Self,
-        education: &Self,
-        lifetimes: &[u32],
-    ) -> Result<Self> {
-        subsistence.add(device, &education.per_hour_training(device, lifetimes)?)
-    }
-
-    pub fn per_hour_training(&self, device: &Device, lifetimes: &[u32]) -> Result<Self> {
-        let rows = vec![UnitFactor::new(1, 1)?; self.rows];
-        let columns = lifetimes
-            .iter()
-            .map(|&lifetime| UnitFactor::new(1, lifetime))
-            .collect::<Result<Vec<_>>>()?;
-        self.scale_units(device, &rows, &columns)
     }
 }
 
@@ -259,34 +241,39 @@ impl DeviceOperator {
                 "analytical inverse dimensions or iteration budget are invalid"
             )),
         }?;
-        let output = DeviceMatrix::empty(device, self.rows, self.columns, scale)?;
-        let mut result = Diagnostic::Available(());
-        for column in 0..self.columns {
-            let mut rhs = vec![0; self.rows];
-            *rhs.get_mut(column)
-                .context("inverse requires a square matrix")? = u64::from(scale);
+        let output = DeviceMatrix::empty(device, self.rows, self.columns, Scale::try_from(scale)?)?;
+        let result = (0..self.columns).try_fold(Diagnostic::Available(()), |result, column| {
+            let rhs = (0..self.rows)
+                .map(|row| match row == column {
+                    true => u64::from(scale),
+                    false => 0,
+                })
+                .collect::<Vec<_>>();
             let solution = self.solve(
                 device,
                 &DeviceVector::from_ticks(device, &rhs)?,
                 certificate,
                 budget,
             )?;
-            match solution.values(device)? {
-                Diagnostic::Available(values) => MatrixColumn::launch_elements(
-                    device,
-                    self.rows,
-                    MatrixColumnInputLaunch {
-                        input: values.data.buffer_arg(),
-                        output: output.data.buffer_arg(),
-                        rows: self.rows as u32,
-                        columns: self.columns as u32,
-                        column: column as u32,
-                    },
-                ),
-                Diagnostic::Inadmissible => result = Diagnostic::Inadmissible,
-                _ => result = Diagnostic::UnresolvedAccuracy,
-            }
-        }
+            Ok::<_, anyhow::Error>(match solution.values(device)? {
+                Diagnostic::Available(values) => {
+                    MatrixColumn::launch_elements(
+                        device,
+                        self.rows,
+                        MatrixColumnInputLaunch {
+                            input: values.data.buffer_arg(),
+                            output: output.data.buffer_arg(),
+                            rows: self.rows as u32,
+                            columns: self.columns as u32,
+                            column: column as u32,
+                        },
+                    );
+                    result
+                }
+                Diagnostic::Inadmissible => Diagnostic::Inadmissible,
+                _ => Diagnostic::UnresolvedAccuracy,
+            })
+        })?;
         Ok(match result {
             Diagnostic::Available(()) => Diagnostic::Available(output),
             Diagnostic::Inadmissible => Diagnostic::Inadmissible,
@@ -346,78 +333,6 @@ impl BoundaryReduction {
                     .product(device, &outside_reproduction)?,
             )?,
         })
-    }
-
-    pub fn effective_demand(
-        device: &Device,
-        retained: &DeviceVector,
-        outside: &DeviceVector,
-        outside_inverse: &DeviceMatrix,
-        retained_from_outside: &DeviceMatrix,
-    ) -> Result<DeviceVector> {
-        retained.add(
-            device,
-            &retained_from_outside.apply(device, &outside_inverse.apply(device, outside)?)?,
-        )
-    }
-}
-
-pub struct DeviceSignedVector {
-    pub(super) positive: DeviceVector,
-    pub(super) negative: DeviceVector,
-}
-
-impl DeviceSignedVector {
-    pub fn difference(positive: DeviceVector, negative: DeviceVector) -> Result<Self> {
-        match positive.length == negative.length {
-            true => Ok(Self { positive, negative }),
-            false => Err(anyhow!("signed vector dimensions disagree")),
-        }
-    }
-
-    pub fn apply(&self, device: &Device, matrix: &DeviceMatrix) -> Result<Self> {
-        Self::difference(
-            matrix.apply(device, &self.positive)?,
-            matrix.apply(device, &self.negative)?,
-        )
-    }
-
-    pub fn read(&self, device: &Device) -> Result<Vec<SignedInterval>> {
-        let output = device.empty((self.positive.length * 6).max(6));
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        SignedVectorRead::launch_elements(
-            device,
-            self.positive.length,
-            SignedVectorReadInputLaunch {
-                positive: self.positive.data.buffer_arg(),
-                negative: self.negative.data.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.buffer_arg(),
-                length: self.positive.length as u32,
-            },
-        );
-        faults(device, &control)?;
-        Ok(device
-            .read(&output)?
-            .chunks_exact(6)
-            .take(self.positive.length)
-            .map(|words| SignedInterval {
-                lower: SignedTicks {
-                    sign: match words[0] {
-                        0 => Sign::NonNegative,
-                        _ => Sign::Negative,
-                    },
-                    magnitude: decode(&words[1..3]),
-                },
-                upper: SignedTicks {
-                    sign: match words[3] {
-                        0 => Sign::NonNegative,
-                        _ => Sign::Negative,
-                    },
-                    magnitude: decode(&words[4..6]),
-                },
-            })
-            .collect())
     }
 }
 

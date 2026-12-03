@@ -1,4 +1,4 @@
-use super::{CapabilityClosure, CapabilityGraph, padded, propagate_until_stable};
+use super::{CapabilityClosure, CapabilityGraph, non_empty, propagate_until_stable};
 use crate::simulation::{
     Device,
     analytics::SparseMatrix,
@@ -41,8 +41,8 @@ impl CapabilityGraph {
                         1 << (edge.dependent % 32);
                 }
                 Ok(DeviceCapabilityGraph {
-                    adjacency: device.tensor(padded(&adjacency)),
-                    labels: device.tensor(padded(labels)),
+                    adjacency: device.tensor(non_empty(&adjacency)),
+                    labels: device.tensor(non_empty(labels)),
                     nodes: self.nodes,
                     row_words,
                 })
@@ -68,7 +68,7 @@ impl DeviceCapabilityGraph {
                     .iter()
                     .flat_map(|entry| [entry.row as u32, entry.column as u32, entry.numerator])
                     .collect::<Vec<_>>();
-                let input = device.tensor(padded(&records));
+                let input = device.tensor(non_empty(&records));
                 let adjacency = device.tensor(&vec![0; (nodes * row_words).max(1)]);
                 PositiveSupport::launch_elements(
                     device,
@@ -82,7 +82,7 @@ impl DeviceCapabilityGraph {
                 );
                 Ok(Self {
                     adjacency,
-                    labels: device.tensor(padded(labels)),
+                    labels: device.tensor(non_empty(labels)),
                     nodes,
                     row_words,
                 })

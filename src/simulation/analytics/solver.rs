@@ -4,6 +4,7 @@ use crate::simulation::{
     system::{Pipeline, gpu_passes},
 };
 use cubecl::prelude::*;
+use systems::{WidthLaunch, launch_widest};
 
 pub(super) struct IterationBuffers {
     pub current: CubeTensor,
@@ -34,18 +35,15 @@ impl IterationBuffers {
         control: &CubeTensor,
     ) -> Result<()> {
         tensor::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
-        let launch = match tensor::vector_width(device, self.next.meta.num_elements()) {
-            4 => update::<Const<4>>,
-            3 => update::<Const<3>>,
-            2 => update::<Const<2>>,
-            _ => update::<Const<1>>,
-        };
-        launch(
+        launch_widest(
             device,
-            &self.next,
-            &rhs.data,
-            control,
-            operator.matrix.scale as f32,
+            self.next.meta.num_elements(),
+            &Update {
+                values: &self.next,
+                rhs: &rhs.data,
+                control,
+                scale: operator.matrix.scale.units(),
+            },
         );
         Ok(())
     }
@@ -55,25 +53,28 @@ impl IterationBuffers {
     }
 }
 
-fn update<N: Size>(
-    device: &Device,
-    values: &CubeTensor,
-    rhs: &CubeTensor,
-    control: &CubeTensor,
+struct Update<'a> {
+    values: &'a CubeTensor,
+    rhs: &'a CubeTensor,
+    control: &'a CubeTensor,
     scale: f32,
-) {
-    let length = values.meta.num_elements();
-    if length > 0 {
-        IterationUpdate::<N>::launch_elements(
-            device,
-            length / N::value(),
-            IterationInputLaunch {
-                values: values.buffer_arg(),
-                rhs: rhs.buffer_arg(),
-                control: control.buffer_arg(),
-                scale,
-            },
-        );
+}
+
+impl WidthLaunch for Update<'_> {
+    fn launch_width<N: Size>(&self, device: &Device) {
+        let length = self.values.meta.num_elements();
+        if length > 0 {
+            IterationUpdate::<N>::launch_elements(
+                device,
+                length / N::value(),
+                IterationInputLaunch {
+                    values: self.values.buffer_arg(),
+                    rhs: self.rhs.buffer_arg(),
+                    control: self.control.buffer_arg(),
+                    scale: self.scale,
+                },
+            );
+        }
     }
 }
 
