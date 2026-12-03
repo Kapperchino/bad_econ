@@ -372,7 +372,7 @@ impl PriceTable {
         table.household_risk(households as u32) - table.base()
     }
 
-    pub(in crate::simulation) fn firm_rows(self) -> usize {
+    pub(in crate::simulation) fn first_row(self) -> usize {
         self.firm_field(0, 0)
     }
 
@@ -443,8 +443,7 @@ impl BrokerTable {
 }
 
 impl BrokerTable {
-    pub(in crate::simulation) const BROKER_WORDS: usize =
-        BrokerRow::WORDS + Good::COUNT * RouteFields::WORDS;
+    const BROKER_WORDS: usize = BrokerRow::WORDS + Good::COUNT * RouteFields::WORDS;
 
     pub(in crate::simulation) fn sized(firms: usize, brokers: usize) -> Self {
         Self {

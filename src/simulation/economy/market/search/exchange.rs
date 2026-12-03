@@ -3783,7 +3783,7 @@ pub(in crate::simulation) fn allocation_results(
     let firms = (config.actors - config.first_firm) as usize;
     let encoded = simulation.device.read_range(
         &config.price_table,
-        PriceTable::of(config).firm_rows(),
+        PriceTable::of(config).first_row(),
         firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
     )?;
     let brokers = broker_rows(simulation)?;

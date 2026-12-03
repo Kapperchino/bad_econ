@@ -769,7 +769,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let table = PriceTable::of(config);
     let region = crate::simulation::gpu::tensor::word_slice(
         &config.price_table,
-        table.firm_rows(),
+        table.first_row(),
         firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
     );
     let mut rows = device.read(&region)?;
