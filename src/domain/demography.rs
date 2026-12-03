@@ -1,4 +1,4 @@
-use super::codes::word_codes;
+use super::codes::{WordCode, word_codes};
 use super::{Field, Good, State};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -412,11 +412,11 @@ impl PopulationObservation {
                         let selected = state.get(super::Field::Worker, household) == index as u64;
                         let participant = selected || is_cohort(household);
                         let owner = state
-                            .get(super::Field::InvestmentFirm, household)
-                            .checked_sub(1)
+                            .assigned(super::Field::InvestmentFirm, household)
+                            .row()
                             .filter(|&firm| {
-                                state.get(super::Field::EnterpriseStatus, firm as usize)
-                                    < super::enterprise::EnterpriseState::Closed as u64
+                                state.get(super::Field::EnterpriseStatus, firm)
+                                    < u64::from(super::enterprise::EnterpriseState::Closed)
                             })
                             .is_some();
                         let category = match () {
@@ -441,7 +441,7 @@ impl PopulationObservation {
                         observation.dependents += u64::from(category == Occupation::Dependent);
                     }
                     LivingState::Deceased { cause, .. } => {
-                        observation.deaths[cause as usize - 1] += 1
+                        observation.deaths[cause.word() as usize - 1] += 1
                     }
                 }
                 observation.work_minutes += u64::from(person.work_minutes);
@@ -660,10 +660,13 @@ impl CohortPopulation {
             let dependents = living - adults;
             let owner = u64::from(
                 adults > 0
-                    && value(InvestmentFirm).checked_sub(1).is_some_and(|firm| {
-                        state.get(EnterpriseStatus, firm as usize)
-                            < super::enterprise::EnterpriseState::Closed as u64
-                    }),
+                    && state
+                        .assigned(InvestmentFirm, row)
+                        .row()
+                        .is_some_and(|firm| {
+                            state.get(EnterpriseStatus, firm)
+                                < u64::from(super::enterprise::EnterpriseState::Closed)
+                        }),
             );
             let farmers = if value(LandPlots) > 0 {
                 adults - owner

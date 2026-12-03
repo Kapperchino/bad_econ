@@ -1,6 +1,6 @@
 use super::codes::{StateCode, word_codes};
 use super::{
-    ActorKind, Field, Good, GoodKind, Position, Scenario, State,
+    ActorKind, AssignedRow, Field, Good, GoodKind, Position, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use crate::arithmetic::add;
@@ -202,7 +202,7 @@ impl PropertyConfig {
             state.set(
                 Field::PropertyRegion,
                 index,
-                self.region(actor.position)? as u64 + 1,
+                AssignedRow::from(Some(self.region(actor.position)?)).word(),
             );
             state.set_code(index, PropertyUse::for_site(state, index));
             let plots = match (
@@ -300,7 +300,9 @@ impl PropertyConfig {
         }
         for (region_index, region) in self.regions.iter().enumerate() {
             let occupied = (0..state.actors.len())
-                .filter(|&actor| state.get(Field::PropertyRegion, actor) == region_index as u64 + 1)
+                .filter(|&actor| {
+                    state.assigned(Field::PropertyRegion, actor).row() == Some(region_index)
+                })
                 .map(|actor| state.get(Field::OccupiedPlots, actor))
                 .sum::<u64>();
             let mut free = u64::from(region.plots)
@@ -373,7 +375,7 @@ impl PropertySnapshot {
                 true => (),
                 false => Err(anyhow!("property use does not match its site"))?,
             }
-            let number = state.get(Field::PropertyRegion, index);
+            let number = state.assigned(Field::PropertyRegion, index);
             let plots = state.get(Field::OccupiedPlots, index);
             let reserved = state.get(Field::ReservedPlots, index);
             let requested = state.get(Field::RequestedPlots, index);
@@ -428,15 +430,17 @@ impl PropertySnapshot {
                 false => Err(anyhow!("invalid scale production accounting"))?,
             }
             let region = number
-                .checked_sub(1)
-                .and_then(|number| regions.get_mut(number as usize))
+                .row()
+                .and_then(|number| regions.get_mut(number))
                 .context("invalid property region")?;
-            match state.get(Field::PropertyUse, index) {
-                1 => region.housing = add(region.housing, plots)?,
-                2 => region.farms = add(region.farms, plots)?,
-                3 => region.factories = add(region.factories, plots)?,
-                4 => region.stores = add(region.stores, plots)?,
-                _ => Err(anyhow!("invalid property use"))?,
+            match state
+                .code::<PropertyUse>(index)
+                .context("invalid property use")?
+            {
+                PropertyUse::Housing => region.housing = add(region.housing, plots)?,
+                PropertyUse::Farm => region.farms = add(region.farms, plots)?,
+                PropertyUse::Factory => region.factories = add(region.factories, plots)?,
+                PropertyUse::Store => region.stores = add(region.stores, plots)?,
             }
             region.reserved = add(region.reserved, reserved)?;
             let current = config.region(state.actors.at(index).position)?;

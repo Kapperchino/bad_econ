@@ -639,7 +639,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             state.set(
                 Field::InvestmentFirm,
                 actor.owner as usize,
-                index as u64 + 1,
+                AssignedRow::from(Some(index)).word(),
             );
         }
         state.ownership.push(Ownership {
@@ -653,9 +653,9 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             state.set(
                 Field::PropertyRegion,
                 index,
-                region(scenario, actor.position) as u64 + 1,
+                AssignedRow::from(Some(region(scenario, actor.position))).word(),
             );
-            state.set(Field::PropertyUse, index, PropertyUse::Housing as u64);
+            state.set_code(index, PropertyUse::Housing);
         }
     }
     for account in RentalRegistry::new(scenario, state).accounts {

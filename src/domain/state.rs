@@ -504,7 +504,7 @@ impl State {
                     .checked_sub(scenario.population_rows())
                     .and_then(|firm| {
                         self.commercial_history
-                            .get(firm * PORTFOLIO_WORDS + SUPPLY_SHORTFALLS + good as usize - 1)
+                            .get(firm * PORTFOLIO_WORDS + SUPPLY_SHORTFALLS + good.index())
                     })
                     .copied()
                     .unwrap_or(0);
