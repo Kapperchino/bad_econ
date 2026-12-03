@@ -59,47 +59,59 @@ impl Cue {
     }
 }
 
-#[derive(Default)]
-enum SoundMode {
-    #[default]
-    On,
-    Muted,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Toggle {
+    Enabled,
+    Disabled,
 }
-impl SoundMode {
-    fn toggle(&mut self) {
-        *self = match self {
-            Self::On => Self::Muted,
-            Self::Muted => Self::On,
-        };
-    }
 
-    fn label(&self) -> &'static str {
+impl Toggle {
+    fn flipped(self) -> Self {
         match self {
-            Self::On => "on",
-            Self::Muted => "muted",
+            Self::Enabled => Self::Disabled,
+            Self::Disabled => Self::Enabled,
         }
     }
 }
 
-#[derive(Default)]
-enum FlashMode {
-    #[default]
-    Subtle,
-    Reduced,
+#[derive(Clone, Copy)]
+struct Preference {
+    state: Toggle,
+    enabled: &'static str,
+    disabled: &'static str,
+    key: KeyCode,
+    action: UiAction,
 }
-impl FlashMode {
-    fn toggle(&mut self) {
-        *self = match self {
-            Self::Subtle => Self::Reduced,
-            Self::Reduced => Self::Subtle,
-        };
+
+impl Preference {
+    const SOUND: Self = Self {
+        state: Toggle::Enabled,
+        enabled: "on",
+        disabled: "muted",
+        key: KeyCode::KeyM,
+        action: UiAction::Sound,
+    };
+
+    const FLASHES: Self = Self {
+        state: Toggle::Enabled,
+        enabled: "subtle",
+        disabled: "reduced",
+        key: KeyCode::KeyV,
+        action: UiAction::Motion,
+    };
+
+    fn label(self) -> &'static str {
+        match self.state {
+            Toggle::Enabled => self.enabled,
+            Toggle::Disabled => self.disabled,
+        }
     }
 
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Subtle => "subtle",
-            Self::Reduced => "reduced",
-        }
+    fn respond(&mut self, keys: &ButtonInput<KeyCode>, pending: &[UiAction]) -> Option<Cue> {
+        (keys.just_pressed(self.key) || pending.contains(&self.action)).then(|| {
+            self.state = self.state.flipped();
+            Cue::Preferences
+        })
     }
 }
 
@@ -113,11 +125,20 @@ enum Notice {
     },
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(super) struct Feedback {
-    sound: SoundMode,
-    flashes: FlashMode,
+    sound: Preference,
+    flashes: Preference,
     notice: Notice,
+}
+impl Default for Feedback {
+    fn default() -> Self {
+        Self {
+            sound: Preference::SOUND,
+            flashes: Preference::FLASHES,
+            notice: Notice::Quiet,
+        }
+    }
 }
 impl Feedback {
     pub(super) fn current(&self) -> Option<Cue> {
@@ -144,8 +165,8 @@ impl Feedback {
     }
 
     fn flash(&self) -> f32 {
-        match (&self.flashes, &self.notice) {
-            (FlashMode::Subtle, Notice::Showing { elapsed, .. }) => {
+        match (self.flashes.state, &self.notice) {
+            (Toggle::Enabled, Notice::Showing { elapsed, .. }) => {
                 (1.0 - elapsed.as_secs_f32() / 0.24).clamp(0.0, 1.0)
             }
             _ => 0.0,
@@ -188,36 +209,17 @@ fn receive(
 ) {
     feedback.tick(time.delta());
     let pending = actions.read().copied().collect::<Vec<_>>();
-    let preference = match keys.just_pressed(KeyCode::KeyM) || pending.contains(&UiAction::Sound) {
-        true => {
-            feedback.sound.toggle();
-            Some(Cue::Preferences)
-        }
-        false => None,
-    };
-    let preference = match keys.just_pressed(KeyCode::KeyV) || pending.contains(&UiAction::Motion) {
-        true => {
-            feedback.flashes.toggle();
-            Some(Cue::Preferences)
-        }
-        false => preference,
-    };
-    let queued = dashboard.and_then(|dashboard| {
-        dashboard
-            .data
-            .lock()
-            .expect("dashboard lock")
-            .cues
-            .drain(..)
-            .next_back()
-    });
+    let sound_changed = feedback.sound.respond(&keys, &pending);
+    let flashes_changed = feedback.flashes.respond(&keys, &pending);
+    let preference = flashes_changed.or(sound_changed);
+    let queued = dashboard.and_then(|dashboard| dashboard.data.lock().cues.drain(..).next_back());
     let sound = queued.or(preference).and_then(|cue| {
         feedback.notice = Notice::Showing {
             cue,
             elapsed: Duration::ZERO,
         };
-        match (&feedback.sound, cue) {
-            (SoundMode::Muted, _) | (_, Cue::Ready) => None,
+        match (feedback.sound.state, cue) {
+            (Toggle::Disabled, _) | (_, Cue::Ready) => None,
             (_, Cue::Error) => Some(&sounds.error),
             (_, Cue::Paused | Cue::Reset) => Some(&sounds.pause),
             _ => Some(&sounds.confirm),

@@ -183,7 +183,7 @@ pub(super) fn illustrate(
 ) {
     let register = match dashboard.page {
         DashboardPage::Companies(_) => Register::Companies,
-        _ => Register::Section(dashboard.chart.menu()),
+        _ => Register::Section(dashboard.chart.spec().menu),
     };
     let mid = Vec2::new(384.0, (register.number() as f32 + 0.5) * 192.0);
     for (node, mut scene) in &mut scenes {

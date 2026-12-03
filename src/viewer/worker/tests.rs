@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     domain::*,
-    simulation::Device,
+    tests::support,
     viewer::{
         Chart, Dashboard, DashboardPage,
         presentation::PresentationPlugin,
@@ -13,22 +13,22 @@ use bevy::prelude::{App, Assets, ColorMaterial, Image, Mesh, MinimalPlugins};
 #[test]
 fn comparing_seeds_preserves_history_and_starts_a_new_run_on_gpu() -> Result<()> {
     let scenario = Scenario::baseline(8, 42, Experiment::Baseline)?;
-    let mut simulation = Simulation::new(scenario.clone(), Device::headless(64)?)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     let publisher = Publisher {
-        data: Arc::new(Mutex::new(Display::new(&scenario))),
+        data: SharedDisplay::new(Display::new(&scenario)),
         wake: || (),
     };
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     simulation.advance()?;
     publish(&mut simulation, &publisher, Publication::Snapshot, None)?;
-    let history = publisher.data.lock().unwrap().history.clone();
+    let history = publisher.data.lock().history.clone();
 
     assert_eq!(
         compare(&mut simulation, &publisher)?,
         RunTarget::UntilDay(1)
     );
     {
-        let display = publisher.data.lock().unwrap();
+        let display = publisher.data.lock();
         let reference = display.comparison.as_ref().unwrap();
         assert_eq!(reference.seed, 42);
         assert_eq!(reference.horizon, 1);
@@ -39,7 +39,7 @@ fn comparing_seeds_preserves_history_and_starts_a_new_run_on_gpu() -> Result<()>
     }
     simulation.command(SimulationCommand::Reset(scenario.into()))?;
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
-    assert!(publisher.data.lock().unwrap().comparison.is_none());
+    assert!(publisher.data.lock().comparison.is_none());
     Ok(())
 }
 
@@ -87,9 +87,9 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     state.set(Field::IdleDays, 3, 89);
     state.set(Field::EnterpriseStatus, 4, EnterpriseState::Forming as u64);
     let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, Device::headless(64)?)?;
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
     let publisher = Publisher {
-        data: Arc::new(Mutex::new(Display::new(&scenario))),
+        data: SharedDisplay::new(Display::new(&scenario)),
         wake: || (),
     };
     let mut app = App::new();
@@ -117,7 +117,6 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         publisher
             .data
             .lock()
-            .unwrap()
             .inspection
             .as_ref()
             .unwrap()
@@ -135,7 +134,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     app.update();
     assert_eq!(marker_identities(&mut app), vec![5, 6]);
     {
-        let display = publisher.data.lock().unwrap();
+        let display = publisher.data.lock();
         assert_eq!(display.identities, vec![1, 2, 3, 5, 6]);
         assert!(InspectionRequest::from_registry(4, &display.identities).is_err());
         assert!(display.inspection.is_none());
@@ -144,19 +143,18 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         assert_eq!(display.snapshot.firm_closures, 1);
     }
     inspect(&mut simulation, &publisher, request)?;
-    assert!(publisher.data.lock().unwrap().inspection.is_none());
+    assert!(publisher.data.lock().inspection.is_none());
 
     let readback_bytes = simulation.readback_bytes;
-    let map_revision = publisher.data.lock().unwrap().map_revision;
-    let observation_revision = publisher.data.lock().unwrap().observation_revision;
+    let revisions = publisher.data.lock().revisions;
     publish(&mut simulation, &publisher, Publication::Snapshot, None)?;
     assert_eq!(simulation.readback_bytes, readback_bytes);
-    assert_eq!(publisher.data.lock().unwrap().map_revision, map_revision);
+    assert_eq!(publisher.data.lock().revisions.map, revisions.map);
     assert_eq!(
-        publisher.data.lock().unwrap().observation_revision,
-        observation_revision
+        publisher.data.lock().revisions.observation,
+        revisions.observation
     );
-    assert_eq!(publisher.data.lock().unwrap().snapshot.firms, 2);
+    assert_eq!(publisher.data.lock().snapshot.firms, 2);
 
     let checkpoint = simulation.checkpoint()?;
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
@@ -168,11 +166,8 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     app.update();
     assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
-    assert_eq!(
-        publisher.data.lock().unwrap().identities,
-        vec![1, 2, 3, 4, 5, 6]
-    );
-    assert_eq!(publisher.data.lock().unwrap().snapshot.firms, 3);
+    assert_eq!(publisher.data.lock().identities, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(publisher.data.lock().snapshot.firms, 3);
     Ok(())
 }
 
@@ -210,9 +205,9 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
         state.set(Field::BusinessClosingCash, site, site as u64);
     }
     let mut sim =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, Device::headless(64)?)?;
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
     let publisher = Publisher {
-        data: Arc::new(Mutex::new(Display::new(&scenario))),
+        data: SharedDisplay::new(Display::new(&scenario)),
         wake: || (),
     };
     publish(&mut sim, &publisher, Publication::Restart, None)?;
@@ -276,7 +271,6 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
         publisher
             .data
             .lock()
-            .unwrap()
             .inspection
             .as_ref()
             .unwrap()
@@ -300,10 +294,10 @@ fn benchmark_million_people_viewer_days_on_gpu() -> Result<()> {
         Experiment::Baseline,
     )?;
     let publisher = Publisher {
-        data: Arc::new(Mutex::new(Display::new(&scenario))),
+        data: SharedDisplay::new(Display::new(&scenario)),
         wake: || (),
     };
-    let mut simulation = Simulation::new(scenario, Device::headless(64)?)?;
+    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     let mut measured = Vec::new();
     for day in 1..=62 {
@@ -325,7 +319,7 @@ fn benchmark_million_people_viewer_days_on_gpu() -> Result<()> {
         if day > 2 {
             measured.push(elapsed);
         }
-        assert_eq!(publisher.data.lock().unwrap().snapshot.day, day);
+        assert_eq!(publisher.data.lock().snapshot.day, day);
     }
     measured.sort_unstable();
     let seconds = measured.iter().sum::<std::time::Duration>().as_secs_f64();

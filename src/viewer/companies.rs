@@ -1,5 +1,5 @@
 use super::{
-    Dashboard, cabinet,
+    Dashboard, Revision, Watch, cabinet,
     theme::Tone,
     ui::{self, ActorSelection, UiAction},
 };
@@ -9,12 +9,14 @@ use std::cmp::Ordering;
 
 const PAGE_SIZE: usize = 6;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Ranking {
-    #[default]
-    Size,
-    Profit,
-    Loss,
+enumerated! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(super) enum Ranking {
+        #[default]
+        Size,
+        Profit,
+        Loss,
+    }
 }
 
 impl Ranking {
@@ -104,7 +106,7 @@ pub(super) fn panel(parent: &mut ChildSpawnerCommands) {
             title.spawn(ui::text("Capacity counts worker places across open sites. Daily cash profit is measured before owner payouts and acquisitions.", 13.0, Tone::OnPrimary));
         });
         panel.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: px(4), ..ui::row(4.0) }).with_children(|controls| {
-            for order in [Ranking::Size, Ranking::Profit, Ranking::Loss] {
+            for order in Ranking::ALL {
                 ui::button(controls, UiAction::Rank(order), order.label());
             }
         });
@@ -118,25 +120,22 @@ pub(super) fn panel(parent: &mut ChildSpawnerCommands) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CompanyView {
+    page: CompanyPage,
+    revision: Revision,
+}
+
 fn changed(
     dashboard: Option<Res<Dashboard>>,
-    mut previous: Local<Option<(CompanyPage, u64)>>,
+    mut previous: Local<Watch<Option<CompanyView>>>,
 ) -> bool {
-    let current = dashboard.and_then(|dashboard| {
-        dashboard.page.company_page().map(|page| {
-            (
-                page,
-                dashboard
-                    .data
-                    .lock()
-                    .expect("dashboard lock")
-                    .observation_revision,
-            )
+    previous.changed(dashboard.and_then(|dashboard| {
+        dashboard.page.company_page().map(|page| CompanyView {
+            page,
+            revision: dashboard.data.lock().revisions.observation,
         })
-    });
-    let changed = *previous != current;
-    *previous = current;
-    changed
+    }))
 }
 
 fn draw(
@@ -155,7 +154,7 @@ fn draw(
         }
     }
     if let (Some(page), Ok(container)) = (dashboard.page.company_page(), rows.single()) {
-        let display = dashboard.data.lock().expect("dashboard lock");
+        let display = dashboard.data.lock();
         let mut businesses = display.companies.iter().collect::<Vec<_>>();
         businesses.sort_unstable_by(|a, b| page.ranking.compare(a, b));
         commands

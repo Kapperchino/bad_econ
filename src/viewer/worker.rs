@@ -1,6 +1,7 @@
 use super::feedback::Cue;
 use super::{
-    ComparisonRun, Control, Display, DisplayState, Publication, RunTarget, Speed, WorkerState,
+    ComparisonRun, Control, Display, DisplayState, Publication, RunTarget, SharedDisplay, Speed,
+    WorkerState,
 };
 use crate::{
     domain::{Actor, InspectionRequest, Scenario, enterprise::EnterpriseState},
@@ -9,25 +10,19 @@ use crate::{
 };
 use anyhow::Result;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use std::{
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::time::Instant;
 
 #[cfg(test)]
 mod tests;
 
 struct Publisher<F> {
-    data: Arc<Mutex<Display>>,
+    data: SharedDisplay,
     wake: F,
 }
 
 impl<F: Fn()> Publisher<F> {
     fn update(&self, update: impl FnOnce(&mut Display)) {
-        let mut display = self.data.lock().expect("dashboard lock");
-        update(&mut display);
-        display.revision = display.revision.wrapping_add(1);
-        drop(display);
+        self.data.publish(update);
         (self.wake)();
     }
 
@@ -43,7 +38,7 @@ impl<F: Fn()> Publisher<F> {
 pub(super) fn run(
     mut simulation: Simulation,
     receiver: Receiver<Control>,
-    data: Arc<Mutex<Display>>,
+    data: SharedDisplay,
     wake: impl Fn(),
 ) -> Result<()> {
     let publisher = Publisher { data, wake };
@@ -191,7 +186,6 @@ fn publish(
         Publication::Snapshot => publisher
             .data
             .lock()
-            .expect("dashboard lock")
             .history
             .back()
             .is_none_or(|snapshot| snapshot.day != simulation.snapshot.day),
@@ -203,7 +197,7 @@ fn publish(
     let request = match publication {
         Publication::Restart | Publication::Comparison { .. } => None,
         Publication::Snapshot => {
-            let display = publisher.data.lock().expect("dashboard lock");
+            let display = publisher.data.lock();
             let identities = observation
                 .as_ref()
                 .map_or(display.identities.as_slice(), |update| {
@@ -236,9 +230,9 @@ fn publish(
             };
             display.map_size = simulation.scenario.config().map_size;
             display.history.clear();
-            display.history_generation = display.history_generation.wrapping_add(1);
+            display.revisions.history.advance();
             display.inspection = None;
-            display.map_revision = display.map_revision.wrapping_add(1);
+            display.revisions.map.advance();
         }
         if let Some(observation) = observation {
             display.inspection = display
@@ -247,11 +241,11 @@ fn publish(
                 .filter(|inspection| observation.identities.contains(&inspection.actor.identity));
             if display.firms != observation.firms {
                 display.firms = observation.firms;
-                display.map_revision = display.map_revision.wrapping_add(1);
+                display.revisions.map.advance();
             }
             display.identities = observation.identities;
             display.companies = observation.companies;
-            display.observation_revision = display.observation_revision.wrapping_add(1);
+            display.revisions.observation.advance();
         }
         let snapshot = crate::domain::ObservationSnapshot {
             firms: display.firms.len() as u64,
