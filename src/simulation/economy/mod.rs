@@ -32,8 +32,8 @@ use super::{
         codes::{Code, KernelActorKind, assigned_row, code_word, good_word, no_actor},
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
-            FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults,
-            MarketFlag, PROGRESS_WORD,
+            FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
+            KernelFaults, MarketFlag, PROGRESS_WORD,
         },
         layout::*,
         movements::{fixed_good_column, indexed_good_column},

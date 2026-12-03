@@ -14,7 +14,8 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const OPENING_PRICE_WORDS: usize = Good::COUNT.next_multiple_of(4);
 pub(in crate::simulation) const CHECKOUT_BATCH_ROUNDS: usize = 8;
-pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize = Good::COUNT + 5;
+pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize =
+    super::parameters::MarketClockLayout::END;
 pub(super) const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]

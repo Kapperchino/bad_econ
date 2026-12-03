@@ -1,9 +1,32 @@
 use crate::domain::{Good, Phase};
 use crate::simulation::{
     parallel::ScanMode,
-    storage::flags::{InputMarket, MarketFlag},
+    storage::{
+        flags::{InputMarket, MarketFlag},
+        rows::word_layout,
+    },
 };
 use cubecl::prelude::*;
+
+word_layout!(
+    pub(in crate::simulation) struct MarketClockLayout {
+        day: u32 => DAY,
+        settlement_rotation: u32 => SETTLEMENT_ROTATION,
+        good: u32 => GOOD,
+        heating: u32 => HEATING,
+        matching_round: u32 => MATCHING_ROUND,
+    }
+);
+
+impl MarketClockLayout {
+    pub const START: usize = Good::COUNT;
+    pub const END: usize = Self::START + Self::WORDS;
+}
+
+#[cube]
+fn clock_index(#[comptime] word: usize) -> usize {
+    comptime!(MarketClockLayout::START + word)
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Discovery {
@@ -78,20 +101,23 @@ impl EconomyParameters {
 #[cube]
 impl EconomyParameters {
     pub fn write_clock(&self, clock: &mut [u32], heating: u32) {
-        clock[Good::COUNT] = self.day;
-        clock[Good::COUNT + 1] = self.settlement_rotation;
-        clock[Good::COUNT + 2] = self.good;
-        clock[Good::COUNT + 3] = heating;
-        clock[Good::COUNT + 4] = self.matching_round;
+        clock[clock_index(MarketClockLayout::DAY)] = self.day;
+        clock[clock_index(MarketClockLayout::SETTLEMENT_ROTATION)] = self.settlement_rotation;
+        clock[clock_index(MarketClockLayout::GOOD)] = self.good;
+        clock[clock_index(MarketClockLayout::HEATING)] = heating;
+        clock[clock_index(MarketClockLayout::MATCHING_ROUND)] = self.matching_round;
     }
 
     pub fn refresh(&mut self, config: &mut super::configuration::EconomyConfig) {
         if comptime!(self.clock == MarketClock::Device) {
-            self.day = config.market_table[Good::COUNT];
-            self.settlement_rotation = config.market_table[Good::COUNT + 1usize];
-            self.good = config.market_table[Good::COUNT + 2usize];
-            self.matching_round = config.market_table[Good::COUNT + 4usize];
-            config.heating_per_person = config.market_table[Good::COUNT + 3usize];
+            self.day = config.market_table[clock_index(MarketClockLayout::DAY)];
+            self.settlement_rotation =
+                config.market_table[clock_index(MarketClockLayout::SETTLEMENT_ROTATION)];
+            self.good = config.market_table[clock_index(MarketClockLayout::GOOD)];
+            self.matching_round =
+                config.market_table[clock_index(MarketClockLayout::MATCHING_ROUND)];
+            config.heating_per_person =
+                config.market_table[clock_index(MarketClockLayout::HEATING)];
         }
     }
 
