@@ -1,4 +1,6 @@
-use super::{market::search::exchange::BrokerDirectory, transport::railway};
+use super::{
+    market::search::exchange::BrokerDirectory, property::PropertyRegionRecord, transport::railway,
+};
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneWidth};
@@ -6,6 +8,7 @@ use crate::simulation::{
     Device, gpu::tensor, negotiation::BargainingConfig, parallel::ScanMode,
     storage::layout::WORD_BITS, system::AsBufferArg,
 };
+use bytemuck::Zeroable;
 use cubecl::prelude::*;
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
@@ -919,28 +922,28 @@ impl Configuration {
                     .chain([u32::MAX])
                     .collect::<Vec<_>>(),
             ),
-            property_regions: device.tensor(&config.property.as_ref().map_or_else(
-                || vec![0; 6],
-                |property| {
-                    property
-                        .regions
-                        .iter()
-                        .flat_map(|region| {
-                            [
-                                region.lower.x,
-                                region.lower.y,
-                                region.upper.x,
-                                region.upper.y,
-                                region.plots,
-                                state
+            property_regions: device.tensor(bytemuck::cast_slice(
+                &config.property.as_ref().map_or_else(
+                    || vec![PropertyRegionRecord::zeroed()],
+                    |property| {
+                        property
+                            .regions
+                            .iter()
+                            .map(|region| PropertyRegionRecord {
+                                lower_x: region.lower.x,
+                                lower_y: region.lower.y,
+                                upper_x: region.upper.x,
+                                upper_y: region.upper.y,
+                                plots: region.plots,
+                                landowner: state
                                     .actors
                                     .index_of(region.landowner)
                                     .expect("validated landowner")
                                     as u32,
-                            ]
-                        })
-                        .collect()
-                },
+                            })
+                            .collect()
+                    },
+                ),
             )),
             home_mode: match config.household_production {
                 crate::domain::enterprise::HouseholdProduction::Unavailable => Feature::Disabled,
