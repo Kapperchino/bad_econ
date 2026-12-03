@@ -70,6 +70,15 @@ impl SearchInput {
                 let mut empty_trip = 0u32;
                 let mut empty_price = 0u32;
                 let mut empty_score = max_word();
+                let mut regular = 0u32;
+                if comptime!(parameters.market == MarketFlag::Household) {
+                    regular = economy.ledger.number(Field::BreadShop, id);
+                }
+                let knowledge = ShopKnowledge::new(config, parameters, regular, id);
+                let mut known_seller = no_actor();
+                let mut known_trip = 0u32;
+                let mut known_price = 0u32;
+                let mut known_available = zero();
                 let empty_suppliers =
                     empty::EmptySuppliers::new(config, spatial, scratch, spatial[cells as usize]);
                 let mut stocked = spatial[cells as usize];
@@ -131,8 +140,8 @@ impl SearchInput {
                                         .skip_stocked(&location, purchasing_power)
                                 } else {
                                     let price_limit = select(
-                                        pooled && chosen != NO_ACTOR,
-                                        ticks(best - 1, 0),
+                                        pooled && known_seller != NO_ACTOR,
+                                        ticks(known_price - 1, 0),
                                         purchasing_power,
                                     );
                                     index::SupplierBlock::new(scratch, config, block).skip(
@@ -214,9 +223,13 @@ impl SearchInput {
                                         && !equal(wanted, zero())
                                     {
                                         let score = supply.quote;
+                                        let mut acquainted = true;
+                                        if comptime!(parameters.market == MarketFlag::Household) {
+                                            acquainted = knowledge.knows(firm);
+                                        }
                                         if supply.offered {
                                             remaining_quotes = select(
-                                                pooled && score == lowest_price,
+                                                pooled && acquainted && score == lowest_price,
                                                 0,
                                                 remaining_quotes - 1,
                                             );
@@ -227,6 +240,16 @@ impl SearchInput {
                                                 price = supply.quote;
                                                 available = supply.available;
                                             }
+                                        }
+                                        if comptime!(parameters.market == MarketFlag::Household)
+                                            && supply.offered
+                                            && acquainted
+                                            && (known_seller == NO_ACTOR || score < known_price)
+                                        {
+                                            known_seller = firm;
+                                            known_trip = distance;
+                                            known_price = supply.quote;
+                                            known_available = supply.available;
                                         }
                                         if !supply.offered
                                             && (empty_seller == NO_ACTOR || score < empty_score)
@@ -251,6 +274,13 @@ impl SearchInput {
                         x += 1;
                     }
                     y += 1;
+                }
+                if comptime!(parameters.market == MarketFlag::Household) && known_seller != NO_ACTOR
+                {
+                    chosen = known_seller;
+                    trip = known_trip;
+                    price = known_price;
+                    available = known_available;
                 }
                 if indexed && chosen == NO_ACTOR && affordable {
                     let mut offer = empty::Offer {

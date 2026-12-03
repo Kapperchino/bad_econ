@@ -73,6 +73,44 @@ impl Technique {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct ShopDiscovery(PerMille);
+
+impl ShopDiscovery {
+    pub const COMPLETE: Self = Self(PerMille::WHOLE);
+
+    pub fn per_mille(self) -> u32 {
+        self.0.get()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        *self == Self::COMPLETE
+    }
+}
+
+impl Default for ShopDiscovery {
+    fn default() -> Self {
+        Self::COMPLETE
+    }
+}
+
+impl TryFrom<u32> for ShopDiscovery {
+    type Error = anyhow::Error;
+
+    fn try_from(per_mille: u32) -> Result<Self> {
+        PerMille::try_from(per_mille)
+            .map(Self)
+            .map_err(|_| anyhow!("shop discovery must be between 0 and 1000 per mille"))
+    }
+}
+
+impl From<ShopDiscovery> for u32 {
+    fn from(discovery: ShopDiscovery) -> Self {
+        discovery.per_mille()
+    }
+}
+
 policy_document! {
     #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(try_from = "BehaviorDocument")]
@@ -81,6 +119,8 @@ policy_document! {
         pub rest_recovery: PerMille,
         pub wage_increment: u32,
         pub price_response: PerMille,
+        #[serde(default, skip_serializing_if = "ShopDiscovery::is_complete")]
+        pub shop_discovery: ShopDiscovery,
     }
 }
 impl Default for BehaviorPolicy {
@@ -90,6 +130,7 @@ impl Default for BehaviorPolicy {
             rest_recovery: PerMille::literal(20),
             wage_increment: 1,
             price_response: PerMille::WHOLE,
+            shop_discovery: ShopDiscovery::COMPLETE,
         }
     }
 }

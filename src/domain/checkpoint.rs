@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 40;
+const CHECKPOINT_VERSION: u32 = 41;
 const LEGACY_USED_FIELDS: usize = Field::MaintenanceWork as usize;
 const LEGACY_FIELD_GAP: usize = USED_FIELDS - LEGACY_USED_FIELDS;
 
@@ -132,6 +132,7 @@ struct CheckpointFields {
 enum LegacyVersion {
     MissingRetail,
     MissingUsedFields,
+    MissingBreadShops,
     CommercialColumns,
     NarrowPortfolios { stride: usize },
     Current,
@@ -142,6 +143,13 @@ impl LegacyVersion {
         match version {
             23..=28 => Self::MissingRetail,
             29..=34 => Self::MissingUsedFields,
+            35..=40 => Self::MissingBreadShops,
+            _ => Self::Current,
+        }
+    }
+
+    fn commercial(version: u32) -> Self {
+        match version {
             35 => Self::CommercialColumns,
             36 => Self::NarrowPortfolios {
                 stride: commerce::LEGACY_PORTFOLIO_WORDS,
@@ -159,9 +167,10 @@ impl LegacyVersion {
         }
     }
 
-    fn next(self) -> Self {
+    fn next(self, version: u32) -> Self {
         match self {
             Self::MissingRetail => Self::MissingUsedFields,
+            Self::MissingBreadShops => Self::commercial(version),
             Self::MissingUsedFields
             | Self::CommercialColumns
             | Self::NarrowPortfolios { .. }
@@ -169,12 +178,28 @@ impl LegacyVersion {
         }
     }
 
-    fn migrate(self, fields: CheckpointFields, scenario: &Scenario) -> Result<CheckpointFields> {
+    fn migrate(self, fields: CheckpointFields) -> Result<CheckpointFields> {
         match self {
             Self::Current => Ok(fields),
-            legacy => legacy
-                .next()
-                .migrate(legacy.step(fields, scenario)?, scenario),
+            Self::MissingBreadShops => fields
+                .restore_bread_shops()
+                .and_then(|fields| self.next(fields.version).migrate(fields)),
+            legacy => Scenario::new(fields.scenario.clone())
+                .and_then(|scenario| legacy.migrate_with(fields, &scenario)),
+        }
+    }
+
+    fn migrate_with(
+        self,
+        fields: CheckpointFields,
+        scenario: &Scenario,
+    ) -> Result<CheckpointFields> {
+        match self {
+            Self::Current => Ok(fields),
+            legacy => {
+                let fields = legacy.step(fields, scenario)?;
+                legacy.next(fields.version).migrate_with(fields, scenario)
+            }
         }
     }
 
@@ -182,6 +207,7 @@ impl LegacyVersion {
         match self {
             Self::MissingRetail => fields.restore_retail(scenario),
             Self::MissingUsedFields => fields.restore_used_fields(scenario),
+            Self::MissingBreadShops => fields.restore_bread_shops(),
             Self::CommercialColumns => fields.move_commercial_columns(scenario),
             Self::NarrowPortfolios { stride } => fields.widen_portfolios(scenario, stride),
             Self::Current => Ok(fields),
@@ -336,6 +362,26 @@ impl CheckpointFields {
         Ok(self)
     }
 
+    fn restore_bread_shops(mut self) -> Result<Self> {
+        match self.checksum == Checkpoint::checksum(&self.scenario, &self.state)? {
+            true => (),
+            false => Err(anyhow!(
+                "invalid checkpoint checksum before adding bread shops"
+            ))?,
+        }
+        let count = self.state.actors.len();
+        let offset = Field::BreadShop as usize * count;
+        self.state
+            .values
+            .splice(offset..offset, std::iter::repeat_n(0, count));
+        self.checksum = Checkpoint::checksum(&self.scenario, &self.state)?;
+        self.version = match self.version {
+            40 => CHECKPOINT_VERSION,
+            version => version,
+        };
+        Ok(self)
+    }
+
     fn move_commercial_columns(mut self, scenario: &Scenario) -> Result<Self> {
         let state = &mut self.state;
         let count = state.actors.len();
@@ -391,18 +437,14 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             .get("version")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(23..=39) => (),
+            Some(23..=40) => (),
             Some(version) if version == u64::from(CHECKPOINT_VERSION) => (),
             _ => Err(anyhow!(
                 "unsupported checkpoint format: expected 23 through {CHECKPOINT_VERSION}"
             ))?,
         }
         let fields: CheckpointFields = serde_json::from_value(document.0)?;
-        let migrated = match LegacyVersion::of(fields.version) {
-            LegacyVersion::Current => Ok(fields),
-            legacy => Scenario::new(fields.scenario.clone())
-                .and_then(|scenario| legacy.migrate(fields, &scenario)),
-        }?;
+        let migrated = LegacyVersion::of(fields.version).migrate(fields)?;
         Ok(Self {
             version: migrated.version,
             profile: migrated.profile,

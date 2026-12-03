@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::gpu::random::mix;
 
 const EPOCH_DAYS: u32 = 30;
 
@@ -17,13 +18,6 @@ pub(super) struct Sample {
     pub(super) buyer: u32,
     pub(super) weight: u32,
     pub(super) log: u32,
-}
-
-#[cube]
-fn mix(mut value: u32) -> u32 {
-    value = (value ^ (value >> 16)) * 0x85ebca6bu32;
-    value = (value ^ (value >> 13)) * 0xc2b2ae35u32;
-    value ^ (value >> 16)
 }
 
 #[cube]
