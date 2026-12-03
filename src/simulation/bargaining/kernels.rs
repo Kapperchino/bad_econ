@@ -1,6 +1,13 @@
-use super::{BARGAINING_SCALE, RequestLayout, ResultLayout};
+use super::{
+    BARGAINING_SCALE, BASE_REFUSAL, MAXIMUM_COVER_MILLIDAYS, REFUSAL_SCALE, RequestLayout,
+    ResultLayout, UNFUNDED_REFUSAL,
+};
 use crate::simulation::{
-    storage::{flags::KernelFaults, words::*},
+    storage::{
+        flags::KernelFaults,
+        rows::{RecordView, RecordViewMut},
+        words::*,
+    },
     system::Kernel,
 };
 use cubecl::prelude::*;
@@ -89,11 +96,6 @@ impl KernelWageBounds {
 }
 
 #[cube]
-pub fn wage_bounds(request: KernelWageBounds, control: &[Atomic<u32>]) -> WageQuote {
-    request.quote(control)
-}
-
-#[cube]
 pub fn employer_ceiling(
     receipts: Ticks,
     nonlabor: Ticks,
@@ -105,6 +107,15 @@ pub fn employer_ceiling(
     minimum(
         positive(receipts, arithmetic.add(nonlabor, contingency)),
         budget,
+    )
+}
+
+#[cube]
+pub fn refusal_rate(unfunded: bool, cover_millidays: u32) -> u32 {
+    select(
+        unfunded,
+        UNFUNDED_REFUSAL,
+        BASE_REFUSAL + 2 * cover_millidays,
     )
 }
 
@@ -131,22 +142,16 @@ impl KernelHousehold {
         let base = positive(self.cash_cost, self.funded_other);
         let hours = self.participating_adults * self.normal_day;
         let anchor = arithmetic.ceil_ratio(base, 1, hours);
-        let refusal = select(
+        let refusal = refusal_rate(
             equal(self.cash_cost, zero()),
-            42_000,
-            21_000 + 2 * min(self.cover_millidays, 10_500),
+            min(self.cover_millidays, MAXIMUM_COVER_MILLIDAYS),
         );
-        let required = arithmetic.ceil_ratio(base, refusal, 35_000 * hours);
+        let required = arithmetic.ceil_ratio(base, refusal, REFUSAL_SCALE * hours);
         HouseholdQuote {
             anchor,
             required_net: arithmetic.add(required, self.work_cost),
         }
     }
-}
-
-#[cube]
-pub fn household_quote(request: KernelHousehold, control: &[Atomic<u32>]) -> HouseholdQuote {
-    request.quote(control)
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -169,11 +174,6 @@ impl KernelBargainingFactors {
             positive_score - min(positive_score, negative_score),
         ) / 20
     }
-}
-
-#[cube]
-pub fn bargaining_weight(factors: KernelBargainingFactors) -> u32 {
-    factors.weight()
 }
 
 #[cube]
@@ -205,23 +205,6 @@ impl WageQuote {
     }
 }
 
-#[cube]
-pub fn second_offer(
-    first: Ticks,
-    desired: Ticks,
-    weight: u32,
-    minimum_wage: Ticks,
-    maximum_wage: Ticks,
-    quantum: u32,
-    control: &[Atomic<u32>],
-) -> Ticks {
-    WageQuote {
-        minimum: minimum_wage,
-        maximum: maximum_wage,
-    }
-    .second_offer(first, desired, weight, quantum, control)
-}
-
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BargainingInput {
     pub requests: Box<[u32]>,
@@ -239,98 +222,71 @@ impl Kernel for BargainingEvaluation {
     fn execute(mut input: BargainingInput) {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let base = index * RequestLayout::WORDS;
-            let target = index * ResultLayout::WORDS;
+            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
             let gross = inverse_bracket(
-                read_tick_words(&input.requests, base + RequestLayout::THRESHOLD),
-                read_tick_words(&input.requests, base + RequestLayout::NET_THRESHOLD),
-                input.requests[base + RequestLayout::SLOPE],
-                read_tick_words(&input.requests, base + RequestLayout::TARGET),
+                request.amount(RequestLayout::THRESHOLD),
+                request.amount(RequestLayout::NET_THRESHOLD),
+                request.number(RequestLayout::SLOPE),
+                request.amount(RequestLayout::TARGET),
                 &input.control,
             );
-            let required_gross = positive(
-                gross,
-                read_tick_words(&input.requests, base + RequestLayout::PRIOR),
-            );
+            let required_gross = positive(gross, request.amount(RequestLayout::PRIOR));
             let wages = KernelWageBounds {
-                legal: read_tick_words(&input.requests, base + RequestLayout::LEGAL),
+                legal: request.amount(RequestLayout::LEGAL),
                 gross_needed: required_gross,
-                funded: read_tick_words(&input.requests, base + RequestLayout::FUNDED),
-                payable_hours: input.requests[base + RequestLayout::HOURS],
-                employer_charge: input.requests[base + RequestLayout::EMPLOYER_CHARGE],
-                quantum: input.requests[base + RequestLayout::QUANTUM],
+                funded: request.amount(RequestLayout::FUNDED),
+                payable_hours: request.number(RequestLayout::HOURS),
+                employer_charge: request.number(RequestLayout::EMPLOYER_CHARGE),
+                quantum: request.number(RequestLayout::QUANTUM),
             }
             .quote(&input.control);
             let ceiling = employer_ceiling(
-                read_tick_words(&input.requests, base + RequestLayout::RECEIPTS),
-                read_tick_words(&input.requests, base + RequestLayout::NONLABOR),
-                read_tick_words(&input.requests, base + RequestLayout::CONTINGENCY),
-                read_tick_words(&input.requests, base + RequestLayout::BUDGET),
+                request.amount(RequestLayout::RECEIPTS),
+                request.amount(RequestLayout::NONLABOR),
+                request.amount(RequestLayout::CONTINGENCY),
+                request.amount(RequestLayout::BUDGET),
                 &input.control,
             );
             let household = KernelHousehold {
-                cash_cost: read_tick_words(&input.requests, base + RequestLayout::CASH_COST),
-                funded_other: read_tick_words(&input.requests, base + RequestLayout::FUNDED_OTHER),
-                participating_adults: input.requests[base + RequestLayout::ADULTS],
-                normal_day: input.requests[base + RequestLayout::NORMAL_DAY],
-                cover_millidays: input.requests[base + RequestLayout::COVER],
-                work_cost: read_tick_words(&input.requests, base + RequestLayout::WORK_COST),
+                cash_cost: request.amount(RequestLayout::CASH_COST),
+                funded_other: request.amount(RequestLayout::FUNDED_OTHER),
+                participating_adults: request.number(RequestLayout::ADULTS),
+                normal_day: request.number(RequestLayout::NORMAL_DAY),
+                cover_millidays: request.number(RequestLayout::COVER),
+                work_cost: request.amount(RequestLayout::WORK_COST),
             }
             .quote(&input.control);
             let weight = KernelBargainingFactors {
-                mandate: input.requests[base + RequestLayout::MANDATE],
-                withdrawal: input.requests[base + RequestLayout::WITHDRAWAL],
-                alternatives: input.requests[base + RequestLayout::ALTERNATIVES],
-                concentration: input.requests[base + RequestLayout::CONCENTRATION],
-                replacements: input.requests[base + RequestLayout::REPLACEMENTS],
+                mandate: request.number(RequestLayout::MANDATE),
+                withdrawal: request.number(RequestLayout::WITHDRAWAL),
+                alternatives: request.number(RequestLayout::ALTERNATIVES),
+                concentration: request.number(RequestLayout::CONCENTRATION),
+                replacements: request.number(RequestLayout::REPLACEMENTS),
             }
             .weight();
             let available = !lt(wages.maximum, wages.minimum);
             let second = if available {
                 wages.second_offer(
-                    read_tick_words(&input.requests, base + RequestLayout::FIRST),
-                    read_tick_words(&input.requests, base + RequestLayout::DESIRED),
+                    request.amount(RequestLayout::FIRST),
+                    request.amount(RequestLayout::DESIRED),
                     weight,
-                    input.requests[base + RequestLayout::QUANTUM],
+                    request.number(RequestLayout::QUANTUM),
                     &input.control,
                 )
             } else {
                 zero()
             };
-            write_tick_words(&mut input.output, target + ResultLayout::GROSS, gross);
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::REQUIRED_GROSS,
-                required_gross,
-            );
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::MINIMUM_WAGE,
-                wages.minimum,
-            );
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::MAXIMUM_WAGE,
-                wages.maximum,
-            );
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::PAYROLL_CEILING,
-                ceiling,
-            );
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::ANCHOR,
-                household.anchor,
-            );
-            write_tick_words(
-                &mut input.output,
-                target + ResultLayout::REQUIRED_NET,
-                household.required_net,
-            );
-            write_tick_words(&mut input.output, target + ResultLayout::SECOND, second);
-            input.output[target + ResultLayout::WEIGHT] = weight;
-            input.output[target + ResultLayout::AVAILABLE] = u32::cast_from(available);
+            let mut result = RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS);
+            result.set_amount(ResultLayout::GROSS, gross);
+            result.set_amount(ResultLayout::REQUIRED_GROSS, required_gross);
+            result.set_amount(ResultLayout::MINIMUM_WAGE, wages.minimum);
+            result.set_amount(ResultLayout::MAXIMUM_WAGE, wages.maximum);
+            result.set_amount(ResultLayout::PAYROLL_CEILING, ceiling);
+            result.set_amount(ResultLayout::ANCHOR, household.anchor);
+            result.set_amount(ResultLayout::REQUIRED_NET, household.required_net);
+            result.set_amount(ResultLayout::SECOND, second);
+            result.set_number(ResultLayout::WEIGHT, weight);
+            result.set_number(ResultLayout::AVAILABLE, u32::cast_from(available));
         }
     }
 }

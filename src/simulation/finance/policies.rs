@@ -1,6 +1,13 @@
 use super::*;
-use crate::simulation::storage::flags::KernelFaults;
-use crate::simulation::system::Kernel;
+use crate::ledger::TickLayout;
+use crate::simulation::{
+    gpu::batch::{GpuBatch, Segmented},
+    storage::{
+        flags::KernelFaults,
+        rows::{RecordView, RecordViewMut, word_layout},
+    },
+    system::Kernel,
+};
 
 #[derive(Clone, Debug)]
 pub struct LendingInput {
@@ -18,20 +25,6 @@ pub struct LendingInput {
     pub risk_assets: u64,
     pub risk_weight: u32,
     pub liquidity: u64,
-}
-impl LendingInput {
-    pub fn new(input: Self) -> Result<Self> {
-        match (1..=36_500).contains(&input.term)
-            && input.rate <= FINANCE_SCALE
-            && input.service_fraction <= FINANCE_SCALE
-            && input.advance <= FINANCE_SCALE
-            && (1..=FINANCE_SCALE).contains(&input.minimum_capital)
-            && (1..=10_000).contains(&input.risk_weight)
-        {
-            true => Ok(input),
-            false => Err(anyhow!("invalid lending coefficient or denominator")),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,165 +67,179 @@ pub struct PoolResult {
 
 pub struct FinancePolicies;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct LendingRecord {
-    requested: crate::ledger::TickLayout,
-    term: u32,
-    rate: u32,
-    surplus: crate::ledger::TickLayout,
-    debt_service: crate::ledger::TickLayout,
-    service_fraction: u32,
-    advance: u32,
-    collateral: crate::ledger::TickLayout,
-    secured: crate::ledger::TickLayout,
-    equity: crate::ledger::TickLayout,
-    minimum_capital: u32,
-    risk_assets: crate::ledger::TickLayout,
-    risk_weight: u32,
-    liquidity: crate::ledger::TickLayout,
-}
-impl LendingRecord {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const REQUESTED: usize = offset_of!(Self, requested) / WORD_BYTES;
-    const TERM: usize = offset_of!(Self, term) / WORD_BYTES;
-    const RATE: usize = offset_of!(Self, rate) / WORD_BYTES;
-    const SURPLUS: usize = offset_of!(Self, surplus) / WORD_BYTES;
-    const DEBT_SERVICE: usize = offset_of!(Self, debt_service) / WORD_BYTES;
-    const SERVICE_FRACTION: usize = offset_of!(Self, service_fraction) / WORD_BYTES;
-    const ADVANCE: usize = offset_of!(Self, advance) / WORD_BYTES;
-    const COLLATERAL: usize = offset_of!(Self, collateral) / WORD_BYTES;
-    const SECURED: usize = offset_of!(Self, secured) / WORD_BYTES;
-    const EQUITY: usize = offset_of!(Self, equity) / WORD_BYTES;
-    const MINIMUM_CAPITAL: usize = offset_of!(Self, minimum_capital) / WORD_BYTES;
-    const RISK_ASSETS: usize = offset_of!(Self, risk_assets) / WORD_BYTES;
-    const RISK_WEIGHT: usize = offset_of!(Self, risk_weight) / WORD_BYTES;
-    const LIQUIDITY: usize = offset_of!(Self, liquidity) / WORD_BYTES;
+word_layout!(pub(super) struct LendingRecord {
+    requested: TickLayout => REQUESTED,
+    term: u32 => TERM,
+    rate: u32 => RATE,
+    surplus: TickLayout => SURPLUS,
+    debt_service: TickLayout => DEBT_SERVICE,
+    service_fraction: u32 => SERVICE_FRACTION,
+    advance: u32 => ADVANCE,
+    collateral: TickLayout => COLLATERAL,
+    secured: TickLayout => SECURED,
+    equity: TickLayout => EQUITY,
+    minimum_capital: u32 => MINIMUM_CAPITAL,
+    risk_assets: TickLayout => RISK_ASSETS,
+    risk_weight: u32 => RISK_WEIGHT,
+    liquidity: TickLayout => LIQUIDITY,
+});
+
+impl TryFrom<&LendingInput> for LendingRecord {
+    type Error = anyhow::Error;
+
+    fn try_from(input: &LendingInput) -> Result<Self> {
+        let admitted = (1..=36_500).contains(&input.term)
+            && input.rate <= FINANCE_SCALE
+            && input.service_fraction <= FINANCE_SCALE
+            && input.advance <= FINANCE_SCALE
+            && (1..=FINANCE_SCALE).contains(&input.minimum_capital)
+            && (1..=10_000).contains(&input.risk_weight);
+        match admitted {
+            true => Ok(Self {
+                requested: input.requested.into(),
+                term: input.term,
+                rate: input.rate,
+                surplus: input.surplus.into(),
+                debt_service: input.debt_service.into(),
+                service_fraction: input.service_fraction,
+                advance: input.advance,
+                collateral: input.collateral.into(),
+                secured: input.secured.into(),
+                equity: input.equity.into(),
+                minimum_capital: input.minimum_capital,
+                risk_assets: input.risk_assets.into(),
+                risk_weight: input.risk_weight,
+                liquidity: input.liquidity.into(),
+            }),
+            false => Err(anyhow!("invalid lending coefficient or denominator")),
+        }
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PlanRecord {
-    first: u32,
-    count: u32,
-    cash: crate::ledger::TickLayout,
-    cushion: crate::ledger::TickLayout,
+word_layout!(pub(super) struct LendingOutcome {
+    amount: TickLayout => AMOUNT,
+});
+
+word_layout!(pub(super) struct PlanRecord {
+    first: u32 => FIRST,
+    count: u32 => COUNT,
+    cash: TickLayout => CASH,
+    cushion: TickLayout => CUSHION,
+});
+
+word_layout!(pub(super) struct FlowRecord {
+    outflow: TickLayout => OUTFLOW,
+    receipt: TickLayout => RECEIPT,
+    cushion: TickLayout => CUSHION,
+});
+
+impl From<&CashFlow> for FlowRecord {
+    fn from(flow: &CashFlow) -> Self {
+        Self {
+            outflow: flow.outflow.into(),
+            receipt: flow.receipt.into(),
+            cushion: flow.cushion.into(),
+        }
+    }
 }
-impl PlanRecord {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const FIRST: usize = offset_of!(Self, first) / WORD_BYTES;
-    const COUNT: usize = offset_of!(Self, count) / WORD_BYTES;
-    const CASH: usize = offset_of!(Self, cash) / WORD_BYTES;
-    const CUSHION: usize = offset_of!(Self, cushion) / WORD_BYTES;
-}
+
+word_layout!(pub(super) struct FundingOutcome {
+    opening_need: TickLayout => OPENING_NEED,
+    gap: TickLayout => GAP,
+});
+
+word_layout!(pub(super) struct PoolRecord {
+    first: u32 => FIRST,
+    count: u32 => COUNT,
+    capacity: TickLayout => CAPACITY,
+});
 
 impl FinancePolicies {
     pub fn lending(device: &Device, inputs: &[LendingInput]) -> Result<Vec<LendingResult>> {
         let records = inputs
             .iter()
-            .map(|input| {
-                let input = LendingInput::new(input.clone())?;
-                Ok(LendingRecord {
-                    requested: input.requested.into(),
-                    term: input.term,
-                    rate: input.rate,
-                    surplus: input.surplus.into(),
-                    debt_service: input.debt_service.into(),
-                    service_fraction: input.service_fraction,
-                    advance: input.advance,
-                    collateral: input.collateral.into(),
-                    secured: input.secured.into(),
-                    equity: input.equity.into(),
-                    minimum_capital: input.minimum_capital,
-                    risk_assets: input.risk_assets.into(),
-                    risk_weight: input.risk_weight,
-                    liquidity: input.liquidity.into(),
-                })
-            })
+            .map(LendingRecord::try_from)
             .collect::<Result<Vec<_>>>()?;
         let input = device.record_tensor(&records);
-        let output = device.empty(inputs.len().max(1) * TICK_WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let batch = GpuBatch::<LendingOutcome>::new(device, inputs.len());
         LendingEvaluation::launch_elements(
             device,
             inputs.len(),
             PolicyInputLaunch {
                 input: input.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.buffer_arg(),
-                count: inputs.len() as u32,
+                output: batch.output().buffer_arg(),
+                control: batch.control().buffer_arg(),
+                count: batch.count(),
             },
         );
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
-        Ok(read_ticks(device, &output, inputs.len())?
+        Ok(batch
+            .results(device)?
             .into_iter()
-            .map(|amount| LendingResult { amount })
+            .map(|outcome| LendingResult {
+                amount: outcome.amount.into(),
+            })
             .collect())
     }
 
     pub fn funding(device: &Device, inputs: &[FundingPlan]) -> Result<Vec<FundingResult>> {
-        let mut records = Vec::new();
-        let mut flows = Vec::<crate::ledger::TickLayout>::new();
-        for plan in inputs {
-            match plan.flows.windows(2).all(|pair| pair[0].day <= pair[1].day) {
-                true => (),
-                false => Err(anyhow!("funding flows must be dated in execution order"))?,
-            }
-            records.push(PlanRecord {
-                first: (flows.len() / 3) as u32,
-                count: plan.flows.len() as u32,
+        match inputs
+            .iter()
+            .all(|plan| plan.flows.windows(2).all(|pair| pair[0].day <= pair[1].day))
+        {
+            true => Ok(()),
+            false => Err(anyhow!("funding flows must be dated in execution order")),
+        }?;
+        let segmented = Segmented::new(inputs, |plan| plan.flows.iter().map(FlowRecord::from));
+        let records = inputs
+            .iter()
+            .zip(&segmented.segments)
+            .map(|(plan, segment)| PlanRecord {
+                first: segment.first,
+                count: segment.count,
                 cash: plan.opening_cash.into(),
                 cushion: plan.opening_cushion.into(),
-            });
-            flows.extend(plan.flows.iter().flat_map(|flow| {
-                [flow.outflow, flow.receipt, flow.cushion].map(crate::ledger::TickLayout::from)
-            }));
-        }
+            })
+            .collect::<Vec<_>>();
         let records = device.record_tensor(&records);
-        let flows = device.record_tensor(&flows);
-        let output = device.empty(inputs.len().max(1) * 2 * TICK_WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let flows = device.record_tensor(&segmented.entries);
+        let batch = GpuBatch::<FundingOutcome>::new(device, inputs.len());
         FundingEvaluation::launch_elements(
             device,
             inputs.len(),
             FlowInputLaunch {
                 plans: records.buffer_arg(),
                 flows: flows.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.buffer_arg(),
-                count: inputs.len() as u32,
+                output: batch.output().buffer_arg(),
+                control: batch.control().buffer_arg(),
+                count: batch.count(),
             },
         );
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
-        Ok(read_ticks(device, &output, inputs.len() * 2)?
-            .chunks_exact(2)
-            .map(|row| FundingResult {
-                opening_need: row[0],
-                gap: row[1],
+        Ok(batch
+            .results(device)?
+            .into_iter()
+            .map(|outcome| FundingResult {
+                opening_need: outcome.opening_need.into(),
+                gap: outcome.gap.into(),
             })
             .collect())
     }
 
     pub fn pools(device: &Device, inputs: &[DivisiblePool]) -> Result<Vec<PoolResult>> {
-        let mut records = Vec::new();
-        let mut demands = Vec::<crate::ledger::TickLayout>::new();
-        for pool in inputs {
-            records.push(PlanRecord {
-                first: demands.len() as u32,
-                count: pool.demands.len() as u32,
-                cash: pool.capacity.into(),
-                cushion: 0.into(),
-            });
-            demands.extend(
-                pool.demands
-                    .iter()
-                    .copied()
-                    .map(crate::ledger::TickLayout::from),
-            );
-        }
+        let segmented = Segmented::new(inputs, |pool| {
+            pool.demands.iter().copied().map(TickLayout::from)
+        });
+        let records = inputs
+            .iter()
+            .zip(&segmented.segments)
+            .map(|(pool, segment)| PoolRecord {
+                first: segment.first,
+                count: segment.count,
+                capacity: pool.capacity.into(),
+            })
+            .collect::<Vec<_>>();
         let metadata = device.record_tensor(&records);
-        let input = device.record_tensor(&demands);
-        let output = device.empty(demands.len().max(1) * TICK_WORDS);
+        let input = device.record_tensor(&segmented.entries);
+        let output = device.empty(segmented.entries.len().max(1) * TICK_WORDS);
         let remaining = device.empty(inputs.len().max(1) * TICK_WORDS);
         PoolAllocation::launch_elements(
             device,
@@ -245,14 +252,14 @@ impl FinancePolicies {
                 count: inputs.len() as u32,
             },
         );
-        let filled = read_ticks(device, &output, demands.len())?;
+        let filled = read_ticks(device, &output, segmented.entries.len())?;
         let remainder = read_ticks(device, &remaining, inputs.len())?;
-        Ok(records
+        Ok(segmented
+            .segments
             .iter()
             .zip(remainder)
-            .map(|(record, remaining)| PoolResult {
-                fills: filled[record.first as usize..(record.first + record.count) as usize]
-                    .to_vec(),
+            .map(|(segment, remaining)| PoolResult {
+                fills: filled[segment.range()].to_vec(),
                 remaining,
             })
             .collect())
@@ -260,14 +267,11 @@ impl FinancePolicies {
 }
 
 fn read_ticks(device: &Device, tensor: &CubeTensor, length: usize) -> Result<Vec<u64>> {
-    match length {
-        0 => Ok(Vec::new()),
-        _ => Ok(device
-            .read_range(tensor, 0, length * TICK_WORDS)?
-            .chunks_exact(TICK_WORDS)
-            .map(|words| u64::from(words[0]) | (u64::from(words[1]) << 32))
-            .collect()),
-    }
+    Ok(decode(&device.read_range(
+        tensor,
+        0,
+        length * TICK_WORDS,
+    )?))
 }
 
 #[derive(Clone, Debug)]
@@ -312,41 +316,71 @@ pub struct DiscountedValue {
     pub upper: SignedAmount,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct BudgetRecord {
-    target: crate::ledger::TickLayout,
-    earmarked: crate::ledger::TickLayout,
-    free_cash: crate::ledger::TickLayout,
-    fraction: u32,
-    before_rent: crate::ledger::TickLayout,
-    retained: crate::ledger::TickLayout,
-    budget: crate::ledger::TickLayout,
-}
-impl BudgetRecord {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const TARGET: usize = offset_of!(Self, target) / WORD_BYTES;
-    const EARMARKED: usize = offset_of!(Self, earmarked) / WORD_BYTES;
-    const FREE_CASH: usize = offset_of!(Self, free_cash) / WORD_BYTES;
-    const FRACTION: usize = offset_of!(Self, fraction) / WORD_BYTES;
-    const BEFORE_RENT: usize = offset_of!(Self, before_rent) / WORD_BYTES;
-    const RETAINED: usize = offset_of!(Self, retained) / WORD_BYTES;
-    const BUDGET: usize = offset_of!(Self, budget) / WORD_BYTES;
+word_layout!(pub(super) struct BudgetRecord {
+    target: TickLayout => TARGET,
+    earmarked: TickLayout => EARMARKED,
+    free_cash: TickLayout => FREE_CASH,
+    fraction: u32 => FRACTION,
+    before_rent: TickLayout => BEFORE_RENT,
+    retained: TickLayout => RETAINED,
+    budget: TickLayout => BUDGET,
+});
+
+impl From<&BudgetPolicy> for BudgetRecord {
+    fn from(policy: &BudgetPolicy) -> Self {
+        Self {
+            target: policy.replacement_target.into(),
+            earmarked: policy.earmarked.into(),
+            free_cash: policy.free_cash.into(),
+            fraction: policy.rent_fraction,
+            before_rent: policy.before_rent.into(),
+            retained: policy.retained.into(),
+            budget: policy.rent_budget.into(),
+        }
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct DiscountRecord {
-    first: u32,
-    count: u32,
-    rate: u32,
+word_layout!(pub(super) struct BudgetOutcome {
+    earmark: TickLayout => EARMARK,
+    rent: TickLayout => RENT,
+});
+
+word_layout!(pub(super) struct DiscountRecord {
+    first: u32 => FIRST,
+    count: u32 => COUNT,
+    rate: u32 => RATE,
+});
+
+word_layout!(pub(super) struct DiscountFlowRecord {
+    receipt: TickLayout => RECEIPT,
+    outflow: TickLayout => OUTFLOW,
+});
+
+impl From<&DiscountFlow> for DiscountFlowRecord {
+    fn from(flow: &DiscountFlow) -> Self {
+        Self {
+            receipt: flow.receipt.into(),
+            outflow: flow.outflow.into(),
+        }
+    }
 }
-impl DiscountRecord {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const FIRST: usize = offset_of!(Self, first) / WORD_BYTES;
-    const COUNT: usize = offset_of!(Self, count) / WORD_BYTES;
-    const RATE: usize = offset_of!(Self, rate) / WORD_BYTES;
+
+impl SignedAmount {
+    fn decode(sign: TickLayout, magnitude: TickLayout) -> Self {
+        match (u64::from(sign), u64::from(magnitude)) {
+            (_, 0) => Self::Zero,
+            (0, amount) => Self::Positive(amount),
+            (_, amount) => Self::Negative(amount),
+        }
+    }
 }
+
+word_layout!(pub(super) struct DiscountOutcome {
+    lower_sign: TickLayout => LOWER_SIGN,
+    lower_magnitude: TickLayout => LOWER_MAGNITUDE,
+    upper_sign: TickLayout => UPPER_SIGN,
+    upper_magnitude: TickLayout => UPPER_MAGNITUDE,
+});
 
 const DISCOUNT_SCALE: u32 = 1_000_000;
 
@@ -376,11 +410,17 @@ fn discount_ceil(
 }
 
 #[cube]
-fn signed_difference(output: &mut [u32], base: u32, credit: Ticks, debit: Ticks) {
+fn signed_difference<'a>(
+    output: &mut RecordViewMut<'a>,
+    #[comptime] sign: usize,
+    #[comptime] magnitude: usize,
+    credit: Ticks,
+    debit: Ticks,
+) {
     let negative = lt(credit, debit);
     let amount = select(negative, minus(debit, credit), minus(credit, debit));
-    store(output, base, ticks(u32::cast_from(negative), 0));
-    store(output, base + 1, amount);
+    output.set_amount(sign, ticks(u32::cast_from(negative), 0));
+    output.set_amount(magnitude, amount);
 }
 
 impl FinancePolicies {
@@ -392,37 +432,25 @@ impl FinancePolicies {
             true => Ok(()),
             false => Err(anyhow!("rent fraction exceeds one")),
         }?;
-        let records = inputs
-            .iter()
-            .map(|policy| BudgetRecord {
-                target: policy.replacement_target.into(),
-                earmarked: policy.earmarked.into(),
-                free_cash: policy.free_cash.into(),
-                fraction: policy.rent_fraction,
-                before_rent: policy.before_rent.into(),
-                retained: policy.retained.into(),
-                budget: policy.rent_budget.into(),
-            })
-            .collect::<Vec<_>>();
+        let records = inputs.iter().map(BudgetRecord::from).collect::<Vec<_>>();
         let input = device.record_tensor(&records);
-        let output = device.empty(inputs.len().max(1) * 2 * TICK_WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let batch = GpuBatch::<BudgetOutcome>::new(device, inputs.len());
         BudgetEvaluation::launch_elements(
             device,
             inputs.len(),
             PolicyInputLaunch {
                 input: input.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.buffer_arg(),
-                count: inputs.len() as u32,
+                output: batch.output().buffer_arg(),
+                control: batch.control().buffer_arg(),
+                count: batch.count(),
             },
         );
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
-        Ok(read_ticks(device, &output, inputs.len() * 2)?
-            .chunks_exact(2)
-            .map(|row| BudgetResult {
-                earmark: row[0],
-                rent: row[1],
+        Ok(batch
+            .results(device)?
+            .into_iter()
+            .map(|outcome| BudgetResult {
+                earmark: outcome.earmark.into(),
+                rent: outcome.rent.into(),
             })
             .collect())
     }
@@ -435,44 +463,38 @@ impl FinancePolicies {
             true => Ok(()),
             false => Err(anyhow!("discount rate exceeds fixed-point domain")),
         }?;
-        let mut records = Vec::new();
-        let mut flows = Vec::<crate::ledger::TickLayout>::new();
-        for plan in inputs {
-            records.push(DiscountRecord {
-                first: (flows.len() / 2) as u32,
-                count: plan.flows.len() as u32,
+        let segmented = Segmented::new(inputs, |plan| {
+            plan.flows.iter().map(DiscountFlowRecord::from)
+        });
+        let records = inputs
+            .iter()
+            .zip(&segmented.segments)
+            .map(|(plan, segment)| DiscountRecord {
+                first: segment.first,
+                count: segment.count,
                 rate: plan.daily_rate,
-            });
-            flows.extend(plan.flows.iter().flat_map(|flow| {
-                [flow.receipt, flow.outflow].map(crate::ledger::TickLayout::from)
-            }));
-        }
+            })
+            .collect::<Vec<_>>();
         let records = device.record_tensor(&records);
-        let flows = device.record_tensor(&flows);
-        let output = device.empty(inputs.len().max(1) * 4 * TICK_WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let flows = device.record_tensor(&segmented.entries);
+        let batch = GpuBatch::<DiscountOutcome>::new(device, inputs.len());
         DiscountEvaluation::launch_elements(
             device,
             inputs.len(),
             FlowInputLaunch {
                 plans: records.buffer_arg(),
                 flows: flows.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.buffer_arg(),
-                count: inputs.len() as u32,
+                output: batch.output().buffer_arg(),
+                control: batch.control().buffer_arg(),
+                count: batch.count(),
             },
         );
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
-        let signed = |sign, magnitude| match (sign, magnitude) {
-            (_, 0) => SignedAmount::Zero,
-            (0, amount) => SignedAmount::Positive(amount),
-            (_, amount) => SignedAmount::Negative(amount),
-        };
-        Ok(read_ticks(device, &output, inputs.len() * 4)?
-            .chunks_exact(4)
-            .map(|row| DiscountedValue {
-                lower: signed(row[0], row[1]),
-                upper: signed(row[2], row[3]),
+        Ok(batch
+            .results(device)?
+            .into_iter()
+            .map(|outcome| DiscountedValue {
+                lower: SignedAmount::decode(outcome.lower_sign, outcome.lower_magnitude),
+                upper: SignedAmount::decode(outcome.upper_sign, outcome.upper_magnitude),
             })
             .collect())
     }
@@ -497,31 +519,32 @@ impl Kernel for LendingEvaluation {
     fn execute(mut input: PolicyInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * LendingRecord::WORDS;
+            let record = RecordView::at(&input.input, id as usize * LendingRecord::WORDS);
             let mut faults = KernelFaults::none();
             let value = super::credit::CreditTerms {
-                requested: read_tick_words(&input.input, base + LendingRecord::REQUESTED),
-                term: input.input[base + LendingRecord::TERM],
-                rate: input.input[base + LendingRecord::RATE],
-                surplus: read_tick_words(&input.input, base + LendingRecord::SURPLUS),
-                debt_service: read_tick_words(&input.input, base + LendingRecord::DEBT_SERVICE),
-                service_fraction: input.input[base + LendingRecord::SERVICE_FRACTION],
-                advance: input.input[base + LendingRecord::ADVANCE],
-                collateral: read_tick_words(&input.input, base + LendingRecord::COLLATERAL),
-                secured: read_tick_words(&input.input, base + LendingRecord::SECURED),
+                requested: record.amount(LendingRecord::REQUESTED),
+                term: record.number(LendingRecord::TERM),
+                rate: record.number(LendingRecord::RATE),
+                surplus: record.amount(LendingRecord::SURPLUS),
+                debt_service: record.amount(LendingRecord::DEBT_SERVICE),
+                service_fraction: record.number(LendingRecord::SERVICE_FRACTION),
+                advance: record.number(LendingRecord::ADVANCE),
+                collateral: record.amount(LendingRecord::COLLATERAL),
+                secured: record.amount(LendingRecord::SECURED),
             }
             .limit(
                 &super::credit::CreditCapacity {
-                    equity: read_tick_words(&input.input, base + LendingRecord::EQUITY),
-                    minimum_capital: input.input[base + LendingRecord::MINIMUM_CAPITAL],
-                    risk_assets: read_tick_words(&input.input, base + LendingRecord::RISK_ASSETS),
-                    risk_weight: input.input[base + LendingRecord::RISK_WEIGHT],
-                    liquidity: read_tick_words(&input.input, base + LendingRecord::LIQUIDITY),
+                    equity: record.amount(LendingRecord::EQUITY),
+                    minimum_capital: record.number(LendingRecord::MINIMUM_CAPITAL),
+                    risk_assets: record.amount(LendingRecord::RISK_ASSETS),
+                    risk_weight: record.number(LendingRecord::RISK_WEIGHT),
+                    liquidity: record.amount(LendingRecord::LIQUIDITY),
                 },
                 &mut faults,
             );
             faults.record(&input.control);
-            store(&mut input.output, id, value);
+            RecordViewMut::at(&mut input.output, id as usize * LendingOutcome::WORDS)
+                .set_amount(LendingOutcome::AMOUNT, value);
         }
     }
 }
@@ -533,29 +556,31 @@ impl Kernel for BudgetEvaluation {
     fn execute(mut input: PolicyInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * BudgetRecord::WORDS;
+            let record = RecordView::at(&input.input, id as usize * BudgetRecord::WORDS);
             let earmark = minimum(
                 positive(
-                    read_tick_words(&input.input, base + BudgetRecord::TARGET),
-                    read_tick_words(&input.input, base + BudgetRecord::EARMARKED),
+                    record.amount(BudgetRecord::TARGET),
+                    record.amount(BudgetRecord::EARMARKED),
                 ),
-                read_tick_words(&input.input, base + BudgetRecord::FREE_CASH),
+                record.amount(BudgetRecord::FREE_CASH),
             );
             let rent_base = minimum(
                 positive(
-                    read_tick_words(&input.input, base + BudgetRecord::BEFORE_RENT),
-                    read_tick_words(&input.input, base + BudgetRecord::RETAINED),
+                    record.amount(BudgetRecord::BEFORE_RENT),
+                    record.amount(BudgetRecord::RETAINED),
                 ),
-                read_tick_words(&input.input, base + BudgetRecord::BUDGET),
+                record.amount(BudgetRecord::BUDGET),
             );
             let rent = ratio(
                 rent_base,
-                input.input[base + BudgetRecord::FRACTION],
+                record.number(BudgetRecord::FRACTION),
                 FINANCE_SCALE,
             );
             rent.faults.record(&input.control);
-            store(&mut input.output, id * 2, earmark);
-            store(&mut input.output, id * 2 + 1, rent.value);
+            let mut outcome =
+                RecordViewMut::at(&mut input.output, id as usize * BudgetOutcome::WORDS);
+            outcome.set_amount(BudgetOutcome::EARMARK, earmark);
+            outcome.set_amount(BudgetOutcome::RENT, rent.value);
         }
     }
 }
@@ -580,30 +605,32 @@ impl Kernel for FundingEvaluation {
     fn execute(mut input: FlowInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * PlanRecord::WORDS;
-            let first = input.plans[base + PlanRecord::FIRST];
-            let end = first + input.plans[base + PlanRecord::COUNT];
+            let plan = RecordView::at(&input.plans, id as usize * PlanRecord::WORDS);
+            let first = plan.number(PlanRecord::FIRST);
+            let end = first + plan.number(PlanRecord::COUNT);
             let mut outflows = zero();
             let mut receipts = zero();
-            let mut need = read_tick_words(&input.plans, base + PlanRecord::CUSHION);
+            let mut need = plan.amount(PlanRecord::CUSHION);
             for index in first..end {
-                let outgoing = plus(outflows, load(&mut input.flows, index * 3));
-                let incoming = plus(receipts, load(&mut input.flows, index * 3 + 1));
+                let flow = RecordView::at(&input.flows, index as usize * FlowRecord::WORDS);
+                let outgoing = plus(outflows, flow.amount(FlowRecord::OUTFLOW));
+                let incoming = plus(receipts, flow.amount(FlowRecord::RECEIPT));
                 outgoing
                     .faults
                     .union(incoming.faults)
                     .record(&input.control);
                 outflows = outgoing.value;
                 receipts = incoming.value;
-                let required = plus(outflows, load(&mut input.flows, index * 3 + 2));
+                let required = plus(outflows, flow.amount(FlowRecord::CUSHION));
                 required.faults.record(&input.control);
                 need = maximum(need, positive(required.value, receipts));
             }
-            store(&mut input.output, id * 2, need);
-            store(
-                &mut input.output,
-                id * 2 + 1,
-                positive(need, read_tick_words(&input.plans, base + PlanRecord::CASH)),
+            let mut outcome =
+                RecordViewMut::at(&mut input.output, id as usize * FundingOutcome::WORDS);
+            outcome.set_amount(FundingOutcome::OPENING_NEED, need);
+            outcome.set_amount(
+                FundingOutcome::GAP,
+                positive(need, plan.amount(PlanRecord::CASH)),
             );
         }
     }
@@ -616,10 +643,10 @@ impl Kernel for DiscountEvaluation {
     fn execute(mut input: FlowInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * DiscountRecord::WORDS;
-            let first = input.plans[base + DiscountRecord::FIRST];
-            let end = first + input.plans[base + DiscountRecord::COUNT];
-            let denominator = FINANCE_SCALE + input.plans[base + DiscountRecord::RATE];
+            let plan = RecordView::at(&input.plans, id as usize * DiscountRecord::WORDS);
+            let first = plan.number(DiscountRecord::FIRST);
+            let end = first + plan.number(DiscountRecord::COUNT);
+            let denominator = FINANCE_SCALE + plan.number(DiscountRecord::RATE);
             let mut lower_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
             let mut upper_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
             let mut receipt_lower = zero();
@@ -638,8 +665,9 @@ impl Kernel for DiscountEvaluation {
                     )
                     .extract(0usize);
                 }
-                let receipt = load(&mut input.flows, index * 2);
-                let outflow = load(&mut input.flows, index * 2 + 1);
+                let flow = RecordView::at(&input.flows, index as usize * DiscountFlowRecord::WORDS);
+                let receipt = flow.amount(DiscountFlowRecord::RECEIPT);
+                let outflow = flow.amount(DiscountFlowRecord::OUTFLOW);
                 let r_lower = ratio(receipt, lower_weight, DISCOUNT_SCALE);
                 let o_lower = ratio(outflow, lower_weight, DISCOUNT_SCALE);
                 let r_upper = discount_ceil(receipt, upper_weight, DISCOUNT_SCALE, &input.control);
@@ -661,8 +689,22 @@ impl Kernel for DiscountEvaluation {
                 outflow_lower = next_o_lower.value;
                 outflow_upper = next_o_upper.value;
             }
-            signed_difference(&mut input.output, id * 4, receipt_lower, outflow_upper);
-            signed_difference(&mut input.output, id * 4 + 2, receipt_upper, outflow_lower);
+            let mut outcome =
+                RecordViewMut::at(&mut input.output, id as usize * DiscountOutcome::WORDS);
+            signed_difference(
+                &mut outcome,
+                DiscountOutcome::LOWER_SIGN,
+                DiscountOutcome::LOWER_MAGNITUDE,
+                receipt_lower,
+                outflow_upper,
+            );
+            signed_difference(
+                &mut outcome,
+                DiscountOutcome::UPPER_SIGN,
+                DiscountOutcome::UPPER_MAGNITUDE,
+                receipt_upper,
+                outflow_lower,
+            );
         }
     }
 }
@@ -685,10 +727,10 @@ impl Kernel for PoolAllocation {
     fn execute(mut input: PoolInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * PlanRecord::WORDS;
-            let first = input.plans[base + PlanRecord::FIRST];
-            let end = first + input.plans[base + PlanRecord::COUNT];
-            let mut capacity = read_tick_words(&input.plans, base + PlanRecord::CASH);
+            let pool = RecordView::at(&input.plans, id as usize * PoolRecord::WORDS);
+            let first = pool.number(PoolRecord::FIRST);
+            let end = first + pool.number(PoolRecord::COUNT);
+            let mut capacity = pool.amount(PoolRecord::CAPACITY);
             for index in first..end {
                 let fill = minimum(capacity, load(&mut input.demands, index));
                 store(&mut input.output, index, fill);

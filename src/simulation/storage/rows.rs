@@ -81,6 +81,7 @@ macro_rules! row_layout {
 }
 pub(crate) use row_layout;
 
+use super::layout::TICK_WORDS;
 use super::words::{Ticks, read_tick_words, write_tick_words};
 use core::marker::PhantomData;
 use cubecl::prelude::*;
@@ -103,6 +104,25 @@ impl RowIndex {
     }
     pub fn field(&self, #[comptime] field: usize, #[comptime] words: usize) -> usize {
         self.offset + field * self.count + self.index * words
+    }
+}
+
+#[cube]
+impl RowIndex {
+    pub fn number(&self, words: &[u32], #[comptime] field: usize) -> u32 {
+        words[self.field(field, 1usize)]
+    }
+
+    pub fn amount(&self, words: &[u32], #[comptime] field: usize) -> Ticks {
+        read_tick_words(words, self.field(field, TICK_WORDS))
+    }
+
+    pub fn set_number(&self, words: &mut [u32], #[comptime] field: usize, value: u32) {
+        words[self.field(field, 1usize)] = value;
+    }
+
+    pub fn set_amount(&self, words: &mut [u32], #[comptime] field: usize, value: Ticks) {
+        write_tick_words(words, self.field(field, TICK_WORDS), value);
     }
 }
 
@@ -210,7 +230,6 @@ impl<'a> RecordView<'a> {
         self.words[self.base + offset]
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
         read_tick_words(self.words, self.base + offset)
     }
@@ -232,7 +251,6 @@ impl<'a> RecordViewMut<'a> {
         self.words[self.base + offset] = value;
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
         write_tick_words(self.words, self.base + offset, value);
     }

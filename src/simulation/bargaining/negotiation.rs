@@ -1,11 +1,13 @@
-use super::{KernelBargainingFactors, KernelWageBounds};
-use crate::domain::{PAYROLL_SCALE, bargaining::BargainingPolicy};
+use super::{
+    KernelBargainingFactors, KernelWageBounds, MAXIMUM_COVER_MILLIDAYS, REFUSAL_SCALE, refusal_rate,
+};
+use crate::domain::{PAYROLL_SCALE, bargaining::BargainingPolicy, codes::word_codes};
 use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
         policy::MAXIMUM_WAGE,
     },
-    storage::{layout::LOW_WORD, words::*},
+    storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
 use cubecl::prelude::*;
 
@@ -69,6 +71,19 @@ impl BargainingConfig {
     }
 }
 
+#[cube]
+impl BargainingConfig {
+    pub fn factors(&self) -> KernelBargainingFactors {
+        KernelBargainingFactors {
+            mandate: self.mandate,
+            withdrawal: self.withdrawal,
+            alternatives: self.alternatives,
+            concentration: self.concentration,
+            replacements: self.replacements,
+        }
+    }
+}
+
 #[derive(CubeType, Clone, Copy)]
 pub struct NegotiationRequest {
     pub prior_gross: Ticks,
@@ -78,11 +93,12 @@ pub struct NegotiationRequest {
     pub payable_minutes: u32,
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NegotiationStatus {
-    Unavailable,
-    Agreed,
+    Unavailable = 0,
+    Agreed = 1,
+}
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -162,11 +178,12 @@ impl NetAmount {
     }
 }
 
-#[repr(u32)]
-#[derive(Clone, Copy)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IncomeSearch {
-    Pending,
-    Resolved,
+    Pending = 0,
+    Resolved = 1,
+}
 }
 
 #[cube]
@@ -181,22 +198,22 @@ fn required_gross(
     let mut lower = zero();
     let mut rate = config.tax_base_rate;
     let charge = config.employee_charge;
-    let mut status = u32::new(comptime!(IncomeSearch::Pending as i64));
+    let mut status = code_word::<IncomeSearch>(IncomeSearch::Pending);
     #[unroll]
     for bracket in 0..config.tax_brackets.len() {
         let bracket = config.tax_brackets.index(bracket);
         let upper = ticks(bracket.low, bracket.high);
         let start = maximum(prior, lower);
-        if status == comptime!(IncomeSearch::Pending as u32) && lt(start, upper) {
+        if status == code_word::<IncomeSearch>(IncomeSearch::Pending) && lt(start, upper) {
             let span = minus(upper, start);
             let slope = PAYROLL_SCALE - rate - charge;
             let available = NetAmount::accrued(span, slope, denominator, control);
             let mut used = span;
             if need.covered_by(&available) {
                 used = need.gross(slope, denominator, control);
-                status = comptime!(IncomeSearch::Resolved as u32);
+                status = code_word::<IncomeSearch>(IncomeSearch::Resolved);
             }
-            if status == comptime!(IncomeSearch::Pending as u32) {
+            if status == code_word::<IncomeSearch>(IncomeSearch::Pending) {
                 need.deduct(&available, denominator);
             }
             let sum = plus(result, used);
@@ -206,7 +223,7 @@ fn required_gross(
         lower = upper;
         rate = bracket.rate;
     }
-    if status == comptime!(IncomeSearch::Pending as u32) {
+    if status == code_word::<IncomeSearch>(IncomeSearch::Pending) {
         let remaining = need.gross(PAYROLL_SCALE - rate - charge, denominator, control);
         let sum = plus(result, remaining);
         sum.faults.record(control);
@@ -229,17 +246,18 @@ pub fn negotiate(
     control: &[Atomic<u32>],
 ) -> NegotiationQuote {
     let cash_cost = config.bargaining.daily_cash_cost;
-    let mut cover = 10_500u32;
+    let mut cover = u32::new(comptime!(MAXIMUM_COVER_MILLIDAYS as i64));
     if cash_cost > 0 {
         let bounded_cash = minimum(request.household_cash, times32(cash_cost, 11));
         let scaled = ratio(bounded_cash, 1000, cash_cost);
         scaled.faults.record(control);
-        cover = min(scaled.value.extract(LOW_WORD), 10_500);
+        cover = min(scaled.value.extract(LOW_WORD), MAXIMUM_COVER_MILLIDAYS);
     }
     let base = cash_cost - min(cash_cost, config.bargaining.funded_other);
-    let refusal = select(cash_cost == 0, 42_000, 21_000 + 2 * cover);
-    let denominator =
-        35_000 * config.bargaining.participating_adults * config.bargaining.normal_day_minutes;
+    let refusal = refusal_rate(cash_cost == 0, cover);
+    let denominator = REFUSAL_SCALE
+        * config.bargaining.participating_adults
+        * config.bargaining.normal_day_minutes;
     let rate_numerator = times32(base, refusal);
     let rate = NetAmount::ratio(rate_numerator, denominator);
     let displayed = plus(
@@ -276,14 +294,7 @@ pub fn negotiate(
     .quote(control);
     let quantum = config.bargaining.quantum;
     quote.maximum = minimum(quote.maximum, ticks(MAXIMUM_WAGE / quantum * quantum, 0));
-    let weight = KernelBargainingFactors {
-        mandate: config.bargaining.mandate,
-        withdrawal: config.bargaining.withdrawal,
-        alternatives: config.bargaining.alternatives,
-        concentration: config.bargaining.concentration,
-        replacements: config.bargaining.replacements,
-    }
-    .weight();
+    let weight = config.bargaining.factors().weight();
     let desired = maximum(
         quote.minimum,
         ticks(
@@ -296,7 +307,7 @@ pub fn negotiate(
         ),
     );
     let mut wage = zero();
-    let mut status = u32::new(comptime!(NegotiationStatus::Unavailable as i64));
+    let mut status = code_word::<NegotiationStatus>(NegotiationStatus::Unavailable);
     if !lt(quote.maximum, quote.minimum) {
         wage = quote.second_offer(
             ticks(request.candidate_wage, 0),
@@ -305,7 +316,7 @@ pub fn negotiate(
             quantum,
             control,
         );
-        status = comptime!(NegotiationStatus::Agreed as u32);
+        status = code_word::<NegotiationStatus>(NegotiationStatus::Agreed);
     }
     NegotiationQuote {
         wage,
@@ -322,6 +333,7 @@ mod tests {
     use super::*;
     use crate::simulation::economy::configuration::{Configuration, TaxBracket};
     use crate::simulation::storage::layout::HIGH_WORD;
+    use crate::simulation::storage::rows::{RecordView, word_layout};
     use crate::simulation::system::AsBufferArg;
     use crate::{
         ledger::TickLayout,
@@ -331,24 +343,13 @@ mod tests {
         },
     };
     use anyhow::Result;
-    use bytemuck::{Pod, Zeroable};
-    use std::mem::offset_of;
 
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-    struct IncomeCase {
-        prior: TickLayout,
-        whole: TickLayout,
-        remainder: u32,
-        denominator: u32,
-    }
-    impl IncomeCase {
-        const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-        const PRIOR: usize = offset_of!(Self, prior) / size_of::<u32>();
-        const WHOLE: usize = offset_of!(Self, whole) / size_of::<u32>();
-        const REMAINDER: usize = offset_of!(Self, remainder) / size_of::<u32>();
-        const DENOMINATOR: usize = offset_of!(Self, denominator) / size_of::<u32>();
-    }
+    word_layout!(#[derive(Debug)] struct IncomeCase {
+        prior: TickLayout => PRIOR,
+        whole: TickLayout => WHOLE,
+        remainder: u32 => REMAINDER,
+        denominator: u32 => DENOMINATOR,
+    });
 
     #[cube(launch)]
     fn income_probe(
@@ -359,22 +360,16 @@ mod tests {
     ) {
         let id = ABSOLUTE_POS;
         if id < input.len() / IncomeCase::WORDS {
-            let base = id * IncomeCase::WORDS;
-            let prior = ticks(
-                input[base + IncomeCase::PRIOR],
-                input[base + IncomeCase::PRIOR + 1],
-            );
+            let case = RecordView::at(input, id * IncomeCase::WORDS);
+            let prior = case.amount(IncomeCase::PRIOR);
             let need = NetAmount {
-                whole: ticks(
-                    input[base + IncomeCase::WHOLE],
-                    input[base + IncomeCase::WHOLE + 1],
-                ),
-                remainder: input[base + IncomeCase::REMAINDER],
+                whole: case.amount(IncomeCase::WHOLE),
+                remainder: case.number(IncomeCase::REMAINDER),
             };
             let gross = required_gross(
                 prior,
                 need,
-                input[base + IncomeCase::DENOMINATOR],
+                case.number(IncomeCase::DENOMINATOR),
                 config,
                 control,
             );

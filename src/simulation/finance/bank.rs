@@ -3,10 +3,16 @@ use super::{
     *,
 };
 use crate::simulation::storage::{
-    flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults},
+    codes::Code,
+    flags::{CONSTRUCTED_EVENTS_WORD, FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     state::BalanceBuffer,
 };
+
+const DORMANT: u32 = LoanStatus::Dormant as u32;
+const ACTIVE: u32 = LoanStatus::Active as u32;
+const OVERDUE: u32 = LoanStatus::Overdue as u32;
+const REPAID: u32 = LoanStatus::Repaid as u32;
 
 #[derive(CubeType, Clone, Copy)]
 struct BankAccountRow {
@@ -22,14 +28,14 @@ struct BankAccountRow {
 impl BankAccountRow {
     fn new(banks: &[u32], count: u32, id: u32) -> Self {
         let row = RowIndex::new(0, count as usize, id as usize);
-        let first_loan = banks[row.field(BankMeta::FIRST_LOAN, 1usize)];
+        let first_loan = row.number(banks, BankMeta::FIRST_LOAN);
         BankAccountRow {
-            base: banks[row.field(BankMeta::STATE, 1usize)],
+            base: row.number(banks, BankMeta::STATE),
             stride: count,
             first_loan,
-            end_loan: first_loan + banks[row.field(BankMeta::LOAN_COUNT, 1usize)],
-            minimum_capital: banks[row.field(BankMeta::MINIMUM_CAPITAL, 1usize)],
-            risk_weight: banks[row.field(BankMeta::RISK_WEIGHT, 1usize)],
+            end_loan: first_loan + row.number(banks, BankMeta::LOAN_COUNT),
+            minimum_capital: row.number(banks, BankMeta::MINIMUM_CAPITAL),
+            risk_weight: row.number(banks, BankMeta::RISK_WEIGHT),
         }
     }
 
@@ -50,7 +56,7 @@ struct LoanAccount<'a> {
 impl<'a> LoanAccount<'a> {
     fn new(records: &'a [u32], count: u32, id: u32) -> Self {
         let row = RowIndex::new(0, count as usize, id as usize);
-        let base = records[row.field(LoanMeta::STATE, 1usize)];
+        let base = row.number(records, LoanMeta::STATE);
         LoanAccount::<'a> {
             records,
             row,
@@ -64,11 +70,15 @@ impl<'a> LoanAccount<'a> {
     }
 
     fn number(&self, #[comptime] field: usize) -> u32 {
-        self.records[self.row.field(field, 1usize)]
+        self.row.number(self.records, field)
     }
 
     fn amount(&self, #[comptime] field: usize) -> Ticks {
-        read_tick_words(self.records, self.row.field(field, TICK_WORDS))
+        self.row.amount(self.records, field)
+    }
+
+    fn consent(&self) -> Code<ConsentCode> {
+        Code::<ConsentCode>::load(self.number(LoanMeta::CONSENT))
     }
 
     fn credit_terms(&self, requested: Ticks) -> CreditTerms {
@@ -112,6 +122,14 @@ impl<'a> BankLedger<'a> {
         self.balances.set(loan.coordinate(field), amount);
     }
 
+    fn set_status(&mut self, loan: &LoanAccount, #[comptime] status: LoanStatus) {
+        self.set_loan(
+            loan,
+            LoanField::Status,
+            ticks(code_word::<LoanStatus>(status), 0),
+        );
+    }
+
     fn credit_capacity(&self) -> CreditCapacity {
         CreditCapacity {
             equity: self.value(BankField::Equity),
@@ -123,7 +141,7 @@ impl<'a> BankLedger<'a> {
     }
 
     fn issue(&mut self, loan: &LoanAccount) -> u32 {
-        let mut decision = u32::new(comptime!(LoanDecision::NoEvent as i64));
+        let mut decision = code_word::<LoanDecision>(LoanDecision::NoEvent);
         let cash_coordinate = loan.number(LoanMeta::CASH);
         let status = self.loan_value(loan, LoanField::Status);
         let cash = self.balances.value(cash_coordinate);
@@ -131,12 +149,14 @@ impl<'a> BankLedger<'a> {
             loan.amount(LoanMeta::REQUESTED),
             positive(loan.amount(LoanMeta::TARGET_CASH), cash),
         );
-        let eligible = equal(status, ticks(LoanStatus::Dormant as u32, 0))
-            && self.day >= loan.number(LoanMeta::FIRST_DAY)
-            && loan.number(LoanMeta::CONSENT) == 1
+        let eligible = equal(
+            status,
+            ticks(code_word::<LoanStatus>(LoanStatus::Dormant), 0),
+        ) && self.day >= loan.number(LoanMeta::FIRST_DAY)
+            && loan.consent().is(ConsentCode::Granted)
             && !equal(requested, zero());
         if eligible {
-            decision = comptime!(LoanDecision::Rejected as u32);
+            decision = code_word::<LoanDecision>(LoanDecision::Rejected);
             let mut faults = KernelFaults::none();
             let capacity = self.credit_capacity();
             let terms = loan.credit_terms(requested);
@@ -153,13 +173,13 @@ impl<'a> BankLedger<'a> {
                 )));
             }
             if faults.is_empty() && !equal(amount, zero()) {
-                decision = comptime!(LoanDecision::Accepted as u32);
+                decision = code_word::<LoanDecision>(LoanDecision::Accepted);
                 self.set(BankField::Reserve, minus(capacity.liquidity, amount));
                 self.set(BankField::RiskAssets, next_risk);
                 self.balances.set(cash_coordinate, next_cash);
                 self.set_loan(loan, LoanField::Principal, amount);
                 self.set_loan(loan, LoanField::Due, ticks(due, 0));
-                self.set_loan(loan, LoanField::Status, ticks(LoanStatus::Active as u32, 0));
+                self.set_status(loan, LoanStatus::Active);
                 self.set_loan(loan, LoanField::RiskAssets, risk_debit);
                 self.set_loan(loan, LoanField::LastAccrual, ticks(self.day, 0));
             }
@@ -169,9 +189,10 @@ impl<'a> BankLedger<'a> {
     }
 
     fn accrue_and_collect(&mut self, loan: &LoanAccount) -> u32 {
-        let mut decision = u32::new(comptime!(LoanDecision::NoEvent as i64));
-        let status = self.loan_value(loan, LoanField::Status).extract(LOW_WORD);
-        if status == LoanStatus::Active as u32 || status == LoanStatus::Overdue as u32 {
+        let mut decision = code_word::<LoanDecision>(LoanDecision::NoEvent);
+        let status =
+            Code::<LoanStatus>::load(self.loan_value(loan, LoanField::Status).extract(LOW_WORD));
+        if status.is(LoanStatus::Active) || status.is(LoanStatus::Overdue) {
             let mut faults = KernelFaults::none();
             let principal = self.loan_value(loan, LoanField::Principal);
             let last = self
@@ -223,15 +244,11 @@ impl<'a> BankLedger<'a> {
                 self.set_loan(loan, LoanField::InterestRemainder, new_remainder);
                 self.set_loan(loan, LoanField::LastAccrual, ticks(self.day, 0));
                 if self.day >= due {
-                    decision = comptime!(LoanDecision::Rejected as u32);
-                    self.set_loan(
-                        loan,
-                        LoanField::Status,
-                        ticks(LoanStatus::Overdue as u32, 0),
-                    );
+                    decision = code_word::<LoanDecision>(LoanDecision::Rejected);
+                    self.set_status(loan, LoanStatus::Overdue);
                 }
                 if repayment {
-                    decision = comptime!(LoanDecision::Accepted as u32);
+                    decision = code_word::<LoanDecision>(LoanDecision::Accepted);
                     self.balances.set(cash_coordinate, minus(cash, total));
                     self.set(BankField::Reserve, reserve);
                     self.set(BankField::Equity, equity);
@@ -239,7 +256,7 @@ impl<'a> BankLedger<'a> {
                     self.set_loan(loan, LoanField::Principal, zero());
                     self.set_loan(loan, LoanField::Interest, zero());
                     self.set_loan(loan, LoanField::RiskAssets, zero());
-                    self.set_loan(loan, LoanField::Status, ticks(LoanStatus::Repaid as u32, 0));
+                    self.set_status(loan, LoanStatus::Repaid);
                 }
             }
             faults.record(self.control);
@@ -280,7 +297,7 @@ impl BankAudit {
         let last_accrual = book.loan_value(loan, LoanField::LastAccrual);
         let status = book.loan_value(loan, LoanField::Status);
         let lifecycle = match status.extract(LOW_WORD) {
-            0 => {
+            DORMANT => {
                 equal(principal, zero())
                     && equal(interest, zero())
                     && equal(remainder, zero())
@@ -288,14 +305,14 @@ impl BankAudit {
                     && equal(last_accrual, zero())
                     && equal(risk, zero())
             }
-            1 => !equal(principal, zero()) && lt(last_accrual, due) && !equal(risk, zero()),
-            2 => {
+            ACTIVE => !equal(principal, zero()) && lt(last_accrual, due) && !equal(risk, zero()),
+            OVERDUE => {
                 !equal(principal, zero())
                     && !equal(due, zero())
                     && !lt(last_accrual, due)
                     && !equal(risk, zero())
             }
-            3 => {
+            REPAID => {
                 equal(principal, zero())
                     && equal(interest, zero())
                     && equal(risk, zero())
@@ -310,13 +327,14 @@ impl BankAudit {
         let expected_risk =
             CheckedTicks::ceiling_ratio(principal, book.bank.risk_weight, FINANCE_SCALE)
                 .accumulate(&mut self.faults);
-        self.active += u32::cast_from(status.extract(LOW_WORD) == LoanStatus::Active as u32);
-        self.overdue += u32::cast_from(status.extract(LOW_WORD) == LoanStatus::Overdue as u32);
+        let code = Code::<LoanStatus>::load(status.extract(LOW_WORD));
+        self.active += u32::cast_from(code.is(LoanStatus::Active));
+        self.overdue += u32::cast_from(code.is(LoanStatus::Overdue));
         let contracted = minimum(
             loan.amount(LoanMeta::REQUESTED),
             loan.amount(LoanMeta::TARGET_CASH),
         );
-        let dormant = status.extract(LOW_WORD) == LoanStatus::Dormant as u32;
+        let dormant = code.is(LoanStatus::Dormant);
         let earliest_due = loan.number(LoanMeta::FIRST_DAY) + loan.number(LoanMeta::TERM);
         if !lifecycle
             || status.extract(HIGH_WORD) != 0
@@ -324,7 +342,7 @@ impl BankAudit {
             || lt(ticks(book.day, 0), last_accrual)
             || lt(contracted, principal)
             || (!dormant
-                && (loan.number(LoanMeta::CONSENT) != 1 || lt(due, ticks(earliest_due, 0))))
+                && (loan.consent().is_not(ConsentCode::Granted) || lt(due, ticks(earliest_due, 0))))
             || !equal(expected_risk, risk)
             || !lt(remainder, ticks(FINANCE_SCALE, 0))
         {
@@ -388,7 +406,7 @@ pub(super) fn account<'a>(input: &'a mut BankInput, #[comptime] stage: FinanceSt
 #[cube]
 fn post_decision(decisions: &mut [u32], control: &[Atomic<u32>], index: u32, decision: u32) {
     decisions[index as usize] = decision;
-    if decision != comptime!(LoanDecision::NoEvent as u32) {
+    if decision != code_word::<LoanDecision>(LoanDecision::NoEvent) {
         control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
     }
 }

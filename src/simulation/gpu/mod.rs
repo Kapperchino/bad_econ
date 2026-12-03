@@ -1,3 +1,4 @@
+pub(super) mod batch;
 pub mod capabilities;
 pub(super) mod device;
 pub(super) mod lanes;

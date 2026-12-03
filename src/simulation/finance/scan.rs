@@ -214,6 +214,7 @@ impl TickPrefix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::storage::flags::{CONTROL_WORDS, FaultFlags};
 
     fn check_scan(device: &Device, input: &[u64], channels: usize, mode: ScanMode) -> Result<()> {
         let count = input.len() / channels;
