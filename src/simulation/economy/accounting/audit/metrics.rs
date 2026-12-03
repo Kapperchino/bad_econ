@@ -4,14 +4,13 @@ use crate::domain::{
     codes::{WordCode, word_codes},
     enterprise::EnterpriseModel,
 };
-use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use crate::simulation::parallel::workgroup::WorkgroupTree;
 use crate::simulation::storage::codes::CodeExpand;
 use crate::simulation::system::{Kernel, LaunchShape};
 use bytemuck::{Pod, Zeroable};
 
-const METRIC_PLANE_WIDTH: u32 = 32;
+const METRIC_PLANE_WIDTH: u32 = PlaneProfile::WIDTH;
 const HOUSING_BUSINESS_TYPE: u32 = 3;
 
 word_codes! {
@@ -279,19 +278,13 @@ impl MetricSet {
         };
         let reduction = match (
             population,
-            parallel::ScanMode::new(device),
-            device.capabilities.plane_width(),
-            device.workgroup.is_multiple_of(METRIC_PLANE_WIDTH),
+            PlaneProfile::detect(device, device.workgroup),
             ids.iter()
                 .all(|&id| metrics[id as usize].operation == MetricOperation::Sum.word()),
         ) {
-            (
-                MetricPopulation::Actors,
-                parallel::ScanMode::Plane,
-                PlaneWidth::Fixed(METRIC_PLANE_WIDTH),
-                true,
-                true,
-            ) if !cfg!(all(target_os = "macos", target_arch = "x86_64")) => {
+            (MetricPopulation::Actors, PlaneProfile::Wide, true)
+                if !cfg!(all(target_os = "macos", target_arch = "x86_64")) =>
+            {
                 MetricReduction::PlaneSum
             }
             _ => MetricReduction::Shared,

@@ -1,4 +1,4 @@
-use crate::simulation::capabilities::PlaneWidth;
+use crate::simulation::economy::configuration::PlaneProfile;
 use crate::simulation::economy::*;
 use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{Device, DeviceEconomy};
@@ -92,25 +92,19 @@ impl AuditInput<'_> {
             config.ring_occupancy_mode(),
             &self.rings,
             ring_tracking,
-            parallel::ScanMode::new(device),
-            config.state_stride % 32,
-            device.capabilities.plane_width(),
+            PlaneProfile::detect(device, config.state_stride),
         ) {
             (
                 Feature::Enabled,
                 RingValidation::Occupied,
                 RingTracking::Observed,
-                parallel::ScanMode::Plane,
-                0,
-                PlaneWidth::Fixed(32),
+                PlaneProfile::Wide,
             ) => RingTracking::ObservedOccupiedPlane,
             (
                 _,
                 RingValidation::All | RingValidation::Occupied,
                 RingTracking::Observed,
-                parallel::ScanMode::Plane,
-                0,
-                PlaneWidth::Fixed(32),
+                PlaneProfile::Wide,
             ) => RingTracking::ObservedPlane,
             _ => ring_tracking,
         };

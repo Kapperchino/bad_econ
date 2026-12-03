@@ -1,3 +1,4 @@
+use super::configuration::scalar_launch;
 use crate::domain::{Good, Phase};
 use crate::simulation::{
     parallel::ScanMode,
@@ -47,54 +48,33 @@ impl Discovery {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
-pub struct EconomyParameters {
-    #[cube(comptime)]
-    pub clock: MarketClock,
-    #[cube(comptime)]
-    pub commercial_metrics: super::configuration::Feature,
-    #[cube(comptime)]
-    pub scan: ScanMode,
-    #[cube(comptime)]
-    pub empty_orders: EmptyOrderMode,
-    pub day: u32,
-    pub matching_round: u32,
-    pub settlement_rotation: u32,
-    #[cube(comptime)]
-    pub phase: Phase,
-    #[cube(comptime)]
-    pub market: MarketFlag,
-    pub good: u32,
-    #[cube(comptime)]
-    pub discovery: Discovery,
-    pub offset: u32,
-    pub count: u32,
-    pub status_start: u32,
-    pub sort_source: u32,
-    pub sort_width: u32,
-    pub sort_count: u32,
-}
-impl EconomyParameters {
-    pub fn launch(self) -> EconomyParametersLaunch {
-        EconomyParametersLaunch {
-            clock: self.clock,
-            commercial_metrics: self.commercial_metrics,
-            scan: self.scan,
-            empty_orders: self.empty_orders,
-            day: self.day,
-            matching_round: self.matching_round,
-            settlement_rotation: self.settlement_rotation,
-            phase: self.phase,
-            market: self.market,
-            good: self.good,
-            discovery: self.discovery,
-            offset: self.offset,
-            count: self.count,
-            status_start: self.status_start,
-            sort_source: self.sort_source,
-            sort_width: self.sort_width,
-            sort_count: self.sort_count,
-        }
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy)]
+    pub struct EconomyParameters => EconomyParametersLaunch {
+        #[cube(comptime)]
+        pub clock: MarketClock,
+        #[cube(comptime)]
+        pub commercial_metrics: super::configuration::Feature,
+        #[cube(comptime)]
+        pub scan: ScanMode,
+        #[cube(comptime)]
+        pub empty_orders: EmptyOrderMode,
+        pub day: u32,
+        pub matching_round: u32,
+        pub settlement_rotation: u32,
+        #[cube(comptime)]
+        pub phase: Phase,
+        #[cube(comptime)]
+        pub market: MarketFlag,
+        pub good: u32,
+        #[cube(comptime)]
+        pub discovery: Discovery,
+        pub offset: u32,
+        pub count: u32,
+        pub status_start: u32,
+        pub sort_source: u32,
+        pub sort_width: u32,
+        pub sort_count: u32,
     }
 }
 
@@ -158,20 +138,12 @@ pub enum EmptyOrderMode {
     FeedbackOnly,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-pub struct SchedulerParameters {
-    pub count: u32,
-    pub width: u32,
-    pub source: u32,
-    pub status_offset: u32,
-}
-impl SchedulerParameters {
-    pub fn launch(self) -> SchedulerParametersLaunch {
-        SchedulerParametersLaunch {
-            count: self.count,
-            width: self.width,
-            source: self.source,
-            status_offset: self.status_offset,
-        }
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
+    pub struct SchedulerParameters => SchedulerParametersLaunch {
+        pub count: u32,
+        pub width: u32,
+        pub source: u32,
+        pub status_offset: u32,
     }
 }

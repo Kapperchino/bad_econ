@@ -3,7 +3,11 @@ use crate::simulation::{
     storage::{flags::FaultFlags, layout::*},
 };
 #[cfg(test)]
-use crate::simulation::{economy::EconomyStage, gpu::tensor, reduction};
+use crate::simulation::{
+    gpu::tensor,
+    reduction,
+    system::{AsBufferArg, System},
+};
 use crate::{arithmetic::add, domain::*};
 use anyhow::Result;
 
@@ -45,10 +49,23 @@ impl Simulation {
                 if let Some(mask) = self.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
-                let count = self.metadata.actors.len();
-                let parameters = self.parameters(Phase::Audit, Market::Labor, 0, count)?;
-                let groups = count.div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
-                self.economy(EconomyStage::Summarize, groups, &parameters, &self.summary);
+                let groups = self
+                    .metadata
+                    .actors
+                    .len()
+                    .div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
+                let economy = self.gpu();
+                economy::accounting::observation::SummaryReference::launch_elements(
+                    economy.device,
+                    groups,
+                    economy::accounting::observation::SummaryReferenceInputLaunch {
+                        state: economy.state.buffer_arg(),
+                        actors: economy.actors.buffer_arg(),
+                        config: economy.config.launch(),
+                        bundles: self.work.events.buffer_arg(),
+                        control: self.control.buffer_arg(),
+                    },
+                );
                 let groups = self
                     .device
                     .tensor(&vec![groups as u32; SummaryLayout::METRICS]);

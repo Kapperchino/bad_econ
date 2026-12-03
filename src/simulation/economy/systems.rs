@@ -284,7 +284,6 @@ impl EconomyInput {
                     parameters,
                     id,
                 ),
-                EconomyStage::Summarize => economy.summarize(bundles, control, id),
                 EconomyStage::Inspect => economy.ledger.inspect(proposals, parameters, id),
             }
         }

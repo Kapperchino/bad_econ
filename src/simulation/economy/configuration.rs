@@ -18,11 +18,89 @@ pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize =
     super::parameters::MarketClockLayout::END;
 pub(super) const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
 
+macro_rules! scalar_launch {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $record:ident => $launch:ident {
+            $($(#[$field_meta:meta])* $field_vis:vis $field:ident: $ty:ty),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis struct $record {
+            $($(#[$field_meta])* $field_vis $field: $ty),+
+        }
+        impl $record {
+            pub fn launch(self) -> $launch {
+                $launch { $($field: self.$field),+ }
+            }
+        }
+    };
+}
+pub(in crate::simulation) use scalar_launch;
+
+macro_rules! launch_copy {
+    ($source:expr => $launch:ident { $($field:ident),* $(,)? }; $($custom:ident: $value:expr),* $(,)?) => {
+        $launch { $($field: $source.$field,)* $($custom: $value,)* }
+    };
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum Feature {
     #[default]
     Disabled,
     Enabled,
+}
+impl From<bool> for Feature {
+    fn from(enabled: bool) -> Self {
+        match enabled {
+            true => Self::Enabled,
+            false => Self::Disabled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::simulation) enum PlaneProfile {
+    Wide,
+    Unsuited,
+}
+impl PlaneProfile {
+    pub const WIDTH: u32 = 32;
+
+    pub fn detect(device: &Device, alignment: u32) -> Self {
+        match (
+            ScanMode::new(device),
+            device.capabilities.plane_width(),
+            alignment % Self::WIDTH,
+        ) {
+            (ScanMode::Plane, PlaneWidth::Fixed(Self::WIDTH), 0) => Self::Wide,
+            _ => Self::Unsuited,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PortfolioLayout {
+    firms: usize,
+}
+impl PortfolioLayout {
+    fn firm_words(self) -> usize {
+        self.firms * crate::domain::commerce::PORTFOLIO_WORDS
+    }
+
+    fn household_start(self) -> usize {
+        self.firms.next_multiple_of(256) * crate::domain::commerce::PORTFOLIO_WORDS
+    }
+
+    fn words(self, households: usize) -> usize {
+        self.household_start() + households * crate::domain::commerce::HOUSEHOLD_FLOW_WORDS
+    }
+}
+
+struct PortfolioCopy {
+    start: usize,
+    dest: usize,
+    count: usize,
 }
 impl<T> From<Option<&T>> for Feature {
     fn from(value: Option<&T>) -> Self {
@@ -33,29 +111,24 @@ impl<T> From<Option<&T>> for Feature {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-pub struct TaxBracket {
-    pub low: u32,
-    pub high: u32,
-    pub rate: u32,
-}
-impl TaxBracket {
-    pub fn launch(self) -> TaxBracketLaunch {
-        TaxBracketLaunch {
-            low: self.low,
-            high: self.high,
-            rate: self.rate,
-        }
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
+    pub struct TaxBracket => TaxBracketLaunch {
+        pub low: u32,
+        pub high: u32,
+        pub rate: u32,
     }
 }
-#[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-pub struct HomeProduction {
-    pub baking_minutes: u32,
-    pub cultivation_minutes: u32,
-    pub harvest_start: u32,
-    pub harvest_days: u32,
-    pub annual_yield_per_plot: u32,
-    pub grain_price: u32,
+scalar_launch! {
+    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
+    pub struct HomeProduction => HomeProductionLaunch {
+        pub baking_minutes: u32,
+        pub cultivation_minutes: u32,
+        pub harvest_start: u32,
+        pub harvest_days: u32,
+        pub annual_yield_per_plot: u32,
+        pub grain_price: u32,
+    }
 }
 impl HomeProduction {
     fn new(value: crate::domain::enterprise::HouseholdProduction, grain_price: u32) -> Self {
@@ -80,16 +153,6 @@ impl HomeProduction {
                 annual_yield_per_plot,
                 grain_price,
             },
-        }
-    }
-    pub fn launch(self) -> HomeProductionLaunch {
-        HomeProductionLaunch {
-            baking_minutes: self.baking_minutes,
-            cultivation_minutes: self.cultivation_minutes,
-            harvest_start: self.harvest_start,
-            harvest_days: self.harvest_days,
-            annual_yield_per_plot: self.annual_yield_per_plot,
-            grain_price: self.grain_price,
         }
     }
 }
@@ -457,12 +520,9 @@ impl Configuration {
         firms: usize,
         households: usize,
     ) -> usize {
-        use crate::domain::commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
         match networks.is_disabled() {
             true => 0,
-            false => {
-                firms.next_multiple_of(256) * PORTFOLIO_WORDS + households * HOUSEHOLD_FLOW_WORDS
-            }
+            false => PortfolioLayout { firms }.words(households),
         }
     }
 
@@ -471,10 +531,11 @@ impl Configuration {
         &self,
         direction: crate::simulation::CopyDirection,
     ) -> Option<burn_wgpu::CubeTensor> {
-        let firms = (self.actors - self.first_firm) as usize;
-        self.commercial_buffer(direction).map(|buffer| {
-            tensor::word_slice(&buffer, 0, firms * crate::domain::commerce::PORTFOLIO_WORDS)
-        })
+        let layout = PortfolioLayout {
+            firms: (self.actors - self.first_firm) as usize,
+        };
+        self.commercial_buffer(direction)
+            .map(|buffer| tensor::word_slice(&buffer, 0, layout.firm_words()))
     }
 
     pub(in crate::simulation) fn commercial_buffer(
@@ -499,19 +560,21 @@ impl Configuration {
         device: &Device,
         direction: crate::simulation::CopyDirection,
     ) -> anyhow::Result<Vec<u32>> {
-        use crate::domain::commerce::PORTFOLIO_WORDS;
-        let firms = (self.actors - self.first_firm) as usize;
+        let layout = PortfolioLayout {
+            firms: (self.actors - self.first_firm) as usize,
+        };
         let mut words = self
             .commercial_buffer(direction)
             .map(|buffer| device.read(&buffer))
             .transpose()?
             .unwrap_or_default();
         if !words.is_empty() {
-            let tail = firms.next_multiple_of(256) * PORTFOLIO_WORDS;
-            if words[tail..].iter().all(|&word| word == 0) {
-                words.truncate(firms * PORTFOLIO_WORDS);
-            } else {
-                words.drain(firms * PORTFOLIO_WORDS..tail);
+            let tail = layout.household_start();
+            match words[tail..].iter().all(|&word| word == 0) {
+                true => words.truncate(layout.firm_words()),
+                false => {
+                    words.drain(layout.firm_words()..tail);
+                }
             }
         }
         Ok(words)
@@ -523,11 +586,11 @@ impl Configuration {
         state: &State,
         firms: usize,
     ) -> burn_wgpu::CubeTensor {
-        use crate::domain::commerce::PORTFOLIO_WORDS;
+        let layout = PortfolioLayout { firms };
         let mut words = vec![0; (2 * size).max(1)];
         if size > 0 {
-            let count = state.commercial_history.len().min(firms * PORTFOLIO_WORDS);
-            let tail = firms.next_multiple_of(256) * PORTFOLIO_WORDS;
+            let count = state.commercial_history.len().min(layout.firm_words());
+            let tail = layout.household_start();
             let homes = &state.commercial_history[count..];
             for offset in [0, size] {
                 words[offset..offset + count].copy_from_slice(&state.commercial_history[..count]);
@@ -545,27 +608,35 @@ impl Configuration {
             false => {
                 let grown = device.empty((2 * size).max(1));
                 device.clear(&grown);
-                if size > 0 && old > 0 {
-                    let homes = self.first_firm as usize * HOUSEHOLD_FLOW_WORDS;
-                    for version in 0..2 {
-                        for (start, dest, count) in [
-                            (0, 0, old.min(size) - homes),
-                            (old - homes, size - homes, homes),
-                        ] {
-                            if count > 0 {
-                                tensor::copy_contiguous(
-                                    device,
-                                    &tensor::word_slice(
-                                        &self.portfolios,
-                                        version * old + start,
-                                        count,
-                                    ),
-                                    &tensor::word_slice(&grown, version * size + dest, count),
-                                );
-                            }
-                        }
-                    }
-                }
+                let homes = self.first_firm as usize * HOUSEHOLD_FLOW_WORDS;
+                let copies = (size > 0 && old > 0).then(|| {
+                    [
+                        PortfolioCopy {
+                            start: 0,
+                            dest: 0,
+                            count: old.min(size) - homes,
+                        },
+                        PortfolioCopy {
+                            start: old - homes,
+                            dest: size - homes,
+                            count: homes,
+                        },
+                    ]
+                });
+                (0..2)
+                    .flat_map(|version| copies.iter().flatten().map(move |copy| (version, copy)))
+                    .filter(|(_, copy)| copy.count > 0)
+                    .for_each(|(version, copy)| {
+                        tensor::copy_contiguous(
+                            device,
+                            &tensor::word_slice(
+                                &self.portfolios,
+                                version * old + copy.start,
+                                copy.count,
+                            ),
+                            &tensor::word_slice(&grown, version * size + copy.dest, copy.count),
+                        )
+                    });
                 grown
             }
         }
@@ -629,20 +700,12 @@ impl Configuration {
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
             self.actors,
-            self.state_stride % 32,
-            ScanMode::new(device),
-            device.capabilities.plane_width(),
+            PlaneProfile::detect(device, self.state_stride),
             Good::COUNT,
         ) {
-            (
-                true,
-                Backend::Metal,
-                RING_OCCUPANCY_MIN_ACTORS..,
-                0,
-                ScanMode::Plane,
-                PlaneWidth::Fixed(32),
-                1..=32,
-            ) => self.enable_ring_occupancy(device),
+            (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) => {
+                self.enable_ring_occupancy(device)
+            }
             _ => (),
         }
     }
@@ -866,11 +929,7 @@ impl Configuration {
             ring: scenario.ring() as u32,
             grain_rounds: grain_rounds as u32,
             first_firm: scenario.population_rows() as u32,
-            separate_stores: if config.separate_stores() {
-                Feature::Enabled
-            } else {
-                Feature::Disabled
-            },
+            separate_stores: config.separate_stores().into(),
             retail_rotation: (config.merchants().count() as u32)
                 .div_ceil(
                     super::policy::DISCOVERY_CANDIDATES.saturating_mul(
@@ -881,11 +940,7 @@ impl Configuration {
                     ),
                 )
                 .clamp(1, Good::COUNT as u32),
-            historical_mills: if config.historical_mills() {
-                Feature::Enabled
-            } else {
-                Feature::Disabled
-            },
+            historical_mills: config.historical_mills().into(),
             search_radius: config.search_radius,
             map_size: config.map_size,
             checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
@@ -1038,69 +1093,71 @@ impl Configuration {
     }
 
     pub fn launch(&self) -> EconomyConfigLaunch {
-        EconomyConfigLaunch {
-            heating_per_person: self.heating_per_person,
-            small_business_expansion: self.small_business_expansion,
-            industrial_expansion: self.industrial_expansion,
+        launch_copy!(self => EconomyConfigLaunch {
+            heating_per_person,
+            small_business_expansion,
+            industrial_expansion,
+            rental_businesses,
+            property_mode,
+            actors,
+            state_stride,
+            fields,
+            ring,
+            grain_rounds,
+            first_firm,
+            retail_rotation,
+            separate_stores,
+            historical_mills,
+            search_radius,
+            map_size,
+            checkout_seed,
+            commute_speed,
+            shipment_speed,
+            household_need,
+            food_medium_salary,
+            food_rich_salary,
+            food_income,
+            wheat_kg_per_hectare,
+            commercial_wheat,
+            economy,
+            cohorts,
+            commercial_networks,
+            wholesale_layout,
+            work_cap,
+            reserved_minutes,
+            forecast_weight,
+            coverage,
+            distribution_rate,
+            minimum_price,
+            maximum_price,
+            delivery_penalty,
+            reserve_low,
+            reserve_high,
+            spatial_side,
+            work_fatigue,
+            rest_recovery,
+            wage_increment,
+            starting_wage,
+            price_response,
+            payroll,
+            tax_base_rate,
+            employee_charge,
+            household_rent,
+            firm_rent,
+            household_policy,
+            fatigue_response,
+            rest_minutes,
+            home_mode,
+        };
             rental_accounts: self.rental_accounts.buffer_arg(),
-            rental_businesses: self.rental_businesses,
-            property_mode: self.property_mode,
             property_regions: self.property_regions.buffer_arg(),
             grain_farms: self.grain_farms.buffer_arg(),
-            actors: self.actors,
-            state_stride: self.state_stride,
-            fields: self.fields,
-            ring: self.ring,
             ring_occupancy_mode: self.market_opening.mode(),
-            grain_rounds: self.grain_rounds,
-            first_firm: self.first_firm,
             brokers: self.broker_directory.actors.len() as u32,
-            retail_rotation: self.retail_rotation,
-            separate_stores: self.separate_stores,
-            historical_mills: self.historical_mills,
-            search_radius: self.search_radius,
-            map_size: self.map_size,
-            checkout_seed: self.checkout_seed,
-            commute_speed: self.commute_speed,
-            shipment_speed: self.shipment_speed,
             railway: self.railway.launch(),
-            household_need: self.household_need,
-            food_medium_salary: self.food_medium_salary,
-            food_rich_salary: self.food_rich_salary,
-            food_income: self.food_income,
-            wheat_kg_per_hectare: self.wheat_kg_per_hectare,
-            commercial_wheat: self.commercial_wheat,
-            economy: self.economy,
-            cohorts: self.cohorts,
             home: self.home.launch(),
             opening_prices_and_rings: self.market_opening.buffer().buffer_arg(),
             market_table: self.market_table.buffer_arg(),
-            commercial_networks: self.commercial_networks,
-            wholesale_layout: self.wholesale_layout,
-            work_cap: self.work_cap,
-            reserved_minutes: self.reserved_minutes,
-            forecast_weight: self.forecast_weight,
-            coverage: self.coverage,
-            distribution_rate: self.distribution_rate,
-            minimum_price: self.minimum_price,
-            maximum_price: self.maximum_price,
-            delivery_penalty: self.delivery_penalty,
-            reserve_low: self.reserve_low,
-            reserve_high: self.reserve_high,
-            spatial_side: self.spatial_side,
-            work_fatigue: self.work_fatigue,
-            rest_recovery: self.rest_recovery,
-            wage_increment: self.wage_increment,
-            starting_wage: self.starting_wage,
-            price_response: self.price_response,
-            payroll: self.payroll,
-            tax_base_rate: self.tax_base_rate,
-            employee_charge: self.employee_charge,
-            household_rent: self.household_rent,
-            firm_rent: self.firm_rent,
-            household_policy: self.household_policy,
-            fatigue_response: self.fatigue_response,
-            rest_minutes: self.rest_minutes,
             bargaining: self.bargaining.launch(),
             price_table: self.price_table.buffer_arg(),
             commercial: None.into(),
@@ -1112,13 +1169,12 @@ impl Configuration {
             }
             .into(),
             lane_mode: self.lanes.mode,
-            home_mode: self.home_mode,
             tax_brackets: self
                 .tax_brackets
                 .iter()
                 .map(|bracket| bracket.launch())
                 .collect(),
-        }
+        )
     }
 }
 
