@@ -63,6 +63,7 @@ pub(crate) const PORTFOLIO_WORDS: usize = words(size_of::<Portfolio>());
 
 pub(crate) mod listings {
     use bytemuck::{Pod, Zeroable};
+    #[cfg(test)]
     use std::mem::offset_of;
 
     pub(crate) const DIRECT_LISTINGS: usize = 4;
@@ -89,10 +90,15 @@ pub(crate) mod listings {
         bytes / size_of::<u32>()
     }
 
+    #[cfg(test)]
     pub(crate) const DEPENDENCIES: usize = words(offset_of!(RouteBook, dependencies));
+    #[cfg(test)]
     pub(crate) const PARTNER_DEPS: usize = words(offset_of!(RouteBook, partner_dependencies));
+    #[cfg(test)]
     pub(crate) const SITE_DEPS: usize = words(offset_of!(RouteBook, site_dependencies));
+    #[cfg(test)]
     pub(crate) const ZONE_DEPS: usize = words(offset_of!(RouteBook, zone_dependencies));
+    #[cfg(test)]
     pub(crate) const CACHE_MASK: usize = words(offset_of!(RouteBook, mask));
     pub(crate) const CACHE_WORDS: usize = words(size_of::<RouteBook>());
 }
