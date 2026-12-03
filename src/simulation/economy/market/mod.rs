@@ -13,27 +13,10 @@ pub(in crate::simulation) mod staple_households;
 mod staple_procurement;
 
 use crate::simulation::economy::*;
-use crate::simulation::storage::rows::word_layout;
+use super::parameters::MarketClockLayout;
 
-word_layout!(
-    pub(in crate::simulation) struct MarketClockLayout {
-        day: u32 => DAY,
-        rotation: u32 => ROTATION,
-        good: u32 => GOOD,
-        heating: u32 => HEATING,
-        round: u32 => ROUND,
-    }
-);
-pub(in crate::simulation) const CLOCK_START: usize = Good::COUNT;
 pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
-    CLOCK_START + MarketClockLayout::ROTATION;
-const _: () = assert!(
-    CLOCK_START + MarketClockLayout::WORDS == configuration::CHECKOUT_CLOCK_START
-        && MarketClockLayout::DAY == 0
-        && MarketClockLayout::GOOD == 2
-        && MarketClockLayout::HEATING == 3
-        && MarketClockLayout::ROUND == 4
-);
+    MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum MarketStart {

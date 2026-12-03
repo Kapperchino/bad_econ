@@ -29,13 +29,14 @@ use super::{
     },
     pass::GpuPass,
     storage::{
-        codes::{Code, KernelActorKind, assigned_row, good_word, no_actor},
+        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, no_actor},
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
-            FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults,
-            MarketFlag, PROGRESS_WORD,
+            FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
+            KernelFaults, MarketFlag, PROGRESS_WORD,
         },
         layout::*,
+        movements::{fixed_good_column, indexed_good_column},
         state::*,
         words::*,
     },
@@ -43,8 +44,8 @@ use super::{
 };
 use crate::{
     domain::{
-        ActorKind, BASE_FIELDS, CONSUMPTION_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS,
-        Phase, TRANSIT_FIELDS, USED_FIELDS,
+        ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
+        USED_FIELDS, enterprise::EnterpriseState,
     },
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };
@@ -78,7 +79,6 @@ pub enum EconomyStage {
     Propose,
     MarketActivity,
     Construct,
-    Summarize,
     Inspect,
     GroupInitialize,
     GroupSort,

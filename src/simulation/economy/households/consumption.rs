@@ -1,12 +1,12 @@
+use crate::domain::food::FoodIncome;
 use crate::simulation::economy::{market::demand::ConsumerReserves, *};
 
 use pricing::QuoteSource;
 
 #[cube]
 pub(in crate::simulation::economy) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
-    comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
-        && (good == comptime!(Good::LuxuryClothes as u32)
-            || good == comptime!(Good::LuxuryFurniture as u32))
+    comptime!(config.food_income == FoodIncome::PurchasingPower)
+        && (good == good_word(Good::LuxuryClothes) || good == good_word(Good::LuxuryFurniture))
 }
 
 #[cube]
@@ -39,7 +39,7 @@ pub(in crate::simulation::economy) fn durable_use(
 #[cube]
 pub(in crate::simulation::economy) fn input_coverage(config: &EconomyConfig, output: u32) -> u32 {
     select(
-        output == comptime!(Good::Flour as u32) || output == comptime!(Good::Bread as u32),
+        output == good_word(Good::Flour) || output == good_word(Good::Bread),
         config.coverage + config.ring - 1,
         config.coverage,
     )
@@ -107,10 +107,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
             order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
-                || (luxury
-                    && comptime!(
-                        config.food_income == crate::domain::food::FoodIncome::PurchasingPower
-                    ));
+                || (luxury && comptime!(config.food_income == FoodIncome::PurchasingPower));
             match comptime!(reserves) {
                 ConsumerReserves::Ledger => {
                     let reserve = ConsumerFoodReserve::calculate(
@@ -185,8 +182,9 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let economy = self.economy;
         let config = economy.ledger.config;
         let cells = config.spatial_side * config.spatial_side;
-        let segment = 2 * (cells + 1 + config.actors);
-        let length = spatial[(segment + cells) as usize];
+        let sites = SpatialSegments::new(cells, config.actors);
+        let length = spatial[sites.total(SpatialSegment::Firms) as usize];
+        let members = sites.members(SpatialSegment::Firms);
         let samples = pricing::QuoteSamples::new(length, parameters.day + household);
         let cash = economy.ledger.value(Field::Cash, household);
         let mut selected = good;
@@ -194,7 +192,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let mut sample = samples.next(spatial, 0, comptime!(quotes));
         while sample < samples.count() {
             let rotated = samples.member(sample);
-            let seller = spatial[(segment + cells + 1 + rotated) as usize];
+            let seller = spatial[(members + rotated) as usize];
             #[unroll]
             for output in [Good::Coal as u32, Good::Wood as u32] {
                 let price = match comptime!(quotes) {
@@ -210,7 +208,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     && !lt(cash, ticks(price, 0))
                 {
                     let trip = economy.actors.distance(household, seller);
-                    let units = select(output == comptime!(Good::Coal as u32), 2u32, 1u32);
+                    let units = select(output == good_word(Good::Coal), 2u32, 1u32);
                     let score = price * (2 / units);
                     if trip <= config.search_radius
                         && score < best
@@ -234,11 +232,11 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let config = ledger.config;
         let cash = ledger.value(Field::Cash, household);
         let basic = select(
-            good == comptime!(Good::LuxuryClothes as u32),
-            comptime!(Good::Clothes as u32),
+            good == good_word(Good::LuxuryClothes),
+            good_word(Good::Clothes),
             select(
-                good == comptime!(Good::LuxuryFurniture as u32),
-                comptime!(Good::Furniture as u32),
+                good == good_word(Good::LuxuryFurniture),
+                good_word(Good::Furniture),
                 0u32,
             ),
         );
@@ -296,12 +294,12 @@ impl ConsumerFoodReserve {
             0,
         );
         let food = ledger
-            .stock_with_transit(comptime!(Good::Bread as u32), actor)
+            .stock_with_transit(good_word(Good::Bread), actor)
             .record(control);
         let price = ledger.number(Field::FoodPrice, actor);
         let cash = times(reserve, price).record(control);
         let mut required = zero();
-        if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower) {
+        if comptime!(config.food_income == FoodIncome::PurchasingPower) {
             let days = food::HomeKitchen::budget_days(ledger, actor, day);
             let wage = divide_fixed(
                 ledger.value(Field::IncomeForecast, actor),
@@ -343,18 +341,23 @@ impl ConsumerFoodReserve {
         actor: u32,
         reserve: Ticks,
     ) {
-        let slot = comptime!(market::farm_offers::MAILBOX_START) + actor as usize;
+        let slot = mailbox_slot(actor);
         table[slot] = reserve.extract(LOW_WORD);
         table[slot + actors as usize] = reserve.extract(HIGH_WORD);
     }
 
     fn load(config: &EconomyConfig, actor: u32) -> Ticks {
-        let slot = comptime!(market::farm_offers::MAILBOX_START) + actor as usize;
+        let slot = mailbox_slot(actor);
         ticks(
             config.market_table[slot],
             config.market_table[slot + config.actors as usize],
         )
     }
+}
+
+#[cube]
+fn mailbox_slot(actor: u32) -> usize {
+    comptime!(market::farm_offers::MAILBOX_START) + actor as usize
 }
 
 #[derive(CubeType)]
@@ -389,8 +392,8 @@ impl HeatingDemand {
     ) -> Ticks {
         let config = ledger.config;
         let need = select(
-            comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
-                && parameters.matching_round + 1 < MATCHING_ROUNDS as u32,
+            comptime!(config.food_income == FoodIncome::PurchasingPower)
+                && parameters.early_round(),
             self.freezing,
             self.comfort,
         );
@@ -406,12 +409,8 @@ impl HeatingDemand {
     ) -> Ticks {
         let household = self.household;
         let config = ledger.config;
-        let coal = good == comptime!(Good::Coal as u32);
-        let other = select(
-            coal,
-            comptime!(Good::Wood as u32),
-            comptime!(Good::Coal as u32),
-        );
+        let coal = good == good_word(Good::Coal);
+        let other = select(coal, good_word(Good::Wood), good_word(Good::Coal));
         let units = select(coal, 2u32, 1u32);
         let other_units = select(coal, 1u32, 2u32);
         let other_stock = ledger.stock_with_transit(other, household).record(control);
@@ -420,23 +419,23 @@ impl HeatingDemand {
             target,
             times(minimum(other_stock, target), other_units).record(control),
         );
-        divide(plus(remaining, ticks(units - 1, 0)).record(control), units)
+        divide_up(remaining, units, control)
     }
 
     pub fn serve(&self, ledger: &mut Ledger<'_>, control: &[Atomic<u32>]) {
         let household = self.household;
         let config = ledger.config;
         let mut need = self.comfort;
-        if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower) {
+        if comptime!(config.food_income == FoodIncome::PurchasingPower) {
             let freezing = self.freezing;
             let reserve = times32(freezing, food::HouseholdRation::shopping_days(config) - 1);
             let limit = plus(reserve, ticks(need, 0)).record(control);
             let coal = minimum(
-                ledger.value_at(comptime!(Good::Coal as u32), household),
+                ledger.good_value(GoodAccount::Inventory, good_word(Good::Coal), household),
                 limit,
             );
             let wood = minimum(
-                ledger.value_at(comptime!(Good::Wood as u32), household),
+                ledger.good_value(GoodAccount::Inventory, good_word(Good::Wood), household),
                 limit,
             );
             let available = plus(times(coal, 2).record(control), wood).record(control);
@@ -448,33 +447,39 @@ impl HeatingDemand {
         }
         let mut served = 0u32;
         if need > 0 {
-            let coal_stock = ledger.value_at(comptime!(Good::Coal as u32), household);
-            let wood_stock = ledger.value_at(comptime!(Good::Wood as u32), household);
+            let coal_stock =
+                ledger.good_value(GoodAccount::Inventory, good_word(Good::Coal), household);
+            let wood_stock =
+                ledger.good_value(GoodAccount::Inventory, good_word(Good::Wood), household);
             let coal = minimum(coal_stock, ticks(need / 2, 0));
             let remaining = need - coal.extract(LOW_WORD) * 2;
             let wood = minimum(wood_stock, ticks(remaining, 0));
             let unmet = remaining - wood.extract(LOW_WORD);
             let additional = minimum(minus(coal_stock, coal), ticks((unmet + 1) / 2, 0));
             let burned_coal = plus(coal, additional).record(control);
-            ledger.set_at(
-                comptime!(Good::Coal as u32),
+            ledger.set_good(
+                GoodAccount::Inventory,
+                good_word(Good::Coal),
                 household,
                 minus(coal_stock, burned_coal),
             );
-            ledger.set_at(
-                comptime!(Good::Wood as u32),
+            ledger.set_good(
+                GoodAccount::Inventory,
+                good_word(Good::Wood),
                 household,
                 minus(wood_stock, wood),
             );
-            ledger.increase_at(
+            ledger.increase_good(
                 control,
-                CONSUMPTION_FIELDS as u32 + comptime!(Good::Coal as u32) - 1,
+                GoodAccount::Consumption,
+                good_word(Good::Coal),
                 household,
                 burned_coal,
             );
-            ledger.increase_at(
+            ledger.increase_good(
                 control,
-                CONSUMPTION_FIELDS as u32 + comptime!(Good::Wood as u32) - 1,
+                GoodAccount::Consumption,
+                good_word(Good::Wood),
                 household,
                 wood,
             );
@@ -495,7 +500,6 @@ pub(in crate::simulation::economy) fn cap_fuel_order(
     parameters: &EconomyParameters,
     household: u32,
 ) {
-    use crate::simulation::storage::layout::ProposalLayout;
     let base = household as usize * ProposalLayout::WORDS;
     if household < ledger.config.first_firm && proposals[base + ProposalLayout::ACTOR] != NO_ACTOR {
         let ordered = ticks(

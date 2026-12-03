@@ -1,10 +1,33 @@
 pub(in crate::simulation) mod opening;
 pub(in crate::simulation) mod production_profile;
+#[cfg(test)]
+pub(in crate::simulation) mod reference;
 
+use crate::domain::{Economy, codes::word_codes};
 use crate::simulation::economy::*;
+use crate::simulation::storage::{codes::CodeExpand, rows::RecordViewMut};
 use production_profile::ProducerPlanRecord;
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
+
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum RevenueSource {
+        Sales = 0,
+        Rentals = 1 => RENTALS_WORD,
+        Railway = 2 => RAILWAY_WORD,
+        Merchant = 3 => MERCHANT_WORD,
+    }
+}
+
+#[cube]
+impl Code<ActorKind> {
+    pub(in crate::simulation::economy) fn is_trading_firm(&self) -> bool {
+        !self.is_household()
+            && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
+            && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
+    }
+}
 
 #[derive(CubeType)]
 struct ProducerShifts {
@@ -44,7 +67,6 @@ impl<'a> ActorDay<'a> {
     ) {
         if self.actor < economy.ledger.config.actors {
             match comptime!(phase) {
-                Phase::Opening => self.open_day(&mut economy.ledger),
                 Phase::Proposal => self.plan_production(economy, proposals, metrics),
                 Phase::WorkPayment => self.finish_work(economy, stores),
                 Phase::PhysicalClose => self.close_production(economy),
@@ -52,38 +74,6 @@ impl<'a> ActorDay<'a> {
                 _ => {}
             }
         }
-    }
-
-    fn open_day(&self, ledger: &mut Ledger<'_>) {
-        let id = self.actor;
-        let control = self.control;
-        let day = self.day;
-        let config = ledger.config;
-        for good in 1u32..Good::COUNT as u32 + 1 {
-            let slot = ledger.delivery_slot(good - 1, day % config.ring);
-            let delivery = ledger.value_at(slot, id);
-            ledger.increase_good(control, GoodAccount::Inventory, good, id, delivery);
-            let available = ledger.good_value(GoodAccount::Transit, good, id);
-            if lt(available, delivery) {
-                KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control);
-            }
-            ledger.set_good(GoodAccount::Transit, good, id, minus(available, delivery));
-            let total = ledger.value(Field::Transit, id);
-            ledger.set(Field::Transit, id, minus(total, delivery));
-            ledger.set_number_at(slot, id, 0u32);
-        }
-        ledger.set_number(Field::Employed, id, 0u32);
-        ledger.set_number(Field::Employer, id, 0u32);
-        ledger.set_number(Field::Sales, id, 0u32);
-        ledger.set_number(Field::OutboundFreight, id, 0);
-        ledger.set_number(Field::GrainSales, id, 0u32);
-        ledger.set_number(Field::Unfilled, id, 0u32);
-        ledger.set_number(Field::Shortage, id, 0u32);
-        ledger.set_number(Field::Purchased, id, 0u32);
-        ledger.set_number(Field::Hours, id, 0u32);
-        ledger.set_number(Field::CartageIncome, id, 0);
-        ledger.set_number(Field::HomeMinutes, id, 0u32);
-        ledger.set_number(Field::ResearchMinutes, id, 0u32);
     }
 
     fn plan_production(
@@ -111,14 +101,11 @@ impl<'a> ActorDay<'a> {
             economy.ledger.set(Field::BusinessOpeningCash, id, cash);
             economy.ledger.set(Field::BusinessOpeningRent, id, rent);
         }
-        if kind.bits() == comptime!(Good::Railway as u32) {
+        if kind.produces(Good::Railway) {
             employment::post_wage(&mut economy.ledger, control, id);
             railway::offer_crew_jobs(economy, control, id);
         }
-        if !kind.is_household()
-            && kind.bits() != comptime!(Good::Housing as u32)
-            && kind.bits() != comptime!(Good::Railway as u32)
-        {
+        if kind.is_trading_firm() {
             if milling::historical(&*economy, id) {
                 milling::select_method(economy, id, day);
             } else if comptime!(config.home_mode == Feature::Enabled) {
@@ -133,12 +120,8 @@ impl<'a> ActorDay<'a> {
                 }
                 plan.stocked
             };
-            let status = economy.ledger.number(Field::EnterpriseStatus, id);
-            let planned = select(
-                status == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32),
-                planned,
-                zero(),
-            );
+            let status = economy.ledger.code::<EnterpriseState>(id);
+            let planned = select(status.is(EnterpriseState::Operating), planned, zero());
             economy.ledger.set(Field::Slots, id, planned);
             economy.ledger.set(Field::Plan, id, planned);
         }
@@ -161,37 +144,36 @@ impl<'a> ActorDay<'a> {
         let kind = economy.actors.kind(id);
         employment::post_wage(&mut economy.ledger, control, id);
         let mut demand = economy.ledger.value(Field::Demand, id);
-        if kind.bits() <= comptime!(Good::Bread as u32) {
+        if kind.bits() <= good_word(Good::Bread) {
             demand = farming::production_target(control, demand);
         }
         let mut desired = proposed_starts(
             KernelStarts {
                 coverage: u32::cast_from(config.coverage),
                 demand,
-                finished: economy.ledger.value_at(kind.output(), id),
+                finished: economy
+                    .ledger
+                    .good_value(GoodAccount::Inventory, kind.output(), id),
                 pipeline: economy.ledger.value(Field::Pipeline, id),
             },
             control,
         );
-        if kind.output() == comptime!(Good::Construction as u32) {
+        if kind.produces(Good::Construction) {
             desired = demand;
         }
         if farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger) {
-            desired = farming::FarmProduction::new(
-                &mut economy.ledger,
+            desired = farming::FarmPlan::new(
+                &economy.ledger,
                 control,
                 farming::FarmSite::new(id, kind.output()),
                 day,
             )
             .starts();
         }
-        let quotient = divide(
-            plus(
-                desired,
-                ticks(economy.ledger.number(Field::OutputTicks, id) - 1u32, 0u32),
-            )
-            .record(control),
+        let quotient = divide_up(
+            desired,
             economy.ledger.number(Field::OutputTicks, id),
+            control,
         );
         let capacity = milling::shift_limit(&*economy, id, day);
         let mut planned = minimum(
@@ -207,15 +189,15 @@ impl<'a> ActorDay<'a> {
                 planned = minimum(
                     planned,
                     divide(
-                        economy.ledger.value_at(good, id),
+                        economy.ledger.good_value(GoodAccount::Inventory, good, id),
                         economy.ledger.number(Field::InputTicks, id),
                     ),
                 );
             }
         }
         let budget = employment::ShiftBudget::new(&economy.ledger, control, id);
-        let funded = farming::FarmProduction::new(
-            &mut economy.ledger,
+        let funded = farming::FarmPlan::new(
+            &economy.ledger,
             control,
             farming::FarmSite::new(id, kind.output()),
             day,
@@ -238,62 +220,61 @@ impl<'a> ActorDay<'a> {
         proposals: &mut [u32],
         plan: &ProducerShifts,
     ) {
-        use crate::domain::enterprise::EnterpriseState;
         let id = self.actor;
         let ledger = &economy.ledger;
-        let status = ledger.number(Field::EnterpriseStatus, id);
+        let status = ledger.code::<EnterpriseState>(id);
         let output = ledger.number(Field::OutputTicks, id);
         let start = (id - ledger.config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
-        if status == comptime!(EnterpriseState::Operating as u32) {
+        let mut record = RecordViewMut::at(proposals, start);
+        if status.is(EnterpriseState::Operating) {
             let lost = times(minus(plan.funded, plan.stocked), output).value;
-            write_tick_words(
-                proposals,
-                start + comptime!(ProducerPlanRecord::INPUT_LOSS),
-                lost,
-            );
+            record.set_amount(ProducerPlanRecord::INPUT_LOSS, lost);
         }
-        if economy.actors.kind(id).output() == comptime!(Good::Bread as u32) {
-            proposals[start + comptime!(ProducerPlanRecord::BAKERY_STATUS)] = status + 1;
-            proposals[start + comptime!(ProducerPlanRecord::OUTPUT_PER_SHIFT)] = output;
-            proposals[start + comptime!(ProducerPlanRecord::CAPACITY_SHIFTS)] = plan.capacity;
-            proposals[start + comptime!(ProducerPlanRecord::DEMAND_SHIFTS)] =
-                plan.demand.extract(LOW_WORD);
-            proposals[start + comptime!(ProducerPlanRecord::FUNDED_SHIFTS)] =
-                plan.funded.extract(LOW_WORD);
-            proposals[start + comptime!(ProducerPlanRecord::INPUT_SHIFTS)] =
-                plan.with_inputs.extract(LOW_WORD);
-            proposals[start + comptime!(ProducerPlanRecord::STOCKED_SHIFTS)] =
-                plan.stocked.extract(LOW_WORD);
-            proposals[start + comptime!(ProducerPlanRecord::SHIFT_PAYROLL)] = plan.shift_payroll;
-            proposals[start + comptime!(ProducerPlanRecord::ACTIVE_METHOD)] =
-                ledger.number(Field::ActiveMethod, id);
-            proposals[start + comptime!(ProducerPlanRecord::EQUIPPED)] = u32::cast_from(
-                !equal(ledger.value(Field::Tools, id), zero())
-                    || ledger.number(Field::InstalledCapital, id) > 0,
+        if economy.actors.kind(id).produces(Good::Bread) {
+            record.set_number(ProducerPlanRecord::BAKERY_STATUS, status.bits() + 1);
+            record.set_number(ProducerPlanRecord::OUTPUT_PER_SHIFT, output);
+            record.set_number(ProducerPlanRecord::CAPACITY_SHIFTS, plan.capacity);
+            record.set_number(
+                ProducerPlanRecord::DEMAND_SHIFTS,
+                plan.demand.extract(LOW_WORD),
             );
-            write_tick_words(
-                proposals,
-                start + comptime!(ProducerPlanRecord::FLOUR_STOCK),
-                ledger.value(Field::Flour, id),
+            record.set_number(
+                ProducerPlanRecord::FUNDED_SHIFTS,
+                plan.funded.extract(LOW_WORD),
             );
-            write_tick_words(
-                proposals,
-                start + comptime!(ProducerPlanRecord::FLOUR_TRANSIT),
-                ledger.value_at(
-                    comptime!(TRANSIT_FIELDS as u32 + Good::Flour as u32 - 1),
-                    id,
+            record.set_number(
+                ProducerPlanRecord::INPUT_SHIFTS,
+                plan.with_inputs.extract(LOW_WORD),
+            );
+            record.set_number(
+                ProducerPlanRecord::STOCKED_SHIFTS,
+                plan.stocked.extract(LOW_WORD),
+            );
+            record.set_number(ProducerPlanRecord::SHIFT_PAYROLL, plan.shift_payroll);
+            record.set_number(
+                ProducerPlanRecord::ACTIVE_METHOD,
+                ledger.number(Field::ActiveMethod, id),
+            );
+            record.set_number(
+                ProducerPlanRecord::EQUIPPED,
+                u32::cast_from(
+                    !equal(ledger.value(Field::Tools, id), zero())
+                        || ledger.number(Field::InstalledCapital, id) > 0,
                 ),
             );
-            write_tick_words(
-                proposals,
-                start + comptime!(ProducerPlanRecord::OPENING_CASH),
+            record.set_amount(
+                ProducerPlanRecord::FLOUR_STOCK,
+                ledger.value(Field::Flour, id),
+            );
+            record.set_amount(
+                ProducerPlanRecord::FLOUR_TRANSIT,
+                ledger.value_at(fixed_good_column(GoodAccount::Transit, Good::Flour), id),
+            );
+            record.set_amount(
+                ProducerPlanRecord::OPENING_CASH,
                 ledger.value(Field::BusinessOpeningCash, id),
             );
-            write_tick_words(
-                proposals,
-                start + comptime!(ProducerPlanRecord::CASH_AFTER_RENT),
-                plan.payroll_cash,
-            );
+            record.set_amount(ProducerPlanRecord::CASH_AFTER_RENT, plan.payroll_cash);
         }
     }
 
@@ -304,7 +285,7 @@ impl<'a> ActorDay<'a> {
         let config = economy.ledger.config;
         let kind = economy.actors.kind(id);
         economy.ledger.set_number(Field::CartageMinutes, id, 0);
-        if kind.bits() == comptime!(Good::Railway as u32) {
+        if kind.produces(Good::Railway) {
             let crew =
                 economy.ledger.number(Field::Plan, id) - economy.ledger.number(Field::Slots, id);
             let shift = economy.ledger.number(Field::LaborMinutes, id);
@@ -316,7 +297,7 @@ impl<'a> ActorDay<'a> {
         if kind.is_household() {
             employment::finish_day(economy, control, id);
         }
-        if kind.bits() == comptime!(Good::Grain as u32) {
+        if kind.produces(Good::Grain) {
             farming::FarmSite::new(id, kind.output()).offer_wheat(
                 &mut economy.ledger,
                 control,
@@ -334,7 +315,7 @@ impl<'a> ActorDay<'a> {
             economy.ledger.set(Field::RetailOpen, id, services);
             economy.ledger.set_number(Field::Pipeline, id, 0);
         }
-        if kind.output() == comptime!(Good::Construction as u32) {
+        if kind.produces(Good::Construction) {
             let completed = economy.ledger.value(Field::Pipeline, id);
             let available = property::PropertySite::new(id).scale_output(
                 &mut economy.ledger,
@@ -405,13 +386,14 @@ impl<'a> ActorDay<'a> {
                 economy
                     .ledger
                     .increase(control, Field::Consumed, id, consumed);
-                economy.ledger.increase_at(
+                economy.ledger.increase_good(
                     control,
-                    CONSUMPTION_FIELDS as u32 + comptime!(Good::Bread as u32) - 1,
+                    GoodAccount::Consumption,
+                    good_word(Good::Bread),
                     id,
                     consumed,
                 );
-                if comptime!(config.economy == crate::domain::Economy::Industrial) {
+                if comptime!(config.economy == Economy::Industrial) {
                     for offset in 0..Good::COUNT {
                         let interval = config.market_table[offset];
                         if interval > 1
@@ -420,17 +402,11 @@ impl<'a> ActorDay<'a> {
                             && economy.ledger.number(Field::LivingMembers, id) > 0
                         {
                             let good = offset as u32 + 1;
-                            let stock = economy.ledger.value_at(good, id);
+                            let stock = economy.ledger.good_value(GoodAccount::Inventory, good, id);
                             let members = consumption::consumers(&economy.ledger, id);
                             let used =
                                 consumption::durable_use(config, members, stock, good, day + id);
-                            economy.ledger.set_at(good, id, minus(stock, used));
-                            economy.ledger.increase_at(
-                                control,
-                                CONSUMPTION_FIELDS as u32 + offset as u32,
-                                id,
-                                used,
-                            );
+                            economy.ledger.consume_final(control, good, id, stock, used);
                         }
                     }
                 }
@@ -488,9 +464,13 @@ impl<'a> ActorDay<'a> {
                 economy
                     .ledger
                     .increase(control, Field::UnscaledProduced, id, output.unscaled);
-                economy
-                    .ledger
-                    .increase_at(control, kind.output(), id, output.finished);
+                economy.ledger.increase_good(
+                    control,
+                    GoodAccount::Inventory,
+                    kind.output(),
+                    id,
+                    output.finished,
+                );
                 economy
                     .ledger
                     .increase(control, Field::Produced, id, output.finished);
@@ -511,19 +491,13 @@ impl<'a> ActorDay<'a> {
             for input in 0u32..2u32 {
                 let good = ledger.number_at(comptime!(Field::FirstInput as u32) + input, id);
                 if good > 0 {
-                    ledger.increase_at(control, good, id, refund);
-                    let used = USED_FIELDS as u32 + good - 1;
-                    ledger.set_at(used, id, minus(ledger.value_at(used, id), refund));
-                    ledger.set(
-                        Field::Used,
-                        id,
-                        minus(ledger.value(Field::Used, id), refund),
-                    );
+                    ledger.return_input(control, good, id, refund);
                 }
             }
-            ledger.increase_at(
+            ledger.increase_good(
                 control,
-                CONSUMPTION_FIELDS as u32 + comptime!(Good::Construction as u32) - 1,
+                GoodAccount::Consumption,
+                good_word(Good::Construction),
                 id,
                 unused,
             );
@@ -538,12 +512,19 @@ impl<'a> ActorDay<'a> {
         let config = economy.ledger.config;
         let kind = economy.actors.kind(id);
         if !kind.is_household() {
-            let business = u32::cast_from(kind.bits() == comptime!(Good::Housing as u32))
-                + 2 * u32::cast_from(kind.bits() == comptime!(Good::Railway as u32));
-            let revenue = match select(pricing::merchant(&economy.ledger, id), 3, business) {
-                3 => economy.ledger.value(Field::BusinessRevenue, id),
-                2 => zero(),
-                1 => minus(
+            let business = code_word::<RevenueSource>(RevenueSource::Rentals)
+                * u32::cast_from(kind.produces(Good::Housing))
+                + code_word::<RevenueSource>(RevenueSource::Railway)
+                    * u32::cast_from(kind.produces(Good::Railway));
+            let source = Code::<RevenueSource>::select(
+                pricing::merchant(&economy.ledger, id),
+                Code::<RevenueSource>::of(RevenueSource::Merchant),
+                Code::<RevenueSource>::load(business),
+            );
+            let revenue = match source.bits() {
+                RevenueSource::MERCHANT_WORD => economy.ledger.value(Field::BusinessRevenue, id),
+                RevenueSource::RAILWAY_WORD => zero(),
+                RevenueSource::RENTALS_WORD => minus(
                     economy.ledger.value(Field::RentalIncome, id),
                     economy.ledger.value(Field::BusinessOpeningRent, id),
                 ),
@@ -569,17 +550,14 @@ impl<'a> ActorDay<'a> {
                 .close_grain_sales();
         }
         let firm = enterprises::FirmPolicy::new(id, control);
-        if kind.bits() == comptime!(Good::Railway as u32) {
+        if kind.produces(Good::Railway) {
             firm.reserve_operating_costs(economy);
             employment::adjust_wage(&mut economy.ledger, control, id, kind.output(), day, zero());
             if comptime!(config.home_mode == Feature::Enabled) {
                 firm.advance_lifecycle(economy, day);
             }
         }
-        if !kind.is_household()
-            && kind.bits() != comptime!(Good::Housing as u32)
-            && kind.bits() != comptime!(Good::Railway as u32)
-        {
+        if kind.is_trading_firm() {
             if comptime!(config.home_mode == Feature::Enabled) {
                 let packets = economy.ledger.number(Field::Plan, id)
                     - economy.ledger.number(Field::Slots, id);
@@ -600,14 +578,15 @@ impl<'a> ActorDay<'a> {
             economy.ledger.set(Field::Demand, id, demand);
             let pricing = pricing::FirmPricing::new(id, kind.output(), control);
             let target = pricing.inventory_target(&*economy, demand, day);
-            let stock = economy.ledger.value_at(kind.output(), id);
+            let stock = economy
+                .ledger
+                .good_value(GoodAccount::Inventory, kind.output(), id);
             let mut excess = positive(stock, target);
             let mut unfilled = orders.unfilled;
             if comptime!(
-                config.economy == crate::domain::Economy::Industrial
-                    && config.home_mode == Feature::Enabled
+                config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
             ) && config.home.harvest_days < 365
-                && kind.output() == comptime!(Good::Grain as u32)
+                && kind.produces(Good::Grain)
                 && farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger)
             {
                 let days = farming::CropCalendar::new(config).on(day).days_to_harvest();

@@ -1,4 +1,4 @@
-use crate::domain::{FIRM_RENT_GRACE_DAYS, HousingState, enterprise::EnterpriseState};
+use crate::domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
 use crate::simulation::economy::*;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -73,10 +73,12 @@ pub(in crate::simulation::economy) fn collect(
                     zero(),
                 ),
                 _ => select(
-                    economy.ledger.number(Field::EnterpriseStatus, actor)
-                        < comptime!(EnterpriseState::Liquidating as u32),
+                    economy
+                        .ledger
+                        .code::<EnterpriseState>(actor)
+                        .before(EnterpriseState::Liquidating),
                     select(
-                        economy.actors.kind(actor).bits() == comptime!(Good::Housing as u32),
+                        economy.actors.kind(actor).produces(Good::Housing),
                         zero(),
                         ticks(config.firm_rent, 0),
                     ),
@@ -97,7 +99,7 @@ pub(in crate::simulation::economy) fn collect(
                 );
                 let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
                 let mut funded = uncommitted;
-                if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
+                if comptime!(config.food_income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent
                 {
                     let next_order = times(
@@ -111,19 +113,13 @@ pub(in crate::simulation::economy) fn collect(
                         maximum(base_rent, positive(uncommitted, next_order)),
                     );
                 }
-                let food = plus(
-                    ledger.value(Field::Bread, actor),
-                    ledger.value_at(
-                        TRANSIT_FIELDS as u32 + comptime!(Good::Bread as u32) - 1,
-                        actor,
-                    ),
-                );
+                let food = ledger.stock_with_transit(good_word(Good::Bread), actor);
                 available = select(lt(food.record(control), reserve), zero(), funded);
             }
             available = select(assigned, available, zero());
             let mut housing = 0u32;
             if comptime!(tenants == Tenants::Households) {
-                let previous = economy.ledger.number(Field::HousingStatus, actor);
+                let previous = economy.ledger.code::<HousingState>(actor);
                 let supplied = config.rental_businesses == 0
                     || economy.ledger.number(Field::HousingAvailable, actor) > 0;
                 let exempt = config.household_rent == 0
@@ -132,14 +128,14 @@ pub(in crate::simulation::economy) fn collect(
                 let sheltered = exempt
                     || (assigned
                         && supplied
-                        && (previous == comptime!(HousingState::Housed as u32)
-                            || !lt(available, obligation)));
+                        && (previous.is(HousingState::Housed) || !lt(available, obligation)));
                 daily = select(sheltered, daily, zero());
-                housing = select(
+                housing = Code::<HousingState>::select(
                     sheltered,
-                    comptime!(HousingState::Housed as u32),
-                    comptime!(HousingState::Homeless as u32),
-                );
+                    Code::<HousingState>::of(HousingState::Housed),
+                    Code::<HousingState>::of(HousingState::Homeless),
+                )
+                .bits();
             }
             let due = plus(arrears, daily).record(control);
             let paid = minimum(available, due);
@@ -153,10 +149,13 @@ pub(in crate::simulation::economy) fn collect(
                         && economy.ledger.number(Field::HousingAvailable, actor)
                             < consumption::consumers(&economy.ledger, actor);
                     let evicted = partial || (charged && !equal(remaining, zero()));
-                    economy.ledger.set_number(
-                        Field::HousingStatus,
+                    economy.ledger.set_code(
                         actor,
-                        select(evicted, comptime!(HousingState::Homeless as u32), housing),
+                        Code::<HousingState>::select(
+                            evicted,
+                            Code::<HousingState>::of(HousingState::Homeless),
+                            Code::<HousingState>::load(housing),
+                        ),
                     );
                 }
                 Tenants::Firms => {
@@ -166,10 +165,13 @@ pub(in crate::simulation::economy) fn collect(
                         0,
                         min(previous + 1, FIRM_RENT_GRACE_DAYS),
                     );
-                    let status = economy.ledger.number(Field::EnterpriseStatus, actor);
+                    let status = economy.ledger.code::<EnterpriseState>(actor).bits();
                     let next = select(
                         days == FIRM_RENT_GRACE_DAYS,
-                        max(status, comptime!(EnterpriseState::Liquidating as u32)),
+                        max(
+                            status,
+                            code_word::<EnterpriseState>(EnterpriseState::Liquidating),
+                        ),
                         status,
                     );
                     economy
@@ -177,7 +179,7 @@ pub(in crate::simulation::economy) fn collect(
                         .set_number(Field::RentOverdueDays, actor, days);
                     economy
                         .ledger
-                        .set_number(Field::EnterpriseStatus, actor, next);
+                        .set_code(actor, Code::<EnterpriseState>::load(next));
                 }
             }
             let treasury =

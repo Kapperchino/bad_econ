@@ -1,11 +1,24 @@
+use crate::domain::codes::word_codes;
 use crate::simulation::economy::*;
+use crate::simulation::enterprise::EntryQuoteMode;
+use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 
-#[repr(u32)]
-enum WorkReview {
-    Inactive,
-    Employer,
-    Vacancies,
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum WorkReview {
+        Inactive = 0 => INACTIVE_WORD,
+        Employer = 1 => EMPLOYER_WORD,
+        Vacancies = 2,
+    }
 }
+
+pub(in crate::simulation::economy) const MOVING_FEE: u32 = 100;
+
+word_layout!(LocalNeedsRecord {
+    bread: u32 => BREAD,
+    coal: u32 => COAL,
+    wood: u32 => WOOD,
+});
 
 #[derive(CubeType)]
 struct LocalNeeds {
@@ -15,21 +28,43 @@ struct LocalNeeds {
 }
 
 #[cube]
+fn local_needs_base(config: &EconomyConfig, destination: u32) -> usize {
+    (4 * config.actors + comptime!(LocalNeedsRecord::WORDS as u32) * destination) as usize
+}
+
+#[cube]
+fn firm_sites(config: &EconomyConfig) -> SpatialSegments {
+    SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors)
+}
+
+#[cube]
+fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
+    sample * (length / samples) + sample * (length % samples) / samples
+}
+
+#[cube]
 impl LocalNeeds {
     fn cached(quotes: &[u32], config: &EconomyConfig, destination: u32) -> Self {
-        let base = 4 * config.actors + 3 * destination;
+        let record = RecordView::at(quotes, local_needs_base(config, destination));
         LocalNeeds {
-            bread: quotes[base as usize],
-            coal: quotes[base as usize + 1],
-            wood: quotes[base as usize + 2],
+            bread: record.number(LocalNeedsRecord::BREAD),
+            coal: record.number(LocalNeedsRecord::COAL),
+            wood: record.number(LocalNeedsRecord::WOOD),
         }
+    }
+
+    fn store(&self, quotes: &mut [u32], config: &EconomyConfig, destination: u32) {
+        let mut record = RecordViewMut::at(quotes, local_needs_base(config, destination));
+        record.set_number(LocalNeedsRecord::BREAD, self.bread);
+        record.set_number(LocalNeedsRecord::COAL, self.coal);
+        record.set_number(LocalNeedsRecord::WOOD, self.wood);
     }
 
     fn new(economy: &mut EconomyView<'_>, spatial: &[u32], destination: u32, day: u32) -> Self {
         let config = economy.ledger.config;
-        let cells = config.spatial_side * config.spatial_side;
-        let segment = 2 * (cells + 1 + config.actors);
-        let length = spatial[(segment + cells) as usize];
+        let sites = firm_sites(config);
+        let length = spatial[sites.total(SpatialSegment::Firms) as usize];
+        let members = sites.members(SpatialSegment::Firms);
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
         let mut needs = LocalNeeds {
             bread: config.maximum_price + 1,
@@ -37,9 +72,8 @@ impl LocalNeeds {
             wood: config.maximum_price + 1,
         };
         for sample in 0..samples {
-            let offset = sample * (length / samples) + sample * (length % samples) / samples;
-            let seller =
-                spatial[(segment + cells + 1 + (offset + day + destination) % length) as usize];
+            let offset = sample_offset(sample, length, samples);
+            let seller = spatial[(members + (offset + day + destination) % length) as usize];
             let output = economy.actors.kind(seller).output();
             let dealer = pricing::merchant(&economy.ledger, seller);
             #[unroll]
@@ -48,8 +82,10 @@ impl LocalNeeds {
                     && (output == good || dealer);
                 if relevant {
                     let trip = economy.actors.distance(destination, seller);
-                    let available = economy.ledger.number(Field::EnterpriseStatus, seller)
-                        < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
+                    let available = economy
+                        .ledger
+                        .code::<EnterpriseState>(seller)
+                        .before(EnterpriseState::Liquidating)
                         && trip <= config.search_radius
                         && household_production::offers(&*economy, seller, good);
                     let terms = household_production::TradeFields::new(
@@ -60,17 +96,17 @@ impl LocalNeeds {
                     );
                     let price = economy.ledger.number_at(terms.price, seller);
                     needs.bread = select(
-                        available && price > 0 && good == comptime!(Good::Bread as u32),
+                        available && price > 0 && good == good_word(Good::Bread),
                         min(needs.bread, price),
                         needs.bread,
                     );
                     needs.coal = select(
-                        available && price > 0 && good == comptime!(Good::Coal as u32),
+                        available && price > 0 && good == good_word(Good::Coal),
                         min(needs.coal, price),
                         needs.coal,
                     );
                     needs.wood = select(
-                        available && price > 0 && good == comptime!(Good::Wood as u32),
+                        available && price > 0 && good == good_word(Good::Wood),
                         min(needs.wood, price),
                         needs.wood,
                     );
@@ -90,17 +126,12 @@ pub(in crate::simulation) fn prepare_quotes(
 ) {
     let config = economy.ledger.config;
     let member = ABSOLUTE_POS as u32;
-    let cells = config.spatial_side * config.spatial_side;
-    let segment = 2 * (cells + 1 + config.actors);
+    let sites = firm_sites(config);
     if comptime!(config.home_mode == Feature::Enabled)
-        && member < spatial[(segment + cells) as usize]
+        && member < spatial[sites.total(SpatialSegment::Firms) as usize]
     {
-        let destination = spatial[(segment + cells + 1 + member) as usize];
-        let needs = LocalNeeds::new(economy, spatial, destination, day);
-        let base = 4 * config.actors + 3 * destination;
-        quotes[base as usize] = needs.bread;
-        quotes[base as usize + 1] = needs.coal;
-        quotes[base as usize + 2] = needs.wood;
+        let destination = spatial[(sites.members(SpatialSegment::Firms) + member) as usize];
+        LocalNeeds::new(economy, spatial, destination, day).store(quotes, config, destination);
     }
 }
 
@@ -111,12 +142,12 @@ pub(in crate::simulation::economy) fn work_target(
     quotes: &[u32],
     household: u32,
     day: u32,
-    #[comptime] quote_mode: crate::simulation::enterprise::EntryQuoteMode,
+    #[comptime] quote_mode: EntryQuoteMode,
 ) -> u32 {
     let config = economy.ledger.config;
-    let cells = config.spatial_side * config.spatial_side;
-    let segment = 2 * (cells + 1 + config.actors);
-    let length = spatial[(segment + cells) as usize];
+    let sites = firm_sites(config);
+    let length = spatial[sites.total(SpatialSegment::Firms) as usize];
+    let members = sites.members(SpatialSegment::Firms);
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
     let employer = economy.ledger.number(Field::Employer, household);
     let rural = economy.ledger.number(Field::LandPlots, household) > 0;
@@ -142,7 +173,7 @@ pub(in crate::simulation::economy) fn work_target(
     )
     .value;
     let nearby = employer > 0
-        && economy.actors.distance(household, max(employer, 1) - 1) <= config.commute_speed;
+        && economy.actors.distance(household, assigned_row(employer)) <= config.commute_speed;
     let scheduled = (day + household) % 30 == 0;
     let plots = economy.ledger.number(Field::LandPlots, household);
     let cultivation = CheckedTicks::ceiling_ratio(
@@ -158,31 +189,31 @@ pub(in crate::simulation::economy) fn work_target(
     let displaced = lt(remaining, cultivation);
     let needed = select(rural, scheduled && displaced, !nearby);
     let sustainable = !rural || (employer > 0 && lt(minimum_daily, expected));
-    let fee = select(nearby, 0u32, 100u32);
+    let fee = select(nearby, 0u32, MOVING_FEE);
     let funded = !lt(economy.ledger.value(Field::Cash, household), ticks(fee, 0));
-    let review = select(
+    let review = Code::<WorkReview>::select(
         needed && sustainable && funded,
-        select(
+        Code::<WorkReview>::select(
             employer > 0,
-            comptime!(WorkReview::Employer as u32),
-            comptime!(WorkReview::Vacancies as u32),
+            Code::<WorkReview>::of(WorkReview::Employer),
+            Code::<WorkReview>::of(WorkReview::Vacancies),
         ),
-        comptime!(WorkReview::Inactive as u32),
+        Code::<WorkReview>::of(WorkReview::Inactive),
     );
-    let reviews = match review {
-        0 => 0u32,
-        1 => 1u32,
+    let reviews = match review.bits() {
+        WorkReview::INACTIVE_WORD => 0u32,
+        WorkReview::EMPLOYER_WORD => 1u32,
         _ => samples,
     };
     let mut target = 0u32;
     let mut earnings = zero();
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     for sample in 0..reviews {
-        let offset = sample * (length / samples) + sample * (length % samples) / samples;
+        let offset = sample_offset(sample, length, samples);
         let firm = select(
             employer > 0,
-            max(employer, 1) - 1,
-            spatial[(segment + cells + 1 + (offset + day + household) % length) as usize],
+            assigned_row(employer),
+            spatial[(members + (offset + day + household) % length) as usize],
         );
         let good = economy.actors.kind(firm).output();
         let shifts = match comptime!(config.cohorts) {
@@ -207,17 +238,19 @@ pub(in crate::simulation::economy) fn work_target(
             economy.ledger.number(Field::Slots, firm) > 0,
         );
         let urban = good > 0
-            && good != comptime!(Good::Grain as u32)
-            && good != comptime!(Good::Flax as u32)
-            && good != comptime!(Good::Cotton as u32)
-            && good != comptime!(Good::Dye as u32)
-            && good != comptime!(Good::Housing as u32)
-            && good != comptime!(Good::Railway as u32);
+            && good != good_word(Good::Grain)
+            && good != good_word(Good::Flax)
+            && good != good_word(Good::Cotton)
+            && good != good_word(Good::Dye)
+            && good != good_word(Good::Housing)
+            && good != good_word(Good::Railway);
         let available = hiring
             && urban
-            && (trip > config.commute_speed || review == comptime!(WorkReview::Employer as u32))
-            && economy.ledger.number(Field::EnterpriseStatus, firm)
-                == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32)
+            && (trip > config.commute_speed || review.is(WorkReview::Employer))
+            && economy
+                .ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
             && !lt(economy.ledger.value(Field::Cash, firm), paid);
         let preferable = lt(earnings, paid) || (equal(earnings, paid) && trip < nearest);
         if available && preferable {
@@ -228,12 +261,8 @@ pub(in crate::simulation::economy) fn work_target(
     }
     if target > 0 {
         let needs = match comptime!(quote_mode) {
-            crate::simulation::enterprise::EntryQuoteMode::Cached => {
-                LocalNeeds::cached(quotes, config, target - 1)
-            }
-            crate::simulation::enterprise::EntryQuoteMode::Sampled => {
-                LocalNeeds::new(economy, spatial, target - 1, day)
-            }
+            EntryQuoteMode::Cached => LocalNeeds::cached(quotes, config, target - 1),
+            EntryQuoteMode::Sampled => LocalNeeds::new(economy, spatial, target - 1, day),
         };
         let heat = economy.ledger.number(Field::HeatingNeed, household);
         let food = times32(
@@ -255,7 +284,7 @@ pub(in crate::simulation::economy) fn work_target(
             0u32,
         );
         let days = travel + config.coverage + config.ring;
-        let fee = select(travel > 0, 100u32, 0u32);
+        let fee = select(travel > 0, MOVING_FEE, 0u32);
         let budget = plus(times(daily, days).value, ticks(fee, 0)).value;
         let supplied = needs.bread <= config.maximum_price
             && (heat == 0 || min(needs.coal, needs.wood) <= config.maximum_price);

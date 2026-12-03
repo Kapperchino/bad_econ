@@ -1,7 +1,10 @@
-use crate::simulation::{
-    economy::*,
-    storage::state::{EconomyViewExpand, LedgerExpand},
-};
+#[cfg(test)]
+use crate::domain::CONSUMPTION_FIELDS;
+#[cfg(test)]
+use crate::simulation::storage::state::EconomyViewExpand;
+#[cfg(test)]
+use crate::simulation::system::Kernel;
+use crate::simulation::{economy::*, storage::state::LedgerExpand};
 
 #[cube]
 pub(in crate::simulation::economy) fn wealth_bin<L: ReadLedger>(
@@ -31,12 +34,38 @@ pub(in crate::simulation::economy) fn histogram_region(
     y * side + x
 }
 
+#[cfg(test)]
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct SummaryReferenceInput {
+    pub state: Box<[u32]>,
+    pub actors: Box<[u32]>,
+    pub config: EconomyConfig,
+    pub bundles: Box<[u32]>,
+    pub control: Box<[Atomic<u32>]>,
+}
+
+#[cfg(test)]
+pub(in crate::simulation) struct SummaryReference;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for SummaryReference {
+    type Input = SummaryReferenceInput;
+
+    fn execute(mut input: SummaryReferenceInput) {
+        let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+        economy.summarize(&mut input.bundles, &input.control, ABSOLUTE_POS as u32);
+    }
+}
+
+#[cfg(test)]
 #[derive(CubeType)]
 struct ObservationTotals<'a> {
     values: Array<Ticks>,
     control: &'a [Atomic<u32>],
 }
 
+#[cfg(test)]
 #[cube]
 impl<'a> ObservationTotals<'a> {
     fn new(control: &'a [Atomic<u32>]) -> Self {
@@ -90,14 +119,10 @@ impl<'a> ObservationTotals<'a> {
     }
 }
 
+#[cfg(test)]
 #[cube]
 impl<'a> EconomyView<'a> {
-    pub(in crate::simulation::economy) fn summarize(
-        &self,
-        bundles: &mut [u32],
-        control: &[Atomic<u32>],
-        id: u32,
-    ) {
+    fn summarize(&self, bundles: &mut [u32], control: &[Atomic<u32>], id: u32) {
         let config = self.ledger.config;
         let groups = ceildiv(config.actors, SummaryLayout::ACTORS_PER_GROUP);
         if id < groups {

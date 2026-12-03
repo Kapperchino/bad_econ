@@ -8,7 +8,6 @@ pub(in crate::simulation) trait SortedProbe: CubeType {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum Midpoint {
     Sum,
-    #[cfg_attr(not(test), allow(dead_code))]
     Offset,
 }
 
