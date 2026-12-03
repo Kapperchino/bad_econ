@@ -20,7 +20,8 @@ pub(super) fn farthest_axis(start: u32, end: u32, coordinate: u32) -> u32 {
 
 #[cube]
 fn base(config: &EconomyConfig, tile: u32) -> u32 {
-    17 * config.actors + empty::LIMIT + tile * comptime!(RECORD)
+    column_word::<ConsumerColumn>(ConsumerColumn::ROAD_TILES, config.actors, empty::LIMIT)
+        + tile * comptime!(RECORD)
 }
 
 #[cube]
@@ -52,7 +53,7 @@ pub(super) fn prepare(
         let mut member = UNIT_POS;
         while member < count {
             let supply = index::Supply::load(scratch, member);
-            if supply.producer && !supply.offered && supply.quote > 0 {
+            if supply.empty_listing() {
                 let seller = spatial[(2 + member) as usize];
                 let sx = actors.x(seller);
                 let sy = actors.y(seller);
@@ -71,7 +72,7 @@ pub(super) fn prepare(
             let mut candidate = false;
             if member < count {
                 let supply = index::Supply::load(scratch, member);
-                if supply.producer && !supply.offered && supply.quote > 0 {
+                if supply.empty_listing() {
                     let seller = spatial[(2 + member) as usize];
                     let sx = actors.x(seller);
                     let sy = actors.y(seller);

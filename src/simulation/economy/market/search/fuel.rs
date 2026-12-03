@@ -1,27 +1,17 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SearchOrder {
-    Compact,
-    Spatial,
-}
-
-#[derive(Clone, Copy)]
-#[repr(u32)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScanPopulation {
-    Original,
-    Stocked,
+    Original = 0,
+    Stocked = 1,
+}
 }
 
 #[cube]
 impl SearchInput {
-    pub(super) fn match_fuel(&mut self) {
-        let order = comptime!(match self.program.stage {
-            SearchStage::SearchBreadPool
-            | SearchStage::SearchBreadOffers
-            | SearchStage::SearchSpatialFuel => SearchOrder::Spatial,
-            _ => SearchOrder::Compact,
-        });
+    pub(super) fn match_fuel(&mut self, #[comptime] plan: FuelPlan) {
+        let order = comptime!(plan.order);
         let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
@@ -33,10 +23,7 @@ impl SearchInput {
         let control: &[Atomic<u32>] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
-        let pooled = comptime!(matches!(
-            self.program.stage,
-            SearchStage::SearchBreadPool | SearchStage::SearchBreadOffers
-        ));
+        let pooled = comptime!(plan.pooling == Pooling::Pooled);
         let config = economy.ledger.config;
         let mut job = grid_position() as u32;
         let stride = grid_cubes() as u32 * CUBE_DIM;
@@ -52,11 +39,12 @@ impl SearchInput {
                 let base = config.query_members();
                 spatial[(base + job) as usize]
             } else {
-                searches[job as usize]
+                Columns::<SearchColumn>::new(&*searches, config.actors).get(SearchColumn::Jobs, job)
             };
+            let demand_columns = Columns::<SearchColumn>::new(&*searches, config.actors);
             let active = !spatial_order
-                || searches[(config.actors + id) as usize] != 0
-                || searches[(2 * config.actors + id) as usize] != 0;
+                || demand_columns.get(SearchColumn::WantedLow, id) != 0
+                || demand_columns.get(SearchColumn::WantedHigh, id) != 0;
             if active {
                 let cells = config.spatial_side * config.spatial_side;
                 let indexed = comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
@@ -90,10 +78,10 @@ impl SearchInput {
                     stocked = empty_suppliers.stocked_count();
                     affordable = empty_suppliers.affordable(purchasing_power);
                 }
-                let population = select(
+                let population = Code::<ScanPopulation>::select(
                     indexed && stocked * 2 < spatial[cells as usize] && empty_suppliers.compacted(),
-                    comptime!(ScanPopulation::Stocked as u32),
-                    comptime!(ScanPopulation::Original as u32),
+                    Code::<ScanPopulation>::of(ScanPopulation::Stocked),
+                    Code::<ScanPopulation>::of(ScanPopulation::Original),
                 );
                 let mut y = select(stocked > 0 && affordable, rows.first, side);
                 while y <= rows.last && remaining_quotes > 0 {
@@ -106,7 +94,7 @@ impl SearchInput {
                         let mut length = original_length;
                         let mut cursor =
                             (parameters.settlement_rotation + id) % max(original_length, 1);
-                        if population == comptime!(ScanPopulation::Stocked as u32) {
+                        if population.is(ScanPopulation::Stocked) {
                             length = stocked;
                             cursor = empty_suppliers.stock_cursor(&*searches, stocked, cursor);
                         }
@@ -118,22 +106,26 @@ impl SearchInput {
                             && length > HOUSEHOLD_SEARCH_SAMPLES
                         {
                             let offset = (id + parameters.settlement_rotation) % (length / 2);
-                            stride = searches[(index::HOUSEHOLD_STRIDE_FIELD * config.actors
-                                + begin
-                                + offset) as usize];
+                            stride = Columns::<ShopColumn>::new(&*searches, config.actors)
+                                .get(ShopColumn::Stride, begin + offset);
                         }
+                        let scan = CellScan {
+                            begin,
+                            end,
+                            limit,
+                            length,
+                            stride,
+                        };
                         let mut j = begin;
                         if columns.distance_to(x) + rows.distance_to(y) > radius {
                             j = end;
                         }
                         while j < limit && remaining_quotes > 0 {
                             let previous = j;
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let mut skipped = 0u32;
-                            if stride == 1
-                                && population == comptime!(ScanPopulation::Original as u32)
-                            {
+                            if stride == 1 && population.is(ScanPopulation::Original) {
                                 let unavailable = if indexed {
                                     index::SupplierBlock::new(scratch, config, block)
                                         .skip_stocked(&location, purchasing_power)
@@ -161,7 +153,13 @@ impl SearchInput {
                                 };
                                 skipped = select(
                                     unavailable,
-                                    min(min((block + 1) * index::BLOCK, end) - rotated, limit - j),
+                                    scan.block_tail(
+                                        rotated,
+                                        block,
+                                        j,
+                                        index::BLOCK,
+                                        SkipBound::Limit,
+                                    ),
                                     0,
                                 );
                             }
@@ -171,9 +169,7 @@ impl SearchInput {
                                 while offset < min(width, limit - j) && remaining_quotes > 0 {
                                     let position = cursor + offset;
                                     let member = match comptime!(parameters.market) {
-                                        MarketFlag::Household => {
-                                            begin + (cursor + offset * stride) % max(length, 1)
-                                        }
+                                        MarketFlag::Household => scan.strided(cursor, offset),
                                         _ => {
                                             let slot = select(
                                                 position < length,
@@ -181,11 +177,12 @@ impl SearchInput {
                                                 position - length,
                                             );
                                             let mut member = begin + slot;
-                                            if population
-                                                == comptime!(ScanPopulation::Stocked as u32)
-                                            {
-                                                member =
-                                                    searches[(17 * config.actors + slot) as usize];
+                                            if population.is(ScanPopulation::Stocked) {
+                                                member = Columns::<ConsumerColumn>::new(
+                                                    &*searches,
+                                                    config.actors,
+                                                )
+                                                .get(ConsumerColumn::StockedMembers, slot);
                                             }
                                             member
                                         }
@@ -194,17 +191,13 @@ impl SearchInput {
                                     let supply = index::Supply::load(scratch, member);
                                     let distance =
                                         if comptime!(parameters.market == MarketFlag::Household) {
-                                            let seller_x = searches[(index::HOUSEHOLD_X_FIELD
-                                                * config.actors
-                                                + member)
-                                                as usize];
-                                            let seller_y = searches[(index::HOUSEHOLD_Y_FIELD
-                                                * config.actors
-                                                + member)
-                                                as usize];
-                                            max(px, seller_x) - min(px, seller_x)
-                                                + max(py, seller_y)
-                                                - min(py, seller_y)
+                                            let shops = Columns::<ShopColumn>::new(
+                                                &*searches,
+                                                config.actors,
+                                            );
+                                            let seller_x = shops.get(ShopColumn::X, member);
+                                            let seller_y = shops.get(ShopColumn::Y, member);
+                                            location.distance_to(seller_x, seller_y)
                                         } else {
                                             economy.actors.distance(id, firm)
                                         };
@@ -249,12 +242,11 @@ impl SearchInput {
                                 j += width;
                             }
                             j += skipped;
-                            let next = cursor + (j - previous) * stride;
-                            if stride == 1 {
-                                cursor = select(next < length, next, next - length);
-                            } else {
-                                cursor = next % max(length, 1);
-                            }
+                            scan.advance(
+                                &mut cursor,
+                                j - previous,
+                                comptime!(CursorWrap::UnitStrideSubtract),
+                            );
                         }
                         x += 1;
                     }
@@ -268,7 +260,7 @@ impl SearchInput {
                     let cacheable = cells == 1
                         && empty_suppliers.cache_fits(&*searches)
                         && (stocked == 0
-                            || parameters.traded_good() != comptime!(Good::Bread as u32)
+                            || parameters.traded_good() != good_word(Good::Bread)
                                 && empty_suppliers.compacted());
                     let mut region = 0u32;
                     let mut local = false;

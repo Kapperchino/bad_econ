@@ -1,4 +1,5 @@
 use super::{ranking::MatchSelection, *};
+use crate::simulation::economy::proposals::MarketProposalExpand;
 
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation::economy) struct Candidate {
@@ -175,13 +176,13 @@ impl CandidateTile {
                 && equal(supply.available, selection.proposal.quantity)
             {
                 let days = minimum_delivery_days(config, buyer.access, firm, trip);
-                let lower = plus(
-                    ticks(supply.quote, 0),
-                    times32(days, config.delivery_penalty),
-                )
-                .value;
-                let upper = plus(ticks(supply.quote, 0), buyer.maximum_delivery_cost).value;
-                let price_floor = select(upper.extract(HIGH_WORD) == 0, lower.extract(LOW_WORD), 0);
+                let price_floor = partial_input_price_floor(
+                    config,
+                    supply.quote,
+                    supply.quote,
+                    days,
+                    buyer.maximum_delivery_cost,
+                );
                 relevant = price_floor < selection.score.extract(LOW_WORD);
             }
         }
@@ -191,10 +192,7 @@ impl CandidateTile {
                 seller: firm,
                 trip,
                 buyer_access: buyer.access,
-                demand: BuyerDemand {
-                    wanted: buyer.demand.wanted,
-                    purchasing_power: buyer.demand.purchasing_power,
-                },
+                demand: buyer.demand,
             };
             offer.replace(match comptime!(parameters.market) {
                 MarketFlag::Consumer(_) => request.consumer(economy, supply),
@@ -221,12 +219,44 @@ pub(super) fn minimum_delivery_days(
     seller: u32,
     trip: u32,
 ) -> u32 {
-    let mut days = max(ceildiv(trip, config.shipment_speed), 1);
+    let mut days = road_days(config, trip);
     if config.railway.has_routes() {
-        let access = buyer_access + config.railway.access[seller as usize * 2 + 1];
-        days = min(days, ceildiv(access, config.shipment_speed) + 1);
+        let access = buyer_access + rail_access(config, seller);
+        days = min(days, rail_days(config, access));
     }
     days
+}
+
+#[cube]
+pub(super) fn road_days(config: &EconomyConfig, distance: u32) -> u32 {
+    max(ceildiv(distance, config.shipment_speed), 1)
+}
+
+#[cube]
+pub(super) fn rail_days(config: &EconomyConfig, minutes: u32) -> u32 {
+    ceildiv(minutes, config.shipment_speed) + 1
+}
+
+#[cube]
+pub(super) fn rail_access(config: &EconomyConfig, actor: u32) -> u32 {
+    config.railway.access[actor as usize * 2 + 1]
+}
+
+#[cube]
+pub(super) fn partial_input_price_floor(
+    config: &EconomyConfig,
+    lowest_quote: u32,
+    highest_quote: u32,
+    days: u32,
+    maximum_delivery_cost: Ticks,
+) -> u32 {
+    let lower = plus(
+        ticks(lowest_quote, 0),
+        times32(days, config.delivery_penalty),
+    )
+    .value;
+    let upper = plus(ticks(highest_quote, 0), maximum_delivery_cost).value;
+    select(upper.extract(HIGH_WORD) == 0, lower.extract(LOW_WORD), 0)
 }
 
 #[cube]
@@ -315,8 +345,8 @@ pub(in crate::simulation::economy) fn supplier_samples(
                 MarketFlag::Input(_) | MarketFlag::Consumer(_)
             )
     );
-    let staple = parameters.traded_good() == comptime!(Good::Grain as u32)
-        || parameters.traded_good() == comptime!(Good::Flour as u32);
+    let staple = parameters.traded_good() == good_word(Good::Grain)
+        || parameters.traded_good() == good_word(Good::Flour);
     let bounded = comptime!(parameters.market == MarketFlag::Household)
         || (industrial && (staple || config.actors >= 4096));
     select(bounded, min(length, HOUSEHOLD_SEARCH_SAMPLES), length)
@@ -336,7 +366,7 @@ pub(super) fn input_target(
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
             && ledger.config.economy == crate::domain::Economy::Industrial
-    ) && economy.actors.kind(buyer).output() == comptime!(Good::Flour as u32)
+    ) && economy.actors.kind(buyer).output() == good_word(Good::Flour)
     {
         let output = max(ledger.number(Field::OutputTicks, buyer), 1);
         let needed = maximum(ledger.value(Field::Demand, buyer), ticks(1, 0));
@@ -384,16 +414,16 @@ pub(in crate::simulation::economy) fn accepts_input_quote(
     let ledger = &economy.ledger;
     let config = ledger.config;
     let output = economy.actors.kind(buyer).output();
-    let processor =
-        output == comptime!(Good::Flour as u32) || output == comptime!(Good::Bread as u32);
+    let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
     let mut accepts = true;
     if comptime!(
         matches!(parameters.market, MarketFlag::Input(_))
             && config.economy == crate::domain::Economy::Industrial
     ) && config.price_response > 0
         && processor
-        && ledger.number(Field::EnterpriseModel, buyer)
-            == comptime!(crate::domain::enterprise::EnterpriseModel::Producer as u32)
+        && ledger
+            .code::<crate::domain::enterprise::EnterpriseModel>(buyer)
+            .is(crate::domain::enterprise::EnterpriseModel::Producer)
         && ledger.number(Field::FirstInput, buyer) == parameters.traded_good()
     {
         let inputs = ledger.number(Field::InputTicks, buyer);
@@ -495,6 +525,23 @@ impl OfferPrice {
     }
 }
 
+#[cube]
+impl MarketProposal {
+    pub(in crate::simulation::economy) fn none() -> MarketProposal {
+        MarketProposal {
+            peer: NO_ACTOR,
+            quantity: zero(),
+            trip: 0,
+        }
+    }
+
+    pub(super) fn assign(&mut self, other: &MarketProposal) {
+        self.peer = other.peer;
+        self.quantity = other.quantity;
+        self.trip = other.trip;
+    }
+}
+
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct OfferRequest {
     pub(super) buyer: u32,
@@ -515,7 +562,7 @@ impl OfferRequest {
         let trip = economy.actors.distance(buyer, seller);
         let mut buyer_access = 0u32;
         if config.railway.has_routes() {
-            buyer_access = config.railway.access[buyer as usize * 2 + 1];
+            buyer_access = rail_access(config, buyer);
         }
         OfferRequest {
             buyer,
@@ -845,13 +892,17 @@ impl BuyerLocation {
     pub(super) fn new(actors: &ActorTable<'_>, config: &EconomyConfig, buyer: u32) -> Self {
         let mut access = 0u32;
         if config.railway.has_routes() {
-            access = config.railway.access[buyer as usize * 2 + 1];
+            access = rail_access(config, buyer);
         }
         BuyerLocation {
             x: actors.x(buyer),
             y: actors.y(buyer),
             access,
         }
+    }
+
+    pub(super) fn distance_to(&self, x: u32, y: u32) -> u32 {
+        max(self.x, x) - min(self.x, x) + max(self.y, y) - min(self.y, y)
     }
 
     pub(super) fn distance_to_bounds(&self, min_x: u32, max_x: u32, min_y: u32, max_y: u32) -> u32 {
