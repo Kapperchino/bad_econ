@@ -232,7 +232,6 @@ impl<'a> RecordViewMut<'a> {
         self.words[self.base + offset] = value;
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
         write_tick_words(self.words, self.base + offset, value);
     }

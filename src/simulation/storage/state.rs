@@ -3,7 +3,7 @@ use super::{
     layout::{ActorLayout, LOW_WORD},
     words::*,
 };
-use crate::domain::{BASE_FIELDS, Field, GoodAccount, codes::StateCode};
+use crate::domain::{Field, GoodAccount, codes::StateCode};
 use crate::simulation::economy::configuration::EconomyConfig;
 use cubecl::prelude::*;
 
@@ -101,8 +101,9 @@ impl<'a> Ledger<'a> {
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
-        BASE_FIELDS as u32 + good_index * self.config.ring + slot
+        self.config.delivery_column(good_index, slot)
     }
 
     pub fn set_good(

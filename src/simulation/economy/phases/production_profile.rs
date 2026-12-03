@@ -7,53 +7,41 @@ use crate::{
     ledger::TickLayout,
     simulation::{
         Simulation,
-        storage::layout::{TICK_WORDS, WORD_BYTES},
+        storage::{layout::TICK_WORDS, rows::word_layout},
     },
 };
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
-use std::mem::offset_of;
 
 const ENTERPRISE_STATES: usize = EnterpriseState::Closed as usize + 1;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(in crate::simulation) struct ProducerPlanRecord {
-    pub input_loss: TickLayout,
-    pub bakery_status: u32,
-    pub output_per_shift: u32,
-    pub capacity_shifts: u32,
-    pub demand_shifts: u32,
-    pub funded_shifts: u32,
-    pub input_shifts: u32,
-    pub stocked_shifts: u32,
-    pub shift_payroll: u32,
-    pub active_method: u32,
-    pub equipped: u32,
-    pub flour_stock: TickLayout,
-    pub flour_transit: TickLayout,
-    pub opening_cash: TickLayout,
-    pub cash_after_rent: TickLayout,
-}
+word_layout!(
+    pub(in crate::simulation) struct ProducerPlanRecord {
+        input_loss: TickLayout => INPUT_LOSS,
+        bakery_status: u32 => BAKERY_STATUS,
+        output_per_shift: u32 => OUTPUT_PER_SHIFT,
+        capacity_shifts: u32 => CAPACITY_SHIFTS,
+        demand_shifts: u32 => DEMAND_SHIFTS,
+        funded_shifts: u32 => FUNDED_SHIFTS,
+        input_shifts: u32 => INPUT_SHIFTS,
+        stocked_shifts: u32 => STOCKED_SHIFTS,
+        shift_payroll: u32 => SHIFT_PAYROLL,
+        active_method: u32 => ACTIVE_METHOD,
+        equipped: u32 => EQUIPPED,
+        flour_stock: TickLayout => FLOUR_STOCK,
+        flour_transit: TickLayout => FLOUR_TRANSIT,
+        opening_cash: TickLayout => OPENING_CASH,
+        cash_after_rent: TickLayout => CASH_AFTER_RENT,
+    }
+);
 
 impl ProducerPlanRecord {
-    pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    pub const INPUT_LOSS: usize = offset_of!(Self, input_loss) / WORD_BYTES;
-    pub const BAKERY_STATUS: usize = offset_of!(Self, bakery_status) / WORD_BYTES;
-    pub const OUTPUT_PER_SHIFT: usize = offset_of!(Self, output_per_shift) / WORD_BYTES;
-    pub const CAPACITY_SHIFTS: usize = offset_of!(Self, capacity_shifts) / WORD_BYTES;
-    pub const DEMAND_SHIFTS: usize = offset_of!(Self, demand_shifts) / WORD_BYTES;
-    pub const FUNDED_SHIFTS: usize = offset_of!(Self, funded_shifts) / WORD_BYTES;
-    pub const INPUT_SHIFTS: usize = offset_of!(Self, input_shifts) / WORD_BYTES;
-    pub const STOCKED_SHIFTS: usize = offset_of!(Self, stocked_shifts) / WORD_BYTES;
-    pub const SHIFT_PAYROLL: usize = offset_of!(Self, shift_payroll) / WORD_BYTES;
-    pub const ACTIVE_METHOD: usize = offset_of!(Self, active_method) / WORD_BYTES;
-    pub const EQUIPPED: usize = offset_of!(Self, equipped) / WORD_BYTES;
-    pub const FLOUR_STOCK: usize = offset_of!(Self, flour_stock) / WORD_BYTES;
-    pub const FLOUR_TRANSIT: usize = offset_of!(Self, flour_transit) / WORD_BYTES;
-    pub const OPENING_CASH: usize = offset_of!(Self, opening_cash) / WORD_BYTES;
-    pub const CASH_AFTER_RENT: usize = offset_of!(Self, cash_after_rent) / WORD_BYTES;
+    fn bakery_state(&self) -> Result<Option<EnterpriseState>> {
+        self.bakery_status
+            .checked_sub(1)
+            .map(EnterpriseState::try_from)
+            .transpose()
+    }
 }
 
 #[derive(Default)]
@@ -139,9 +127,10 @@ impl Simulation {
         }
         if self.profiling(ProfileChannel::StapleProduction) {
             let mut totals: [BakeryPlan; ENTERPRISE_STATES] = Default::default();
-            for row in rows.iter().filter(|row| row.bakery_status > 0) {
-                let state = EnterpriseState::try_from(row.bakery_status - 1)?;
-                totals[state as usize].record(row);
+            for row in rows {
+                if let Some(state) = row.bakery_state()? {
+                    totals[state as usize].record(row);
+                }
             }
             for (state, total) in totals
                 .iter()

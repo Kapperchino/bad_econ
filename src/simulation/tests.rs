@@ -1504,24 +1504,17 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
         let expected = simulation.device.tensor(bytemuck::cast_slice(&words));
         let actual_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
         let expected_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
-        let mut parameters = simulation.parameters(Phase::Opening, Market::Labor, 0, count)?;
-        parameters.day = day;
-        economy::EconomySystem::launch(
+        economy::phases::reference::OpeningReference::launch(
             &simulation.device,
             LaunchShape::new(
                 simulation.device.count(count),
                 cubecl::CubeDim::new_1d(workgroup),
             ),
-            economy::EconomyInputLaunch {
+            economy::phases::reference::OpeningReferenceInputLaunch {
                 state: expected.buffer_arg(),
-                actors: simulation.actors.buffer_arg(),
                 config: simulation.config.launch(),
-                spatial: simulation.spatial.buffer_arg(),
-                proposals: simulation.work.proposals.buffer_arg(),
-                bundles: simulation.work.events.buffer_arg(),
                 control: expected_control.buffer_arg(),
-                parameters: parameters.launch(),
-                stage: EconomyStage::Local,
+                day,
             },
         );
         economy::phases::opening::launch(

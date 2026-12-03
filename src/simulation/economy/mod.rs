@@ -36,6 +36,7 @@ use super::{
             MarketFlag, PROGRESS_WORD,
         },
         layout::*,
+        movements::{fixed_good_column, indexed_good_column},
         state::*,
         words::*,
     },

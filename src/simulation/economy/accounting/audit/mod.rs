@@ -351,7 +351,9 @@ impl<'a> LedgerAudit<'a> {
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
         let mut held = zero();
         if valid {
-            held = self.ledger.value_at(TRANSIT_FIELDS as u32 + good, actor);
+            held = self
+                .ledger
+                .value_at(indexed_good_column(GoodAccount::Transit, good), actor);
         }
         let scan = match comptime!(self.tracking) {
             RingTracking::ObservedOccupiedPlane => {
@@ -371,20 +373,18 @@ impl<'a> LedgerAudit<'a> {
             );
             let mut populated = false;
             for slot in 0u32..config.ring {
-                let field = BASE_FIELDS as u32 + good * config.ring + slot;
+                let field = config.delivery_column(good, slot);
                 let mut waiting = zero();
                 let mut amount = zero();
                 if valid {
                     amount = self.ledger.value_at(field, actor);
-                    waiting = self
-                        .ledger
-                        .value_at(field + Good::COUNT as u32 * config.ring, actor);
+                    waiting = self.ledger.value_at(config.waiting_column(field), actor);
                 }
                 if seed {
                     populated |= !equal(amount, zero()) || !equal(waiting, zero());
                 }
                 self.mark_transit(actor, field, amount);
-                self.mark_transit(actor, field + Good::COUNT as u32 * config.ring, waiting);
+                self.mark_transit(actor, config.waiting_column(field), waiting);
                 total.add(amount);
                 total.add(waiting);
             }
@@ -444,7 +444,10 @@ impl<'a> LedgerAudit<'a> {
             }
             let mut transit = TransitTotal::new();
             for good in 0u32..Good::COUNT as u32 {
-                transit.add(self.ledger.value_at(TRANSIT_FIELDS as u32 + good, actor));
+                transit.add(
+                    self.ledger
+                        .value_at(indexed_good_column(GoodAccount::Transit, good), actor),
+                );
             }
             transit.check(self.ledger.value(Field::Transit, actor), self.control);
         }

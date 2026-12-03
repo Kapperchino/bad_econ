@@ -277,17 +277,23 @@ impl EconomyConfig {
 #[cube]
 impl EconomyConfig {
     pub fn query_members(&self) -> u32 {
-        let cells = self.spatial_side * self.spatial_side;
-        3 * (cells + 1 + self.actors)
-            + crate::simulation::storage::words::ceildiv(
-                self.actors,
-                crate::simulation::storage::layout::DISCOVERY_BLOCK,
-            )
-            + 1
+        crate::simulation::storage::layout::SpatialSegments::new(
+            self.spatial_side * self.spatial_side,
+            self.actors,
+        )
+        .query_members()
     }
 
     pub fn coordinate(&self, field: u32, actor: u32) -> u32 {
         field * self.state_stride + actor
+    }
+
+    pub fn delivery_column(&self, good_index: u32, slot: u32) -> u32 {
+        crate::domain::BASE_FIELDS as u32 + good_index * self.ring + slot
+    }
+
+    pub fn waiting_column(&self, delivery_column: u32) -> u32 {
+        delivery_column + Good::COUNT as u32 * self.ring
     }
 
     pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
