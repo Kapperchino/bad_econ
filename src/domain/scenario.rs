@@ -220,7 +220,7 @@ impl Scenario {
                 .and_then(|source| self.member_source(source)),
             None => (1..=u64::from(self.config.population_size() + self.config.firms))
                 .contains(&identity)
-                .then_some((identity - 1) as usize)
+                .then(|| (identity - 1) as usize)
                 .and_then(|source| self.member_source(source)),
         }
     }
