@@ -516,7 +516,7 @@ impl Kernel for SignedVectorRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::gpu::control::ControlBuffer;
+    use crate::simulation::{gpu::control::ControlBuffer, runtime::profiling::DeviceTimer};
     use anyhow::Result;
 
     #[test]
@@ -546,17 +546,16 @@ mod tests {
                     device.write(&output, &vec![f32::NAN.to_bits(); length]);
                     launch();
                     device.sync()?;
-                    let window = device.client.profile_start()?;
+                    let timer = DeviceTimer::device(&device)?;
                     for _ in 0..repeats {
                         launch();
                     }
-                    let duration = device.client.profile_end(window)?;
-                    let method = duration.timing_method();
-                    let elapsed =
-                        pollster::block_on(duration.resolve()).expect("timed GPU additions");
+                    let span = timer.stop(&device)?.expect("running GPU timer");
+                    let method = span.method();
+                    let elapsed = span.elapsed().expect("timed GPU additions");
                     eprintln!(
                         "ADD length={length} workgroup={workgroup} width={width} timing={method} ms={:.4}",
-                        elapsed.duration().as_secs_f64() * 1000.0 / f64::from(repeats)
+                        elapsed.as_secs_f64() * 1000.0 / f64::from(repeats)
                     );
                     let actual = device.client.read_one(output.handle.clone())?;
                     assert!(

@@ -150,41 +150,39 @@ pub fn warehouse_layout() -> crate::domain::wholesale::WarehouseLayout {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum StageTimer {
-    Running { started: Instant },
+pub enum Timer<M> {
+    Running { started: M },
     Silent,
+}
+
+pub type StageTimer = Timer<Instant>;
+
+impl<M> From<Option<M>> for Timer<M> {
+    fn from(started: Option<M>) -> Self {
+        match started {
+            Some(started) => Self::Running { started },
+            None => Self::Silent,
+        }
+    }
+}
+
+impl<M> Timer<M> {
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
 }
 
 impl StageTimer {
     pub fn start(channel: ProfileChannel) -> Self {
-        match channel.enabled() {
-            true => Self::running(),
-            false => Self::Silent,
-        }
+        Self::from(channel.enabled().then(Instant::now))
     }
 
     pub fn on_day(channel: ProfileChannel, day: u64) -> Self {
-        match channel.on_day(day) {
-            true => Self::running(),
-            false => Self::Silent,
-        }
-    }
-
-    fn running() -> Self {
-        Self::Running {
-            started: Instant::now(),
-        }
+        Self::from(channel.on_day(day).then(Instant::now))
     }
 
     pub fn restarted(self) -> Self {
-        match self {
-            Self::Running { .. } => Self::running(),
-            Self::Silent => Self::Silent,
-        }
-    }
-
-    pub fn is_running(self) -> bool {
-        matches!(self, Self::Running { .. })
+        Self::from(self.is_running().then(Instant::now))
     }
 
     pub fn elapsed(self) -> Option<Duration> {

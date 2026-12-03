@@ -1,5 +1,5 @@
 use crate::domain::Market;
-use crate::runtime::{ProfileChannel, StageTimer};
+use crate::runtime::{ProfileChannel, StageTimer, Timer};
 use crate::simulation::{
     Device,
     economy::configuration::Configuration,
@@ -7,8 +7,67 @@ use crate::simulation::{
 };
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
-use cubecl::{client::ProfileWindow, profile::ProfileDuration};
+use cubecl::{
+    client::ProfileWindow,
+    profile::{Duration, ProfileDuration, TimingMethod},
+};
 use std::{cell::RefCell, fmt::Debug};
+
+pub(in crate::simulation) type DeviceTimer = Timer<ProfileWindow>;
+
+impl DeviceTimer {
+    pub(in crate::simulation) fn device(device: &Device) -> Result<Self> {
+        Ok(Self::Running {
+            started: device.client.profile_start()?,
+        })
+    }
+
+    pub(in crate::simulation) fn on_day(
+        device: &Device,
+        channel: ProfileChannel,
+        day: u64,
+    ) -> Result<Self> {
+        Ok(Self::from(
+            channel
+                .on_day(day)
+                .then(|| device.client.profile_start())
+                .transpose()?,
+        ))
+    }
+
+    pub(in crate::simulation) fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {
+        match self {
+            Self::Running { started } => Ok(Some(DeviceSpan {
+                duration: device.client.profile_end(started)?,
+            })),
+            Self::Silent => Ok(None),
+        }
+    }
+
+    fn abandon(self, device: &Device) {
+        if let Self::Running { started } = self {
+            device.client.profile_abandon(started);
+        }
+    }
+}
+
+pub(in crate::simulation) struct DeviceSpan {
+    duration: ProfileDuration,
+}
+
+impl DeviceSpan {
+    pub(in crate::simulation) fn method(&self) -> TimingMethod {
+        self.duration.timing_method()
+    }
+
+    pub(in crate::simulation) fn elapsed(self) -> Option<Duration> {
+        pollster::block_on(self.duration.resolve()).map(|ticks| ticks.duration())
+    }
+}
+
+fn milliseconds(elapsed: Duration) -> f64 {
+    elapsed.as_secs_f64() * 1000.0
+}
 
 pub(in crate::simulation) enum MarketProfile {
     Disabled,
@@ -21,12 +80,12 @@ pub(in crate::simulation) enum MarketProfile {
 pub(in crate::simulation) struct Measurement {
     family: &'static str,
     stage: String,
-    duration: ProfileDuration,
+    span: DeviceSpan,
 }
 
 pub(in crate::simulation) struct FreightProfile {
     device: Device,
-    window: Option<ProfileWindow>,
+    window: DeviceTimer,
     dispatches: usize,
     completed: Vec<WaveMeasurement>,
 }
@@ -34,14 +93,12 @@ pub(in crate::simulation) struct FreightProfile {
 struct WaveMeasurement {
     wave: Wave,
     dispatches: usize,
-    duration: ProfileDuration,
+    span: DeviceSpan,
 }
 
 impl Drop for FreightProfile {
     fn drop(&mut self) {
-        if let Some(window) = self.window.take() {
-            self.device.client.profile_abandon(window);
-        }
+        self.window.abandon(&self.device);
     }
 }
 
@@ -50,9 +107,11 @@ impl FreightProfile {
         for measurement in self.completed.drain(..) {
             let wave = measurement.wave;
             let dispatches = measurement.dispatches;
-            let method = measurement.duration.timing_method();
-            let elapsed = pollster::block_on(measurement.duration.resolve())
-                .map(|ticks| format!("{:.3}", ticks.duration().as_secs_f64() * 1000.0))
+            let method = measurement.span.method();
+            let elapsed = measurement
+                .span
+                .elapsed()
+                .map(|elapsed| format!("{:.3}", milliseconds(elapsed)))
                 .unwrap_or_else(|| String::from("unmeasured"));
             let counts = match bookings.faults.is_empty() {
                 true => match wave {
@@ -76,7 +135,7 @@ impl MarketProfile {
             _ if ProfileChannel::Freight.on_day(day) => {
                 Self::Freight(RefCell::new(FreightProfile {
                     device: device.clone(),
-                    window: None,
+                    window: Timer::Silent,
                     dispatches: 0,
                     completed: Vec::new(),
                 }))
@@ -104,25 +163,21 @@ impl MarketProfile {
                     (wave, stage),
                     (Wave::Initial, Stage::Initialize) | (Wave::Retry, Stage::Queue)
                 ) {
-                    profile.window = Some(
-                        device
-                            .client
-                            .profile_start()
-                            .expect("freight wave profiling start"),
-                    );
+                    profile.window =
+                        DeviceTimer::device(device).expect("freight wave profiling start");
                     profile.dispatches = 0;
                 }
                 profile.dispatches += launch();
                 if stage == Stage::Release {
-                    let window = profile.window.take().expect("open freight wave");
+                    let window = std::mem::replace(&mut profile.window, Timer::Silent);
                     let dispatches = profile.dispatches;
                     profile.completed.push(WaveMeasurement {
                         wave,
                         dispatches,
-                        duration: device
-                            .client
-                            .profile_end(window)
-                            .expect("freight wave profiling end"),
+                        span: window
+                            .stop(device)
+                            .expect("freight wave profiling end")
+                            .expect("open freight wave"),
                     });
                 }
             }
@@ -134,35 +189,30 @@ impl MarketProfile {
         }
     }
 
-    pub(in crate::simulation) fn start(&self, device: &Device) -> Option<ProfileWindow> {
+    pub(in crate::simulation) fn start(&self, device: &Device) -> DeviceTimer {
         match self {
-            Self::Disabled | Self::Frozen | Self::Freight(_) => None,
-            Self::Enabled(_) | Self::Commercial(_) => Some(
-                device
-                    .client
-                    .profile_start()
-                    .expect("device stage profiling start"),
-            ),
+            Self::Disabled | Self::Frozen | Self::Freight(_) => Timer::Silent,
+            Self::Enabled(_) | Self::Commercial(_) => {
+                DeviceTimer::device(device).expect("device stage profiling start")
+            }
         }
     }
 
     pub(in crate::simulation) fn end(
         &self,
         device: &Device,
-        window: Option<ProfileWindow>,
+        timer: DeviceTimer,
         family: &'static str,
         stage: impl Debug,
     ) {
-        if let (Self::Enabled(measurements) | Self::Commercial(measurements), Some(window)) =
-            (self, window)
-        {
+        if let (Self::Enabled(measurements) | Self::Commercial(measurements), Some(span)) = (
+            self,
+            timer.stop(device).expect("device stage profiling end"),
+        ) {
             measurements.borrow_mut().push(Measurement {
                 family,
                 stage: format!("{stage:?}"),
-                duration: device
-                    .client
-                    .profile_end(window)
-                    .expect("device stage profiling end"),
+                span,
             });
         }
     }
@@ -184,14 +234,13 @@ impl MarketProfile {
             Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(()),
             Self::Enabled(measurements) | Self::Commercial(measurements) => {
                 for measurement in measurements.into_inner() {
-                    let method = measurement.duration.timing_method();
-                    let elapsed = pollster::block_on(measurement.duration.resolve());
-                    match elapsed {
+                    let method = measurement.span.method();
+                    match measurement.span.elapsed() {
                         Some(elapsed) => eprintln!(
                             "GPU {} {market:?} {round} {} {method} {:.3}",
                             measurement.family,
                             measurement.stage,
-                            elapsed.duration().as_secs_f64() * 1000.0,
+                            milliseconds(elapsed),
                         ),
                         None => eprintln!(
                             "GPU {} {market:?} {round} {} unmeasured",
@@ -210,25 +259,20 @@ pub(in crate::simulation) fn commercial_stage(
     stage: &str,
     launch: impl FnOnce(),
 ) {
-    let device = &simulation.device;
     let day = simulation.day + 1;
-    let window = ProfileChannel::Commercial.on_day(day).then(|| {
-        device
-            .client
-            .profile_start()
-            .expect("commercial profile start")
-    });
+    let timer = simulation
+        .device_timer(ProfileChannel::Commercial)
+        .expect("commercial profile start");
     launch();
-    if let Some(window) = window {
-        let duration = device
-            .client
-            .profile_end(window)
-            .expect("commercial profile end");
-        let method = duration.timing_method();
-        match pollster::block_on(duration.resolve()) {
-            Some(ticks) => eprintln!(
+    if let Some(span) = timer
+        .stop(&simulation.device)
+        .expect("commercial profile end")
+    {
+        let method = span.method();
+        match span.elapsed() {
+            Some(elapsed) => eprintln!(
                 "GPU COMMERCIAL day={day} {stage} {method} {:.3}",
-                ticks.duration().as_secs_f64() * 1000.0
+                milliseconds(elapsed)
             ),
             None => eprintln!("GPU COMMERCIAL day={day} {stage} unmeasured"),
         }
@@ -258,17 +302,21 @@ impl crate::simulation::Simulation {
         StageTimer::on_day(channel, self.day + 1)
     }
 
+    pub(in crate::simulation) fn device_timer(
+        &self,
+        channel: ProfileChannel,
+    ) -> Result<DeviceTimer> {
+        DeviceTimer::on_day(&self.device, channel, self.day + 1)
+    }
+
     pub fn benchmark_day(&mut self) -> Result<()> {
-        let timed = self.profiling(ProfileChannel::DaySpan);
         let previous = self.snapshot.produced;
-        let window = timed
-            .then(|| self.device.client.profile_start())
-            .transpose()?;
+        let timer = self.device_timer(ProfileChannel::DaySpan)?;
         let result = self.advance();
-        if let Some(window) = window {
-            let duration = self.device.client.profile_end(window)?;
-            let method = duration.timing_method();
-            let elapsed = pollster::block_on(duration.resolve())
+        if let Some(span) = timer.stop(&self.device)? {
+            let method = span.method();
+            let elapsed = span
+                .elapsed()
                 .ok_or_else(|| anyhow::anyhow!("benchmark day timing unavailable"))?;
             let mut output = 0u128;
             for good in crate::domain::Good::ALL {
@@ -279,7 +327,7 @@ impl crate::simulation::Simulation {
             eprintln!(
                 "DAY_SPAN day={} timing={method} ns={} output={output}",
                 self.snapshot.day,
-                elapsed.duration().as_nanos()
+                elapsed.as_nanos()
             );
         }
         result
