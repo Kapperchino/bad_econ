@@ -142,7 +142,7 @@ impl Scenario {
                     .enumerate()
                     .map(|(index, technology)| research::ResearchProject {
                         identity: 10_000_000 + u64::from(firm) * 5 + index as u64,
-                        prerequisites: technology.prerequisites(),
+                        prerequisites: technology.prerequisites().bits(),
                         outcomes: technology as u32,
                         inputs: [0; Good::COUNT],
                         labor_minutes: 30,

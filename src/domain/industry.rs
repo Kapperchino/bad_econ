@@ -1,5 +1,6 @@
 use super::codes::{StateCode, word_codes};
 use super::{Field, Good, Technique};
+use enumflags2::BitFlags;
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -12,6 +13,7 @@ pub enum Economy {
 }
 
 word_codes! {
+#[enumflags2::bitflags]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Technology {
     Mechanization = 1,
@@ -23,12 +25,12 @@ pub enum Technology {
 }
 
 impl Technology {
-    pub fn prerequisites(self) -> u32 {
+    pub fn prerequisites(self) -> BitFlags<Self> {
         match self {
-            Self::Mechanization => 0,
-            Self::SteamPower | Self::PowerLooms => Self::Mechanization as u32,
-            Self::Steelmaking => Self::SteamPower as u32,
-            Self::SewingMachines => Self::PowerLooms as u32 | Self::Steelmaking as u32,
+            Self::Mechanization => BitFlags::empty(),
+            Self::SteamPower | Self::PowerLooms => Self::Mechanization.into(),
+            Self::Steelmaking => Self::SteamPower.into(),
+            Self::SewingMachines => Self::PowerLooms | Self::Steelmaking,
         }
     }
 }
