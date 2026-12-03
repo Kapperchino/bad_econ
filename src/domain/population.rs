@@ -205,14 +205,14 @@ impl Population {
                     .map(|index| self.households.len() + index)
             })
     }
-    pub fn identity(&self, index: usize) -> Option<u64> {
-        match index < self.households.len() {
-            true => self.households.get(index).map(|actor| actor.identity),
-            false => self
-                .firms
-                .get(index - self.households.len())
-                .map(|actor| actor.identity),
+    fn seed(&self, index: usize) -> Option<Seed<'_>> {
+        match index.checked_sub(self.households.len()) {
+            None => self.households.get(index).map(Seed::Household),
+            Some(firm) => self.firms.get(firm).map(Seed::Firm),
         }
+    }
+    pub fn identity(&self, index: usize) -> Option<u64> {
+        self.seed(index).map(Seed::identity)
     }
     pub fn next_identity(&self) -> u64 {
         self.households
@@ -223,33 +223,27 @@ impl Population {
             + 1
     }
     pub fn actor(&self, index: usize) -> Actor {
-        match index < self.households.len() {
-            true => {
-                let seed = &self.households[index];
-                Actor {
-                    identity: seed.identity,
-                    position: seed.position,
-                    kind: ActorKind::Household,
-                    owner: index as u32,
-                    capacity: 1,
-                }
-            }
-            false => {
-                let seed = &self.firms[index - self.households.len()];
-                Actor {
-                    identity: seed.identity,
-                    position: seed.position,
-                    kind: ActorKind::Firm(seed.good),
-                    owner: self
-                        .households
-                        .binary_search_by_key(&seed.owner, |actor| actor.identity)
-                        .expect("validated household owner") as u32,
-                    capacity: match (seed.good, seed.capacity) {
-                        (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
-                        _ => seed.capacity,
-                    },
-                }
-            }
+        match self.seed(index).expect("population row") {
+            Seed::Household(seed) => Actor {
+                identity: seed.identity,
+                position: seed.position,
+                kind: ActorKind::Household,
+                owner: index as u32,
+                capacity: 1,
+            },
+            Seed::Firm(seed) => Actor {
+                identity: seed.identity,
+                position: seed.position,
+                kind: ActorKind::Firm(seed.good),
+                owner: self
+                    .households
+                    .binary_search_by_key(&seed.owner, |actor| actor.identity)
+                    .expect("validated household owner") as u32,
+                capacity: match (seed.good, seed.capacity) {
+                    (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
+                    _ => seed.capacity,
+                },
+            },
         }
     }
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
@@ -321,6 +315,21 @@ impl Population {
                     })?;
                 Ok(InitialTotals { cash, goods })
             })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Seed<'a> {
+    Household(&'a HouseholdSeed),
+    Firm(&'a FirmSeed),
+}
+
+impl Seed<'_> {
+    fn identity(self) -> u64 {
+        match self {
+            Self::Household(seed) => seed.identity,
+            Self::Firm(seed) => seed.identity,
+        }
     }
 }
 

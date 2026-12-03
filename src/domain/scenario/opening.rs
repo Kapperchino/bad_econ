@@ -27,17 +27,53 @@ impl Scenario {
     }
 
     pub fn initial(&self) -> Result<State> {
-        let mut state = match &self.config.population {
+        let state = match &self.config.population {
             Some(population) => population.initial(self),
             None => self.generated(),
         }?;
+        OpeningStep::ALL
+            .into_iter()
+            .try_fold(state, |state, step| self.open(step, state))
+    }
+
+    fn open(&self, step: OpeningStep, state: State) -> Result<State> {
+        match step {
+            OpeningStep::Finance => self.open_finance(state),
+            OpeningStep::ProductionRecipes => self.open_production_recipes(state),
+            OpeningStep::Ownership => self.open_ownership(state),
+            OpeningStep::Companies => self.open_companies(state),
+            OpeningStep::RailwayCompanies => self.audit_railway_companies(state),
+            OpeningStep::Enterprises => self.open_enterprises(state),
+            OpeningStep::Merchants => self.open_merchants(state),
+            OpeningStep::InputCosts => self.open_input_costs(state),
+            OpeningStep::LandAccess => self.open_land_access(state),
+            OpeningStep::Demography => self.open_demography(state),
+            OpeningStep::Workplaces => self.open_workplaces(state),
+            OpeningStep::WorkingConditions => self.open_working_conditions(state),
+            OpeningStep::Identities => self.open_identities(state),
+            OpeningStep::Property => self.open_property(state),
+            OpeningStep::Landlords => self.open_landlords(state),
+            OpeningStep::FarmLand => self.open_farm_land(state),
+            OpeningStep::ConstructionStock => self.open_construction_stock(state),
+        }
+    }
+
+    fn open_finance(&self, mut state: State) -> Result<State> {
         if let Some(finance) = &self.config.finance {
             state.values.extend(finance.initial_values());
             state.initial_cash = add(state.initial_cash, finance.initial_cash()?)?;
         }
+        Ok(state)
+    }
+
+    fn open_production_recipes(&self, mut state: State) -> Result<State> {
         for actor in self.population_rows()..self.actors() {
             state.set_recipe(actor, self.production_recipe(actor, None)?);
         }
+        Ok(state)
+    }
+
+    fn open_ownership(&self, mut state: State) -> Result<State> {
         state.ownership = state
             .actors
             .firm_actors()
@@ -66,12 +102,24 @@ impl Scenario {
             }
             state.ownership[index] = ownership.clone();
         }
+        Ok(state)
+    }
+
+    fn open_companies(&self, mut state: State) -> Result<State> {
         state.companies = self.config.companies.clone();
         for company in &self.config.companies {
             company.initialize(&mut state)?;
         }
         company::CompanyRegistry::new(&state)?;
+        Ok(state)
+    }
+
+    fn audit_railway_companies(&self, state: State) -> Result<State> {
         self.config.railway.audit(&state)?;
+        Ok(state)
+    }
+
+    fn open_enterprises(&self, mut state: State) -> Result<State> {
         for actor in self.population_rows()..self.actors() {
             state.set_code(actor, enterprise::EnterpriseState::Operating);
             let owner = state.actors.at(actor).owner as usize;
@@ -81,6 +129,10 @@ impl Scenario {
                 AssignedRow::from(Some(actor)).word(),
             );
         }
+        Ok(state)
+    }
+
+    fn open_merchants(&self, mut state: State) -> Result<State> {
         for (model, merchant) in self
             .config
             .distributors
@@ -155,6 +207,10 @@ impl Scenario {
                 },
             );
         }
+        Ok(state)
+    }
+
+    fn open_input_costs(&self, mut state: State) -> Result<State> {
         for actor in self.population_rows()..self.actors() {
             state.retain_basic_recipe(actor);
             for (field, input) in [
@@ -167,6 +223,10 @@ impl Scenario {
                 }
             }
         }
+        Ok(state)
+    }
+
+    fn open_land_access(&self, mut state: State) -> Result<State> {
         if let Some(land) = &self.config.land_access {
             for index in 0..state.actors.len() {
                 state.set(Field::LandPlots, index, 0);
@@ -183,6 +243,10 @@ impl Scenario {
                 );
             }
         }
+        Ok(state)
+    }
+
+    fn open_demography(&self, mut state: State) -> Result<State> {
         match &self.cohorts {
             Some(layout) => layout.initialize(self, &mut state)?,
             None => {
@@ -190,6 +254,10 @@ impl Scenario {
                 state.initial_population = state.people.len() as u64;
             }
         }
+        Ok(state)
+    }
+
+    fn open_workplaces(&self, mut state: State) -> Result<State> {
         for actor in 0..state.actors.len() {
             state.set(Field::EquipmentCondition, actor, 1000);
             if let Some(firm) = self
@@ -211,6 +279,10 @@ impl Scenario {
                 state.set(Field::FoodPrice, actor, self.config.prices[2].into());
             }
         }
+        Ok(state)
+    }
+
+    fn open_working_conditions(&self, mut state: State) -> Result<State> {
         for setting in &self.config.working_conditions {
             let firm = self
                 .index_of(setting.firm)
@@ -227,6 +299,10 @@ impl Scenario {
                 setting.conditions.safety_provision.into(),
             );
         }
+        Ok(state)
+    }
+
+    fn open_identities(&self, mut state: State) -> Result<State> {
         state.next_identity = state
             .people
             .iter()
@@ -236,10 +312,22 @@ impl Scenario {
             .max(state.next_identity - 1)
             .checked_add(1)
             .context("person identity capacity exhausted")?;
+        Ok(state)
+    }
+
+    fn open_property(&self, mut state: State) -> Result<State> {
         if let Some(property) = &self.config.property {
             property.initialize(&mut state)?;
         }
+        Ok(state)
+    }
+
+    fn open_landlords(&self, mut state: State) -> Result<State> {
         landlords::initialize(self, &mut state)?;
+        Ok(state)
+    }
+
+    fn open_farm_land(&self, mut state: State) -> Result<State> {
         if let (Some(food), None) = (self.config.food, &self.config.property) {
             let mut land = food::FarmLand::new(self.config.land_access.as_ref());
             let farms = (self.population_rows()..state.actors.len())
@@ -255,7 +343,54 @@ impl Scenario {
                 state.set(Field::FarmHectares, actor, hectares);
             }
         }
+        Ok(state)
+    }
+
+    fn open_construction_stock(&self, mut state: State) -> Result<State> {
         state.retire_construction_stock(self.ring(), self.config.wage)?;
         Ok(state)
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OpeningStep {
+    Finance,
+    ProductionRecipes,
+    Ownership,
+    Companies,
+    RailwayCompanies,
+    Enterprises,
+    Merchants,
+    InputCosts,
+    LandAccess,
+    Demography,
+    Workplaces,
+    WorkingConditions,
+    Identities,
+    Property,
+    Landlords,
+    FarmLand,
+    ConstructionStock,
+}
+
+impl OpeningStep {
+    const ALL: [Self; 17] = [
+        Self::Finance,
+        Self::ProductionRecipes,
+        Self::Ownership,
+        Self::Companies,
+        Self::RailwayCompanies,
+        Self::Enterprises,
+        Self::Merchants,
+        Self::InputCosts,
+        Self::LandAccess,
+        Self::Demography,
+        Self::Workplaces,
+        Self::WorkingConditions,
+        Self::Identities,
+        Self::Property,
+        Self::Landlords,
+        Self::FarmLand,
+        Self::ConstructionStock,
+    ];
 }

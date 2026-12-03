@@ -1,5 +1,6 @@
 mod config;
 mod generation;
+mod memory;
 mod opening;
 mod setup;
 mod version;
@@ -8,9 +9,9 @@ use crate::{
     arithmetic::{DrawKey, DrawPurpose, hex},
     domain::{
         Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Good, InitialTotals, Market, Population,
-        Position, ProductionMethod, ProductionSite, ResourceRegion, State, SupplierCacheLayout,
-        Technique, calendar, cohorts, employment, enterprise, finance, food, industry, landlords,
-        prices, railway, research, resources, supply,
+        Position, ProductionMethod, ProductionSite, ResourceRegion, State, Technique, calendar,
+        cohorts, employment, enterprise, finance, food, industry, landlords, prices, railway,
+        resources, supply,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -205,105 +206,6 @@ impl Scenario {
                 .as_ref()
                 .map_or(0, finance::FinanceConfig::state_len)
     }
-    pub fn memory_estimate(&self) -> u64 {
-        let actors = self.actors() as u64;
-        let batch = u64::from(self.config.batch_size).min(actors);
-        let route_books = match self.config.commercial_networks {
-            enterprise::CommercialNetworks::Enabled
-            | enterprise::CommercialNetworks::Information => {
-                self.config.distributors.len()
-                    * Good::COUNT
-                    * super::commerce::listings::CACHE_WORDS
-            }
-            _ => 0,
-        };
-        self.state_len() as u64 * 8 * 2
-            + (self.state_len() as u64 * 2).div_ceil(512) * 8
-            + self
-                .config
-                .finance
-                .as_ref()
-                .map_or(0, finance::FinanceConfig::memory_estimate)
-            + self
-                .config
-                .research
-                .as_ref()
-                .map_or(0, research::ResearchConfig::memory_estimate)
-            + actors * 128
-            + (actors.div_ceil(128) + 1) * 4
-            + if self.aggregate_demography() {
-                actors * (16 * 8 + 4)
-            } else {
-                self.config.demography.people.len().max(
-                    self.config.population_size() as usize
-                        * self.config.demography.initial_household_members as usize,
-                ) as u64
-                    * 164
-            }
-            + actors * 80
-            + (super::wholesale::words(self.actors() - self.population_rows())
-                + super::wholesale::quote_words(self.actors() - self.population_rows())
-                + super::wholesale::fare_words(self.config.search_radius)) as u64
-                * 4
-            + if self.config.commercial_networks.is_disabled() {
-                0
-            } else {
-                (self.actors() - self.population_rows()).next_multiple_of(256) as u64
-                    * super::commerce::PORTFOLIO_WORDS as u64
-                    * 8
-                    + self.population_rows() as u64
-                        * super::commerce::HOUSEHOLD_FLOW_WORDS as u64
-                        * 8
-            }
-            + route_books as u64 * 4
-            + actors * SupplierCacheLayout::new(&self.initial_actors).extra_words as u64 * 4
-            + actors * 4
-            + u64::from(calendar::DAYS_PER_YEAR) * 4
-            + 12
-            + match self.config.railway.companies.is_empty() {
-                true => 0,
-                false => {
-                    let companies = self.config.railway.companies.len() as u64;
-                    let stations = self.config.railway.stations().len() as u64;
-                    let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
-                    let freight_actors = (actors + growth).next_multiple_of(growth);
-                    ((freight_actors + self.rail_geography.regions.len() as u64)
-                        * (railway::FREIGHT_RESOURCE_WORDS + 1) as u64
-                        + freight_actors
-                            * (railway::FREIGHT_ACCOUNT_WORDS
-                                + railway::FREIGHT_BOOKING_WORDS
-                                + railway::FREIGHT_QUEUE_WORDS
-                                + 4
-                                + 2 * (railway::FREIGHT_CLAIM_WORDS
-                                    + railway::FREIGHT_CLAIM_SORT_WORDS))
-                                as u64
-                        + match self.config.railway.route_storage(stations as usize) {
-                            railway::RouteStorage::Indexed => {
-                                let rows = self.config.railway.route_origins();
-                                (rows as u64 + 1) * stations * railway::RAIL_ROUTE_WORDS as u64
-                                    + companies * stations
-                                    + rows as u64
-                                    + stations
-                            }
-                            railway::RouteStorage::Dense => {
-                                companies * stations.pow(2) * railway::RAIL_ROUTE_WORDS as u64
-                            }
-                        }
-                        + 4 * stations.pow(2) * self.ring() as u64
-                        + companies.pow(2)
-                        + 2 * companies
-                        + 2
-                        + stations
-                        + 1
-                        + 2 * self.config.railway.segments.len() as u64
-                        + railway::FREIGHT_DISPATCH_WORDS as u64
-                        + railway::FREIGHT_PROGRESS_WORDS as u64)
-                        * 4
-                }
-            }
-            + batch * (16 * 8 * 4 + 16 * 4 * 3 + 28)
-            + 128 * 1024 * 1024
-    }
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hex(&Sha256::digest(serde_json::to_vec(&self.config)?)))
     }
@@ -318,8 +220,8 @@ impl Scenario {
                 .and_then(|source| self.member_source(source)),
             None => (1..=u64::from(self.config.population_size() + self.config.firms))
                 .contains(&identity)
-                .then(|| self.member_source((identity - 1) as usize))
-                .flatten(),
+                .then_some((identity - 1) as usize)
+                .and_then(|source| self.member_source(source)),
         }
     }
     pub fn identity(&self, index: usize) -> Option<u64> {
@@ -333,19 +235,14 @@ impl Scenario {
             .unwrap_or(u64::from(self.config.population_size() + self.config.firms) + 1)
     }
     fn source(&self, row: usize) -> usize {
-        match &self.cohorts {
-            Some(layout) => layout.source(row),
-            None => row,
-        }
+        self.cohorts().map_or(row, |layout| layout.source(row))
     }
     pub(super) fn row(&self, source: usize) -> usize {
         self.member_source(source).expect("registered source")
     }
     fn member_source(&self, source: usize) -> Option<usize> {
-        match &self.cohorts {
-            Some(layout) => layout.row(source),
-            None => Some(source),
-        }
+        self.cohorts()
+            .map_or(Some(source), |layout| layout.row(source))
     }
     pub fn technique(&self, index: usize) -> Technique {
         let actor = self.actor(index);
