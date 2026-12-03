@@ -274,19 +274,28 @@ impl Network {
     ) -> Self {
         let config = &scenario.config().railway;
         let geography = scenario.rail_geography();
+        let companies = CompanyBuffers::new(device, scenario, CompanyRecords::new(scenario, state));
         let topology = NetworkTopology::new(config, geography, stations);
         let tables = topology.route_tables(device, config.companies.len(), storage);
+        let freight = settlement::Buffers::new(
+            device,
+            match config.companies.is_empty() {
+                true => 0,
+                false => state.actors.len(),
+            },
+            geography.regions.len(),
+        );
+        let station_positions = device.tensor(
+            &stations
+                .iter()
+                .flat_map(|position| [position.x, position.y])
+                .collect::<Vec<_>>(),
+        );
+        let access = Self::station_access(device, state.actors.len());
         Self {
             availability: RouteAvailability::Available,
             firms: state.actors.firms() as u32,
-            freight: settlement::Buffers::new(
-                device,
-                match config.companies.is_empty() {
-                    true => 0,
-                    false => state.actors.len(),
-                },
-                geography.regions.len(),
-            ),
+            freight,
             topology: RailTopology {
                 indexing: tables.indexing,
                 nodes: stations.len() as u32,
@@ -296,12 +305,7 @@ impl Network {
                 segment_count: config.segments.len() as u32,
                 speed_multiplier: config.speed_multiplier,
                 length_unit: config.length_unit,
-                stations: device.tensor(
-                    &stations
-                        .iter()
-                        .flat_map(|position| [position.x, position.y])
-                        .collect::<Vec<_>>(),
-                ),
+                stations: station_positions,
                 station_companies: device.tensor(&tables.offsets),
                 segments: device.tensor(&topology.segments),
                 materials: device.tensor(
@@ -324,8 +328,8 @@ impl Network {
                 initial_actors: scenario.actors() as u32,
                 units_per_level: config.units_per_level,
             },
-            companies: CompanyBuffers::new(device, scenario, CompanyRecords::new(scenario, state)),
-            access: Self::station_access(device, state.actors.len()),
+            companies,
+            access,
         }
     }
 
@@ -338,12 +342,6 @@ impl Network {
         Self {
             availability: RouteAvailability::Available,
             firms: state.actors.firms() as u32,
-            freight: self.freight.updated(
-                device,
-                self.freight_actors(state.actors.len()),
-                self.topology.region_count as usize,
-            ),
-            topology: self.topology.clone(),
             companies: self.companies.updated(
                 device,
                 scenario,
@@ -355,6 +353,12 @@ impl Network {
                 true => self.access.clone(),
                 false => Self::station_access(device, state.actors.len()),
             },
+            freight: self.freight.updated(
+                device,
+                self.freight_actors(state.actors.len()),
+                self.topology.region_count as usize,
+            ),
+            topology: self.topology.clone(),
         }
     }
 
