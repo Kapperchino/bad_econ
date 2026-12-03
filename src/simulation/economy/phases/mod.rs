@@ -168,8 +168,8 @@ impl<'a> ActorDay<'a> {
             desired = demand;
         }
         if farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger) {
-            desired = farming::FarmProduction::new(
-                &mut economy.ledger,
+            desired = farming::FarmPlan::new(
+                &economy.ledger,
                 control,
                 farming::FarmSite::new(id, kind.output()),
                 day,
@@ -202,8 +202,8 @@ impl<'a> ActorDay<'a> {
             }
         }
         let budget = employment::ShiftBudget::new(&economy.ledger, control, id);
-        let funded = farming::FarmProduction::new(
-            &mut economy.ledger,
+        let funded = farming::FarmPlan::new(
+            &economy.ledger,
             control,
             farming::FarmSite::new(id, kind.output()),
             day,

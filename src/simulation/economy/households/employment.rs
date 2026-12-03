@@ -308,7 +308,7 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
             pay: wage * minutes,
         };
         let funded =
-            farming::FarmProduction::new(ledger, control, farming::FarmSite::new(firm, good), day)
+            farming::FarmPlan::new(&*ledger, control, farming::FarmSite::new(firm, good), day)
                 .funded_shifts(&budget);
         let rise = times32(increment * minutes, plan);
         let spare = positive(

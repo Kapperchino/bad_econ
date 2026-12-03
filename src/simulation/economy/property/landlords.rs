@@ -1,12 +1,18 @@
 use crate::domain::{
-    enterprise::EnterpriseState,
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
+use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::Kernel;
 use burn_wgpu::CubeTensor;
+
+word_layout!(RentalAccountRecord {
+    firm: u32 => FIRM,
+    start: u32 => START,
+    end: u32 => END,
+});
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum RentalStage {
@@ -145,8 +151,9 @@ pub(in crate::simulation::economy) fn maintenance_due(ledger: &Ledger<'_>, firm:
 #[cube]
 fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger.number(Field::MaintenanceDays, firm) == 0
-        && ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32)
+        && ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating)
 }
 
 #[cube]
@@ -157,7 +164,7 @@ pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u
         property::PropertySite::new(firm).consume(
             ledger,
             control,
-            comptime!(Good::Construction as u32),
+            good_word(Good::Construction),
             work,
         );
         ledger.increase(control, Field::MaintenanceWork, firm, work);
@@ -194,11 +201,14 @@ struct RentalGroup<'a> {
 #[cube]
 impl<'a> RentalGroup<'a> {
     fn new(config: &EconomyConfig, control: &'a [Atomic<u32>], group: u32) -> Self {
-        let base = (group * 3) as usize;
+        let account = RecordView::at(
+            &config.rental_accounts,
+            (group * comptime!(RentalAccountRecord::WORDS as u32)) as usize,
+        );
         RentalGroup::<'a> {
-            firm: config.rental_accounts[base],
-            start: config.rental_accounts[base + 1],
-            end: config.rental_accounts[base + 2],
+            firm: account.number(RentalAccountRecord::FIRM),
+            start: account.number(RentalAccountRecord::START),
+            end: account.number(RentalAccountRecord::END),
             control,
         }
     }
@@ -210,12 +220,13 @@ impl<'a> RentalGroup<'a> {
         property::PropertySite::new(firm).consume(
             ledger,
             control,
-            comptime!(Good::Housing as u32),
+            good_word(Good::Housing),
             expired,
         );
         let days = ledger.number(Field::MaintenanceDays, firm);
-        let operating = ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32);
+        let operating = ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
         let capacity = times32(
             ledger.number(Field::OccupiedPlots, firm),
             ledger.number(Field::OutputTicks, firm),
@@ -271,7 +282,7 @@ impl<'a> RentalGroup<'a> {
             property::PropertySite::new(firm).consume(
                 &mut economy.ledger,
                 control,
-                comptime!(Good::Housing as u32),
+                good_word(Good::Housing),
                 occupied,
             );
         }
@@ -406,8 +417,10 @@ impl<'a> RentalGroup<'a> {
         let available = positive(economy.ledger.value(Field::Cash, firm), upkeep);
         let owner = economy.actors.owner(firm);
         let interested = enterprises::expands(&*economy, firm);
-        let operating = economy.ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32);
+        let operating = economy
+            .ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
         if ready
             && operating
             && interested

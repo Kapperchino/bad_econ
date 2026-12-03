@@ -17,7 +17,7 @@ impl WorkReview {
     const EMPLOYER_WORD: u32 = WorkReview::Employer as u32;
 }
 
-const MOVING_FEE: u32 = 100;
+pub(in crate::simulation::economy) const MOVING_FEE: u32 = 100;
 
 word_layout!(LocalNeedsRecord {
     bread: u32 => BREAD,

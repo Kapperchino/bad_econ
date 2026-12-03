@@ -1,13 +1,14 @@
-use crate::domain::food::WheatHusbandry;
+use crate::domain::{codes::word_codes, enterprise::EnterpriseModel, food::WheatHusbandry};
 use crate::simulation::economy::*;
 
-#[repr(u32)]
-#[derive(Clone, Copy)]
-enum CropStage {
-    Dormant,
-    Growing,
-    Harvesting,
-    Continuous,
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum CropStage {
+        Dormant = 0,
+        Growing = 1,
+        Harvesting = 2,
+        Continuous = 3,
+    }
 }
 
 #[derive(CubeType)]
@@ -22,7 +23,7 @@ pub(in crate::simulation) struct CropCalendar {
 pub(in crate::simulation::economy) struct CropDay {
     harvest_days: u32,
     elapsed: u32,
-    stage: u32,
+    stage: Code<CropStage>,
     wheat_rotation: bool,
     pub growing_days: u32,
     pub year: u32,
@@ -42,7 +43,7 @@ impl CropCalendar {
     pub fn paid_days(&self, good: u32) -> u32 {
         let days = self.growing_days;
         select(
-            self.wheat_rotation && good == comptime!(Good::Grain as u32),
+            self.wheat_rotation && good == good_word(Good::Grain),
             days + ceildiv(days, comptime!(WheatHusbandry::HARVEST_WORK_PER_PACKET)),
             days,
         )
@@ -50,14 +51,14 @@ impl CropCalendar {
 
     pub(in crate::simulation::economy) fn on(&self, day: u32) -> CropDay {
         let elapsed = (day % 365 + 365 - self.harvest_start) % 365;
-        let selected = select(
+        let selected = Code::<CropStage>::select(
             elapsed >= 365 - self.growing_days,
-            comptime!(CropStage::Growing as u32),
-            comptime!(CropStage::Dormant as u32),
+            Code::<CropStage>::of(CropStage::Growing),
+            Code::<CropStage>::of(CropStage::Dormant),
         );
-        let selected = select(
+        let selected = Code::<CropStage>::select(
             elapsed < self.harvest_days,
-            comptime!(CropStage::Harvesting as u32),
+            Code::<CropStage>::of(CropStage::Harvesting),
             selected,
         );
         CropDay {
@@ -65,9 +66,9 @@ impl CropCalendar {
             elapsed,
             year: day / 365 + u32::cast_from(day % 365 >= self.harvest_start) + 1,
             growing_days: self.growing_days,
-            stage: select(
+            stage: Code::<CropStage>::select(
                 self.harvest_days == 365,
-                comptime!(CropStage::Continuous as u32),
+                Code::<CropStage>::of(CropStage::Continuous),
                 selected,
             ),
             wheat_rotation: self.wheat_rotation,
@@ -78,15 +79,15 @@ impl CropCalendar {
 #[cube]
 impl CropDay {
     fn continuous(&self) -> bool {
-        self.stage == comptime!(CropStage::Continuous as u32)
+        self.stage.is(CropStage::Continuous)
     }
 
     pub fn cultivating(&self) -> bool {
-        self.stage == comptime!(CropStage::Growing as u32) || self.continuous()
+        self.stage.is(CropStage::Growing) || self.continuous()
     }
 
     pub fn harvesting(&self) -> bool {
-        self.stage == comptime!(CropStage::Harvesting as u32) || self.continuous()
+        self.stage.is(CropStage::Harvesting) || self.continuous()
     }
 
     pub fn days_to_harvest(&self) -> u32 {
@@ -98,7 +99,7 @@ impl CropDay {
     }
 
     fn rotates_wheat(&self, good: u32) -> bool {
-        self.wheat_rotation && good == comptime!(Good::Grain as u32)
+        self.wheat_rotation && good == good_word(Good::Grain)
     }
 
     pub fn fieldwork(&self, good: u32) -> bool {
@@ -157,12 +158,15 @@ impl FarmSite {
     }
 
     pub fn is_farm(&self, ledger: &Ledger<'_>) -> bool {
-        harvested_crop(self.good) && ledger.number(Field::EnterpriseModel, self.actor) == 0
+        harvested_crop(self.good)
+            && ledger
+                .code::<EnterpriseModel>(self.actor)
+                .is(EnterpriseModel::Producer)
     }
 
     pub fn sells_direct(&self, ledger: &Ledger<'_>) -> bool {
         let required = ticks(comptime!(WheatHusbandry::DIRECT_MILL_HECTARES), 0);
-        self.good == comptime!(Good::Grain as u32)
+        self.good == good_word(Good::Grain)
             && !lt(
                 ledger.value(Field::OccupiedPlots, self.actor),
                 positive(required, ledger.value(Field::FarmHectares, self.actor)),
@@ -223,24 +227,24 @@ pub(in crate::simulation::economy) struct FarmOutput {
 }
 
 #[derive(CubeType)]
-pub(in crate::simulation::economy) struct FarmProduction<'a> {
-    ledger: Ledger<'a>,
+pub(in crate::simulation::economy) struct FarmPlan<'a, 'b> {
+    ledger: &'a Ledger<'b>,
     control: &'a [Atomic<u32>],
     site: FarmSite,
     day: CropDay,
 }
 
 #[cube]
-impl<'a> FarmProduction<'a> {
+impl<'a, 'b> FarmPlan<'a, 'b> {
     pub fn new(
-        ledger: &'a mut Ledger<'_>,
+        ledger: &'a Ledger<'b>,
         control: &'a [Atomic<u32>],
         site: FarmSite,
         day: u32,
     ) -> Self {
         let date = CropCalendar::new(ledger.config).on(day);
-        FarmProduction::<'a> {
-            ledger: Ledger::new(ledger.words, ledger.config),
+        FarmPlan::<'a, 'b> {
+            ledger,
             control,
             site,
             day: date,
@@ -250,7 +254,7 @@ impl<'a> FarmProduction<'a> {
     pub fn funded_shifts(&self, budget: &employment::ShiftBudget) -> Ticks {
         let actor = self.site.actor;
         let control = self.control;
-        let ledger = &self.ledger;
+        let ledger = self.ledger;
         let good = self.site.good;
         let config = ledger.config;
         let mut funded = divide(budget.cash, budget.pay);
@@ -280,7 +284,7 @@ impl<'a> FarmProduction<'a> {
     pub fn starts(&self) -> Ticks {
         let actor = self.site.actor;
         let control = self.control;
-        let ledger = &self.ledger;
+        let ledger = self.ledger;
         let good = self.site.good;
         let config = ledger.config;
         let demand = ledger.value(Field::Demand, actor);
@@ -289,13 +293,17 @@ impl<'a> FarmProduction<'a> {
         let target = times(buffered, days + 365).record(control);
         let standing = ledger.value(Field::CropWork, actor);
         let pending = HarvestYield::new(&self.day).quantity(control, standing);
-        let available = plus(ledger.value_at(good, actor), pending).record(control);
+        let available = plus(
+            ledger.good_value(GoodAccount::Inventory, good, actor),
+            pending,
+        )
+        .record(control);
         let mut required = positive(target, available);
         let mut recurring = proposed_starts(
             KernelStarts {
                 coverage: u32::cast_from(config.coverage),
                 demand: buffered,
-                finished: ledger.value_at(good, actor),
+                finished: ledger.good_value(GoodAccount::Inventory, good, actor),
                 pipeline: ledger.value(Field::Pipeline, actor),
             },
             control,
@@ -319,10 +327,7 @@ impl<'a> FarmProduction<'a> {
             365,
         );
         let remaining = max(min(days, self.day.growing_days), 1);
-        let daily = divide(
-            plus(work, ticks(remaining - 1, 0)).record(control),
-            remaining,
-        );
+        let daily = divide_up(work, remaining, control);
         let desired = select(
             self.day.cultivating(),
             select(self.day.continuous(), recurring, daily),
@@ -330,9 +335,35 @@ impl<'a> FarmProduction<'a> {
         );
         if self.day.rotates_wheat(good) && self.day.harvesting() && !self.day.continuous() {
             let pace = comptime!(WheatHusbandry::HARVEST_WORK_PER_PACKET);
-            divide(plus(standing, ticks(pace - 1, 0)).record(control), pace)
+            divide_up(standing, pace, control)
         } else {
             desired
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation::economy) struct FarmProduction<'a> {
+    ledger: Ledger<'a>,
+    control: &'a [Atomic<u32>],
+    site: FarmSite,
+    day: CropDay,
+}
+
+#[cube]
+impl<'a> FarmProduction<'a> {
+    pub fn new(
+        ledger: &'a mut Ledger<'_>,
+        control: &'a [Atomic<u32>],
+        site: FarmSite,
+        day: u32,
+    ) -> Self {
+        let date = CropCalendar::new(ledger.config).on(day);
+        FarmProduction::<'a> {
+            ledger: Ledger::new(ledger.words, ledger.config),
+            control,
+            site,
+            day: date,
         }
     }
 
@@ -389,47 +420,45 @@ impl<'a> FarmProduction<'a> {
         }
         let ledger = &mut self.ledger;
         let mut unscaled = available;
-        let finished = if crop
-            && ready
-            && config.wheat_kg_per_hectare > 0
-            && good == comptime!(Good::Grain as u32)
-        {
-            let previous = self.site.harvested(&*ledger, self.day.year);
-            let maximum = if self.day.rotates_wheat(good) {
-                self.site.rotation_yield(&*ledger, control)
+        let finished =
+            if crop && ready && config.wheat_kg_per_hectare > 0 && good == good_word(Good::Grain) {
+                let previous = self.site.harvested(&*ledger, self.day.year);
+                let maximum = if self.day.rotates_wheat(good) {
+                    self.site.rotation_yield(&*ledger, control)
+                } else {
+                    let method = ledger.number(Field::ActiveMethod, actor);
+                    let yield_per_hectare =
+                        config.wheat_kg_per_hectare * select(method > 0, 2u32, 1u32);
+                    times(self.site.hectares(&*ledger, control), yield_per_hectare).record(control)
+                };
+                let remaining = positive(maximum, previous);
+                unscaled = minimum(available, remaining);
+                let scaled =
+                    property::PropertySite::new(actor).scale_output(ledger, control, unscaled);
+                let finished = select(
+                    self.day.rotates_wheat(good),
+                    minimum(scaled, remaining),
+                    scaled,
+                );
+                if self.day.rotates_wheat(good) && equal(finished, remaining) {
+                    ledger.set_number(Field::CropWork, actor, 0);
+                }
+                ledger.set_number(Field::HarvestYear, actor, self.day.year);
+                let total = plus(
+                    previous,
+                    select(self.day.rotates_wheat(good), finished, unscaled),
+                )
+                .record(control);
+                ledger.set(Field::HarvestedThisYear, actor, total);
+                finished
+            } else if comptime!(config.historical_mills == Feature::Enabled)
+                && good == good_word(Good::Flour)
+                && !pricing::merchant(&*ledger, actor)
+            {
+                available
             } else {
-                let method = ledger.number(Field::ActiveMethod, actor);
-                let yield_per_hectare =
-                    config.wheat_kg_per_hectare * select(method > 0, 2u32, 1u32);
-                times(self.site.hectares(&*ledger, control), yield_per_hectare).record(control)
+                property::PropertySite::new(actor).scale_output(ledger, control, available)
             };
-            let remaining = positive(maximum, previous);
-            unscaled = minimum(available, remaining);
-            let scaled = property::PropertySite::new(actor).scale_output(ledger, control, unscaled);
-            let finished = select(
-                self.day.rotates_wheat(good),
-                minimum(scaled, remaining),
-                scaled,
-            );
-            if self.day.rotates_wheat(good) && equal(finished, remaining) {
-                ledger.set_number(Field::CropWork, actor, 0);
-            }
-            ledger.set_number(Field::HarvestYear, actor, self.day.year);
-            let total = plus(
-                previous,
-                select(self.day.rotates_wheat(good), finished, unscaled),
-            )
-            .record(control);
-            ledger.set(Field::HarvestedThisYear, actor, total);
-            finished
-        } else if comptime!(config.historical_mills == Feature::Enabled)
-            && good == comptime!(Good::Flour as u32)
-            && !pricing::merchant(&*ledger, actor)
-        {
-            available
-        } else {
-            property::PropertySite::new(actor).scale_output(ledger, control, available)
-        };
         FarmOutput { unscaled, finished }
     }
 }
