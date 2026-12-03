@@ -1,10 +1,11 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScanPopulation {
-    Original,
-    Stocked,
+    Original = 0,
+    Stocked = 1,
+}
 }
 
 #[cube]
@@ -77,10 +78,10 @@ impl SearchInput {
                     stocked = empty_suppliers.stocked_count();
                     affordable = empty_suppliers.affordable(purchasing_power);
                 }
-                let population = select(
+                let population = Code::<ScanPopulation>::select(
                     indexed && stocked * 2 < spatial[cells as usize] && empty_suppliers.compacted(),
-                    comptime!(ScanPopulation::Stocked as u32),
-                    comptime!(ScanPopulation::Original as u32),
+                    Code::<ScanPopulation>::of(ScanPopulation::Stocked),
+                    Code::<ScanPopulation>::of(ScanPopulation::Original),
                 );
                 let mut y = select(stocked > 0 && affordable, rows.first, side);
                 while y <= rows.last && remaining_quotes > 0 {
@@ -93,7 +94,7 @@ impl SearchInput {
                         let mut length = original_length;
                         let mut cursor =
                             (parameters.settlement_rotation + id) % max(original_length, 1);
-                        if population == comptime!(ScanPopulation::Stocked as u32) {
+                        if population.is(ScanPopulation::Stocked) {
                             length = stocked;
                             cursor = empty_suppliers.stock_cursor(&*searches, stocked, cursor);
                         }
@@ -124,9 +125,7 @@ impl SearchInput {
                             let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let mut skipped = 0u32;
-                            if stride == 1
-                                && population == comptime!(ScanPopulation::Original as u32)
-                            {
+                            if stride == 1 && population.is(ScanPopulation::Original) {
                                 let unavailable = if indexed {
                                     index::SupplierBlock::new(scratch, config, block)
                                         .skip_stocked(&location, purchasing_power)
@@ -178,9 +177,7 @@ impl SearchInput {
                                                 position - length,
                                             );
                                             let mut member = begin + slot;
-                                            if population
-                                                == comptime!(ScanPopulation::Stocked as u32)
-                                            {
+                                            if population.is(ScanPopulation::Stocked) {
                                                 member = Columns::<ConsumerColumn>::new(
                                                     &*searches,
                                                     config.actors,
@@ -200,9 +197,7 @@ impl SearchInput {
                                             );
                                             let seller_x = shops.get(ShopColumn::X, member);
                                             let seller_y = shops.get(ShopColumn::Y, member);
-                                            max(px, seller_x) - min(px, seller_x)
-                                                + max(py, seller_y)
-                                                - min(py, seller_y)
+                                            location.distance_to(seller_x, seller_y)
                                         } else {
                                             economy.actors.distance(id, firm)
                                         };
@@ -265,7 +260,7 @@ impl SearchInput {
                     let cacheable = cells == 1
                         && empty_suppliers.cache_fits(&*searches)
                         && (stocked == 0
-                            || parameters.traded_good() != comptime!(Good::Bread as u32)
+                            || parameters.traded_good() != good_word(Good::Bread)
                                 && empty_suppliers.compacted());
                     let mut region = 0u32;
                     let mut local = false;

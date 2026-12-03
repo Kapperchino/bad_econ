@@ -53,21 +53,17 @@ pub(in crate::simulation::economy) fn staple(
     let config = economy.ledger.config;
     let actors = &economy.actors;
     let good = parameters.traded_good();
-    let mut proposal = MarketProposal {
-        peer: NO_ACTOR,
-        quantity: zero(),
-        trip: 0,
-    };
+    let mut proposal = MarketProposal::none();
     let dealer = pricing::distributor(&economy.ledger, buyer);
     if dealer
-        && (good == Good::Grain as u32
-            || (good == Good::Bread as u32 && comptime!(config.home_mode == Feature::Enabled))
+        && (good == good_word(Good::Grain)
+            || (good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Enabled))
             || (comptime!(matches!(
                 config.commercial_networks,
                 crate::domain::enterprise::CommercialNetworks::Enabled
-            )) && good != Good::Construction as u32
-                && good != Good::Housing as u32
-                && good != Good::Railway as u32))
+            )) && good != good_word(Good::Construction)
+                && good != good_word(Good::Housing)
+                && good != good_word(Good::Railway)))
     {
         let seller = market::farm_offers::sender(config, buyer, parameters.settlement_rotation);
         if seller < config.actors {
@@ -96,7 +92,7 @@ pub(in crate::simulation::economy) fn staple(
                 && config.home_mode == Feature::Enabled
                 && config.economy == crate::domain::Economy::Industrial
         )
-        && (good == Good::Grain as u32 || good == Good::Flour as u32)
+        && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
     {
         let base = config.query_members();
         let tile = tile(config, actors, buyer);
@@ -208,8 +204,7 @@ impl SearchInput {
                 let shops = Columns::<ShopColumn>::new(&self.searches, config.actors);
                 let x = shops.get(ShopColumn::X, next);
                 let y = shops.get(ShopColumn::Y, next);
-                let trip = max(location.x, x) - min(location.x, x) + max(location.y, y)
-                    - min(location.y, y);
+                let trip = location.distance_to(x, y);
                 let supply = index::Supply::load(&self.scratch, next);
                 if trip <= config.search_radius
                     && !lt(demand.purchasing_power, ticks(supply.quote, 0))
@@ -284,7 +279,7 @@ impl SearchInput {
                             buyer,
                             seller,
                             trip,
-                            buyer_access: self.config.railway.access[buyer as usize * 2 + 1],
+                            buyer_access: rail_access(&self.config, buyer),
                         };
                         if delivery.may_book(&self.config) {
                             self.control[INPUT_RAIL_WORD].store(1);

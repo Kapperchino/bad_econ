@@ -1,6 +1,7 @@
 use super::*;
 use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
+use crate::simulation::storage::rows::word_layout;
 use burn_wgpu::CubeTensor;
 
 pub(in crate::simulation) struct Procurement {
@@ -12,7 +13,86 @@ pub(in crate::simulation) struct ProcurementReport {
     pub(in crate::simulation) sampled_alternative_units: u128,
 }
 
-const ALTERNATIVE_WORDS: usize = 4;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct WideWord {
+    low: u32,
+    high: u32,
+}
+
+impl WideWord {
+    fn value(self) -> u64 {
+        u64::from(self.low) | (u64::from(self.high) << 32)
+    }
+
+    fn units(self) -> u128 {
+        u128::from(self.value())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ClosingStock {
+    physical: WideWord,
+    sellable: WideWord,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BuyerRecord {
+    wanted: WideWord,
+    delivered: WideWord,
+    budget: WideWord,
+}
+
+word_layout!(struct Alternative {
+    seller: u32 => SELLER,
+    units: WideWord => UNITS,
+    margin_rejected: u32 => MARGIN_REJECTED,
+});
+
+const BUYER_WORDS: usize = size_of::<BuyerRecord>() / size_of::<u32>();
+const STOCK_WORDS: usize = size_of::<ClosingStock>() / size_of::<u32>();
+
+#[derive(Default)]
+struct StockTotals {
+    physical: u128,
+    sellable: u128,
+}
+
+impl StockTotals {
+    fn add(self, stock: &ClosingStock) -> Self {
+        Self {
+            physical: self.physical + stock.physical.units(),
+            sellable: self.sellable + stock.sellable.units(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct DemandTotals {
+    demand: u128,
+    shipped: u128,
+    buyers: usize,
+    satisfied: usize,
+}
+
+impl DemandTotals {
+    fn add(self, record: &BuyerRecord) -> Self {
+        let wanted = record.wanted.value();
+        let units = record.delivered.value();
+        Self {
+            demand: self.demand + u128::from(wanted),
+            shipped: self.shipped + u128::from(units),
+            buyers: self.buyers + usize::from(wanted > 0),
+            satisfied: self.satisfied + usize::from(wanted > 0 && units >= wanted),
+        }
+    }
+
+    fn missing(&self) -> u128 {
+        self.demand.saturating_sub(self.shipped)
+    }
+}
 
 #[derive(Default)]
 struct BakeryFills {
@@ -23,10 +103,81 @@ struct BakeryFills {
     margin_without_alternative: usize,
 }
 
+impl BakeryFills {
+    fn requested(self, record: &BuyerRecord) -> Self {
+        let wanted = record.wanted.value();
+        Self {
+            buyers: self.buyers + usize::from(wanted > 0),
+            demand: self.demand + u128::from(wanted),
+            shipped: self.shipped + record.delivered.units(),
+            ..self
+        }
+    }
+
+    fn probed(self, choice: &Alternative) -> Self {
+        let rejected = choice.margin_rejected > 0;
+        Self {
+            margin_rejected: self.margin_rejected + usize::from(rejected),
+            margin_without_alternative: self.margin_without_alternative
+                + usize::from(rejected && choice.seller == NO_ACTOR),
+            ..self
+        }
+    }
+}
+
+struct ProcurementLine<'a> {
+    day: u64,
+    good: Good,
+    demand: &'a DemandTotals,
+    stock: &'a StockTotals,
+    report: &'a ProcurementReport,
+}
+
+impl std::fmt::Display for ProcurementLine<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "PROCUREMENT day={} good={:?} demand={} shipped={} buyers={} satisfied={} inventory={} sellable={} physical_gap={} alternative_units={}",
+            self.day,
+            self.good,
+            self.demand.demand,
+            self.demand.shipped,
+            self.demand.buyers,
+            self.demand.satisfied,
+            self.stock.physical,
+            self.stock.sellable,
+            self.report.scarcity_lower_bound,
+            self.report.sampled_alternative_units
+        )
+    }
+}
+
+struct StapleFlourFills<'a> {
+    day: u64,
+    fills: &'a BakeryFills,
+}
+
+impl std::fmt::Display for StapleFlourFills<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "STAPLE_FLOUR_FILLS day={} buyers={} requested={} shipped={} closing_probe_margin_rejected_buyers={} closing_probe_margin_rejected_without_alternative={}",
+            self.day,
+            self.fills.buyers,
+            self.fills.demand,
+            self.fills.shipped,
+            self.fills.margin_rejected,
+            self.fills.margin_without_alternative,
+        )
+    }
+}
+
 impl Procurement {
     pub(in crate::simulation) fn new(sim: &Simulation) -> Self {
         Self {
-            buyers: sim.device.tensor(&vec![0; 6 * sim.config.actors as usize]),
+            buyers: sim
+                .device
+                .tensor(&vec![0; BUYER_WORDS * sim.config.actors as usize]),
         }
     }
 
@@ -63,153 +214,151 @@ impl Procurement {
     ) -> anyhow::Result<ProcurementReport> {
         let device = &sim.device;
         let actors = sim.config.actors as usize;
-        let supply = device.empty(4 * actors);
-        let dim = CubeDim::new_1d(device.workgroup);
+        let supply = device.empty(STOCK_WORDS * actors);
         closing_stock::launch(
             &device.client,
             device.count(actors),
-            dim,
+            CubeDim::new_1d(device.workgroup),
             sim.state.buffer_arg(),
             sim.actors.buffer_arg(),
             sim.config.commercial_launch(),
             supply.buffer_arg(),
             good as u32,
         );
-        let [stock, buyers] =
-            device.read_prefixes([(&supply, 4 * actors), (&self.buyers, 6 * actors)])?;
-        let amounts = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
-        let mut physical = 0u128;
-        let mut available = 0u128;
-        let mut sellers = Vec::new();
-        for (actor, row) in stock.chunks_exact(4).enumerate() {
-            physical += u128::from(amounts(row[0], row[1]));
-            let sellable = amounts(row[2], row[3]);
-            available += u128::from(sellable);
-            if sellable > 0 {
-                sellers.push(actor as u32);
-            }
-        }
-        let mut demand = 0u128;
-        let mut delivered = 0u128;
-        let mut active = 0usize;
-        let mut satisfied = 0usize;
-        for row in buyers.chunks_exact(6) {
-            let wanted = amounts(row[0], row[1]);
-            let units = amounts(row[2], row[3]);
-            demand += u128::from(wanted);
-            delivered += u128::from(units);
-            active += usize::from(wanted > 0);
-            satisfied += usize::from(wanted > 0 && units >= wanted);
-        }
-        let missing = demand.saturating_sub(delivered);
-        let bakery_rows = if good == Good::Flour && sim.profiling(ProfileChannel::StapleProcurement)
-        {
-            use crate::domain::enterprise::EnterpriseModel;
-            let first = sim.config.first_firm as usize;
-            let models = device.read_range(
-                &sim.state,
-                2 * (Field::EnterpriseModel as usize * sim.config.state_stride as usize + first),
-                2 * (actors - first),
-            )?;
-            Some(
-                models
-                    .chunks_exact(2)
-                    .enumerate()
-                    .filter_map(|(index, row)| {
-                        let actor = first + index;
-                        (row[0] == EnterpriseModel::Producer as u32
-                            && sim.actors().kind(actor)
-                                == crate::domain::ActorKind::Firm(Good::Bread))
-                        .then_some(actor)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            None
+        let [stock_words, buyer_words] = device.read_prefixes([
+            (&supply, STOCK_WORDS * actors),
+            (&self.buyers, BUYER_WORDS * actors),
+        ])?;
+        let stock: &[ClosingStock] = bytemuck::cast_slice(&stock_words);
+        let records: &[BuyerRecord] = bytemuck::cast_slice(&buyer_words);
+        let stocked = stock.iter().fold(StockTotals::default(), StockTotals::add);
+        let sellers = stock
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.sellable.value() > 0)
+            .map(|(actor, _)| actor as u32)
+            .collect::<Vec<_>>();
+        let demand = records
+            .iter()
+            .fold(DemandTotals::default(), DemandTotals::add);
+        let missing = demand.missing();
+        let bakeries = match (good, sim.profiling(ProfileChannel::StapleProcurement)) {
+            (Good::Flour, true) => Some(bakery_rows(sim)?),
+            _ => None,
         };
-        let mut bakery = BakeryFills::default();
-        if let Some(rows) = &bakery_rows {
-            for &actor in rows {
-                let row = &buyers[6 * actor..];
-                let wanted = amounts(row[0], row[1]);
-                bakery.buyers += usize::from(wanted > 0);
-                bakery.demand += u128::from(wanted);
-                bakery.shipped += u128::from(amounts(row[2], row[3]));
-            }
-        }
-        let mut alternatives = 0u128;
-        if missing > 0 && !sellers.is_empty() {
-            let candidates = device.tensor(&sellers);
-            let result = device.empty(ALTERNATIVE_WORDS * actors);
-            let faults = device.tensor(&[0; CONTROL_WORDS]);
-            let params = sim.parameters(
-                crate::domain::Phase::ProvisionPurchase,
-                crate::domain::Market::Input(good),
-                0,
-                actors,
-            )?;
-            probe_alternatives::launch(
-                &device.client,
-                device.count(actors),
-                dim,
-                sim.state.buffer_arg(),
-                sim.actors.buffer_arg(),
-                sim.config.commercial_launch(),
-                self.buyers.buffer_arg(),
-                candidates.buffer_arg(),
-                faults.buffer_arg(),
-                result.buffer_arg(),
-                params.launch(),
-            );
-            let [choices, status] = device.read_prefixes([
-                (&result, ALTERNATIVE_WORDS * actors),
-                (&faults, CONTROL_WORDS),
-            ])?;
-            crate::simulation::storage::flags::FaultFlags::read(&status)?.into_result()?;
-            let mut wanted = vec![0u128; actors];
-            for choice in choices
-                .chunks_exact(ALTERNATIVE_WORDS)
-                .filter(|r| r[0] != NO_ACTOR)
-            {
-                wanted[choice[0] as usize] += u128::from(amounts(choice[1], choice[2]));
-            }
-            if let Some(rows) = &bakery_rows {
-                for &actor in rows {
-                    let choice = &choices[ALTERNATIVE_WORDS * actor..];
-                    bakery.margin_rejected += usize::from(choice[3] > 0);
-                    bakery.margin_without_alternative +=
-                        usize::from(choice[3] > 0 && choice[0] == NO_ACTOR);
-                }
-            }
-            alternatives = wanted
-                .into_iter()
-                .zip(stock.chunks_exact(4))
-                .map(|(q, s)| q.min(u128::from(amounts(s[2], s[3]))))
-                .sum();
-        }
+        let requested = bakeries.as_ref().map(|rows| {
+            rows.iter()
+                .map(|&actor| &records[actor])
+                .fold(BakeryFills::default(), BakeryFills::requested)
+        });
+        let probes = match (missing > 0, sellers.is_empty()) {
+            (true, false) => Some(self.probe_alternatives(sim, good, &sellers)?),
+            _ => None,
+        };
+        let alternatives = probes
+            .as_ref()
+            .map(|choices| sampled_alternatives(choices, stock, actors))
+            .unwrap_or(0);
+        let bakery = requested.map(|fills| match (&probes, &bakeries) {
+            (Some(choices), Some(rows)) => rows
+                .iter()
+                .map(|&actor| &choices[actor])
+                .fold(fills, BakeryFills::probed),
+            _ => fills,
+        });
         let report = ProcurementReport {
-            scarcity_lower_bound: missing.saturating_sub(physical),
+            scarcity_lower_bound: missing.saturating_sub(stocked.physical),
             sampled_alternative_units: alternatives,
         };
+        let day = sim.day + 1;
         eprintln!(
-            "PROCUREMENT day={} good={good:?} demand={demand} shipped={delivered} buyers={active} satisfied={satisfied} inventory={physical} sellable={available} physical_gap={} alternative_units={}",
-            sim.day + 1,
-            report.scarcity_lower_bound,
-            report.sampled_alternative_units
+            "{}",
+            ProcurementLine {
+                day,
+                good,
+                demand: &demand,
+                stock: &stocked,
+                report: &report,
+            }
         );
-        if bakery_rows.is_some() {
-            eprintln!(
-                "STAPLE_FLOUR_FILLS day={} buyers={} requested={} shipped={} closing_probe_margin_rejected_buyers={} closing_probe_margin_rejected_without_alternative={}",
-                sim.day + 1,
-                bakery.buyers,
-                bakery.demand,
-                bakery.shipped,
-                bakery.margin_rejected,
-                bakery.margin_without_alternative,
-            );
+        if let Some(fills) = &bakery {
+            eprintln!("{}", StapleFlourFills { day, fills });
         }
         Ok(report)
     }
+
+    fn probe_alternatives(
+        &self,
+        sim: &Simulation,
+        good: Good,
+        sellers: &[u32],
+    ) -> anyhow::Result<Vec<Alternative>> {
+        let device = &sim.device;
+        let actors = sim.config.actors as usize;
+        let candidates = device.tensor(sellers);
+        let result = device.empty(Alternative::WORDS * actors);
+        let faults = device.tensor(&[0; CONTROL_WORDS]);
+        let params = sim.parameters(
+            crate::domain::Phase::ProvisionPurchase,
+            crate::domain::Market::Input(good),
+            0,
+            actors,
+        )?;
+        probe_alternatives::launch(
+            &device.client,
+            device.count(actors),
+            CubeDim::new_1d(device.workgroup),
+            sim.state.buffer_arg(),
+            sim.actors.buffer_arg(),
+            sim.config.commercial_launch(),
+            self.buyers.buffer_arg(),
+            candidates.buffer_arg(),
+            faults.buffer_arg(),
+            result.buffer_arg(),
+            params.launch(),
+        );
+        let [choices, status] = device.read_prefixes([
+            (&result, Alternative::WORDS * actors),
+            (&faults, CONTROL_WORDS),
+        ])?;
+        crate::simulation::storage::flags::FaultFlags::read(&status)?.into_result()?;
+        Ok(bytemuck::cast_slice(&choices).to_vec())
+    }
+}
+
+fn bakery_rows(sim: &Simulation) -> anyhow::Result<Vec<usize>> {
+    use crate::domain::enterprise::EnterpriseModel;
+    let first = sim.config.first_firm as usize;
+    let actors = sim.config.actors as usize;
+    let models = sim.device.read_range(
+        &sim.state,
+        2 * (Field::EnterpriseModel as usize * sim.config.state_stride as usize + first),
+        2 * (actors - first),
+    )?;
+    Ok(models
+        .chunks_exact(2)
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let actor = first + index;
+            (row[0] == EnterpriseModel::Producer as u32
+                && sim.actors().kind(actor) == crate::domain::ActorKind::Firm(Good::Bread))
+            .then_some(actor)
+        })
+        .collect())
+}
+
+fn sampled_alternatives(choices: &[Alternative], stock: &[ClosingStock], actors: usize) -> u128 {
+    choices
+        .iter()
+        .filter(|choice| choice.seller != NO_ACTOR)
+        .fold(vec![0u128; actors], |mut wanted, choice| {
+            wanted[choice.seller as usize] += choice.units.units();
+            wanted
+        })
+        .into_iter()
+        .zip(stock)
+        .map(|(quantity, row)| quantity.min(row.sellable.units()))
+        .sum()
 }
 
 #[cube(launch)]
@@ -326,11 +475,11 @@ fn probe_alternatives(
                 }
             }
         }
-        let result = buyer as usize * comptime!(ALTERNATIVE_WORDS);
-        results[result] = seller;
-        results[result + 1] = units as u32;
-        results[result + 2] = (units >> 32) as u32;
-        results[result + 3] = u32::cast_from(margin_rejected);
+        let result = buyer as usize * comptime!(Alternative::WORDS);
+        results[result + Alternative::SELLER] = seller;
+        results[result + Alternative::UNITS] = units as u32;
+        results[result + Alternative::UNITS + 1] = (units >> 32) as u32;
+        results[result + Alternative::MARGIN_REJECTED] = u32::cast_from(margin_rejected);
     }
 }
 

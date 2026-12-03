@@ -1,7 +1,8 @@
 use super::*;
 use crate::simulation::storage::rows::{Columns, ColumnsMut};
 
-#[derive(CubeType)]
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub(super) struct BuyerDemand {
     pub wanted: Ticks,
     pub purchasing_power: Ticks,

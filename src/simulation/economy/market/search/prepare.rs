@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -96,34 +97,39 @@ impl SearchInput {
             let mut wanted = ticks(0u32, 0u32);
             let household_demand = match comptime!(parameters.market) {
                 MarketFlag::Input(_) => {
-                    let farm_inputs = (good == comptime!(Good::Grain as u32)
-                        || good == comptime!(Good::Flour as u32))
+                    let farm_inputs = (good == good_word(Good::Grain)
+                        || good == good_word(Good::Flour))
                         && food::HomeKitchen::available(&economy.ledger, id)
                         && economy.ledger.number(Field::LivingMembers, id) > 0;
-                    let construction = parameters.traded_good() == Good::Construction as u32
-                        && economy.ledger.number(Field::ProjectStatus, id)
-                            == comptime!(crate::domain::property::ProjectStatus::Building as u32);
+                    let construction = parameters.traded_good() == good_word(Good::Construction)
+                        && economy
+                            .ledger
+                            .code::<ProjectStatus>(id)
+                            .is(ProjectStatus::Building);
                     u32::cast_from(farm_inputs || construction)
                 }
                 _ => u32::new(1),
             };
             let preparation = match comptime!(round) {
                 PreparationRound::Selected => {
-                    u32::new(comptime!(i64::from(Preparation::Demand as u32)))
+                    Code::<Preparation>::load(code_var::<Preparation>(Preparation::Demand))
                 }
-                _ => select(
+                _ => Code::<Preparation>::select(
                     household_demand == 0
                         && k.is_household()
-                        && economy.ledger.number(Field::EnterpriseModel, id) == 0,
-                    comptime!(Preparation::Inventory as u32),
-                    comptime!(Preparation::Demand as u32),
+                        && economy
+                            .ledger
+                            .code::<EnterpriseModel>(id)
+                            .is(EnterpriseModel::Producer),
+                    Code::<Preparation>::of(Preparation::Inventory),
+                    Code::<Preparation>::of(Preparation::Demand),
                 ),
             };
             if comptime!(round == PreparationRound::Capture) {
-                eligible = preparation == comptime!(Preparation::Demand as u32);
+                eligible = preparation.is(Preparation::Demand);
             }
-            match preparation {
-                0 => {
+            match preparation.bits() {
+                Preparation::DEMAND_WORD => {
                     let mut purchasing_power = economy.ledger.value(Field::Cash, id);
                     match market {
                         MarketFlag::Labor => {
@@ -195,7 +201,7 @@ impl SearchInput {
                         let firm = economy.ledger.number(Field::FirstInput, id) == traded
                             || economy.ledger.number(Field::SecondInput, id) == traded
                             || k.output() == traded
-                            || k.output() == comptime!(Good::Railway as u32)
+                            || k.output() == good_word(Good::Railway)
                             || pricing::merchant(&economy.ledger, id);
                         eligible = select(k.is_household(), searching, firm);
                     }

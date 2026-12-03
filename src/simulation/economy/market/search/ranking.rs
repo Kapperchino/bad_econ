@@ -119,17 +119,9 @@ impl MatchSelection {
             score = zero();
         }
         MatchSelection {
-            proposal: MarketProposal {
-                peer: NO_ACTOR,
-                quantity: zero(),
-                trip: 0,
-            },
+            proposal: MarketProposal::none(),
             score,
-            fallback: MarketProposal {
-                peer: NO_ACTOR,
-                quantity: zero(),
-                trip: 0,
-            },
+            fallback: MarketProposal::none(),
             fallback_score: ticks(u32::MAX, u32::MAX),
             considered: 0,
             limit,

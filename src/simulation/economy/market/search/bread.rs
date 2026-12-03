@@ -71,15 +71,14 @@ pub(super) fn list_offers(input: &mut SearchInput, #[comptime] listing: OfferLis
                 let offer = if comptime!(listing == OfferListing::Refresh) {
                     let seller = input.spatial[(2 + member) as usize];
                     let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-                    let supply =
-                        index::Supply::new(&economy, seller, comptime!(Good::Bread as u32));
+                    let supply = index::Supply::new(&economy, seller, good_word(Good::Bread));
                     supply.store(&mut input.scratch, member);
                     supply
                 } else {
                     index::Supply::load(&input.scratch, member)
                 };
-                flags = u32::cast_from(offer.offered)
-                    | (u32::cast_from(!offer.offered && offer.producer && offer.quote > 0) << 16);
+                flags =
+                    u32::cast_from(offer.offered) | (u32::cast_from(offer.empty_listing()) << 16);
             }
             let prefix = parallel::scan_prefix(flags, comptime!(input.parameters.scan));
             let rank = totals + prefix.inclusive;
@@ -151,8 +150,7 @@ fn cheapest(
         let quote = index::Supply::load(&input.scratch, member).quote;
         let x = shops.get(ShopColumn::X, member);
         let y = shops.get(ShopColumn::Y, member);
-        let trip =
-            max(location.x, x) - min(location.x, x) + max(location.y, y) - min(location.y, y);
+        let trip = location.distance_to(x, y);
         let reachable = trip <= input.config.search_radius;
         pickup.seen |= reachable;
         let affordable = !lt(budget, ticks(quote, 0));
@@ -206,11 +204,7 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
         comptime!(BreadList::Stocked),
     );
     let seen_supply = pickup.seen;
-    let mut proposal = MarketProposal {
-        peer: NO_ACTOR,
-        trip: 0,
-        quantity: zero(),
-    };
+    let mut proposal = MarketProposal::none();
     let stocked = pickup.member != NO_ACTOR;
     if !stocked {
         let empty = cheapest(

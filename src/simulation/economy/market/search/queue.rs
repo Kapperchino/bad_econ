@@ -7,7 +7,7 @@ fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
     match comptime!(input.parameters.market) {
         MarketFlag::Household => Columns::<BreadColumn>::new(&input.searches, count)
             .get(BreadColumn::ByPriority, priority),
-        _ => (priority + input.parameters.settlement_rotation) % count,
+        _ => SettlementRotation::new(input.parameters.settlement_rotation, count).actor(priority),
     }
 }
 

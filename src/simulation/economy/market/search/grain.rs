@@ -15,7 +15,7 @@ pub(super) fn collect_firms(
     let mut household_quote = u32::new(comptime!(i64::from(u32::MAX)));
     if member < spatial[1usize] {
         let actor = spatial[(2 + member) as usize];
-        index::Supply::new(economy, actor, comptime!(Good::Grain as u32)).store(cache, member);
+        index::Supply::new(economy, actor, good_word(Good::Grain)).store(cache, member);
         if !economy.actors.kind(actor).is_household() {
             firm = actor;
         } else {
@@ -48,7 +48,7 @@ pub(super) fn refresh_supply(economy: &EconomyView<'_>, spatial: &[u32], cache: 
     let member = grid_position() as u32;
     if member < spatial[1usize] {
         let seller = spatial[(2 + member) as usize];
-        index::Supply::new(economy, seller, comptime!(Good::Grain as u32)).store(cache, member);
+        index::Supply::new(economy, seller, good_word(Good::Grain)).store(cache, member);
     }
 }
 

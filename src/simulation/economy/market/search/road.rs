@@ -53,7 +53,7 @@ pub(super) fn prepare(
         let mut member = UNIT_POS;
         while member < count {
             let supply = index::Supply::load(scratch, member);
-            if supply.producer && !supply.offered && supply.quote > 0 {
+            if supply.empty_listing() {
                 let seller = spatial[(2 + member) as usize];
                 let sx = actors.x(seller);
                 let sy = actors.y(seller);
@@ -72,7 +72,7 @@ pub(super) fn prepare(
             let mut candidate = false;
             if member < count {
                 let supply = index::Supply::load(scratch, member);
-                if supply.producer && !supply.offered && supply.quote > 0 {
+                if supply.empty_listing() {
                     let seller = spatial[(2 + member) as usize];
                     let sx = actors.x(seller);
                     let sy = actors.y(seller);

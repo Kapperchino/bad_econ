@@ -14,12 +14,18 @@ const CACHE_SUMMARY_MASK: u32 = u32::MAX << CACHE_SUMMARY_SHIFT;
 const CACHE_ENTRIES_SHIFT: u32 = 30;
 const CACHE_WORD_MASK: u32 = LIMIT / 32 - 1;
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CacheEntries {
-    Empty,
-    SingleWord,
-    MultipleWords,
+    Empty = 0,
+    SingleWord = 1,
+    MultipleWords = 2,
+}
+}
+
+impl CacheEntries {
+    const EMPTY_WORD: u32 = Self::Empty as u32;
+    const SINGLE_WORD: u32 = Self::SingleWord as u32;
 }
 
 #[derive(Clone, Copy)]
@@ -33,12 +39,17 @@ enum Bound {
     MinimumQuote,
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeState {
-    Branch,
-    Leaf,
-    Pruned,
+    Branch = 0,
+    Leaf = 1,
+    Pruned = 2,
+}
+}
+
+impl NodeState {
+    const BRANCH_WORD: u32 = Self::Branch as u32;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,22 +130,19 @@ fn clear_cache(config: &EconomyConfig, cache: &mut [u32], buyer: u32, count: u32
 
 #[cube]
 fn record_word(summary: u32, word: u32) -> u32 {
-    let entries = summary >> CACHE_ENTRIES_SHIFT;
+    let entries = Code::<CacheEntries>::load(summary >> CACHE_ENTRIES_SHIFT);
     let first = (summary >> CACHE_SUMMARY_SHIFT) & CACHE_WORD_MASK;
-    let updated = match entries {
-        0 => u32::new(comptime!(CacheEntries::SingleWord as i64)),
-        1 => select(
+    let updated = match entries.bits() {
+        CacheEntries::EMPTY_WORD => code_var::<CacheEntries>(CacheEntries::SingleWord),
+        CacheEntries::SINGLE_WORD => Code::<CacheEntries>::select(
             first == word,
-            comptime!(CacheEntries::SingleWord as u32),
-            comptime!(CacheEntries::MultipleWords as u32),
-        ),
-        _ => u32::new(comptime!(CacheEntries::MultipleWords as i64)),
+            Code::<CacheEntries>::of(CacheEntries::SingleWord),
+            Code::<CacheEntries>::of(CacheEntries::MultipleWords),
+        )
+        .bits(),
+        _ => code_var::<CacheEntries>(CacheEntries::MultipleWords),
     };
-    let first = select(
-        entries == comptime!(CacheEntries::Empty as u32),
-        word,
-        first,
-    );
+    let first = select(entries.is(CacheEntries::Empty), word, first);
     (summary & !CACHE_SUMMARY_MASK)
         | (updated << CACHE_ENTRIES_SHIFT)
         | (first << CACHE_SUMMARY_SHIFT)
@@ -353,7 +361,7 @@ fn write_bound(
         if (supply.offered || supply.producer) && supply.quote > 0 {
             minimum_quote = min(minimum_quote, supply.quote);
         }
-        if supply.producer && !supply.offered && supply.quote > 0 {
+        if supply.empty_listing() {
             let actor = spatial[(cells + 1 + member) as usize];
             let x = actors.x(actor);
             let y = actors.y(actor);
@@ -562,17 +570,11 @@ impl<'a> EmptySuppliers<'a> {
                 .get(SupplyRegion::SortedMembers, position);
             let supply = index::Supply::load(scratch, member);
             let seller = spatial[(cells + 1 + member) as usize];
-            if supply.producer
-                && !supply.offered
-                && supply.quote > 0
-                && seller != buyer.actor
-                && !lt(buyer.cash, ticks(supply.quote, 0))
-            {
+            let empty_listing = supply.empty_listing();
+            if empty_listing && seller != buyer.actor && !lt(buyer.cash, ticks(supply.quote, 0)) {
                 let sx = actors.x(seller);
                 let sy = actors.y(seller);
-                let distance = max(buyer.location.x, sx) - min(buyer.location.x, sx)
-                    + max(buyer.location.y, sy)
-                    - min(buyer.location.y, sy);
+                let distance = buyer.location.distance_to(sx, sy);
                 let mut cell = 0u32;
                 let mut relative = member;
                 let mut length = count;
@@ -645,19 +647,19 @@ impl<'a> EmptySuppliers<'a> {
             let mut node = 1u32;
             while node < 2 * leaves {
                 let possible = self.possible(node, buyer, &winner);
-                let state = select(
+                let state = Code::<NodeState>::select(
                     possible,
-                    select(
+                    Code::<NodeState>::select(
                         node < leaves,
-                        comptime!(NodeState::Branch as u32),
-                        comptime!(NodeState::Leaf as u32),
+                        Code::<NodeState>::of(NodeState::Branch),
+                        Code::<NodeState>::of(NodeState::Leaf),
                     ),
-                    comptime!(NodeState::Pruned as u32),
+                    Code::<NodeState>::of(NodeState::Pruned),
                 );
-                match state {
-                    0 => node *= 2,
+                match state.bits() {
+                    NodeState::BRANCH_WORD => node *= 2,
                     _ => {
-                        if state == comptime!(NodeState::Leaf as u32) && node != leaves + first {
+                        if state.is(NodeState::Leaf) && node != leaves + first {
                             self.visit(
                                 actors,
                                 cache,
@@ -718,11 +720,11 @@ impl<'a> EmptySuppliers<'a> {
         let config = self.config;
         let spatial = self.spatial;
         let count = spatial[1usize];
-        let entries = captured >> CACHE_ENTRIES_SHIFT;
+        let entries = Code::<CacheEntries>::load(captured >> CACHE_ENTRIES_SHIFT);
         let mut chosen = no_actor();
-        match entries {
-            0 => (),
-            1 => {
+        match entries.bits() {
+            CacheEntries::EMPTY_WORD => (),
+            CacheEntries::SINGLE_WORD => {
                 let rotation = buyer.rotation % max(count, 1);
                 let word = (captured >> CACHE_SUMMARY_SHIFT) & CACHE_WORD_MASK;
                 let mask = cache[cache_word(config, buyer.actor, word) as usize];
@@ -785,7 +787,7 @@ impl<'a> EmptySuppliers<'a> {
         let captured = cache[valid as usize];
         let prior_stocked = (captured >> CACHE_STATE_BITS) & CACHE_STOCKED_MASK;
         let unchanged = select(
-            good == comptime!(Good::Bread as u32),
+            good == good_word(Good::Bread),
             stocked == prior_stocked,
             stocked <= prior_stocked,
         );

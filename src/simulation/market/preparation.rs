@@ -13,8 +13,8 @@ use crate::{
                 indexing, orders,
                 search::{
                     self, ExchangeSlots, Grid, LaunchContext, MarketSearch, OrderCollection,
-                    Population, ProgramOptions, SearchBuyers, SearchInputLaunch, SearchRound,
-                    SearchStage, StatusReset, Workgroup,
+                    Population, ProgramOptions, SearchBuyers, SearchColumn, SearchInputLaunch,
+                    SearchRound, SearchStage, StatusReset, Workgroup,
                 },
             },
             parameters::EmptyOrderMode,
@@ -42,6 +42,37 @@ struct OrderSearch<'a> {
 pub(super) enum Reservation {
     Immediate,
     Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrokerSearch {
+    Disabled,
+    Requests,
+    Listings,
+    Allocations,
+}
+
+impl BrokerSearch {
+    fn new(simulation: &Simulation, round: &MarketRound<'_>) -> Self {
+        use crate::domain::enterprise::CommercialNetworks;
+        let networks = simulation.config.commercial_networks;
+        let exchange = search::exchange::applies(networks, round.market)
+            && round.parameters.discovery.indexed();
+        match (exchange, networks) {
+            (false, _) => Self::Disabled,
+            (true, CommercialNetworks::Enabled) => Self::Allocations,
+            (true, CommercialNetworks::Information) => Self::Listings,
+            (true, _) => Self::Requests,
+        }
+    }
+
+    fn requests(self) -> bool {
+        self != Self::Disabled
+    }
+
+    fn listings(self) -> bool {
+        matches!(self, Self::Listings | Self::Allocations)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,11 +230,7 @@ impl MarketRound<'_> {
         simulation: &Simulation,
         collection: OrderCollection,
     ) {
-        use crate::domain::enterprise::CommercialNetworks;
-        let exchange =
-            search::exchange::applies(simulation.config.commercial_networks, self.market)
-                && self.parameters.discovery.indexed();
-        if exchange && simulation.config.commercial_networks == CommercialNetworks::Enabled {
+        if let BrokerSearch::Allocations = BrokerSearch::new(simulation, &self) {
             OrderSearch::new(self, simulation, collection)
                 .launch(simulation, SearchStage::ReserveBrokerCapacity);
         }
@@ -434,19 +461,11 @@ impl<'a> OrderSearch<'a> {
             (Market::Input(_) | Market::Consumer(_), _, _, _) => PrepareSelected,
             _ => Prepare,
         };
-        let exchange =
-            search::exchange::applies(simulation.config.commercial_networks, self.round.market)
-                && self.round.parameters.discovery.indexed();
-        use crate::domain::enterprise::CommercialNetworks;
-        let listings = exchange
-            && matches!(
-                simulation.config.commercial_networks,
-                CommercialNetworks::Information | CommercialNetworks::Enabled
-            );
-        if exchange {
+        let brokers = BrokerSearch::new(simulation, &self.round);
+        if brokers.requests() {
             self.launch(simulation, ResetExchangeQuotes);
         }
-        if listings {
+        if brokers.listings() {
             self.launch(simulation, BuildExchangeQuotes);
         }
         self.launch(simulation, preparation);
@@ -455,7 +474,7 @@ impl<'a> OrderSearch<'a> {
                 .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
             Ok(())
         })?;
-        if listings {
+        if brokers.listings() {
             if self.round.index == 0 {
                 self.launch(simulation, LocateBrokerCustomers);
             }
@@ -463,11 +482,11 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, ForwardExchangeListings);
             self.launch(simulation, ExtendExchangeListings);
         }
-        if exchange {
+        if brokers.requests() {
             self.search_brokers(simulation, RequestBroker)?;
             self.launch(simulation, QueueBrokerDiscovery);
         }
-        if listings {
+        if brokers.listings() {
             self.search_brokers(simulation, DiscoverBrokers)?;
         }
         self.report_input_quotes(simulation)?;
@@ -498,7 +517,7 @@ impl<'a> OrderSearch<'a> {
             _ => Search,
         };
         self.launch(simulation, stage);
-        if exchange && simulation.config.commercial_networks == CommercialNetworks::Enabled {
+        if let BrokerSearch::Allocations = brokers {
             simulation.each_lane(|simulation| self.allocate_broker_requests(simulation))?;
             self.launch(simulation, QueueBrokerShortfalls);
             self.launch(simulation, RetryBrokerCapacity);
@@ -755,18 +774,16 @@ impl<'a> OrderSearch<'a> {
                 simulation
                     .device
                     .read_range(&simulation.spatial, (side * side) as usize, 1)?[0];
-            let records = simulation.device.read_range(
+            let words = simulation.device.read_range(
                 &simulation.work.scratch,
                 0,
-                suppliers as usize * 4,
+                suppliers as usize * search::SupplyRecord::WORDS,
             )?;
-            let stocked = records
-                .chunks_exact(4)
-                .filter(|record| record[3] & 1 != 0)
-                .count();
+            let records: &[search::SupplyRecord] = bytemuck::cast_slice(&words);
+            let stocked = records.iter().filter(|record| record.offered()).count();
             let empty = records
-                .chunks_exact(4)
-                .filter(|record| record[3] & 3 == 2)
+                .iter()
+                .filter(|record| record.unstocked_producer())
                 .count();
             eprintln!(
                 "SUPPLY {:?} {} suppliers={suppliers} stocked={stocked} empty={empty}",
@@ -787,18 +804,21 @@ impl<'a> OrderSearch<'a> {
                 0,
                 search::MINIMUM_QUOTE_WORD + 1,
             )?;
-            let requests =
-                simulation
-                    .device
-                    .read_range(&simulation.searches.requests, 0, 5 * count)?;
+            let column = |column: SearchColumn| column as usize * count;
+            let requests = simulation.device.read_range(
+                &simulation.searches.requests,
+                0,
+                column(SearchColumn::Prepared),
+            )?;
             let minimum_quote = u64::from(words[search::MINIMUM_QUOTE_WORD]);
             let searches = words[orders::SEARCHES_WORD];
-            let unaffordable = requests[..searches as usize]
+            let jobs = column(SearchColumn::Jobs);
+            let unaffordable = requests[jobs..jobs + searches as usize]
                 .iter()
                 .filter(|&&buyer| {
                     let buyer = buyer as usize;
-                    let cash = u64::from(requests[3 * count + buyer])
-                        | (u64::from(requests[4 * count + buyer]) << 32);
+                    let cash = u64::from(requests[column(SearchColumn::PowerLow) + buyer])
+                        | (u64::from(requests[column(SearchColumn::PowerHigh) + buyer]) << 32);
                     cash < minimum_quote
                 })
                 .count();

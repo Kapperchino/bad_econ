@@ -39,10 +39,7 @@ impl SearchInput {
             let location = BuyerLocation::new(&economy.actors, config, id);
             let buyer_access = location.access;
             let radius = config.search_radius;
-            let maximum_delivery_cost = times32(
-                max(ceildiv(radius, config.shipment_speed), 1),
-                config.delivery_penalty,
-            );
+            let maximum_delivery_cost = times32(road_days(config, radius), config.delivery_penalty);
             let columns = SearchAxis::for_suppliers(location.x, config, suppliers);
             let rows = SearchAxis::for_suppliers(location.y, config, suppliers);
             let side = config.spatial_side;
@@ -170,7 +167,7 @@ impl SearchInput {
             if comptime!(
                 source == index::SupplySource::Index
                     && matches!(parameters.market, MarketFlag::Input(_))
-            ) && parameters.traded_good() == Good::Bread as u32
+            ) && parameters.traded_good() == good_word(Good::Bread)
                 && lt(
                     purchasing_power,
                     ticks(control[MINIMUM_QUOTE_WORD].load(), 0),
@@ -264,7 +261,7 @@ impl SearchInput {
                                 ),
                             );
                         }
-                        if parameters.traded_good() == Good::Bread as u32 && stride == 1 {
+                        if parameters.traded_good() == good_word(Good::Bread) && stride == 1 {
                             let rotated = scan.rotated(cursor);
                             let block = rotated / DISCOVERY_BLOCK;
                             let quote =
@@ -305,7 +302,7 @@ impl SearchInput {
                         if skipped == 0 {
                             let initial_width = select(
                                 comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-                                    && parameters.traded_good() == Good::Grain as u32,
+                                    && parameters.traded_good() == good_word(Good::Grain),
                                 32u32,
                                 8u32,
                             );
@@ -386,9 +383,7 @@ impl SearchInput {
             if UNIT_POS == 0 {
                 let mut missing_supply = false;
                 if selection.proposal.peer == NO_ACTOR && selection.fallback.peer != NO_ACTOR {
-                    selection.proposal.peer = selection.fallback.peer;
-                    selection.proposal.quantity = selection.fallback.quantity;
-                    selection.proposal.trip = selection.fallback.trip;
+                    selection.proposal.assign(&selection.fallback);
                     missing_supply = true;
                 }
                 if comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
@@ -430,9 +425,7 @@ impl SearchInput {
                 ) && deferred
                 {
                     let introduced = exchange::introduction(config, &economy.actors, id, broker);
-                    selection.proposal.peer = introduced.peer;
-                    selection.proposal.trip = introduced.trip;
-                    selection.proposal.quantity = introduced.quantity;
+                    selection.proposal.assign(&introduced);
                 }
                 if paid || retry {
                     exchange::save_fallback(

@@ -3,11 +3,16 @@ use crate::domain::{Good, Market};
 use crate::simulation::capabilities::{Backend, Capabilities, PlaneWidth};
 use crate::simulation::parallel::ScanMode;
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Preparation {
-    Demand,
-    Inventory,
+    Demand = 0,
+    Inventory = 1,
+}
+}
+
+impl Preparation {
+    pub(super) const DEMAND_WORD: u32 = Self::Demand as u32;
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

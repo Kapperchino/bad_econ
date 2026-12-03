@@ -1,5 +1,6 @@
 pub(in crate::simulation) use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
+use crate::domain::codes::{WordCode, word_codes};
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::*;
 use crate::simulation::system::Kernel;
@@ -29,7 +30,9 @@ mod empty;
 pub(in crate::simulation) mod exchange;
 mod layout;
 mod scan;
+mod success;
 use scan::{CellScan, CursorWrap, SkipBound};
+use success::{SettlementRotation, SuccessBitmap};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 use layout::*;
@@ -46,7 +49,7 @@ pub(in crate::simulation) mod grain;
 mod index;
 pub(super) mod local;
 pub(in crate::simulation::economy) mod relationships;
-pub(in crate::simulation) use index::SupplySource;
+pub(in crate::simulation) use index::{SupplyRecord, SupplySource};
 pub(in crate::simulation) use local::LOCAL_SIDE;
 mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
@@ -102,45 +105,30 @@ pub(in crate::simulation) struct MarketSearch;
 #[cube]
 impl SearchInput {
     fn rebase_lane(&mut self) {
-        self.control = lane_window(
-            &self.control,
-            self.config.lane_table(),
-            comptime!(LaneSlot::Control as u32),
-        );
-        self.proposals = lane_window(
+        self.control = lane_slot_window(&self.control, self.config.lane_table(), LaneSlot::Control);
+        self.proposals = lane_slot_window(
             &self.proposals,
             self.config.lane_table(),
-            comptime!(LaneSlot::Proposals as u32),
+            LaneSlot::Proposals,
         );
-        self.scratch = lane_window(
-            &self.scratch,
-            self.config.lane_table(),
-            comptime!(LaneSlot::Scratch as u32),
-        );
-        self.searches = lane_window(
-            &self.searches,
-            self.config.lane_table(),
-            comptime!(LaneSlot::Requests as u32),
-        );
-        self.successes = lane_window(
+        self.scratch = lane_slot_window(&self.scratch, self.config.lane_table(), LaneSlot::Scratch);
+        self.searches =
+            lane_slot_window(&self.searches, self.config.lane_table(), LaneSlot::Requests);
+        self.successes = lane_slot_window(
             &self.successes,
             self.config.lane_table(),
-            comptime!(LaneSlot::Successes as u32),
+            LaneSlot::Successes,
         );
-        self.spatial = lane_window(
-            &self.spatial,
-            self.config.lane_table(),
-            comptime!(LaneSlot::Spatial as u32),
-        );
-        self.config.price_table = lane_window(
+        self.spatial = lane_slot_window(&self.spatial, self.config.lane_table(), LaneSlot::Spatial);
+        self.config.price_table = lane_slot_window(
             &self.config.price_table,
             self.config.lane_table(),
-            comptime!(LaneSlot::Prices as u32),
+            LaneSlot::Prices,
         );
-        self.config.market_table = lane_window(
+        self.config.market_table = lane_slot_window(
             &self.config.market_table,
             self.config.lane_table(),
-            comptime!(LaneSlot::Markets as u32),
+            LaneSlot::Markets,
         );
         self.config.rebase_brokers();
     }
@@ -374,11 +362,13 @@ impl SearchInput {
                             self.parameters.empty_orders
                                 == crate::simulation::economy::parameters::EmptyOrderMode::FeedbackOnly
                         ) {
-                            let position = (actor + self.parameters.count
-                                - self.parameters.settlement_rotation)
-                                % self.parameters.count;
-                            let kept = self.successes[(position / 32) as usize].load()
-                                & (1u32 << (position % 32));
+                            let position = SettlementRotation::new(
+                                self.parameters.settlement_rotation,
+                                self.parameters.count,
+                            )
+                            .position(actor);
+                            let kept = SuccessBitmap::new(&self.successes, self.parameters.count)
+                                .flag(position);
                             if kept == 0 {
                                 status.replace(clearing::empty_seller_settlement(
                                     &mut economy,
@@ -407,6 +397,20 @@ impl SearchInput {
 }
 
 #[cube]
+fn lane_slot_window<E: CubePrimitive>(
+    buffer: &[E],
+    lanes: &[u32],
+    #[comptime] slot: LaneSlot,
+) -> Box<[E]> {
+    lane_window(buffer, lanes, comptime!(slot as u32))
+}
+
+#[cube]
+fn code_var<E: WordCode>(#[comptime] code: E) -> u32 {
+    u32::new(comptime!(i64::from(code.word())))
+}
+
+#[cube]
 fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) -> u32 {
     match comptime!(parameters.market) {
         MarketFlag::Household => {
@@ -414,7 +418,8 @@ fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) 
                 .get(BreadColumn::Priority, actor)
                 - 1
         }
-        _ => (actor + parameters.count - parameters.settlement_rotation) % parameters.count,
+        _ => SettlementRotation::new(parameters.settlement_rotation, parameters.count)
+            .position(actor),
     }
 }
 
@@ -426,9 +431,7 @@ pub(in crate::simulation::economy) fn record_success(
     actor: u32,
 ) {
     let position = order_position(requests, parameters, actor);
-    let masks = ceildiv(parameters.count, 32);
-    successes[(position / 32) as usize].fetch_or(1u32 << (position % 32));
-    successes[(masks + position / orders::COMPACTION_BLOCK) as usize].fetch_add(1);
+    SuccessBitmap::new(successes, parameters.count).mark(position);
 }
 
 #[cube]
@@ -461,10 +464,10 @@ pub(in crate::simulation::economy) fn compact(
     job: u32,
 ) {
     let count = parameters.count;
-    let masks = ceildiv(count, 32);
+    let bitmap = SuccessBitmap::new(successes, count);
     let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
     if job == 0 {
-        control[CONSTRUCTED_EVENTS_WORD].store(successes[(masks + blocks - 1) as usize].load());
+        control[CONSTRUCTED_EVENTS_WORD].store(bitmap.block_total(blocks - 1));
     }
     if job < control[SEARCHES_WORD].load() {
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
@@ -477,15 +480,15 @@ pub(in crate::simulation::economy) fn compact(
             let position = order_position(searches, parameters, actor);
             let block = position / orders::COMPACTION_BLOCK;
             let word = position / 32;
-            let kept = successes[word as usize].load();
+            let kept = bitmap.word(word);
             let bit = 1u32 << (position % 32);
             if kept & bit != 0 {
                 let mut slot = 0u32;
                 if block > 0 {
-                    slot = successes[(masks + block - 1) as usize].load();
+                    slot = bitmap.block_total(block - 1);
                 }
                 for preceding in block * (orders::COMPACTION_BLOCK / 32)..word {
-                    slot += successes[preceding as usize].load().count_ones();
+                    slot += bitmap.word(preceding).count_ones();
                 }
                 slot += (kept & (bit - 1)).count_ones();
                 let mut regions = ColumnsMut::<OrderRegion>::new(scratch, count);
