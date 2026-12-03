@@ -1035,7 +1035,7 @@ pub(super) fn record_slots(config: &EconomyConfig, buyer: u32, key: u32) -> u32 
     if read(config, buyer, comptime!(Column::TopologyDirty)) == 0 {
         topology(config, buyer, key)
     } else {
-        u32::new(u32::MAX as i64)
+        max_word()
     }
 }
 
@@ -2173,7 +2173,7 @@ fn request_slots(
         );
     }
     match comptime!(stage) {
-        SearchStage::ScanBrokerRelationships => u32::new(u32::MAX as i64),
+        SearchStage::ScanBrokerRelationships => max_word(),
         SearchStage::RequestBrokerPlane => match comptime!(metrics) {
             configuration::Feature::Disabled => {
                 plane_broadcast(suppliers | brokers, 0u32) & (1u32 << UNIT_POS)
@@ -3508,7 +3508,10 @@ fn complete(
     while slot < count && clear {
         let buyer = scratch[(parameters.sort_source + parameters.count + slot) as usize];
         if buyer >= config.first_firm && buyer < config.actors {
-            let status = KernelEventStatus::load(scratch, 4 * parameters.count + buyer);
+            let status = KernelEventStatus::load(
+                scratch,
+                scratch_slot(ScratchRegion::Statuses, parameters.count, buyer),
+            );
             let at = buyer as usize * ProposalLayout::WORDS;
             let seller = proposals[at + ProposalLayout::ACTOR];
             let shipped = select(

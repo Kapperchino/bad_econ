@@ -174,7 +174,7 @@ impl SearchInput {
         let limit = supplier_samples(config, &self.parameters, count);
         let base = buyer as usize * ProposalLayout::WORDS;
         let existing = self.proposals[base + ProposalLayout::ACTOR];
-        let mut best = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut best = max_word();
         if existing != NO_ACTOR {
             let terms = household_production::TradeFields::new(
                 &economy.actors,
@@ -189,7 +189,7 @@ impl SearchInput {
         let mut inspected = 0u32;
         let mut chosen = no_actor();
         let mut empty = no_actor();
-        let mut empty_price = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut empty_price = max_word();
         while inspected < limit && quotes < self.parameters.supplier_limit() {
             let width = min(min(32 - member % 32, end - member), limit - inspected);
             let mask = column_word::<ShopColumn>(

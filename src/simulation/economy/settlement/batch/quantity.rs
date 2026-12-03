@@ -193,7 +193,7 @@ impl Kernel for QuantitySettlement {
 
                     prior.replace(KernelEventStatus::load(
                         &mut input.scratch,
-                        order_slot(OrderScratch::Statuses, count, actor),
+                        scratch_slot(ScratchRegion::Statuses, count, actor),
                     ));
                 }
                 let mut total = zero();
@@ -209,7 +209,7 @@ impl Kernel for QuantitySettlement {
                         if index < end {
                             KernelEventStatus::new(comptime!(EventStatus::Accepted)).store(
                                 &mut input.scratch,
-                                order_slot(OrderScratch::Statuses, count, actor),
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                         }
                     }
@@ -217,7 +217,7 @@ impl Kernel for QuantitySettlement {
                         if index < end {
                             balances.offer(quantity, prior, &input.control).store(
                                 &mut input.scratch,
-                                order_slot(OrderScratch::Statuses, count, actor),
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                         }
                     }
@@ -235,11 +235,11 @@ impl Kernel for QuantitySettlement {
 
                                 let prior = KernelEventStatus::load(
                                     &mut input.scratch,
-                                    order_slot(OrderScratch::Statuses, count, actor),
+                                    scratch_slot(ScratchRegion::Statuses, count, actor),
                                 );
                                 balances.offer(quantity, prior, &input.control).store(
                                     &mut input.scratch,
-                                    order_slot(OrderScratch::Statuses, count, actor),
+                                    scratch_slot(ScratchRegion::Statuses, count, actor),
                                 );
                             }
                             shared[0usize] = balances.cash;
@@ -257,7 +257,8 @@ impl Kernel for QuantitySettlement {
             }
             if UNIT_POS == 0 {
                 if deferred {
-                    input.scratch[order_slot(OrderScratch::Remainders, count, peer) as usize] =
+                    input.scratch
+                        [scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] =
                         min(cursor, end);
                 }
                 balances.store(&mut economy.ledger, peer, good);

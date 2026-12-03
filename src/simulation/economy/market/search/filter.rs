@@ -63,7 +63,7 @@ pub(super) fn stock_limits(
         let largest = successes[slot + 1].load();
         let supply = index::Supply::load(scratch, member);
         let stock = supply.available.extract(LOW_WORD);
-        let mut limit = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut limit = max_word();
         if demand > 0
             && supply.available.extract(HIGH_WORD) == 0
             && supply.quote <= i32::MAX as u32

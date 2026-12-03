@@ -103,7 +103,7 @@ impl Kernel for PayrollSettlement {
                 if index < start + length {
                     status.store(
                         &mut input.scratch,
-                        order_slot(OrderScratch::Statuses, count, actor),
+                        scratch_slot(ScratchRegion::Statuses, count, actor),
                     );
                 }
                 sync_storage();

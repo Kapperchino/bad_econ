@@ -63,13 +63,13 @@ impl SearchInput {
                 let mut trip = 0u32;
                 let mut price = 0u32;
                 let mut available = zero();
-                let mut best = u32::new(comptime!(i64::from(u32::MAX)));
+                let mut best = max_word();
                 let mut remaining_quotes = select(pooled, u32::MAX, DISCOVERY_CANDIDATES);
                 let mut seen_supply = false;
                 let mut empty_seller = no_actor();
                 let mut empty_trip = 0u32;
                 let mut empty_price = 0u32;
-                let mut empty_score = u32::new(comptime!(i64::from(u32::MAX)));
+                let mut empty_score = max_word();
                 let empty_suppliers =
                     empty::EmptySuppliers::new(config, spatial, scratch, spatial[cells as usize]);
                 let mut stocked = spatial[cells as usize];

@@ -231,16 +231,24 @@ pub(in crate::simulation::economy) fn propose(
                     let cell = y * side + x;
                     let begin = search::supplier_start(&*economy, spatial, parameters, cell);
                     let mut j = begin;
-                    let length = spatial[(cell + 1) as usize] - begin;
+                    let end = spatial[(cell + 1) as usize];
+                    let length = end - begin;
                     let limit = begin + search::supplier_samples(config, parameters, length);
                     let stride = search::supplier_stride(&economy.actors, parameters, id, length);
+                    let scan = search::CellScan {
+                        begin,
+                        end,
+                        limit,
+                        length,
+                        stride,
+                    };
                     let mut cursor = (parameters.settlement_rotation + id) % max(length, 1);
                     if columns.distance_to(x) + rows.distance_to(y) > config.search_radius {
-                        j = spatial[(cell + 1) as usize];
+                        j = end;
                     }
                     while j < limit && considered < supplier_limit {
                         let previous = j;
-                        let rotated = begin + cursor;
+                        let rotated = scan.rotated(cursor);
                         let mut skipped = 0u32;
                         if parameters.traded_good() == good_word(Good::Bread)
                             && comptime!(parameters.discovery.indexed())
@@ -251,9 +259,12 @@ pub(in crate::simulation::economy) fn propose(
                             let quote = spatial[(base + block) as usize];
                             let cash = purchasing_power;
                             if lt(cash, ticks(quote, 0)) {
-                                skipped = min(
-                                    min((block + 1) * DISCOVERY_BLOCK, begin + length) - rotated,
-                                    begin + length - j,
+                                skipped = scan.block_tail(
+                                    rotated,
+                                    block,
+                                    j,
+                                    DISCOVERY_BLOCK,
+                                    search::SkipBound::End,
                                 );
                             }
                             let mut offset = 0;
@@ -404,7 +415,11 @@ pub(in crate::simulation::economy) fn propose(
                             j += 1;
                         }
                         j += skipped;
-                        cursor = (cursor + (j - previous) * stride) % max(length, 1);
+                        scan.advance(
+                            &mut cursor,
+                            j - previous,
+                            comptime!(search::CursorWrap::Modulo),
+                        );
                     }
                     x += 1;
                 }

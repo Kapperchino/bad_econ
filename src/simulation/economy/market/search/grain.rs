@@ -12,7 +12,7 @@ pub(super) fn collect_firms(
     let config = economy.ledger.config;
     let member = grid_position() as u32;
     let mut firm = no_actor();
-    let mut household_quote = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut household_quote = max_word();
     if member < spatial[1usize] {
         let actor = spatial[(2 + member) as usize];
         index::Supply::new(economy, actor, good_word(Good::Grain)).store(cache, member);
@@ -106,7 +106,7 @@ pub(super) fn search(
         first[i] = u64::MAX;
     }
     let mut partial = u64::cast_from(-1i64);
-    let mut partial_rank = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut partial_rank = max_word();
     let mut empty = u64::cast_from(-1i64);
     let count = control[GRAIN_FIRMS_WORD].load();
     let mut slot = UNIT_POS_PLANE;

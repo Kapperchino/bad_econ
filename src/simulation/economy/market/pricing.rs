@@ -905,7 +905,7 @@ impl<'a> ReplacementMarket<'a> {
         let rows = search::SearchAxis::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
         let mut best = ticks(u32::MAX, u32::MAX);
-        let mut order = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut order = max_word();
         let mut visited = 0u32;
         let mut row = rows.first;
         while row <= rows.last {

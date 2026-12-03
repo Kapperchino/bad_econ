@@ -253,7 +253,7 @@ pub(in crate::simulation::economy) fn construct(
                     event.transfer(comptime!(Field::Construction as u32), actor, zero, quantity);
                     event.transfer(comptime!(Field::Sales as u32), other, zero, quantity);
                     event.transfer(comptime!(Field::Purchased as u32), actor, zero, quantity);
-                    if economy.actors.kind(actor).output() == comptime!(Good::Housing as u32) {
+                    if economy.actors.kind(actor).produces(Good::Housing) {
                         event.transfer(
                             comptime!(Field::FirstInputCost as u32),
                             actor,
@@ -289,7 +289,7 @@ pub(in crate::simulation::economy) fn construct(
                         event.transfer(comptime!(Field::Cash as u32), actor, cost, zero);
                         event.transfer(comptime!(Field::Cash as u32), other, zero, cost);
                         event.transfer(good, actor, zero, quantity);
-                        if good == comptime!(Good::Bread as u32) {
+                        if good == good_word(Good::Bread) {
                             event.transfer(
                                 comptime!(Field::FoodPrice as u32),
                                 actor,

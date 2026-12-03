@@ -49,7 +49,7 @@ pub(super) fn prepare(
         let y = (tile / comptime!(SIDE)) * span;
         let last_x = min(x + span - 1, config.map_size - 1);
         let last_y = min(y + span - 1, config.map_size - 1);
-        let mut best = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut best = max_word();
         let mut member = UNIT_POS;
         while member < count {
             let supply = index::Supply::load(scratch, member);

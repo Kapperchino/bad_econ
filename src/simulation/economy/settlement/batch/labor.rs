@@ -232,7 +232,7 @@ fn settle_labor(
                 actor = scratch[(parameters.sort_source + count + index) as usize];
                 prior.replace(KernelEventStatus::load(
                     scratch,
-                    order_slot(OrderScratch::Statuses, count, actor),
+                    scratch_slot(ScratchRegion::Statuses, count, actor),
                 ));
             }
             let word = (actor + parameters.offset) as usize * ProposalLayout::WORDS
@@ -252,7 +252,7 @@ fn settle_labor(
                 faulted |= u32::cast_from(decision.overflow);
                 decision
                     .status
-                    .store(scratch, order_slot(OrderScratch::Statuses, count, actor));
+                    .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
             }
             accepted = min(accepted + prefix.total, capacity.limit());
             sync_cube();
@@ -264,7 +264,7 @@ fn settle_labor(
         }
         if UNIT_POS == 0 {
             if comptime!(execution == LaborExecution::Deferred) {
-                scratch[order_slot(OrderScratch::Remainders, count, peer) as usize] =
+                scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] =
                     min(cursor, end);
             }
             balances.faults.record(control);
