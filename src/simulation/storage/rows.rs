@@ -182,11 +182,6 @@ impl<'a, C: ColumnIndex> ColumnsMut<'a, C> {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn get(&self, #[comptime] column: C, row: u32) -> u32 {
-        self.words[(comptime!(column.column()) * self.stride + row) as usize]
-    }
-
     pub fn set(&mut self, #[comptime] column: C, row: u32, value: u32) {
         self.words[(comptime!(column.column()) * self.stride + row) as usize] = value;
     }
@@ -252,6 +247,14 @@ impl<'a> RecordViewMut<'a> {
         RecordViewMut::<'a> { words, base }
     }
 
+    pub fn number(&self, #[comptime] offset: usize) -> u32 {
+        self.words[self.base + offset]
+    }
+
+    pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
+        read_tick_words(&*self.words, self.base + offset)
+    }
+
     pub fn set_number(&mut self, #[comptime] offset: usize, value: u32) {
         self.words[self.base + offset] = value;
     }
@@ -308,7 +311,7 @@ mod tests {
             let read = Columns::<ProbeColumn>::new(&*columns, stride);
             let second = read.get(ProbeColumn::Second, row);
             let third = Columns::<u32>::new(&*columns, stride).get(2u32, row);
-            let first = ColumnsMut::<u32>::new(columns, stride).get(0u32, row);
+            let first = Columns::<u32>::new(&*columns, stride).get(0u32, row);
             let mut write = ColumnsMut::<ProbeColumn>::new(columns, stride);
             write.set(ProbeColumn::Third, row, second + third + first);
             let selected = SelectedRows::new(indices, stride);

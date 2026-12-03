@@ -98,6 +98,14 @@ pub(in crate::simulation) struct Ledger<'a> {
     pub config: &'a EconomyConfig,
 }
 
+#[cfg(test)]
+#[cube]
+impl<'a> Ledger<'a> {
+    pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
+        self.config.delivery_column(good_index, slot)
+    }
+}
+
 #[cube]
 impl<'a> Ledger<'a> {
     pub fn new(words: &'a mut [u32], config: &'a EconomyConfig) -> Self {
@@ -109,11 +117,6 @@ impl<'a> Ledger<'a> {
             self.good_value(GoodAccount::Inventory, good, actor),
             self.good_value(GoodAccount::Transit, good, actor),
         )
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
-        self.config.delivery_column(good_index, slot)
     }
 
     pub fn set_good(

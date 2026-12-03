@@ -17,6 +17,7 @@ use crate::{
     },
     simulation::storage::{
         codes::{Code, code_word, good_word},
+        rows::RecordViewMut,
         state::*,
         words::*,
     },
@@ -326,34 +327,6 @@ struct HouseholdProfile {
 }
 
 #[derive(CubeType)]
-struct PersonDay<'a> {
-    words: &'a mut [u32],
-    base: usize,
-}
-
-#[cube]
-impl<'a> PersonDay<'a> {
-    fn new(words: &'a mut [u32], index: u32) -> Self {
-        PersonDay::<'a> {
-            words,
-            base: index as usize * P::WORDS,
-        }
-    }
-
-    fn number(&self, #[comptime] field: usize) -> u32 {
-        self.words[self.base + field]
-    }
-
-    fn set(&mut self, #[comptime] field: usize, value: u32) {
-        self.words[self.base + field] = value;
-    }
-
-    fn identity(&self) -> Ticks {
-        read_tick_words(&*self.words, self.base + P::IDENTITY)
-    }
-}
-
-#[derive(CubeType)]
 struct HouseholdDay<'a> {
     economy: EconomyView<'a>,
     people: &'a mut [u32],
@@ -450,10 +423,10 @@ impl<'a> HouseholdDay<'a> {
         }
         for offset in 0..self.count {
             let index = self.first + (offset + self.day % max(self.count, 1)) % max(self.count, 1);
-            let mut person = PersonDay::new(self.people, index);
+            let mut person = RecordViewMut::at(self.people, index as usize * P::WORDS);
             if comptime!(stage == Stage::Observation) {
-                person.set(P::EMPLOYER, 0);
-                person.set(P::WORK, 0);
+                person.set_number(P::EMPLOYER, 0);
+                person.set_number(P::WORK, 0);
             }
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
@@ -619,7 +592,7 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.count {
             let first = select(selected == NO_WORKER, self.first, selected + 1);
             let index = self.first + (first - self.first + offset) % max(self.count, 1);
-            let mut person = PersonDay::new(self.people, index);
+            let mut person = RecordViewMut::at(self.people, index as usize * P::WORDS);
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
                 let group = band(age);
@@ -642,7 +615,7 @@ impl<'a> HouseholdDay<'a> {
                 cartage_remaining -= cartage;
                 let prior = person.number(P::EXPOSURE);
                 let exposure = famine_exposure(prior, deficit, self.policy.parameters.recovery);
-                person.set(P::EXPOSURE, exposure);
+                person.set_number(P::EXPOSURE, exposure);
                 let sex_and_cold_exposure = person.number(P::SEX_AND_COLD_EXPOSURE);
                 let sex = sex_and_cold_exposure & 1;
                 let cold_exposure = cold_exposure(
@@ -650,9 +623,9 @@ impl<'a> HouseholdDay<'a> {
                     cold_deficit,
                     self.policy.parameters.recovery,
                 );
-                person.set(P::SEX_AND_COLD_EXPOSURE, sex | (cold_exposure << 1));
-                person.set(P::EMPLOYER, select(work > 0, employer, 0));
-                person.set(P::WORK, work + home_work + cartage);
+                person.set_number(P::SEX_AND_COLD_EXPOSURE, sex | (cold_exposure << 1));
+                person.set_number(P::EMPLOYER, select(work > 0, employer, 0));
+                person.set_number(P::WORK, work + home_work + cartage);
                 let background = rate(self.policy.background[group as usize]);
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
@@ -701,10 +674,10 @@ impl<'a> HouseholdDay<'a> {
                     cold,
                 }
                 .cause(draw);
-                person.set(P::CAUSE, cause);
+                person.set_number(P::CAUSE, cause);
                 living -= u32::cast_from(cause > 0);
                 if comptime!(config.cohorts == Feature::Enabled) && eligible && cause == LIVING {
-                    delegate = person.identity();
+                    delegate = person.amount(P::IDENTITY);
                 }
                 let independent = age >= ADULTHOOD
                     && age < comptime!(INDEPENDENCE_END)
@@ -714,15 +687,17 @@ impl<'a> HouseholdDay<'a> {
                     && (self.day + person.number(P::IDENTITY)) % DAYS_PER_YEAR == 0
                     && living > 1
                 {
-                    self.economy
-                        .ledger
-                        .set(Field::SplitPerson, self.household, person.identity());
+                    self.economy.ledger.set(
+                        Field::SplitPerson,
+                        self.household,
+                        person.amount(P::IDENTITY),
+                    );
                 }
-                person.set(P::DEATH_DAY, select(cause > 0, self.day + 1, 0));
-                person.set(P::AGE, person.number(P::AGE) + 1);
+                person.set_number(P::DEATH_DAY, select(cause > 0, self.day + 1, 0));
+                person.set_number(P::AGE, person.number(P::AGE) + 1);
                 let fatigue = person.number(P::FATIGUE);
                 let exertion = person.number(P::WORK) * config.work_fatigue / NORMAL_WORK_MINUTES;
-                person.set(
+                person.set_number(
                     P::FATIGUE,
                     min(
                         max(fatigue + exertion, config.rest_recovery) - config.rest_recovery,
@@ -730,7 +705,7 @@ impl<'a> HouseholdDay<'a> {
                     ),
                 );
                 let cooldown = person.number(P::COOLDOWN);
-                person.set(P::COOLDOWN, max(cooldown, 1) - 1);
+                person.set_number(P::COOLDOWN, max(cooldown, 1) - 1);
                 let fertile = age >= ADULTHOOD
                     && age < comptime!(FERTILITY_END)
                     && sex == 0
@@ -748,7 +723,7 @@ impl<'a> HouseholdDay<'a> {
                     self.births[self.household as usize] = 1 + u32::cast_from(
                         self.samples[index as usize * PERSON_DRAWS + TWIN_DRAW] >= 0.5,
                     );
-                    person.set(P::COOLDOWN, self.policy.parameters.spacing);
+                    person.set_number(P::COOLDOWN, self.policy.parameters.spacing);
                 }
             }
         }
