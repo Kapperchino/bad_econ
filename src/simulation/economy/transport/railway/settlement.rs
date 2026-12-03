@@ -1,6 +1,8 @@
 use super::*;
 use crate::simulation::DeviceEconomy;
-use crate::simulation::economy::parameters::{Discovery, MarketClock};
+use crate::simulation::economy::parameters::{
+    Discovery, MarketClock, MarketClockLayout, clock_word,
+};
 use crate::simulation::system::Kernel;
 
 use crate::domain::codes::word_codes;
@@ -274,8 +276,8 @@ impl From<&EconomyParameters> for FreightParametersLaunch {
 impl FreightParameters {
     fn refresh(&mut self, config: &EconomyConfig) {
         if comptime!(self.clock == MarketClock::Device) {
-            self.day = config.market_table[Good::COUNT];
-            self.good = config.market_table[Good::COUNT + 2usize];
+            self.day = clock_word(config, MarketClockLayout::DAY);
+            self.good = clock_word(config, MarketClockLayout::GOOD);
         }
     }
 

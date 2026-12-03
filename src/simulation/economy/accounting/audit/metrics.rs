@@ -278,7 +278,7 @@ impl MetricSet {
         };
         let reduction = match (
             population,
-            PlaneProfile::detect(device, device.workgroup),
+            device.capabilities.plane_profile(device.workgroup),
             ids.iter()
                 .all(|&id| metrics[id as usize].operation == MetricOperation::Sum.word()),
         ) {

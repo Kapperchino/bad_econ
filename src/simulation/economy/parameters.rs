@@ -29,6 +29,14 @@ fn clock_index(#[comptime] word: usize) -> usize {
     comptime!(MarketClockLayout::START + word)
 }
 
+#[cube]
+pub(in crate::simulation) fn clock_word(
+    config: &crate::simulation::economy::configuration::EconomyConfig,
+    #[comptime] word: usize,
+) -> u32 {
+    config.market_table[clock_index(word)]
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Discovery {
     #[cfg(test)]
@@ -90,14 +98,11 @@ impl EconomyParameters {
 
     pub fn refresh(&mut self, config: &mut super::configuration::EconomyConfig) {
         if comptime!(self.clock == MarketClock::Device) {
-            self.day = config.market_table[clock_index(MarketClockLayout::DAY)];
-            self.settlement_rotation =
-                config.market_table[clock_index(MarketClockLayout::SETTLEMENT_ROTATION)];
-            self.good = config.market_table[clock_index(MarketClockLayout::GOOD)];
-            self.matching_round =
-                config.market_table[clock_index(MarketClockLayout::MATCHING_ROUND)];
-            config.heating_per_person =
-                config.market_table[clock_index(MarketClockLayout::HEATING)];
+            self.day = clock_word(&*config, MarketClockLayout::DAY);
+            self.settlement_rotation = clock_word(&*config, MarketClockLayout::SETTLEMENT_ROTATION);
+            self.good = clock_word(&*config, MarketClockLayout::GOOD);
+            self.matching_round = clock_word(&*config, MarketClockLayout::MATCHING_ROUND);
+            config.heating_per_person = clock_word(&*config, MarketClockLayout::HEATING);
         }
     }
 

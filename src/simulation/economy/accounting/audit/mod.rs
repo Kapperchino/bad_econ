@@ -1,4 +1,4 @@
-use crate::simulation::economy::configuration::PlaneProfile;
+use crate::simulation::capabilities::PlaneProfile;
 use crate::simulation::economy::*;
 use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{Device, DeviceEconomy};
@@ -92,7 +92,7 @@ impl AuditInput<'_> {
             config.ring_occupancy_mode(),
             &self.rings,
             ring_tracking,
-            PlaneProfile::detect(device, config.state_stride),
+            device.capabilities.plane_profile(config.state_stride),
         ) {
             (
                 Feature::Enabled,

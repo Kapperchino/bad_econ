@@ -3,10 +3,10 @@ use super::{
 };
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
-    Device, gpu::tensor, negotiation::BargainingConfig, parallel::ScanMode,
-    storage::layout::WORD_BITS, system::AsBufferArg,
+    Device, gpu::tensor, negotiation::BargainingConfig, storage::layout::WORD_BITS,
+    system::AsBufferArg,
 };
 use bytemuck::Zeroable;
 use cubecl::prelude::*;
@@ -55,26 +55,6 @@ impl From<bool> for Feature {
         match enabled {
             true => Self::Enabled,
             false => Self::Disabled,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum PlaneProfile {
-    Wide,
-    Unsuited,
-}
-impl PlaneProfile {
-    pub const WIDTH: u32 = 32;
-
-    pub fn detect(device: &Device, alignment: u32) -> Self {
-        match (
-            ScanMode::new(device),
-            device.capabilities.plane_width(),
-            alignment % Self::WIDTH,
-        ) {
-            (ScanMode::Plane, PlaneWidth::Fixed(Self::WIDTH), 0) => Self::Wide,
-            _ => Self::Unsuited,
         }
     }
 }
@@ -700,7 +680,7 @@ impl Configuration {
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
             self.actors,
-            PlaneProfile::detect(device, self.state_stride),
+            device.capabilities.plane_profile(self.state_stride),
             Good::COUNT,
         ) {
             (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) => {

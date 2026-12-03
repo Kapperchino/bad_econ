@@ -45,6 +45,16 @@ pub enum PlaneOps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::simulation) enum PlaneProfile {
+    Wide,
+    Unsuited,
+}
+
+impl PlaneProfile {
+    pub const WIDTH: u32 = 32;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub backend: Backend,
     pub planes: PlaneSizes,
@@ -81,5 +91,16 @@ impl Capabilities {
 
     pub fn metal_planes(self, width: u32) -> bool {
         self.metal() && self.fixed_planes(width)
+    }
+
+    pub(in crate::simulation) fn plane_profile(self, alignment: u32) -> PlaneProfile {
+        match (
+            self.plane_ops,
+            self.plane_width(),
+            alignment % PlaneProfile::WIDTH,
+        ) {
+            (PlaneOps::Supported, PlaneWidth::Fixed(PlaneProfile::WIDTH), 0) => PlaneProfile::Wide,
+            _ => PlaneProfile::Unsuited,
+        }
     }
 }
