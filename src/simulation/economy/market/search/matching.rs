@@ -2,14 +2,8 @@ use super::{ranking::MatchSelection, *};
 
 #[cube]
 impl SearchInput {
-    pub(super) fn match_suppliers(&mut self) {
-        let source = comptime!(match self.program.stage {
-            SearchStage::SearchStapleFirms => index::SupplySource::Listed,
-            SearchStage::SearchInputOffers => self.program.input_offers,
-            SearchStage::SearchIndexed => index::SupplySource::Index,
-            SearchStage::SearchGrain => index::SupplySource::Grain,
-            _ => index::SupplySource::State,
-        });
+    pub(super) fn match_suppliers(&mut self, #[comptime] plan: MatchPlan) {
+        let source = comptime!(plan.source);
         let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
@@ -26,27 +20,14 @@ impl SearchInput {
         let jobs = if retry {
             exchange::retries(config)
         } else {
-            orders::job_count(
-                control,
-                comptime!(match self.program.stage {
-                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => UNMATCHED_WORD,
-                    _ => SEARCHES_WORD,
-                }),
-            )
+            orders::job_count(control, comptime!(plan.queue.count_word()))
         };
         let mut job = grid_cube() as u32;
         while job < jobs {
             let id = if retry {
                 exchange::queued(config, job)
             } else {
-                match comptime!(self.program.stage) {
-                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
-                        Columns::<InputColumn>::new(&*searches, config.actors)
-                            .get(InputColumn::Unmatched, job)
-                    }
-                    _ => Columns::<SearchColumn>::new(&*searches, config.actors)
-                        .get(SearchColumn::Jobs, job),
-                }
+                queued_buyer(&*searches, config.actors, job, comptime!(plan.queue))
             };
             let demand = BuyerDemand::load(&*searches, config.actors, id);
             let wanted = demand.wanted;

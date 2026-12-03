@@ -21,12 +21,8 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
 
 #[cube]
 impl SearchInput {
-    pub(super) fn prepare_buyer(&mut self, invocation: u32) {
-        let round = comptime!(match self.program.stage {
-            SearchStage::PrepareCandidates => PreparationRound::Capture,
-            SearchStage::PrepareSelected => PreparationRound::Selected,
-            _ => PreparationRound::First,
-        });
+    pub(super) fn prepare_buyer(&mut self, invocation: u32, #[comptime] plan: PreparationPlan) {
+        let round = comptime!(plan.round);
         let reserves = comptime!(self.program.consumer_reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
             let reserve = consumption::ConsumerFoodReserve::capture(
@@ -160,10 +156,7 @@ impl SearchInput {
                                     config.actors,
                                     id,
                                 ) as usize;
-                                if comptime!(matches!(
-                                    self.program.stage,
-                                    SearchStage::ContinueBreadOrders | SearchStage::PrepareSelected
-                                )) {
+                                if comptime!(plan.priority == BreadPriority::Continue) {
                                     searching = searches[slot] != 0
                                         && !equal(order.wanted, zero())
                                         && !equal(order.purchasing_power, zero());

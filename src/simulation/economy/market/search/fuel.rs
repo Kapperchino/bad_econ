@@ -1,11 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SearchOrder {
-    Compact,
-    Spatial,
-}
-
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum ScanPopulation {
@@ -15,13 +9,8 @@ enum ScanPopulation {
 
 #[cube]
 impl SearchInput {
-    pub(super) fn match_fuel(&mut self) {
-        let order = comptime!(match self.program.stage {
-            SearchStage::SearchBreadPool
-            | SearchStage::SearchBreadOffers
-            | SearchStage::SearchSpatialFuel => SearchOrder::Spatial,
-            _ => SearchOrder::Compact,
-        });
+    pub(super) fn match_fuel(&mut self, #[comptime] plan: FuelPlan) {
+        let order = comptime!(plan.order);
         let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
@@ -33,10 +22,7 @@ impl SearchInput {
         let control: &[Atomic<u32>] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
-        let pooled = comptime!(matches!(
-            self.program.stage,
-            SearchStage::SearchBreadPool | SearchStage::SearchBreadOffers
-        ));
+        let pooled = comptime!(plan.pooling == Pooling::Pooled);
         let config = economy.ledger.config;
         let mut job = grid_position() as u32;
         let stride = grid_cubes() as u32 * CUBE_DIM;

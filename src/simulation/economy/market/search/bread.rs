@@ -55,7 +55,7 @@ pub(super) fn indexed(input: &SearchInput) -> bool {
 }
 
 #[cube]
-pub(super) fn list_offers(input: &mut SearchInput) {
+pub(super) fn list_offers(input: &mut SearchInput, #[comptime] listing: OfferListing) {
     if indexed(&*input) {
         let count = input.spatial[1usize];
         let actors = input.config.actors;
@@ -68,7 +68,7 @@ pub(super) fn list_offers(input: &mut SearchInput) {
             if i < count {
                 member = Columns::<BreadColumn>::new(&input.searches, actors)
                     .get(BreadColumn::PriceOrder, i);
-                let offer = if comptime!(input.program.stage == SearchStage::RefreshBreadOffers) {
+                let offer = if comptime!(listing == OfferListing::Refresh) {
                     let seller = input.spatial[(2 + member) as usize];
                     let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
                     let supply =
@@ -247,7 +247,7 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
 #[cube]
 pub(super) fn refresh(input: &mut SearchInput) {
     if input.control[orders::PREPARATION_ACTORS_WORD].load() > 0 {
-        list_offers(input);
+        list_offers(input, comptime!(OfferListing::Refresh));
     }
 }
 

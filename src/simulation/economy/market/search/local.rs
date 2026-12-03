@@ -252,7 +252,7 @@ impl SearchInput {
 
 #[cube]
 impl SearchInput {
-    pub(super) fn collect_local(&mut self) {
+    pub(super) fn collect_local(&mut self, #[comptime] collection: LocalCollection) {
         let count = self.control[SEARCHES_WORD].load();
         let mut group = grid_cube() as u32;
         while group < ceildiv(count, CUBE_DIM) {
@@ -266,9 +266,8 @@ impl SearchInput {
                 let household = ActorTable::new(&self.actors).kind(buyer).is_household();
                 let dealer =
                     pricing::distributor(&Ledger::new(&mut self.state, &self.config), buyer);
-                let pickup = comptime!(self.program.stage == SearchStage::CollectStaple)
-                    && household
-                    && !dealer;
+                let pickup =
+                    comptime!(collection == LocalCollection::Staple) && household && !dealer;
                 if pickup {
                     self.household_staple(buyer);
                 }

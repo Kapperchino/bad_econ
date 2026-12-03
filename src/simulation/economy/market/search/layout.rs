@@ -140,3 +140,20 @@ column_index!(
 pub(super) fn column_word<C: ColumnIndex>(#[comptime] column: C, stride: u32, row: u32) -> u32 {
     comptime!(column.column()) * stride + row
 }
+
+#[cube]
+pub(super) fn queued_buyer(
+    searches: &[u32],
+    actors: u32,
+    job: u32,
+    #[comptime] queue: JobQueue,
+) -> u32 {
+    match comptime!(queue) {
+        JobQueue::Searches => {
+            Columns::<SearchColumn>::new(searches, actors).get(SearchColumn::Jobs, job)
+        }
+        JobQueue::Unmatched => {
+            Columns::<InputColumn>::new(searches, actors).get(InputColumn::Unmatched, job)
+        }
+    }
+}
