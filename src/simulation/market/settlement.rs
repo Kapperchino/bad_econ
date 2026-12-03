@@ -137,7 +137,7 @@ impl MarketRound<'_> {
                     &simulation.control,
                     self.count as u32,
                 );
-                2 * self.count as u32
+                orders::ScratchRegion::AlternatePeers.start(self.count) as u32
             }
             (Some(1..=INPUT_TILE), _, _) => {
                 self.sort_input_tile(simulation);

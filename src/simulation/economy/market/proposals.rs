@@ -1,5 +1,7 @@
 use super::demand::FoodSearchResult;
+use crate::domain::enterprise::EstateStatus;
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::code_word;
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct MarketProposal {
@@ -57,7 +59,7 @@ impl MarketProposal {
                 let kind = economy.actors.kind(id);
                 if !kind.is_household() {
                     let cash_reserve = select(
-                        kind.bits() == comptime!(Good::Housing as u32),
+                        kind.bits() == good_word(Good::Housing),
                         zero(),
                         ticks(config.reserve_low, config.reserve_high),
                     );
@@ -157,9 +159,7 @@ pub(in crate::simulation::economy) fn propose(
                 quantity = payment.quantity;
                 if comptime!(market == MarketFlag::Distribution) && chosen != NO_ACTOR {
                     let estate = economy.ledger.number(Field::EstateSettled, chosen);
-                    if estate
-                        == comptime!(crate::domain::enterprise::EstateStatus::Unclaimed as u32)
-                    {
+                    if estate == code_word::<EstateStatus>(EstateStatus::Unclaimed) {
                         chosen = comptime!(NO_ACTOR);
                     }
                 }
@@ -232,7 +232,7 @@ pub(in crate::simulation::economy) fn propose(
                         let previous = j;
                         let rotated = begin + cursor;
                         let mut skipped = 0u32;
-                        if parameters.traded_good() == Good::Bread as u32
+                        if parameters.traded_good() == good_word(Good::Bread)
                             && comptime!(parameters.discovery.indexed())
                             && stride == 1
                         {

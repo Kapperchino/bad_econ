@@ -459,9 +459,11 @@ impl Simulation {
         count: usize,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        let statuses = self
-            .device
-            .read_range(&self.work.scratch, 4 * count, count)?;
+        let statuses = self.device.read_range(
+            &self.work.scratch,
+            orders::ScratchRegion::Statuses.start(count),
+            count,
+        )?;
         evidence.decisions.extend(
             statuses
                 .into_iter()
@@ -837,7 +839,7 @@ impl<'a> MarketRound<'a> {
     }
 
     fn record_feedback_from(mut self, simulation: &Simulation, source: orders::FeedbackSource) {
-        self.parameters.status_start = 4 * self.count as u32;
+        self.parameters.status_start = orders::ScratchRegion::Statuses.start(self.count) as u32;
         self.profile.measure(
             &simulation.device,
             "MARKET",

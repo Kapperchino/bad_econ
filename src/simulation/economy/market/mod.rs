@@ -13,6 +13,27 @@ pub(in crate::simulation) mod staple_households;
 mod staple_procurement;
 
 use crate::simulation::economy::*;
+use crate::simulation::storage::rows::word_layout;
+
+word_layout!(
+    pub(in crate::simulation) struct MarketClockLayout {
+        day: u32 => DAY,
+        rotation: u32 => ROTATION,
+        good: u32 => GOOD,
+        heating: u32 => HEATING,
+        round: u32 => ROUND,
+    }
+);
+pub(in crate::simulation) const CLOCK_START: usize = Good::COUNT;
+pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
+    CLOCK_START + MarketClockLayout::ROTATION;
+const _: () = assert!(
+    CLOCK_START + MarketClockLayout::WORDS == configuration::CHECKOUT_CLOCK_START
+        && MarketClockLayout::DAY == 0
+        && MarketClockLayout::GOOD == 2
+        && MarketClockLayout::HEATING == 3
+        && MarketClockLayout::ROUND == 4
+);
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum MarketStart {
@@ -69,7 +90,7 @@ fn start_market(
         if comptime!(start == MarketStart::ContinueCheckout) {
             let batch = comptime!(configuration::CHECKOUT_CLOCK_START);
             let slot = clock[batch] as usize;
-            clock[Good::COUNT + 1usize] = clock[batch + 1 + slot];
+            clock[ROTATION_CLOCK_WORD] = clock[batch + 1 + slot];
             clock[batch] = slot as u32 + 1;
         } else {
             parameters.write_clock(clock, heating);
@@ -126,8 +147,10 @@ fn start_market(
     )) && id < parameters.count
         && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
     {
-        KernelEventStatus::new(comptime!(EventStatus::Inactive))
-            .store(outcomes, 4 * parameters.count + id);
+        KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+            outcomes,
+            orders::scratch_region(orders::ScratchRegion::Statuses, parameters.count) + id,
+        );
     }
 }
 

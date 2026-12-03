@@ -283,8 +283,10 @@ fn publish_bids(
             || control[orders::PREPARATION_ACTORS_WORD].load() > 0;
         if open
             && pricing::distributor(&economy.ledger, firm)
-            && economy.ledger.number(Field::EnterpriseStatus, firm)
-                == comptime!(EnterpriseState::Operating as u32)
+            && economy
+                .ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
         {
             let order = PurchaseRequest::new(
                 &mut economy,
@@ -736,7 +738,7 @@ fn submit_surplus(
         let output = economy.actors.kind(seller).output();
         let good = parameters.traded_good();
         let household = output == 0 && economy.ledger.number(Field::LandPlots, seller) > 0;
-        let producer = (good == comptime!(Good::Grain as u32)
+        let producer = (good == good_word(Good::Grain)
             || comptime!(matches!(
                 config.commercial_networks,
                 CommercialNetworks::Enabled
@@ -765,7 +767,7 @@ fn submit_surplus(
                 sellers[(1 + index) as usize].store(seller);
             } else if buyer != NO_ACTOR && price > 0 {
                 let mut urgent = false;
-                if household && good == comptime!(Good::Grain as u32) {
+                if household && good == good_word(Good::Grain) {
                     let meals = times32(
                         economy.ledger.number(Field::NutritionNeed, seller),
                         food::HouseholdRation::shopping_days(&config) + 1,
@@ -797,7 +799,7 @@ fn surplus_offer(
     let output = economy.actors.kind(seller).output();
     let good = parameters.traded_good();
     let household = output == 0 && economy.ledger.number(Field::LandPlots, seller) > 0;
-    let producer = (good == comptime!(Good::Grain as u32)
+    let producer = (good == good_word(Good::Grain)
         || comptime!(matches!(
             config.commercial_networks,
             CommercialNetworks::Enabled
@@ -887,7 +889,7 @@ fn submit_surplus_planes(
         if buyer != NO_ACTOR && price > 0 && UNIT_POS_PLANE == 0 {
             let household = surplus_offer(&economy, &parameters, seller).household;
             let mut urgent = false;
-            if household && good == comptime!(Good::Grain as u32) {
+            if household && good == good_word(Good::Grain) {
                 let meals = times32(
                     economy.ledger.number(Field::NutritionNeed, seller),
                     food::HouseholdRation::shopping_days(&config) + 1,

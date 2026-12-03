@@ -109,7 +109,7 @@ impl SortPlan {
     fn output(self) -> u32 {
         match (self.keys.span(self.count).max(1).ilog2() + 1).div_ceil(self.radix.bits()) % 2 {
             0 => self.source,
-            _ => 2 * self.count - self.source,
+            _ => orders::alternate_source(self.source, self.count),
         }
     }
 }
@@ -148,7 +148,7 @@ fn input_tile(
     count: u32,
 ) {
     let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let rotation = clock[crate::domain::Good::COUNT + 1usize];
+    let rotation = clock[crate::simulation::economy::market::ROTATION_CLOCK_WORD];
     let length = next_power_of_two(orders);
     let mut keys = Shared::<[u64]>::new_slice(INPUT_TILE);
     let mut slot = UNIT_POS;
@@ -165,7 +165,10 @@ fn input_tile(
             crate::simulation::storage::flags::KernelEventStatus::new(comptime!(
                 crate::simulation::storage::flags::EventStatus::Inactive
             ))
-            .store(scratch, 4 * count + actor);
+            .store(
+                scratch,
+                orders::scratch_region(orders::ScratchRegion::Statuses, count) + actor,
+            );
             let priority = select(
                 actor >= rotation,
                 actor - rotation,
@@ -185,11 +188,16 @@ fn input_tile(
         let rotated = pair_low(key) + rotation;
         let previous = keys[(max(slot, 1) - 1) as usize];
         let first = slot == 0 || pair_high(previous) != peer;
-        scratch[slot as usize] = peer;
-        scratch[(count + slot) as usize] = select(rotated < count, rotated, rotated - count);
-        scratch[(5 * count + slot) as usize] = select(first, slot, u32::MAX);
+        scratch[(orders::scratch_region(orders::ScratchRegion::Peers, count) + slot) as usize] =
+            peer;
+        scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count) + slot) as usize] =
+            select(rotated < count, rotated, rotated - count);
+        scratch
+            [(orders::scratch_region(orders::ScratchRegion::RangeStarts, count) + slot) as usize] =
+            select(first, slot, u32::MAX);
         if first {
-            scratch[(6 * count + slot) as usize] = seller_range_length(&keys, slot, orders, peer);
+            scratch[(orders::scratch_region(orders::ScratchRegion::RangeLengths, count) + slot)
+                as usize] = seller_range_length(&keys, slot, orders, peer);
         }
         slot += CUBE_DIM;
     }
@@ -225,7 +233,11 @@ fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     while slot < length {
         let mut key = u64::cast_from(-1i64);
         if slot < orders {
-            key = pack_pair(scratch[slot as usize], slot);
+            key = pack_pair(
+                scratch
+                    [(orders::scratch_region(orders::ScratchRegion::Peers, count) + slot) as usize],
+                slot,
+            );
         }
         keys[slot as usize] = key;
         slot += CUBE_DIM;
@@ -235,8 +247,11 @@ fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     let mut slot = UNIT_POS;
     while slot < orders {
         let key = keys[slot as usize];
-        scratch[(2 * count + slot) as usize] = pair_high(key);
-        scratch[(3 * count + slot) as usize] = scratch[(count + pair_low(key)) as usize];
+        scratch[(orders::scratch_region(orders::ScratchRegion::AlternatePeers, count) + slot)
+            as usize] = pair_high(key);
+        scratch[(orders::scratch_region(orders::ScratchRegion::AlternateBuyers, count) + slot)
+            as usize] = scratch[(orders::scratch_region(orders::ScratchRegion::Buyers, count)
+            + pair_low(key)) as usize];
         slot += CUBE_DIM;
     }
 }
@@ -467,7 +482,7 @@ fn encode_keys(
             Radix::Nibble => parallel::scan_active(
                 device,
                 scratch,
-                7 * count,
+                orders::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 dispatches,
@@ -476,7 +491,7 @@ fn encode_keys(
             _ => parallel::scan_histogram(
                 device,
                 scratch,
-                7 * count,
+                orders::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 dispatches,
@@ -485,7 +500,7 @@ fn encode_keys(
             ),
         }
         launch(SortStage::Scatter);
-        parameters.sort_source = 2 * parameters.count - parameters.sort_source;
+        parameters.sort_source = orders::alternate_source(parameters.sort_source, parameters.count);
     }
     if radix != Radix::Nibble {
         let native = Radix::Nibble.layout(device);
