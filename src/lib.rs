@@ -1,4 +1,5 @@
 pub mod arithmetic;
+pub mod cli;
 pub mod domain;
 pub mod ledger;
 pub mod runtime;
