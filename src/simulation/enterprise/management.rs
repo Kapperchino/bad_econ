@@ -5,6 +5,7 @@ use crate::simulation::{
     storage::{
         codes::code_word,
         rows::word_layout,
+        segments::Segmented,
         state::{Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
     },
@@ -39,23 +40,20 @@ impl OwnerGroups {
                 owners
             },
         );
-        let headers = owners.len() * OwnerGroup::WORDS;
-        owners.into_iter().fold(
-            Self {
-                groups: Vec::new(),
-                firms: Vec::new(),
-            },
-            |mut table, (owner, firms)| {
-                let start = (headers + table.firms.len()) as u32;
-                table.firms.extend(firms);
-                table.groups.push(OwnerGroup {
+        let headers = (owners.len() * OwnerGroup::WORDS) as u32;
+        let firms = Segmented::new(owners.values(), |firms| firms.iter().copied());
+        Self {
+            groups: owners
+                .keys()
+                .zip(&firms.segments)
+                .map(|(&owner, segment)| OwnerGroup {
                     owner,
-                    start,
-                    end: (headers + table.firms.len()) as u32,
-                });
-                table
-            },
-        )
+                    start: headers + segment.first,
+                    end: headers + segment.end(),
+                })
+                .collect(),
+            firms: firms.entries,
+        }
     }
 
     fn words(&self) -> Vec<u32> {

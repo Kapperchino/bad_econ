@@ -3,7 +3,7 @@ mod systems;
 
 use super::super::{
     Device,
-    gpu::batch::Segmented,
+    storage::segments::Segmented,
     system::{AsBufferArg, System},
 };
 use anyhow::{Result, anyhow};
@@ -53,14 +53,7 @@ impl CapabilityGraph {
                             adjacency
                         });
                 let segmented = Segmented::new(&adjacency, |neighbors| neighbors.iter().copied());
-                let offsets = std::iter::once(0)
-                    .chain(
-                        segmented
-                            .segments
-                            .iter()
-                            .map(|segment| segment.first + segment.count),
-                    )
-                    .collect::<Vec<_>>();
+                let offsets = segmented.offsets(0).collect::<Vec<_>>();
                 let seed = device.tensor(non_empty(seeds));
                 let offsets = device.tensor(&offsets);
                 let sources = device.tensor(non_empty(&segmented.entries));

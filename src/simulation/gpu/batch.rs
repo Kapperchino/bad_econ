@@ -68,44 +68,6 @@ impl ControlReading {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct Segment {
-    pub first: u32,
-    pub count: u32,
-}
-
-impl Segment {
-    pub fn range(self) -> std::ops::Range<usize> {
-        self.first as usize..(self.first + self.count) as usize
-    }
-}
-
-pub(in crate::simulation) struct Segmented<E> {
-    pub segments: Vec<Segment>,
-    pub entries: Vec<E>,
-}
-
-impl<E> Segmented<E> {
-    pub fn new<'g, G, I: IntoIterator<Item = E>>(
-        groups: &'g [G],
-        entries: impl Fn(&'g G) -> I,
-    ) -> Self {
-        let empty = Self {
-            segments: Vec::with_capacity(groups.len()),
-            entries: Vec::new(),
-        };
-        groups.iter().fold(empty, |mut segmented, group| {
-            let first = segmented.entries.len() as u32;
-            segmented.entries.extend(entries(group));
-            segmented.segments.push(Segment {
-                first,
-                count: segmented.entries.len() as u32 - first,
-            });
-            segmented
-        })
-    }
-}
-
 pub(in crate::simulation) struct GpuBatch<R> {
     count: usize,
     output: CubeTensor,

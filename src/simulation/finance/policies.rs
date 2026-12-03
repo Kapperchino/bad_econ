@@ -1,10 +1,11 @@
 use super::*;
 use crate::ledger::TickLayout;
 use crate::simulation::{
-    gpu::batch::{GpuBatch, Segmented},
+    gpu::batch::GpuBatch,
     storage::{
         flags::KernelFaults,
         rows::{RecordView, RecordViewMut, word_layout},
+        segments::Segmented,
     },
     system::Kernel,
 };

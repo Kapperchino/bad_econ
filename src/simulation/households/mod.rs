@@ -1,7 +1,8 @@
 mod kernels;
 use super::{
     Device,
-    storage::{flags::FaultFlags, rows::word_layout},
+    gpu::batch::GpuBatch,
+    storage::{rows::word_layout, segments::Segmented},
     system::{AsBufferArg, System},
 };
 use crate::domain::codes::{WordCode, word_codes};
@@ -175,8 +176,8 @@ pub struct HouseholdPolicyResult {
     pub forecast: u64,
 }
 
-impl From<&ResultLayout> for HouseholdPolicyResult {
-    fn from(result: &ResultLayout) -> Self {
+impl From<ResultLayout> for HouseholdPolicyResult {
+    fn from(result: ResultLayout) -> Self {
         Self {
             deficit_lower: result.deficit_lower,
             deficit_upper: result.deficit_upper,
@@ -194,24 +195,19 @@ struct EncodedObservations {
 
 impl EncodedObservations {
     fn new(observations: &[HouseholdObservation]) -> Result<Self> {
-        let encoded = observations.iter().try_fold(
-            Self {
-                requests: Vec::with_capacity(observations.len()),
-                services: Vec::new(),
-            },
-            |mut encoded, observation| {
-                let offset = u32::try_from(encoded.services.len())?;
-                encoded
-                    .requests
-                    .push(RequestLayout::new(observation, offset)?);
-                encoded
-                    .services
-                    .extend(observation.services.iter().map(ServiceLayout::from));
-                anyhow::Ok(encoded)
-            },
-        )?;
-        u32::try_from(encoded.services.len())
-            .map(|_| encoded)
+        let services = Segmented::new(observations, |observation| {
+            observation.services.iter().map(ServiceLayout::from)
+        });
+        let requests = observations
+            .iter()
+            .zip(&services.segments)
+            .map(|(observation, segment)| RequestLayout::new(observation, segment.first))
+            .collect::<Result<Vec<_>>>()?;
+        u32::try_from(services.entries.len())
+            .map(|_| Self {
+                requests,
+                services: services.entries,
+            })
             .context("household services exceed the service index range")
     }
 }
@@ -221,26 +217,23 @@ pub fn evaluate(
     requests: &[HouseholdObservation],
 ) -> Result<Vec<HouseholdPolicyResult>> {
     let encoded = EncodedObservations::new(requests)?;
-    let count = u32::try_from(requests.len())?;
     let input = device.record_tensor(&encoded.requests);
     let services = device.record_tensor(&encoded.services);
-    let output = device.empty(requests.len().max(1) * ResultLayout::WORDS);
-    let control = device.tensor(&[0; 4]);
+    let batch = GpuBatch::<ResultLayout>::new(device, requests.len());
     kernels::HouseholdPolicy::launch_elements(
         device,
-        count as usize,
+        requests.len(),
         kernels::HouseholdInputLaunch {
             requests: input.buffer_arg(),
             services: services.buffer_arg(),
-            output: output.buffer_arg(),
-            control: control.buffer_arg(),
-            count,
+            output: batch.output().buffer_arg(),
+            control: batch.control().buffer_arg(),
+            count: batch.count(),
         },
     );
-    FaultFlags::read(&device.read(&control)?)?.into_result()?;
-    let output = device.read_range(&output, 0, requests.len() * ResultLayout::WORDS)?;
-    Ok(bytemuck::cast_slice::<u32, ResultLayout>(&output)
-        .iter()
+    Ok(batch
+        .results(device)?
+        .into_iter()
         .map(HouseholdPolicyResult::from)
         .collect())
 }

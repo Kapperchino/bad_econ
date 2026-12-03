@@ -8,7 +8,7 @@ mod systems;
 use super::registry::records::PendingRecord;
 use super::{
     Device,
-    storage::{layout::WORD_BYTES, rows::word_layout},
+    storage::{layout::WORD_BYTES, rows::word_layout, segments::Segment},
     system::{AsBufferArg, LaunchShape, System},
 };
 use crate::domain::{
@@ -147,18 +147,19 @@ word_layout!(
     }
 );
 
+impl From<Segment> for HouseholdRange {
+    fn from(segment: Segment) -> Self {
+        Self {
+            start: segment.first,
+            count: segment.count,
+        }
+    }
+}
+
 impl HouseholdRange {
     fn contiguous(counts: &[u32]) -> Vec<Self> {
-        counts
-            .iter()
-            .scan(0u32, |offset, &count| {
-                let range = Self {
-                    start: *offset,
-                    count,
-                };
-                *offset += count;
-                Some(range)
-            })
+        Segment::consecutive(counts.iter().copied())
+            .map(Self::from)
             .collect()
     }
 

@@ -10,6 +10,7 @@ use crate::simulation::{
     Device,
     storage::{
         codes::code_word,
+        segments::{Member, Segmented},
         state::{ActorTable, ReadLedger, ReadLedgerExpand, TickLedger},
         words::*,
     },
@@ -59,44 +60,22 @@ impl ShareAccount {
     }
 }
 
-struct ShareIndex {
-    offsets: Vec<u32>,
-    entries: Vec<u32>,
-}
-
-impl ShareIndex {
-    fn new(accounts: &[ShareAccount], actors: usize) -> Result<Self> {
-        let count = u32::try_from(
-            accounts
-                .len()
-                .checked_mul(2)
-                .context("too many share accounts")?,
-        )?;
-        let counts = accounts.iter().flat_map(ShareAccount::parties).fold(
-            vec![0u32; actors],
-            |mut counts, actor| {
-                counts[actor] += 1;
-                counts
-            },
-        );
-        let offsets = std::iter::once(0)
-            .chain(counts.iter().scan(0u32, |end, &count| {
-                *end += count;
-                Some(*end)
-            }))
-            .collect::<Vec<_>>();
-        let (entries, _) = accounts.iter().enumerate().fold(
-            (vec![0; count as usize], offsets.clone()),
-            |(mut entries, mut cursors), (index, account)| {
-                for actor in account.parties() {
-                    entries[cursors[actor] as usize] = index as u32;
-                    cursors[actor] += 1;
-                }
-                (entries, cursors)
-            },
-        );
-        Ok(Self { offsets, entries })
-    }
+fn share_index(accounts: &[ShareAccount], actors: usize) -> Result<Segmented<u32>> {
+    let entries = accounts
+        .len()
+        .checked_mul(2)
+        .context("too many share accounts")?;
+    Ok(u32::try_from(entries).map(|_| {
+        Segmented::grouped(
+            actors,
+            accounts.iter().enumerate().flat_map(|(index, account)| {
+                account.parties().map(|actor| Member {
+                    group: actor,
+                    entry: index as u32,
+                })
+            }),
+        )
+    })?)
 }
 
 #[repr(C)]
@@ -137,7 +116,7 @@ impl OwnershipRuntime {
                         anyhow::Ok(accounts)
                     })
             })?;
-        let index = ShareIndex::new(&accounts, state.actors.len())?;
+        let index = share_index(&accounts, state.actors.len())?;
         let shares = accounts
             .iter()
             .map(|account| {
@@ -156,7 +135,7 @@ impl OwnershipRuntime {
                     .map(|account| account.household as u32)
                     .collect::<Vec<_>>(),
             ),
-            offsets: device.tensor(&index.offsets),
+            offsets: device.tensor(&index.offsets(0).collect::<Vec<_>>()),
             entries: device.tensor(&index.entries),
         })
     }

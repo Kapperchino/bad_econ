@@ -3,6 +3,7 @@ use crate::domain::{
     Position,
     railway::{RailGeography, RailwayConfig, RouteStorage},
 };
+use crate::simulation::storage::segments::{Member, Segmented};
 use burn_wgpu::CubeTensor;
 use std::collections::BTreeSet;
 
@@ -10,8 +11,8 @@ pub(super) struct NetworkTopology {
     pub(super) segments: Vec<u32>,
     pub(super) segment_regions: Vec<u32>,
     pub(super) regions: Vec<u32>,
-    station_companies: Vec<Vec<u32>>,
-    incident_segments: Vec<Vec<u32>>,
+    station_companies: Segmented<u32>,
+    incident_segments: Segmented<u32>,
 }
 
 pub(super) struct RouteTables {
@@ -22,31 +23,14 @@ pub(super) struct RouteTables {
     pub(super) routes: CubeTensor,
 }
 
-struct Csr;
-
-impl Csr {
-    fn from_groups<G: AsRef<[u32]>>(base: usize, groups: &[G]) -> impl Iterator<Item = u32> + '_ {
-        let first = base + groups.len() + 1;
-        std::iter::once(first as u32)
-            .chain(groups.iter().scan(first, |offset, group| {
-                *offset += group.as_ref().len();
-                Some(*offset as u32)
-            }))
-            .chain(
-                groups
-                    .iter()
-                    .flat_map(|group| group.as_ref().iter().copied()),
-            )
-    }
-
-    fn members(owners: impl Iterator<Item = u32>, groups: usize) -> Vec<Vec<u32>> {
-        owners
-            .enumerate()
-            .fold(vec![Vec::new(); groups], |mut members, (id, owner)| {
-                members[owner as usize].push(id as u32);
-                members
-            })
-    }
+fn members(owners: impl Iterator<Item = u32>, groups: usize) -> Segmented<u32> {
+    Segmented::grouped(
+        groups,
+        owners.enumerate().map(|(id, owner)| Member {
+            group: owner as usize,
+            entry: id as u32,
+        }),
+    )
 }
 
 struct SegmentPlacement {
@@ -136,23 +120,18 @@ impl NetworkTopology {
                 first_segment,
             })
             .collect::<Vec<_>>();
-        let (station_companies, incident_segments) = placements.iter().enumerate().fold(
-            (
-                vec![BTreeSet::new(); stations.len()],
-                vec![Vec::new(); stations.len()],
-            ),
-            |(mut owners, mut incident), (index, placement)| {
+        let station_companies = placements.iter().fold(
+            vec![BTreeSet::new(); stations.len()],
+            |mut owners, placement| {
                 owners[placement.from as usize].insert(placement.company);
                 owners[placement.to as usize].insert(placement.company);
-                incident[placement.from as usize].push(index as u32);
-                incident[placement.to as usize].push(index as u32);
-                (owners, incident)
+                owners
             },
         );
         Self {
             segments: Self::indexed_by_company(
                 bytemuck::cast_slice(&records),
-                Csr::members(records.iter().map(|record| record.owner), companies),
+                members(records.iter().map(|record| record.owner), companies),
             ),
             segment_regions: geography
                 .segments
@@ -162,24 +141,32 @@ impl NetworkTopology {
                 .collect(),
             regions: Self::indexed_by_company(
                 bytemuck::cast_slice(&region_records),
-                Csr::members(
+                members(
                     region_records.iter().map(|record| record.company),
                     companies,
                 ),
             ),
-            station_companies: station_companies
-                .into_iter()
-                .map(|owners| owners.into_iter().collect())
-                .collect(),
-            incident_segments,
+            station_companies: Segmented::new(station_companies, |owners| owners),
+            incident_segments: Segmented::grouped(
+                stations.len(),
+                placements
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, placement)| {
+                        [placement.from, placement.to].map(|station| Member {
+                            group: station as usize,
+                            entry: index as u32,
+                        })
+                    }),
+            ),
         }
     }
 
-    fn indexed_by_company(records: &[u32], members: Vec<Vec<u32>>) -> Vec<u32> {
+    fn indexed_by_company(records: &[u32], members: Segmented<u32>) -> Vec<u32> {
         records
             .iter()
             .copied()
-            .chain(Csr::from_groups(records.len(), &members))
+            .chain(members.table_at(records.len()))
             .collect()
     }
 
@@ -189,12 +176,12 @@ impl NetworkTopology {
         companies: usize,
         storage: RouteStorage,
     ) -> RouteTables {
-        let stations = self.station_companies.len();
-        let carriers = Csr::from_groups(0, &self.station_companies).collect::<Vec<_>>();
+        let stations = self.station_companies.segments.len();
+        let carriers = self.station_companies.table_at(0).collect::<Vec<_>>();
         let offsets = carriers
             .iter()
             .copied()
-            .chain(Csr::from_groups(carriers.len(), &self.incident_segments))
+            .chain(self.incident_segments.table_at(carriers.len()))
             .collect::<Vec<_>>();
         let dense = stations * companies;
         let indexing = RouteIndexing::from(&storage);
@@ -204,7 +191,7 @@ impl NetworkTopology {
                 let stations_count = stations as u32;
                 let origins = self
                     .station_companies
-                    .iter()
+                    .groups()
                     .enumerate()
                     .flat_map(|(origin, owners)| {
                         owners
