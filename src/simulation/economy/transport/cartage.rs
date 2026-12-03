@@ -363,6 +363,11 @@ fn collect(
 }
 
 #[cube]
+fn first_client(index: u32, offset: u32, round: u32, count: u32) -> u32 {
+    (index + offset % count + round * count / 2) % count
+}
+
+#[cube]
 fn haul_plane(
     economy: &mut EconomyView<'_>,
     control: &[Atomic<u32>],
@@ -442,7 +447,7 @@ impl Kernel for Cartage {
                         _ => Field::Time,
                     });
                     let slots = ceildiv(input.config.actors, count);
-                    let first = (index + input.offset % count + input.round * count / 2) % count;
+                    let first = first_client(index, input.offset, input.round, count);
                     let mut slot = 0;
                     while slot < slots && economy.ledger.number(comptime!(time_field), driver) > 0 {
                         let client = first + ((slot + input.day % slots) % slots) * count;
@@ -467,7 +472,7 @@ impl Kernel for Cartage {
                     &input.manifest,
                     comptime!(input.manifest_mode),
                     driver,
-                    (index + input.offset % count + input.round * count / 2) % count,
+                    first_client(index, input.offset, input.round, count),
                     count,
                     input.day,
                 ),
@@ -482,6 +487,15 @@ impl Kernel for Cartage {
             }
         }
     }
+}
+
+const MANIFEST_ACTORS: u32 = 4096;
+
+struct CartagePass {
+    stage: CartageStage,
+    offset: u32,
+    round: u32,
+    count: u32,
 }
 
 pub(in crate::simulation) fn dispatch(
@@ -504,7 +518,7 @@ pub(in crate::simulation) fn dispatch(
         config.actors,
         (config.ring as usize - 1) * config.actors as usize <= manifest.meta.num_elements(),
     ) {
-        (Feature::Disabled, 4096.., true) => {
+        (Feature::Disabled, MANIFEST_ACTORS.., true) => {
             index_pickups::launch(
                 &device.client,
                 device.count(config.actors as usize),
@@ -547,12 +561,12 @@ pub(in crate::simulation) fn dispatch(
         (Backend::Metal, PlaneWidth::Fixed(FLEET_PLANE)) => CartageStage::FleetPlane,
         _ => CartageStage::Fleet,
     };
-    let fleet = (config.cartage_firms > 0).then_some((
-        fleet_stage,
-        day,
-        0,
-        config.cartage_firms * fleet_stage.lanes(),
-    ));
+    let fleet = (config.cartage_firms > 0).then_some(CartagePass {
+        stage: fleet_stage,
+        offset: day,
+        round: 0,
+        count: config.cartage_firms * fleet_stage.lanes(),
+    });
     let rotation = crate::arithmetic::DrawKey {
         seed,
         day: day.into(),
@@ -562,12 +576,27 @@ pub(in crate::simulation) fn dispatch(
         index: 0,
     }
     .draw() as u32;
-    let households =
-        (0..partners.min(2)).map(|round| (CartageStage::Household, rotation, round, partners));
-    for (stage, offset, round, count) in fleet
+    let households = (0..partners.min(2)).map(|round| CartagePass {
+        stage: CartageStage::Household,
+        offset: rotation,
+        round,
+        count: partners,
+    });
+    let pay = CartagePass {
+        stage: CartageStage::Pay,
+        offset: 0,
+        round: 0,
+        count: carriers,
+    };
+    for CartagePass {
+        stage,
+        offset,
+        round,
+        count,
+    } in fleet
         .into_iter()
         .chain(households)
-        .chain(std::iter::once((CartageStage::Pay, 0, 0, carriers)))
+        .chain(std::iter::once(pay))
     {
         Cartage::launch_elements(
             device,

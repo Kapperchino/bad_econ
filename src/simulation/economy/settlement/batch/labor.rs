@@ -206,10 +206,11 @@ fn settle_labor(
     let mut job = CUBE_POS as u32;
     while job < jobs {
         let count = parameters.count;
-        let start = scratch[(5 * count + job) as usize];
-        let length = scratch[(6 * count + job) as usize];
-        let end = start + length;
-        let peer = scratch[(parameters.sort_source + start) as usize];
+        let range = JobRange::load(&*scratch, count, parameters.sort_source, job);
+        let start = range.start;
+        let length = range.length;
+        let end = range.end();
+        let peer = range.peer;
         let balances = LaborBalances::new(&*ledger, peer);
         let limit = match comptime!(config.cohorts) {
             Feature::Disabled => length,
@@ -229,7 +230,10 @@ fn settle_labor(
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
             if index < end {
                 actor = scratch[(parameters.sort_source + count + index) as usize];
-                prior.replace(KernelEventStatus::load(scratch, 4 * count + actor));
+                prior.replace(KernelEventStatus::load(
+                    scratch,
+                    order_slot(OrderScratch::Statuses, count, actor),
+                ));
             }
             let word = (actor + parameters.offset) as usize * ProposalLayout::WORDS
                 + ProposalLayout::QUANTITY_HIGH;
@@ -246,7 +250,9 @@ fn settle_labor(
                     proposals[word] = min(eligible, max(capacity.limit(), before) - before);
                 }
                 faulted |= u32::cast_from(decision.overflow);
-                decision.status.store(scratch, 4 * count + actor);
+                decision
+                    .status
+                    .store(scratch, order_slot(OrderScratch::Statuses, count, actor));
             }
             accepted = min(accepted + prefix.total, capacity.limit());
             sync_cube();
@@ -258,12 +264,12 @@ fn settle_labor(
         }
         if UNIT_POS == 0 {
             if comptime!(execution == LaborExecution::Deferred) {
-                scratch[(7 * count + peer) as usize] = min(cursor, end);
+                scratch[order_slot(OrderScratch::Remainders, count, peer) as usize] =
+                    min(cursor, end);
             }
             balances.faults.record(control);
             balances.store(ledger, peer, accepted);
-            control[PROGRESS_WORD].fetch_max(length);
-            control[COMPLETED_WORD].fetch_add(length);
+            range.complete(control);
         }
         sync_cube();
         job += CUBE_COUNT as u32;

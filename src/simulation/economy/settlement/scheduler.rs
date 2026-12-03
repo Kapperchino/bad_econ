@@ -1,6 +1,10 @@
 use crate::ledger::{EMPTY, LEG_WORDS, LegLayout, MAX_LEGS};
 use crate::simulation::{
     economy::parameters::SchedulerParameters,
+    parallel::{
+        search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
+        sort::MergeRun,
+    },
     storage::{
         flags::{
             COMPLETED_WORD, CONTROL_WORDS, DependencyFlag, EventStatus, FaultFlags,
@@ -13,8 +17,6 @@ use crate::simulation::{
 };
 use cubecl::prelude::*;
 
-#[enumflags2::bitflags]
-#[repr(u32)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum SchedulerStage {
     Initialize,
@@ -68,6 +70,42 @@ fn before(events: &[u32], a: u32, b: u32) -> bool {
     ca < cb || (ca == cb && a < b)
 }
 
+#[derive(CubeType)]
+struct EventOrder<'a> {
+    events: &'a [u32],
+    order: &'a [u32],
+    source: u32,
+    item: u32,
+}
+
+#[cube]
+impl<'a> SortedProbe for EventOrder<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        before(
+            self.events,
+            self.order[(self.source + index) as usize],
+            self.item,
+        )
+    }
+}
+
+#[cube]
+fn merged_rank<'a>(
+    events: &'a [u32],
+    order: &'a [u32],
+    source: u32,
+    item: u32,
+    run: &MergeRun,
+) -> u32 {
+    let probe = EventOrder::<'a> {
+        events,
+        order,
+        source,
+        item,
+    };
+    partition_point::<EventOrder<'a>>(&probe, run.start, run.stop, comptime!(Midpoint::Sum))
+}
+
 #[allow(
     clippy::collapsible_if,
     reason = "Guard the storage read before indexing a partial workgroup"
@@ -109,26 +147,11 @@ pub fn schedule(
         }
         SchedulerStage::Merge => {
             if id < total {
-                let width = params.width;
                 let source = params.source;
-                let destination = total - source;
-                let base = id / (width * 2) * width * 2;
-                let middle = min(base + width, total);
-                let end = min(base + width * 2, total);
-                let first = id < middle;
-                let start = select(first, middle, base);
-                let stop = select(first, end, middle);
+                let run = MergeRun::new(id, params.width, total);
                 let item = scratch[(source + id) as usize];
-                let mut low = start;
-                let mut high = stop;
-                while low < high {
-                    let probe = (low + high) / 2;
-                    let precedes = before(events, scratch[(source + probe) as usize], item);
-                    low = select(precedes, probe + 1, low);
-                    high = select(precedes, high, probe);
-                }
-                let own = id - select(first, base, middle);
-                scratch[(destination + base + own + low - start) as usize] = item;
+                let low = merged_rank(events, &*scratch, source, item, &run);
+                scratch[(total - source + run.target(low)) as usize] = item;
             }
         }
         SchedulerStage::Dependencies => {
@@ -299,14 +322,7 @@ pub(in crate::simulation) fn settle(
             }
         }
     }
-    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if valid {
-        status.set(comptime!(EventStatus::Accepted));
-    }
-    if !faults.is_empty() {
-        status.set(comptime!(EventStatus::Faulted));
-        faults.record(control);
-    }
+    let status = KernelEventStatus::decide(valid, faults, control);
     if comptime!(posting != Posting::CheckActor && posting != Posting::CheckAll)
         && status.contains(comptime!(EventStatus::Accepted))
     {

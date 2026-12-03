@@ -3,6 +3,7 @@ use crate::simulation::{
     Device, Trace, decode,
     economy::parameters::SchedulerParameters,
     encode,
+    parallel::sort::MergePasses,
     scheduler::SchedulerStage,
     storage::{
         buffers::SchedulerBuffers,
@@ -11,132 +12,185 @@ use crate::simulation::{
     },
 };
 use anyhow::{Context, Result, anyhow};
+use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 
+#[derive(Default)]
 pub(in crate::simulation) struct Execution {
     pub(in crate::simulation) decisions: Vec<Decision>,
     pub(in crate::simulation) depth: usize,
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(in crate::simulation) events: usize,
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(in crate::simulation) status_start: usize,
 }
+
+fn read_counters(device: &Device, control: &CubeTensor) -> Result<SchedulerControl> {
+    let counters = SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
+    counters.faults.into_result()?;
+    Ok(counters)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Frontier {
+    depth: usize,
+    events: usize,
+    status_offset: usize,
+}
+
+enum FrontierRun {
+    Pending(Frontier),
+    Settled(Frontier),
+}
+
+struct SchedulerLaunch<'a> {
+    device: &'a Device,
+    buffers: &'a SchedulerBuffers<'a>,
+    count: usize,
+    parameters: SchedulerParameters,
+}
+
+impl SchedulerLaunch<'_> {
+    fn launch(&self, stage: SchedulerStage, size: usize, parameters: SchedulerParameters) {
+        self.buffers.schedule(self.device, stage, size, parameters);
+    }
+
+    fn counters(&self) -> Result<SchedulerControl> {
+        read_counters(self.device, self.buffers.control)
+    }
+
+    fn advance(&self, frontier: Frontier) -> Result<FrontierRun> {
+        self.launch(SchedulerStage::Clear, 1, self.parameters);
+        self.launch(
+            SchedulerStage::Frontier,
+            self.count,
+            SchedulerParameters {
+                status_offset: frontier.status_offset as u32,
+                ..self.parameters
+            },
+        );
+        let next = Frontier {
+            depth: frontier.depth + 1,
+            events: frontier.events,
+            status_offset: self.count - frontier.status_offset,
+        };
+        let counters = self.counters()?;
+        let reached = Frontier {
+            events: counters.completed,
+            ..next
+        };
+        match (reached.depth <= self.count, counters.progress) {
+            (false, _) => Err(anyhow!("stalled dependency graph")),
+            (true, 0) => Ok(FrontierRun::Settled(reached)),
+            (true, _) => Ok(FrontierRun::Pending(reached)),
+        }
+    }
+
+    fn frontiers(&self) -> Result<Frontier> {
+        let mut run = FrontierRun::Pending(Frontier::default());
+        while let FrontierRun::Pending(frontier) = run {
+            run = self.advance(frontier)?;
+        }
+        Ok(match run {
+            FrontierRun::Pending(frontier) | FrontierRun::Settled(frontier) => frontier,
+        })
+    }
+
+    fn chains(&self) -> Result<Frontier> {
+        self.launch(SchedulerStage::Chains, self.count, self.parameters);
+        let counters = self.counters()?;
+        Ok(Frontier {
+            depth: counters.progress,
+            events: counters.completed,
+            status_offset: 0,
+        })
+    }
+}
+
 pub(in crate::simulation) fn execute(
     device: &Device,
     buffers: SchedulerBuffers<'_>,
     count: usize,
     trace: Trace,
 ) -> Result<Execution> {
-    let SchedulerBuffers {
-        scratch, control, ..
-    } = buffers;
-    let mut result = Execution {
-        decisions: Vec::new(),
-        depth: 0,
-        events: 0,
-        status_start: 0,
-    };
     match count {
-        0 => (),
-        _ => {
-            let total = count * MAX_LEGS;
-            let parameters = SchedulerParameters {
-                count: count as u32,
-                ..Default::default()
-            };
-            let launch = |entry: SchedulerStage, size, parameters: SchedulerParameters| {
-                buffers.schedule(device, entry, size, parameters);
-            };
-            launch(
-                SchedulerStage::Initialize,
-                total.max(CONTROL_WORDS),
-                parameters,
-            );
-            let mut source = 0;
-            let mut width = 1;
-            while width < total {
-                launch(
-                    SchedulerStage::Merge,
-                    total,
-                    SchedulerParameters {
-                        width: width as u32,
-                        source: source as u32,
-                        ..parameters
-                    },
-                );
-                source = total - source;
-                width *= 2;
-            }
-            launch(
-                SchedulerStage::Dependencies,
-                total,
-                SchedulerParameters {
-                    source: source as u32,
-                    ..parameters
-                },
-            );
-            launch(SchedulerStage::CheckChains, count, parameters);
-            let counters = SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
-            let mut status_offset = 0;
-            counters.faults.into_result()?;
-            match counters.shape() {
-                DependencyShape::Chains => {
-                    launch(SchedulerStage::Chains, count, parameters);
-                    let counters =
-                        SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
-                    result.depth = counters.progress;
-                    result.events = counters.completed;
-                    counters.faults.into_result()?;
-                }
-                DependencyShape::Frontiers => {
-                    let mut pending = count;
-                    while pending > 0 {
-                        launch(SchedulerStage::Clear, 1, parameters);
-                        launch(
-                            SchedulerStage::Frontier,
-                            count,
-                            SchedulerParameters {
-                                status_offset: status_offset as u32,
-                                ..parameters
-                            },
-                        );
-                        status_offset = count - status_offset;
-                        result.depth += 1;
-                        let counters = SchedulerControl::new(&device.read_range(
-                            control,
-                            0,
-                            CONTROL_WORDS,
-                        )?)?;
-                        pending = counters.progress;
-                        result.events = counters.completed;
-                        counters.faults.into_result()?;
-                        match result.depth <= count {
-                            true => Ok(()),
-                            false => Err(anyhow!("stalled dependency graph")),
-                        }?;
-                    }
-                }
-            }
-            result.status_start = total * ScratchLayout::STATUSES + status_offset;
-            match trace {
-                Trace::Record => {
-                    let statuses = device.read_range(
-                        scratch,
-                        total * ScratchLayout::STATUSES + status_offset,
-                        count,
-                    )?;
-                    result.decisions = statuses
-                        .into_iter()
-                        .map(|code| EventStatus::try_from(code)?.decision())
-                        .collect::<Result<Vec<_>>>()?
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    result.events = result.decisions.len();
-                }
-                Trace::Discard => (),
-            }
-        }
+        0 => Ok(Execution::default()),
+        _ => schedule(device, &buffers, count, trace),
     }
-    Ok(result)
+}
+
+fn schedule(
+    device: &Device,
+    buffers: &SchedulerBuffers<'_>,
+    count: usize,
+    trace: Trace,
+) -> Result<Execution> {
+    let total = count * MAX_LEGS;
+    let scheduler = SchedulerLaunch {
+        device,
+        buffers,
+        count,
+        parameters: SchedulerParameters {
+            count: count as u32,
+            ..Default::default()
+        },
+    };
+    let parameters = scheduler.parameters;
+    scheduler.launch(
+        SchedulerStage::Initialize,
+        total.max(CONTROL_WORDS),
+        parameters,
+    );
+    let passes = MergePasses::new(1, total, 0, total);
+    passes.for_each(|pass| {
+        scheduler.launch(
+            SchedulerStage::Merge,
+            total,
+            SchedulerParameters {
+                width: pass.width as u32,
+                source: pass.source as u32,
+                ..parameters
+            },
+        )
+    });
+    scheduler.launch(
+        SchedulerStage::Dependencies,
+        total,
+        SchedulerParameters {
+            source: passes.output() as u32,
+            ..parameters
+        },
+    );
+    scheduler.launch(SchedulerStage::CheckChains, count, parameters);
+    let frontier = match scheduler.counters()?.shape() {
+        DependencyShape::Chains => scheduler.chains()?,
+        DependencyShape::Frontiers => scheduler.frontiers()?,
+    };
+    let status_start = total * ScratchLayout::STATUSES + frontier.status_offset;
+    let run = Execution {
+        decisions: Vec::new(),
+        depth: frontier.depth,
+        events: frontier.events,
+        status_start,
+    };
+    match trace {
+        Trace::Record => {
+            let decisions = device
+                .read_range(buffers.scratch, status_start, count)?
+                .into_iter()
+                .map(|code| EventStatus::try_from(code)?.decision())
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            Ok(Execution {
+                events: decisions.len(),
+                decisions,
+                ..run
+            })
+        }
+        Trace::Discard => Ok(run),
+    }
 }
 
 pub struct LedgerResult {

@@ -1,6 +1,13 @@
 use super::booking::ReadyBooking;
 use super::*;
-use crate::simulation::parallel::bits::pack_pair;
+use crate::simulation::parallel::{
+    bits::pack_pair,
+    search::{SortedProbe, SortedProbeExpand},
+    sort::{
+        BitonicStep, BitonicStepExpand, MergePasses, MergeRun, bitonic_network,
+        branching_partition_point,
+    },
+};
 use crate::simulation::system::{Kernel, LaunchShape};
 
 #[cfg(test)]
@@ -93,6 +100,93 @@ pub(super) fn saturated_sum(left: Ticks, right: Ticks) -> Ticks {
     select(sum.faults.is_empty(), sum.value, ticks(u32::MAX, u32::MAX))
 }
 
+#[derive(CubeType)]
+struct ClaimTile {
+    keys: Shared<[u64]>,
+    indices: Shared<[u32]>,
+    extent: u32,
+}
+
+#[cube]
+impl BitonicStep for ClaimTile {
+    fn exchange(&mut self, width: u32, stride: u32) {
+        let mut slot = UNIT_POS;
+        while slot < self.extent {
+            let other = slot ^ stride;
+            if other > slot {
+                let key = self.keys[slot as usize];
+                let index = self.indices[slot as usize];
+                let other_key = self.keys[other as usize];
+                let other_index = self.indices[other as usize];
+                let smaller = other_key < key || other_key == key && other_index < index;
+                let larger = key < other_key || other_key == key && index < other_index;
+                let preferred = select(slot & width == 0, smaller, larger);
+                self.keys[slot as usize] = select(preferred, other_key, key);
+                self.indices[slot as usize] = select(preferred, other_index, index);
+                self.keys[other as usize] = select(preferred, key, other_key);
+                self.indices[other as usize] = select(preferred, index, other_index);
+            }
+            slot += CUBE_DIM;
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct ClaimOrder<'a> {
+    claims: &'a [u32],
+    source: u32,
+    claim: Claim,
+    left: bool,
+}
+
+#[cube]
+impl<'a> SortedProbe for ClaimOrder<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        let other = Claim::load(self.claims, self.claims[(self.source + index) as usize]);
+        select(
+            self.left,
+            other.before(&self.claim),
+            !self.claim.before(&other),
+        )
+    }
+}
+
+#[cube]
+fn claim_rank<'a>(claims: &'a [u32], source: u32, claim: Claim, run: &MergeRun) -> u32 {
+    let order = ClaimOrder::<'a> {
+        claims,
+        source,
+        claim,
+        left: run.first,
+    };
+    branching_partition_point::<ClaimOrder<'a>>(&order, run.start, run.stop)
+}
+
+#[derive(CubeType)]
+struct ClaimsBefore<'a> {
+    claims: &'a [u32],
+    source: u32,
+    resource: u32,
+}
+
+#[cube]
+impl<'a> SortedProbe for ClaimsBefore<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        let claim = Claim::load(self.claims, self.claims[(self.source + index) as usize]);
+        claim.resource < self.resource
+    }
+}
+
+#[cube]
+fn first_claim_at<'a>(claims: &'a [u32], source: u32, resource: u32, count: u32) -> u32 {
+    let probe = ClaimsBefore::<'a> {
+        claims,
+        source,
+        resource,
+    };
+    branching_partition_point::<ClaimsBefore<'a>>(&probe, 0u32, count)
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct SortInput {
     control: Box<[Atomic<u32>]>,
@@ -107,15 +201,18 @@ struct SortInput {
 
 struct ClaimSort;
 
-pub(super) fn settlement_source(buffers: &Buffers) -> u32 {
+fn claim_passes(buffers: &Buffers) -> MergePasses {
     let capacity = buffers.claim_capacity;
-    let tile = buffers.sorting.tile();
-    let passes = capacity
-        .max(1)
-        .next_power_of_two()
-        .ilog2()
-        .saturating_sub(tile.ilog2());
-    (capacity * (FREIGHT_CLAIM_WORDS + passes as usize % 2)) as u32
+    MergePasses::new(
+        buffers.sorting.tile(),
+        capacity,
+        capacity * FREIGHT_CLAIM_WORDS,
+        capacity * (2 * FREIGHT_CLAIM_WORDS + 1),
+    )
+}
+
+pub(super) fn settlement_source(buffers: &Buffers) -> u32 {
+    claim_passes(buffers).output() as u32
 }
 
 pub(super) fn offsets_start(capacity: usize) -> u32 {
@@ -128,14 +225,40 @@ pub(super) fn sort_buffered(
     control: &CubeTensor,
     execution: Execution,
 ) -> usize {
-    let mut launches = 0;
-    if buffers.claim_capacity > 0 {
-        if let Execution::Immediate(_) = execution {
-            admit_claims(device, buffers, control, execution);
-            launches += 1;
+    match buffers.claim_capacity {
+        0 => 0,
+        _ => {
+            admit_immediate(device, buffers, control, execution)
+                + sort_blocks(device, buffers, control, execution)
+                + merge_passes(device, buffers, control, execution)
         }
-        let tile = buffers.sorting.tile();
-        if let SortMethod::Block2048 = buffers.sorting {
+    }
+}
+
+fn admit_immediate(
+    device: &Device,
+    buffers: &Buffers,
+    control: &CubeTensor,
+    execution: Execution,
+) -> usize {
+    match execution {
+        Execution::Immediate(_) => {
+            admit_claims(device, buffers, control, execution);
+            1
+        }
+        Execution::Buffered(_) => 0,
+    }
+}
+
+fn sort_blocks(
+    device: &Device,
+    buffers: &Buffers,
+    control: &CubeTensor,
+    execution: Execution,
+) -> usize {
+    let tile = buffers.sorting.tile();
+    match buffers.sorting {
+        SortMethod::Block2048 => {
             ClaimBlocks::launch(
                 device,
                 LaunchShape::new(
@@ -155,11 +278,10 @@ pub(super) fn sort_buffered(
                     execution,
                 },
             );
-            launches += 1;
+            1
         }
-        launches += merge_passes(device, buffers, control, execution, tile);
+        SortMethod::Merge => 0,
     }
-    launches
 }
 
 fn merge_passes(
@@ -167,11 +289,8 @@ fn merge_passes(
     buffers: &Buffers,
     control: &CubeTensor,
     execution: Execution,
-    mut width: usize,
 ) -> usize {
-    let mut launches = 0;
-    let mut source = (buffers.claim_capacity * FREIGHT_CLAIM_WORDS) as u32;
-    while width < buffers.claim_capacity {
+    claim_passes(buffers).fold(0, |launches, pass| {
         ClaimSort::launch(
             device,
             LaunchShape::dispatched(
@@ -186,17 +305,14 @@ fn merge_passes(
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,
-                source,
-                width: width as u32,
+                source: pass.source as u32,
+                width: pass.width as u32,
                 control: control.buffer_arg(),
                 execution,
             },
         );
-        source = (buffers.claim_capacity * (2 * FREIGHT_CLAIM_WORDS + 1) - source as usize) as u32;
-        width *= 2;
-        launches += 1;
-    }
-    launches
+        launches + 1
+    })
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -245,37 +361,15 @@ impl Kernel for ClaimBlocks {
                 slot += CUBE_DIM;
             }
             sync_cube();
-            let mut width = 2u32;
-            while width <= extent {
-                let mut stride = width / 2;
-                while stride > 0 {
-                    let mut slot = UNIT_POS;
-                    while slot < extent {
-                        let other = slot ^ stride;
-                        if other > slot {
-                            let key = keys[slot as usize];
-                            let index = indices[slot as usize];
-                            let other_key = keys[other as usize];
-                            let other_index = indices[other as usize];
-                            let smaller =
-                                other_key < key || other_key == key && other_index < index;
-                            let larger = key < other_key || other_key == key && index < other_index;
-                            let preferred = select(slot & width == 0, smaller, larger);
-                            keys[slot as usize] = select(preferred, other_key, key);
-                            indices[slot as usize] = select(preferred, other_index, index);
-                            keys[other as usize] = select(preferred, key, other_key);
-                            indices[other as usize] = select(preferred, index, other_index);
-                        }
-                        slot += CUBE_DIM;
-                    }
-                    sync_cube();
-                    stride /= 2;
-                }
-                width *= 2;
-            }
+            let mut tile = ClaimTile {
+                keys,
+                indices,
+                extent,
+            };
+            bitonic_network::<ClaimTile>(&mut tile, extent);
             let mut slot = UNIT_POS;
             while slot < min(count - start, comptime!(input.tile as u32)) {
-                input.claims[(source + start + slot) as usize] = indices[slot as usize];
+                input.claims[(source + start + slot) as usize] = tile.indices[slot as usize];
                 slot += CUBE_DIM;
             }
         }
@@ -294,47 +388,27 @@ impl Kernel for ClaimSort {
         {
             let index = input.claims[(input.source + invocation) as usize];
             let claim = Claim::load(&input.claims, index);
-            let start = invocation / (2 * input.width) * (2 * input.width);
-            let middle = min(start + input.width, count);
-            let end = min(start + 2 * input.width, count);
-            let left = invocation < middle;
-            let other_start = select(left, middle, start);
-            let mut low = other_start;
-            let mut high = select(left, end, middle);
-            while low < high {
-                let probe = low + (high - low) / 2;
-                let other =
-                    Claim::load(&input.claims, input.claims[(input.source + probe) as usize]);
-                let precedes = select(left, other.before(&claim), !claim.before(&other));
-                if precedes {
-                    low = probe + 1;
-                } else {
-                    high = probe;
-                }
-            }
-            let rank = invocation - select(left, start, middle);
-            let target = start + rank + low - other_start;
+            let run = MergeRun::new(invocation, input.width, count);
+            let low = claim_rank(&input.claims, input.source, claim, &run);
             input.claims[(input.capacity * (2 * FREIGHT_CLAIM_WORDS as u32 + 1) - input.source
-                + target) as usize] = index;
+                + run.target(low)) as usize] = index;
         }
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum PrefixState {
-    Available,
-    Exceeded,
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefixState { Available = 0, Exceeded = 1 }
 }
 
 #[cube]
 impl FreightSettlementInput {
     pub(super) fn contested(&self, resource: u32) -> bool {
         let base = resource as usize * RESOURCE_WORDS;
-        self.resources[base + REQUEST_OVERFLOW].load() != 0
+        self.resources[base + ResourceWords::REQUEST_OVERFLOW].load() != 0
             || lt(
                 self.budget(resource),
-                AtomicBalance::at(&self.resources, base + REQUESTED).load(),
+                AtomicBalance::at(&self.resources, base + ResourceWords::REQUESTED).load(),
             )
     }
 
@@ -371,19 +445,12 @@ impl FreightSettlementInput {
     }
 
     fn first_claim(&self, resource: u32) -> u32 {
-        let mut low = 0u32;
-        let mut high = self.progress[CLAIM_COUNT].load();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let index = self.claims[(self.claim_source + middle) as usize];
-            let claim = Claim::load(&self.claims, index);
-            if claim.resource < resource {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        first_claim_at(
+            &self.claims,
+            self.claim_source,
+            resource,
+            self.progress[CLAIM_COUNT].load(),
+        )
     }
 
     pub(super) fn store_claim_offset(&mut self, resource: u32) {
@@ -397,19 +464,20 @@ impl FreightSettlementInput {
             let start = self.first_claim(resource);
             let end = self.first_claim(resource + 1);
             let mut remaining = self.budget(resource);
-            let mut state = u32::new(comptime!(PrefixState::Available as i64));
+            let mut state = code_word::<PrefixState>(PrefixState::Available);
             for position in start..end {
                 let index = self.claims[(self.claim_source + position) as usize];
                 let claim = Claim::load(&self.claims, index);
                 state = select(
                     lt(remaining, claim.amount),
-                    comptime!(PrefixState::Exceeded as u32),
+                    code_word::<PrefixState>(PrefixState::Exceeded),
                     state,
                 );
-                if state == comptime!(PrefixState::Available as u32) {
+                if state == code_word::<PrefixState>(PrefixState::Available) {
                     remaining = minus(remaining, claim.amount);
                 } else {
-                    self.accounts[claim.buyer as usize * ACCOUNT_WORDS + DENIED].fetch_or(1);
+                    self.accounts[claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED]
+                        .fetch_or(1);
                 }
             }
         }

@@ -1,6 +1,7 @@
 pub(super) mod bits;
 pub(super) mod reduction;
 pub(super) mod search;
+pub(super) mod sort;
 mod systems;
 pub(super) mod workgroup;
 use super::{

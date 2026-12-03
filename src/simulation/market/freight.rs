@@ -78,11 +78,13 @@ impl MarketRound<'_> {
             .freight(&simulation.device, stage, execution.wave(), || {
                 settlement::launch_buffered(
                     simulation.gpu(),
-                    &simulation.spatial,
-                    &simulation.work.proposals,
-                    &simulation.work.scratch,
-                    &simulation.control,
-                    &self.parameters,
+                    settlement::FreightLaunch {
+                        spatial: &simulation.spatial,
+                        proposals: &simulation.work.proposals,
+                        scratch: &simulation.work.scratch,
+                        control: &simulation.control,
+                        parameters: &self.parameters,
+                    },
                     stage,
                     execution,
                     match execution {

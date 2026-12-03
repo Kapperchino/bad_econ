@@ -335,6 +335,38 @@ pub fn record_dependency(control: &[Atomic<u32>], #[comptime] flag: DependencyFl
     control[DEPENDENCY_FLAGS_WORD].fetch_or(comptime!(BitFlags::from_flag(flag).bits()));
 }
 
+#[cube]
+impl KernelEventStatus {
+    pub fn decide(valid: bool, faults: KernelFaults, control: &[Atomic<u32>]) -> KernelEventStatus {
+        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if valid {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
+
+    pub fn decide_after(
+        prior: &KernelEventStatus,
+        valid: bool,
+        faults: KernelFaults,
+        control: &[Atomic<u32>],
+    ) -> KernelEventStatus {
+        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if valid {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
