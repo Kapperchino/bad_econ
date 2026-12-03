@@ -29,6 +29,40 @@ pub(in crate::simulation::economy) enum OrderScratch {
     Remainders = 7,
 }
 
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct JobRange {
+    pub start: u32,
+    pub length: u32,
+    pub peer: u32,
+}
+
+#[cube]
+impl JobRange {
+    pub(in crate::simulation::economy) fn load(
+        scratch: &[u32],
+        count: u32,
+        source: u32,
+        job: u32,
+    ) -> JobRange {
+        let start = scratch[order_slot(OrderScratch::RangeStarts, count, job) as usize];
+        let length = scratch[order_slot(OrderScratch::RangeLengths, count, job) as usize];
+        JobRange {
+            start,
+            length,
+            peer: scratch[(source + start) as usize],
+        }
+    }
+
+    pub(in crate::simulation::economy) fn end(&self) -> u32 {
+        self.start + self.length
+    }
+
+    pub(in crate::simulation::economy) fn complete(&self, control: &[Atomic<u32>]) {
+        control[crate::simulation::storage::flags::PROGRESS_WORD].fetch_max(self.length);
+        control[crate::simulation::storage::flags::COMPLETED_WORD].fetch_add(self.length);
+    }
+}
+
 #[cube]
 pub(in crate::simulation::economy) fn order_slot(
     #[comptime] region: OrderScratch,

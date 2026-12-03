@@ -27,9 +27,10 @@ impl Kernel for PayrollSettlement {
         while job < jobs {
             let count = input.parameters.count;
             let source = input.parameters.sort_source;
-            let start = input.scratch[order_slot(OrderScratch::RangeStarts, count, job) as usize];
-            let length = input.scratch[order_slot(OrderScratch::RangeLengths, count, job) as usize];
-            let peer = input.scratch[(source + start) as usize];
+            let range = JobRange::load(&input.scratch, count, source, job);
+            let start = range.start;
+            let length = range.length;
+            let peer = range.peer;
             let balance = economy.ledger.value(Field::Escrow, peer);
             let mut escrow = Shared::<[u64]>::new_slice(1usize);
             if UNIT_POS == 0 {
@@ -117,8 +118,7 @@ impl Kernel for PayrollSettlement {
                         u32::cast_from(escrow[0usize] >> 32),
                     ),
                 );
-                input.control[PROGRESS_WORD].fetch_max(length);
-                input.control[COMPLETED_WORD].fetch_add(length);
+                range.complete(&input.control);
             }
             sync_cube();
             job += CUBE_COUNT as u32;

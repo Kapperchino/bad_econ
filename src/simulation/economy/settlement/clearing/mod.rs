@@ -116,7 +116,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
     let price = economy.ledger.value_at(terms.price, other);
     let retained = household_production::reserve(&*economy, other, good);
-    let _ = plus(retained, quantity).record(control);
+    plus(retained, quantity).faults.record(control);
     let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
     if market_is_purchase_for_household(&economy.actors, actor, comptime!(parameters.market)) {
         let total = times(quantity, price.extract(LOW_WORD)).record(control);
