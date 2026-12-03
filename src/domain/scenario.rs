@@ -6,10 +6,10 @@ mod setup;
 use crate::{
     arithmetic::{DrawKey, DrawPurpose, hex},
     domain::{
-        Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Field, Good, InitialTotals, Market,
-        Population, Position, ProductionMethod, ProductionSite, ResourceRegion, State,
-        SupplierCacheLayout, Technique, calendar, cohorts, employment, enterprise, finance, food,
-        industry, landlords, prices, railway, research, resources, supply,
+        Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Good, InitialTotals, Market, Population,
+        Position, ProductionMethod, ProductionSite, ResourceRegion, State, SupplierCacheLayout,
+        Technique, calendar, cohorts, employment, enterprise, finance, food, industry, landlords,
+        prices, railway, research, resources, supply,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -157,9 +157,9 @@ impl Scenario {
     }
     pub(super) fn operating_capacity(&self, state: &State, index: usize) -> u32 {
         let actor = state.actors.at(index);
-        match state.get(Field::EnterpriseModel, index) {
-            1 | 2 => actor.capacity,
-            _ => self.geographic_capacity(&actor),
+        match enterprise::EnterpriseModel::at(state, index).is_merchant() {
+            true => actor.capacity,
+            false => self.geographic_capacity(&actor),
         }
     }
     pub(crate) fn aggregate_demography(&self) -> bool {
