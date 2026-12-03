@@ -1,5 +1,6 @@
 use anyhow::Result;
 use bad_econ::{
+    cli::canonical,
     domain::*,
     simulation::{Device, Simulation},
 };
@@ -277,6 +278,22 @@ fn industries(state: &State) -> [Industry; Good::COUNT] {
     industries
 }
 
+#[derive(Serialize)]
+struct DayInspection<'a> {
+    day: u32,
+    snapshot: &'a ObservationSnapshot,
+    households: Vec<HouseholdSummary>,
+    initial_households: Vec<HouseholdSummary>,
+    initial_people: [PeopleCohort; 5],
+    industries: [Industry; Good::COUNT],
+}
+
+const REPORTED_DAYS: [u32; 9] = [1, 4, 8, 16, 32, 60, 90, 180, 270];
+
+fn reported(day: u32, last: u32) -> bool {
+    REPORTED_DAYS.contains(&day) || day.is_multiple_of(365) || day == last
+}
+
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
     let mut config = match arguments.scenario {
@@ -295,10 +312,7 @@ fn main() -> Result<()> {
     let cohorts = InitialCohorts::new(&simulation.download()?);
     for day in 1..=arguments.days {
         simulation.advance()?;
-        if [1, 4, 8, 16, 32, 60, 90, 180, 270].contains(&day)
-            || day.is_multiple_of(365)
-            || day == arguments.days
-        {
+        if reported(day, arguments.days) {
             let state = simulation.download()?;
             let owners = shareholders(&state);
             let members = state
@@ -319,13 +333,15 @@ fn main() -> Result<()> {
                     .copied()
                     .unwrap_or(HouseholdClass::Formed)
             });
-            let initial_people = cohorts.population(&state);
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &serde_json::json!({"day":day,"snapshot":simulation.snapshot,"households":households,"initial_households":initial_households,"initial_people":initial_people,"industries":industries(&state)})
-                )?
-            );
+            let report = DayInspection {
+                day,
+                snapshot: &simulation.snapshot,
+                households,
+                initial_households,
+                initial_people: cohorts.population(&state),
+                industries: industries(&state),
+            };
+            println!("{}", serde_json::to_string(&canonical(&report)?)?);
         }
     }
     if let Some(path) = arguments.checkpoint {
