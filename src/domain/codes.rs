@@ -39,7 +39,7 @@ macro_rules! word_codes {
     (
         $(#[$meta:meta])*
         $vis:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident = $word:expr),+ $(,)?
+            $($(#[$variant_meta:meta])* $variant:ident = $word:expr $(=> $constant:ident)?),+ $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -50,6 +50,7 @@ macro_rules! word_codes {
 
         impl $name {
             pub const ALL: [Self; [$($name::$variant),+].len()] = [$($name::$variant),+];
+            $($(pub const $constant: u32 = $name::$variant as u32;)?)+
         }
 
         impl $crate::domain::codes::WordCode for $name {

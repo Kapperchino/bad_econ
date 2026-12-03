@@ -1,12 +1,57 @@
 use super::*;
-use crate::domain::ActorRows;
+use crate::domain::{
+    ActorRows, Economy, HousingState,
+    codes::{WordCode, word_codes},
+    enterprise::EnterpriseModel,
+};
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use crate::simulation::parallel::workgroup::WorkgroupTree;
+use crate::simulation::storage::codes::CodeExpand;
 use crate::simulation::system::{Kernel, LaunchShape};
 use bytemuck::{Pod, Zeroable};
 
 const METRIC_PLANE_WIDTH: u32 = 32;
+const HOUSING_BUSINESS_TYPE: u32 = 3;
+
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum MetricOperation {
+        Sum = 0,
+        Minimum = 1 => MINIMUM_WORD,
+        Maximum = 2,
+    }
+}
+
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum LaborCategory {
+        Workforce = 0,
+        Subsistence = 1,
+        Inactive = 2,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MetricScope {
+    Everyone,
+    Households,
+    Output(u32),
+    Firms,
+}
+
+impl MetricScope {
+    const FIRMS_WORD: u32 = Good::COUNT as u32 + 1;
+
+    fn word(self) -> u32 {
+        match self {
+            Self::Everyone => NO_ACTOR,
+            Self::Households => ActorKind::HOUSEHOLD_WORD,
+            Self::Output(good) => good,
+            Self::Firms => Self::FIRMS_WORD,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(CubeType, Clone, Copy, Pod, Zeroable)]
@@ -21,107 +66,153 @@ impl Metric {
     fn definition(metric: u32) -> Self {
         use SummaryLayout as S;
         let goods = Good::COUNT as u32;
-        let firms = goods + 1;
-        let sum = |source: Source, field, kind| Self {
-            source: source as u32,
-            field,
-            kind,
-            operation: 0,
-        };
-        let field = |coordinate: Field, kind| sum(Source::Field, coordinate as u32, kind);
+        let measured =
+            |source: Source, field, scope: MetricScope, operation: MetricOperation| Self {
+                source: source.word(),
+                field,
+                kind: scope.word(),
+                operation: operation.word(),
+            };
+        let sum = |source, field, scope| measured(source, field, scope, MetricOperation::Sum);
+        let field = |coordinate: Field, scope| sum(Source::Field, coordinate as u32, scope);
+        let account =
+            |account: GoodAccount, offset| account.first_column() as u32 + metric - offset;
         match metric {
-            S::CASH => sum(Source::Cash, 0, NO_ACTOR),
-            S::PAYROLL_RESERVES => field(Field::PayrollReserve, NO_ACTOR),
-            S::INCOME_TAX => field(Field::TaxTreasury, NO_ACTOR),
-            S::EMPLOYEE_CHARGES => field(Field::ChargeTreasury, NO_ACTOR),
-            S::RENT_COLLECTED => field(Field::RentTreasury, NO_ACTOR),
-            S::RENT_ARREARS => field(Field::RentArrears, NO_ACTOR),
-            S::HOMELESS_HOUSEHOLDS => sum(Source::Homeless, 0, 0),
-            S::EMPLOYED => field(Field::Employed, 0),
-            S::SHORTAGES => field(Field::Shortage, 0),
-            S::INVENTORIES..S::TRANSIT => {
-                sum(Source::Inventory, 1 + metric - S::INVENTORIES, NO_ACTOR)
-            }
+            S::CASH => sum(Source::Cash, 0, MetricScope::Everyone),
+            S::PAYROLL_RESERVES => field(Field::PayrollReserve, MetricScope::Everyone),
+            S::INCOME_TAX => field(Field::TaxTreasury, MetricScope::Everyone),
+            S::EMPLOYEE_CHARGES => field(Field::ChargeTreasury, MetricScope::Everyone),
+            S::RENT_COLLECTED => field(Field::RentTreasury, MetricScope::Everyone),
+            S::RENT_ARREARS => field(Field::RentArrears, MetricScope::Everyone),
+            S::HOMELESS_HOUSEHOLDS => sum(Source::Homeless, 0, MetricScope::Households),
+            S::EMPLOYED => field(Field::Employed, MetricScope::Households),
+            S::SHORTAGES => field(Field::Shortage, MetricScope::Households),
+            S::INVENTORIES..S::TRANSIT => sum(
+                Source::Inventory,
+                account(GoodAccount::Inventory, S::INVENTORIES),
+                MetricScope::Everyone,
+            ),
             S::TRANSIT..S::PRODUCED => sum(
                 Source::Field,
-                TRANSIT_FIELDS as u32 + metric - S::TRANSIT,
-                NO_ACTOR,
+                account(GoodAccount::Transit, S::TRANSIT),
+                MetricScope::Everyone,
             ),
             S::PRODUCED..S::USED => sum(
                 Source::Produced,
-                PRODUCTION_FIELDS as u32 + metric - S::PRODUCED,
-                NO_ACTOR,
+                account(GoodAccount::HouseholdOutput, S::PRODUCED),
+                MetricScope::Everyone,
             ),
             S::USED..S::CONSUMED => sum(
                 Source::Field,
-                USED_FIELDS as u32 + metric - S::USED,
-                NO_ACTOR,
+                account(GoodAccount::Used, S::USED),
+                MetricScope::Everyone,
             ),
-            S::CONSUMED => field(Field::Consumed, 0),
+            S::CONSUMED => field(Field::Consumed, MetricScope::Households),
             S::HOUSEHOLD_PRODUCTION..S::DISTRIBUTORS => sum(
                 Source::Field,
-                PRODUCTION_FIELDS as u32 + metric - S::HOUSEHOLD_PRODUCTION,
-                NO_ACTOR,
+                account(GoodAccount::HouseholdOutput, S::HOUSEHOLD_PRODUCTION),
+                MetricScope::Everyone,
             ),
-            S::DISTRIBUTORS => sum(Source::Distributor, 0, firms),
-            S::CLOSURES => sum(Source::Closure, 0, firms),
+            S::DISTRIBUTORS => sum(Source::Distributor, 0, MetricScope::Firms),
+            S::CLOSURES => sum(Source::Closure, 0, MetricScope::Firms),
             S::CONSUMPTION..S::MINIMUM_WAGE => sum(
                 Source::Field,
-                CONSUMPTION_FIELDS as u32 + metric - S::CONSUMPTION,
-                NO_ACTOR,
+                account(GoodAccount::Consumption, S::CONSUMPTION),
+                MetricScope::Everyone,
             ),
             S::MINIMUM_WAGE | S::MAXIMUM_WAGE | S::MINIMUM_PRICE | S::MAXIMUM_PRICE => {
-                let quote = match metric {
-                    S::MINIMUM_WAGE | S::MAXIMUM_WAGE => {
-                        sum(Source::QuoteField, Field::Wage as u32, firms)
-                    }
-                    _ => sum(Source::PriceField, Field::Price as u32, firms),
+                let operation = match metric {
+                    S::MINIMUM_WAGE | S::MINIMUM_PRICE => MetricOperation::Minimum,
+                    _ => MetricOperation::Maximum,
                 };
-                Self {
-                    operation: match metric {
-                        S::MINIMUM_WAGE | S::MINIMUM_PRICE => 1,
-                        _ => 2,
-                    },
-                    ..quote
+                match metric {
+                    S::MINIMUM_WAGE | S::MAXIMUM_WAGE => measured(
+                        Source::QuoteField,
+                        Field::Wage as u32,
+                        MetricScope::Firms,
+                        operation,
+                    ),
+                    _ => measured(
+                        Source::PriceField,
+                        Field::Price as u32,
+                        MetricScope::Firms,
+                        operation,
+                    ),
                 }
             }
             S::FIRMS_BY_GOOD..S::WORKFORCE => {
                 let index = (metric - S::FIRMS_BY_GOOD) % goods;
-                let (coordinate, source, operation) = match metric - index {
-                    S::FIRMS_BY_GOOD => (Field::Price, Source::QuotedFirm, 0),
-                    S::WAGE_MINIMA => (Field::Wage, Source::QuoteField, 1),
-                    S::WAGE_MAXIMA => (Field::Wage, Source::QuoteField, 2),
-                    S::WAGE_TOTALS => (Field::Wage, Source::QuoteField, 0),
-                    S::WAGE_SQUARES => (Field::Wage, Source::QuoteSquare, 0),
-                    S::PRICE_MINIMA => (Field::Price, Source::PriceField, 1),
-                    S::PRICE_MAXIMA => (Field::Price, Source::PriceField, 2),
-                    S::PRICE_TOTALS => (Field::Price, Source::PriceField, 0),
-                    S::PRICE_SQUARES => (Field::Price, Source::PriceSquare, 0),
-                    _ => unreachable!("summary quote metric"),
+                let quote = |coordinate: Field, source, operation| {
+                    measured(
+                        source,
+                        coordinate as u32,
+                        MetricScope::Output(index + 1),
+                        operation,
+                    )
                 };
-                Self {
-                    operation,
-                    ..sum(source, coordinate as u32, index + 1)
+                match metric - index {
+                    S::FIRMS_BY_GOOD => {
+                        quote(Field::Price, Source::QuotedFirm, MetricOperation::Sum)
+                    }
+                    S::WAGE_MINIMA => {
+                        quote(Field::Wage, Source::QuoteField, MetricOperation::Minimum)
+                    }
+                    S::WAGE_MAXIMA => {
+                        quote(Field::Wage, Source::QuoteField, MetricOperation::Maximum)
+                    }
+                    S::WAGE_TOTALS => quote(Field::Wage, Source::QuoteField, MetricOperation::Sum),
+                    S::WAGE_SQUARES => {
+                        quote(Field::Wage, Source::QuoteSquare, MetricOperation::Sum)
+                    }
+                    S::PRICE_MINIMA => {
+                        quote(Field::Price, Source::PriceField, MetricOperation::Minimum)
+                    }
+                    S::PRICE_MAXIMA => {
+                        quote(Field::Price, Source::PriceField, MetricOperation::Maximum)
+                    }
+                    S::PRICE_TOTALS => {
+                        quote(Field::Price, Source::PriceField, MetricOperation::Sum)
+                    }
+                    S::PRICE_SQUARES => {
+                        quote(Field::Price, Source::PriceSquare, MetricOperation::Sum)
+                    }
+                    _ => unreachable!("summary quote metric"),
                 }
             }
-            S::WORKFORCE | S::SUBSISTENCE | S::INACTIVE => {
-                sum(Source::Labor, metric - S::WORKFORCE, 0)
-            }
-            S::RURAL_EMPLOYED => sum(Source::RuralEmployed, Field::Employed as u32, 0),
-            S::TRANSPORT_WORKERS => sum(Source::TransportEmployment, Field::Employed as u32, 0),
-            S::CARTAGE_MINUTES => field(Field::CartageMinutes, NO_ACTOR),
-            S::CARTAGE_RECEIPTS => field(Field::CartageIncome, NO_ACTOR),
-            S::AWAITING_PICKUP => field(Field::RoadFreight, NO_ACTOR),
-            S::HOUSEHOLD_CASH => field(Field::Cash, 0),
-            S::ACTIVE_BY_GOOD..S::BUSINESS_TYPES => {
-                sum(Source::ActiveFirm, 0, metric - S::ACTIVE_BY_GOOD + 1)
-            }
-            S::BUSINESS_TYPES..S::BUSINESS_STATES => {
-                sum(Source::BusinessType, metric - S::BUSINESS_TYPES, firms)
-            }
-            S::BUSINESS_STATES..S::FIRM_CASH => {
-                sum(Source::BusinessState, metric - S::BUSINESS_STATES, firms)
-            }
+            S::WORKFORCE | S::SUBSISTENCE | S::INACTIVE => sum(
+                Source::Labor,
+                metric - S::WORKFORCE,
+                MetricScope::Households,
+            ),
+            S::RURAL_EMPLOYED => sum(
+                Source::RuralEmployed,
+                Field::Employed as u32,
+                MetricScope::Households,
+            ),
+            S::TRANSPORT_WORKERS => sum(
+                Source::TransportEmployment,
+                Field::Employed as u32,
+                MetricScope::Households,
+            ),
+            S::CARTAGE_MINUTES => field(Field::CartageMinutes, MetricScope::Everyone),
+            S::CARTAGE_RECEIPTS => field(Field::CartageIncome, MetricScope::Everyone),
+            S::AWAITING_PICKUP => field(Field::RoadFreight, MetricScope::Everyone),
+            S::HOUSEHOLD_CASH => field(Field::Cash, MetricScope::Households),
+            S::ACTIVE_BY_GOOD..S::BUSINESS_TYPES => sum(
+                Source::ActiveFirm,
+                0,
+                MetricScope::Output(metric - S::ACTIVE_BY_GOOD + 1),
+            ),
+            S::BUSINESS_TYPES..S::BUSINESS_STATES => sum(
+                Source::BusinessType,
+                metric - S::BUSINESS_TYPES,
+                MetricScope::Firms,
+            ),
+            S::BUSINESS_STATES..S::FIRM_CASH => sum(
+                Source::BusinessState,
+                metric - S::BUSINESS_STATES,
+                MetricScope::Firms,
+            ),
             S::FIRM_CASH..S::PRICE_COUNTS => {
                 let index = (metric - S::FIRM_CASH) % goods;
                 let coordinate = match metric - index {
@@ -131,15 +222,19 @@ impl Metric {
                     S::BUSINESS_REVENUE => Field::BusinessRevenue,
                     _ => unreachable!("summary firm metric"),
                 };
-                field(coordinate, index + 1)
+                field(coordinate, MetricScope::Output(index + 1))
             }
-            S::PRICE_COUNTS.. => sum(Source::PricedFirm, 0, metric - S::PRICE_COUNTS + 1),
+            S::PRICE_COUNTS.. => sum(
+                Source::PricedFirm,
+                0,
+                MetricScope::Output(metric - S::PRICE_COUNTS + 1),
+            ),
         }
     }
 
     fn population(&self) -> MetricPopulation {
         match self.kind {
-            0 | NO_ACTOR => MetricPopulation::Actors,
+            ActorKind::HOUSEHOLD_WORD | NO_ACTOR => MetricPopulation::Actors,
             _ => MetricPopulation::Firms,
         }
     }
@@ -187,7 +282,8 @@ impl MetricSet {
             parallel::ScanMode::new(device),
             device.capabilities.plane_width(),
             device.workgroup.is_multiple_of(METRIC_PLANE_WIDTH),
-            ids.iter().all(|&id| metrics[id as usize].operation == 0),
+            ids.iter()
+                .all(|&id| metrics[id as usize].operation == MetricOperation::Sum.word()),
         ) {
             (
                 MetricPopulation::Actors,
@@ -209,28 +305,37 @@ impl MetricSet {
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum Source {
-    Field,
-    Cash,
-    Inventory,
-    Produced,
-    QuotedFirm,
-    Distributor,
-    Closure,
-    QuoteSquare,
-    Homeless,
-    Labor,
-    ActiveFirm,
-    BusinessType,
-    BusinessState,
-    QuoteField,
-    PriceField,
-    PriceSquare,
-    PricedFirm,
-    RuralEmployed,
-    TransportEmployment,
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum Source {
+        Field = 0,
+        Cash = 1 => CASH,
+        Inventory = 2 => INVENTORY,
+        Produced = 3 => PRODUCED,
+        QuotedFirm = 4 => QUOTED_FIRM,
+        Distributor = 5 => DISTRIBUTOR,
+        Closure = 6 => CLOSURE,
+        QuoteSquare = 7 => QUOTE_SQUARE,
+        Homeless = 8 => HOMELESS,
+        Labor = 9 => LABOR,
+        ActiveFirm = 10 => ACTIVE_FIRM,
+        BusinessType = 11 => BUSINESS_TYPE,
+        BusinessState = 12 => BUSINESS_STATE,
+        QuoteField = 13,
+        PriceField = 14 => PRICE_FIELD,
+        PriceSquare = 15 => PRICE_SQUARE,
+        PricedFirm = 16 => PRICED_FIRM,
+        RuralEmployed = 17 => RURAL_EMPLOYED,
+        TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
+    }
+}
+
+#[cube]
+impl Code<EnterpriseState> {
+    fn is_trading(&self) -> bool {
+        self.bits() > code_word::<EnterpriseState>(EnterpriseState::Forming)
+            && self.before(EnterpriseState::Liquidating)
+    }
 }
 
 pub(in crate::simulation) struct AuditBuffers {
@@ -346,7 +451,11 @@ impl Metric {
     }
 
     fn identity(&self) -> u64 {
-        select(self.operation == 1, u64::MAX, 0u64)
+        select(
+            self.operation == MetricOperation::MINIMUM_WORD,
+            u64::MAX,
+            0u64,
+        )
     }
 
     fn includes_kind(&self, kind: u32) -> bool {
@@ -357,16 +466,16 @@ impl Metric {
 
     fn needs_stock(&self) -> bool {
         match self.source {
-            14 | 15 | 16 => true,
+            Source::PRICE_FIELD | Source::PRICE_SQUARE | Source::PRICED_FIRM => true,
             _ => false,
         }
     }
 
     fn needs_quote(&self) -> bool {
         self.needs_stock()
-            || self.source == comptime!(Source::QuoteField as u32)
-            || self.source == comptime!(Source::QuoteSquare as u32)
-            || self.source == comptime!(Source::QuotedFirm as u32)
+            || self.source == code_word::<Source>(Source::QuoteField)
+            || self.source == code_word::<Source>(Source::QuoteSquare)
+            || self.source == code_word::<Source>(Source::QuotedFirm)
     }
 
     fn value(
@@ -380,7 +489,7 @@ impl Metric {
         let config = ledger.config;
         let mut amount = native(ledger.value_at(self.field, actor));
         match self.source {
-            1 => {
+            Source::CASH => {
                 for coordinate in [
                     Field::Escrow as u32,
                     Field::PayrollReserve as u32,
@@ -393,7 +502,7 @@ impl Metric {
                         checked_sum(amount, native(ledger.value_at(coordinate, actor)), control);
                 }
             }
-            2 => {
+            Source::INVENTORY => {
                 if actor_kind == self.field {
                     amount = checked_sum(
                         amount,
@@ -402,7 +511,7 @@ impl Metric {
                     );
                 }
             }
-            3 => {
+            Source::PRODUCED => {
                 if actor_kind == self.field - PRODUCTION_FIELDS as u32 + 1 {
                     amount = checked_sum(
                         amount,
@@ -411,73 +520,100 @@ impl Metric {
                     );
                 }
             }
-            4 | 16 => amount = 1,
-            5 => {
+            Source::QUOTED_FIRM | Source::PRICED_FIRM => amount = 1,
+            Source::DISTRIBUTOR => {
                 amount = u64::cast_from(
-                    ledger.number(Field::EnterpriseModel, actor) == 1
-                        && ledger.number(Field::EnterpriseStatus, actor)
-                            != comptime!(crate::domain::enterprise::EnterpriseState::Closed as u32),
+                    ledger
+                        .code::<EnterpriseModel>(actor)
+                        .is(EnterpriseModel::Distributor)
+                        && ledger
+                            .code::<EnterpriseState>(actor)
+                            .is_not(EnterpriseState::Closed),
                 )
             }
-            6 => amount = u64::cast_from(ledger.number(Field::EnterpriseStatus, actor) == 4),
-            7 | 15 => {
+            Source::CLOSURE => {
+                amount = u64::cast_from(
+                    ledger
+                        .code::<EnterpriseState>(actor)
+                        .is(EnterpriseState::Closed),
+                )
+            }
+            Source::QUOTE_SQUARE | Source::PRICE_SQUARE => {
                 amount &= 0xffff_ffff;
                 amount *= amount;
             }
-            9 => {
+            Source::LABOR => {
                 let working = ledger.number(Field::Worker, actor) != NO_ACTOR
                     && ledger.number(Field::LivingMembers, actor) > 0;
-                let subsistence = comptime!(config.economy == crate::domain::Economy::Industrial)
+                let subsistence = comptime!(config.economy == Economy::Industrial)
                     && ledger.number(Field::LandPlots, actor) > 0;
-                let category = select(working, select(subsistence, 1u32, 0u32), 2u32);
+                let category = Code::<LaborCategory>::select(
+                    working,
+                    Code::<LaborCategory>::select(
+                        subsistence,
+                        Code::<LaborCategory>::of(LaborCategory::Subsistence),
+                        Code::<LaborCategory>::of(LaborCategory::Workforce),
+                    ),
+                    Code::<LaborCategory>::of(LaborCategory::Inactive),
+                )
+                .bits();
                 amount = u64::cast_from(category == self.field);
                 if comptime!(config.cohorts == Feature::Enabled) {
                     let living = ledger.number(Field::LivingMembers, actor);
                     let workers = min(living, ledger.number(Field::EligibleWorkers, actor));
                     amount = u64::cast_from(select(
-                        self.field == 2,
+                        self.field == code_word::<LaborCategory>(LaborCategory::Inactive),
                         living - workers,
                         select(category == self.field, workers, 0),
                     ));
                 }
             }
-            18 => {
+            Source::TRANSPORT_EMPLOYMENT => {
                 let employer = ledger.number(Field::Employer, actor);
                 amount *= u64::cast_from(
                     employer > 0
                         && employer <= config.actors
-                        && actors.kind(min(max(employer, 1), config.actors) - 1).bits()
-                            == comptime!(Good::Railway as u32),
+                        && actors
+                            .kind(min(max(employer, 1), config.actors) - 1)
+                            .produces(Good::Railway),
                 );
             }
-            17 => {
+            Source::RURAL_EMPLOYED => {
                 amount *= u64::cast_from(
-                    comptime!(config.economy == crate::domain::Economy::Industrial)
+                    comptime!(config.economy == Economy::Industrial)
                         && ledger.number(Field::LandPlots, actor) > 0,
                 );
             }
-            10 => {
-                amount = u64::cast_from(ledger.number(Field::EnterpriseStatus, actor) < 4);
+            Source::ACTIVE_FIRM => {
+                amount = u64::cast_from(
+                    ledger
+                        .code::<EnterpriseState>(actor)
+                        .before(EnterpriseState::Closed),
+                );
             }
-            11 => {
+            Source::BUSINESS_TYPE => {
                 let category = select(
-                    actor_kind == comptime!(Good::Housing as u32),
-                    3u32,
-                    ledger.number(Field::EnterpriseModel, actor),
+                    actor_kind == good_word(Good::Housing),
+                    HOUSING_BUSINESS_TYPE,
+                    ledger.code::<EnterpriseModel>(actor).bits(),
                 );
                 amount = u64::cast_from(
-                    category == self.field && ledger.number(Field::EnterpriseStatus, actor) < 4,
+                    category == self.field
+                        && ledger
+                            .code::<EnterpriseState>(actor)
+                            .before(EnterpriseState::Closed),
                 );
             }
-            12 => {
+            Source::BUSINESS_STATE => {
                 amount =
                     u64::cast_from(ledger.number(Field::EnterpriseStatus, actor) == self.field);
             }
-            8 => {
+            Source::HOMELESS => {
                 amount = u64::cast_from(
                     ledger.number(Field::LivingMembers, actor) > 0
-                        && ledger.number(Field::HousingStatus, actor)
-                            == comptime!(crate::domain::HousingState::Homeless as u32),
+                        && ledger
+                            .code::<HousingState>(actor)
+                            .is(HousingState::Homeless),
                 );
             }
             _ => (),
@@ -489,8 +625,11 @@ impl Metric {
 #[cube]
 impl SummaryInput {
     fn firm_index_offset(&self) -> u32 {
-        let cells = self.config.spatial_side * self.config.spatial_side;
-        2 * (cells + 1 + self.config.actors) + cells
+        SpatialSegments::new(
+            self.config.spatial_side * self.config.spatial_side,
+            self.config.actors,
+        )
+        .total(SpatialSegment::Firms)
     }
 
     fn members(&self, firms: u32) -> u32 {
@@ -516,7 +655,7 @@ impl SummaryInput {
         let firms = self.firm_index_offset();
         let end = min((group + 1) * TILE_ACTORS as u32, self.members(firms));
         let mut member = group * TILE_ACTORS as u32 + UNIT_POS;
-        if definition.source == comptime!(Source::Field as u32) {
+        if definition.source == code_word::<Source>(Source::Field) {
             while member < end {
                 let actor = self.member_actor(firms, member);
                 let mut selected = true;
@@ -540,11 +679,7 @@ impl SummaryInput {
             let actor_kind = actors.kind(actor).bits();
             let mut selected = definition.includes_kind(actor_kind);
             if quoted && selected {
-                let status = ledger.number(Field::EnterpriseStatus, actor);
-                selected = status
-                    > comptime!(crate::domain::enterprise::EnterpriseState::Forming as u32)
-                    && status
-                        < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32);
+                selected = ledger.code::<EnterpriseState>(actor).is_trading();
             }
             if priced && selected {
                 selected = pricing::stocked::<TickLedger>(&ledger, actor, actor_kind);
@@ -557,12 +692,12 @@ impl SummaryInput {
                     control,
                 );
             }
-            if priced && ledger.number(Field::EnterpriseModel, actor) != 0 {
-                let status = ledger.number(Field::EnterpriseStatus, actor);
-                let trading = status
-                    > comptime!(crate::domain::enterprise::EnterpriseState::Forming as u32)
-                    && status
-                        < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32);
+            if priced
+                && ledger
+                    .code::<EnterpriseModel>(actor)
+                    .is_not(EnterpriseModel::Producer)
+            {
+                let trading = ledger.code::<EnterpriseState>(actor).is_trading();
                 if trading {
                     let global = definition.kind > Good::COUNT as u32;
                     let first = select(global, 1, definition.kind);
@@ -580,8 +715,8 @@ impl SummaryInput {
                             if quote > 0 {
                                 let price = u64::cast_from(quote);
                                 let amount = match definition.source {
-                                    16 => 1u64,
-                                    15 => price * price,
+                                    Source::PRICED_FIRM => 1u64,
+                                    Source::PRICE_SQUARE => price * price,
                                     _ => price,
                                 };
                                 total =

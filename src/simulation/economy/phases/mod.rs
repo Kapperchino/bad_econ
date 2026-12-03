@@ -14,16 +14,10 @@ word_codes! {
     #[derive(Clone, Copy)]
     enum RevenueSource {
         Sales = 0,
-        Rentals = 1,
-        Railway = 2,
-        Merchant = 3,
+        Rentals = 1 => RENTALS_WORD,
+        Railway = 2 => RAILWAY_WORD,
+        Merchant = 3 => MERCHANT_WORD,
     }
-}
-
-impl RevenueSource {
-    const RENTALS_WORD: u32 = RevenueSource::Rentals as u32;
-    const RAILWAY_WORD: u32 = RevenueSource::Railway as u32;
-    const MERCHANT_WORD: u32 = RevenueSource::Merchant as u32;
 }
 
 #[cube]

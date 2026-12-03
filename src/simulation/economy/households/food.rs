@@ -4,19 +4,14 @@ use crate::simulation::economy::*;
 word_codes! {
     #[derive(Clone, Copy)]
     enum BreadTier {
-        Low = 0,
-        Medium = 1,
+        Low = 0 => LOW_WORD,
+        Medium = 1 => MEDIUM_WORD,
         Rich = 2,
     }
 }
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
-
-impl BreadTier {
-    const LOW_WORD: u32 = BreadTier::Low as u32;
-    const MEDIUM_WORD: u32 = BreadTier::Medium as u32;
-}
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ConvertedFood {

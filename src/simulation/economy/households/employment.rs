@@ -232,14 +232,9 @@ word_codes! {
     #[derive(Clone, Copy)]
     enum WageChange {
         Hold = 0,
-        Cut = 1,
-        Raise = 2,
+        Cut = 1 => CUT_WORD,
+        Raise = 2 => RAISE_WORD,
     }
-}
-
-impl WageChange {
-    const CUT_WORD: u32 = WageChange::Cut as u32;
-    const RAISE_WORD: u32 = WageChange::Raise as u32;
 }
 
 #[cube]

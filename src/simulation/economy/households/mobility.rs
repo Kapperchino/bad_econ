@@ -6,15 +6,10 @@ use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 word_codes! {
     #[derive(Clone, Copy)]
     enum WorkReview {
-        Inactive = 0,
-        Employer = 1,
+        Inactive = 0 => INACTIVE_WORD,
+        Employer = 1 => EMPLOYER_WORD,
         Vacancies = 2,
     }
-}
-
-impl WorkReview {
-    const INACTIVE_WORD: u32 = WorkReview::Inactive as u32;
-    const EMPLOYER_WORD: u32 = WorkReview::Employer as u32;
 }
 
 pub(in crate::simulation::economy) const MOVING_FEE: u32 = 100;
