@@ -417,7 +417,7 @@ mod tests {
                 handling_minutes: 60,
                 units_per_shift: 1,
                 reserve_days: 3,
-                margin_per_mille: 100,
+                margin_per_mille: crate::domain::PerMille::literal(100),
             })
             .collect();
         let scenario = Scenario::new(config)?;
@@ -558,7 +558,7 @@ mod tests {
                 handling_minutes: 60,
                 units_per_shift: 1,
                 reserve_days: 3,
-                margin_per_mille: 100,
+                margin_per_mille: crate::domain::PerMille::literal(100),
             })
             .collect();
         let scenario = Scenario::new(config)?;
@@ -875,7 +875,7 @@ mod seller_feedback_canary {
                 handling_minutes: 1,
                 units_per_shift: 24,
                 reserve_days: 1,
-                margin_per_mille: 250,
+                margin_per_mille: crate::domain::PerMille::literal(250),
             })
             .collect();
         config.population = Some(Population {

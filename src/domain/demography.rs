@@ -1,5 +1,6 @@
 use super::codes::{WordCode, word_codes};
-use super::{Field, Good, State};
+use super::policy::policy_document;
+use super::{Field, Good, PerMille, State};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -69,23 +70,25 @@ pub struct Person {
     pub birth_cooldown: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct MortalityProfile {
-    pub version: u32,
-    pub name: String,
-    pub sources: Vec<String>,
-    pub background_annual_ppm: [u32; 5],
-    #[serde(deserialize_with = "super::industry::goods_array")]
-    pub occupational_annual_ppm: [u32; Good::COUNT],
-    pub reference_work_minutes_per_year: u32,
-    pub famine_daily_ppm_at_thirty_days: u32,
-    pub famine_vulnerability_per_mille: [u32; 5],
-    pub exposure_recovery_per_day: u32,
-    #[serde(default = "default_cold_daily_ppm")]
-    pub cold_daily_ppm_at_seven_days: u32,
-    #[serde(default = "default_cold_vulnerability")]
-    pub cold_vulnerability_per_mille: [u32; 5],
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "MortalityDocument")]
+    pub struct MortalityProfile from #[serde(deny_unknown_fields)] MortalityDocument {
+        pub version: u32,
+        pub name: String,
+        pub sources: Vec<String>,
+        pub background_annual_ppm: [u32; 5],
+        #[serde(deserialize_with = "super::industry::goods_array")]
+        pub occupational_annual_ppm: [u32; Good::COUNT],
+        pub reference_work_minutes_per_year: u32,
+        pub famine_daily_ppm_at_thirty_days: u32,
+        pub famine_vulnerability_per_mille: [u32; 5],
+        pub exposure_recovery_per_day: u32,
+        #[serde(default = "default_cold_daily_ppm")]
+        pub cold_daily_ppm_at_seven_days: u32,
+        #[serde(default = "default_cold_vulnerability")]
+        pub cold_vulnerability_per_mille: [u32; 5],
+    }
 }
 
 fn default_cold_daily_ppm() -> u32 {
@@ -117,8 +120,11 @@ impl Default for MortalityProfile {
     }
 }
 
-impl MortalityProfile {
-    pub fn new(profile: Self) -> Result<Self> {
+impl TryFrom<MortalityDocument> for MortalityProfile {
+    type Error = anyhow::Error;
+
+    fn try_from(document: MortalityDocument) -> Result<Self> {
+        let profile = document.policy();
         let admitted = [
             profile.version == 1,
             !profile.name.is_empty(),
@@ -153,19 +159,21 @@ impl MortalityProfile {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DemographicPolicy {
-    pub initial_household_members: u32,
-    pub minimum_work_age_years: u32,
-    pub retirement_age_years: u32,
-    pub annual_births_per_million_fertile_women: u32,
-    pub birth_spacing_days: u32,
-    pub food_requirement_per_mille: [u32; 5],
-    pub work_food_per_mille: u32,
-    pub mortality: MortalityProfile,
-    #[serde(default)]
-    pub people: Vec<PersonSeed>,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "DemographicDocument")]
+    pub struct DemographicPolicy from #[serde(deny_unknown_fields)] DemographicDocument {
+        pub initial_household_members: u32,
+        pub minimum_work_age_years: u32,
+        pub retirement_age_years: u32,
+        pub annual_births_per_million_fertile_women: u32,
+        pub birth_spacing_days: u32,
+        pub food_requirement_per_mille: [u32; 5],
+        pub work_food_per_mille: PerMille,
+        pub mortality: MortalityProfile,
+        #[serde(default)]
+        pub people: Vec<PersonSeed>,
+    }
 }
 
 impl Default for DemographicPolicy {
@@ -177,16 +185,18 @@ impl Default for DemographicPolicy {
             annual_births_per_million_fertile_women: 120_000,
             birth_spacing_days: 365,
             food_requirement_per_mille: [400, 700, 1000, 1000, 900],
-            work_food_per_mille: 250,
+            work_food_per_mille: PerMille::literal(250),
             mortality: MortalityProfile::default(),
             people: Vec::new(),
         }
     }
 }
 
-impl DemographicPolicy {
-    pub fn new(mut policy: Self) -> Result<Self> {
-        policy.mortality = MortalityProfile::new(policy.mortality)?;
+impl TryFrom<DemographicDocument> for DemographicPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: DemographicDocument) -> Result<Self> {
+        let policy = document.policy();
         let valid = [
             (1..=8).contains(&policy.initial_household_members),
             (10..=30).contains(&policy.minimum_work_age_years),
@@ -197,7 +207,6 @@ impl DemographicPolicy {
                 .food_requirement_per_mille
                 .iter()
                 .all(|&need| (1..=2000).contains(&need)),
-            policy.work_food_per_mille <= 1000,
         ];
         match valid.into_iter().all(std::convert::identity) {
             true => Ok(policy),
@@ -206,6 +215,9 @@ impl DemographicPolicy {
             )),
         }
     }
+}
+
+impl DemographicPolicy {
     pub(super) fn cohort_band(&self, age_days: u32) -> usize {
         let years = age_days / DAYS_PER_YEAR;
         match years {

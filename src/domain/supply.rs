@@ -1,5 +1,5 @@
 use super::{
-    ActorRows, Economy, Field, Good, PerGood, ScenarioConfig, State, calendar,
+    ActorRows, Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, calendar,
     enterprise::{HouseholdProduction, MerchantSite},
     food, railway,
     scenario::{generated_firm_identity, generated_good},
@@ -191,14 +191,19 @@ impl StartingProduction {
             .div_ceil(u64::from(firm_counts[good].max(1)))
             .max(1)
         });
-        let distributor_daily =
-            PerGood::from_fn(|good| match (good, household_grain, config.version) {
+        let distributor_daily = PerGood::from_fn(|good| {
+            match (
+                good,
+                household_grain,
+                config.version.supports(ScenarioFeature::DistributorDemand),
+            ) {
                 (Good::Grain, 1.., _) => household_grain.div_ceil(grain_dealers),
-                (_, _, 7..) => demand.daily[good]
+                (_, _, true) => demand.daily[good]
                     .div_ceil(distributor_counts[good].max(1))
                     .max(1),
                 _ => daily[good],
-            });
+            }
+        });
         let production = PerGood::from_fn(|good| {
             match good {
                 Good::Grain => demand
@@ -294,7 +299,7 @@ impl StartingProduction {
     pub fn merchant_capacity(&self, config: &ScenarioConfig, store: &MerchantSite) -> u32 {
         let days = match (store.good, config.household_production) {
             (Good::Grain, HouseholdProduction::Available { harvest_days, .. })
-                if config.version >= 5 =>
+                if config.version.supports(ScenarioFeature::GrainDealers) =>
             {
                 store.reserve_days.div_ceil(harvest_days)
             }
@@ -311,7 +316,10 @@ impl StartingProduction {
         merchant: Option<&MerchantSite>,
     ) -> Result<u64> {
         match merchant {
-            Some(store) if store.good == Good::Grain && config.version >= 5 => {
+            Some(store)
+                if store.good == Good::Grain
+                    && config.version.supports(ScenarioFeature::GrainDealers) =>
+            {
                 let stock = u128::from(self.distributor_daily[Good::Grain])
                     * u128::from(store.reserve_days);
                 Ok(config
@@ -331,7 +339,7 @@ impl StartingProduction {
     ) -> impl Iterator<Item = StartingStock> + use<'a> {
         let daily = self.daily(output, merchant);
         let economy = config.economy;
-        let construction_stock = config.version < 6;
+        let construction_stock = !config.version.supports(ScenarioFeature::ConstructionSupply);
         let units = match merchant {
             Some(store) => daily * u64::from(config.buffer_days.min(store.reserve_days)),
             None => self.stocks[output],
@@ -387,7 +395,7 @@ impl StartingDemand {
         let requirements = u64::from(adults)
             * u64::from(
                 config.demography.food_requirement_per_mille[2]
-                    + config.demography.work_food_per_mille,
+                    + config.demography.work_food_per_mille.get(),
             )
             + u64::from(dependents) * u64::from(config.demography.food_requirement_per_mille[1]);
         let food = (households * u64::from(config.household_need) * requirements).div_ceil(1000);
@@ -422,9 +430,9 @@ impl StartingDemand {
                     ),
                 };
                 let crop = plots * u64::from(annual_yield_per_plot);
-                let surplus = match config.version {
-                    2 => crop,
-                    _ => crop - crop.div_ceil(u64::from(food::WheatHusbandry::GROSS_PARTS)),
+                let surplus = match config.version.supports(ScenarioFeature::HouseholdMilling) {
+                    false => crop,
+                    true => crop - crop.div_ceil(u64::from(food::WheatHusbandry::GROSS_PARTS)),
                 };
                 let bread = config.food.map_or(surplus, |food| food.bread(surplus));
                 (bread / 365).min(
@@ -433,9 +441,9 @@ impl StartingDemand {
                 )
             }
         };
-        let baking_flour = match config.version {
-            2 => 0,
-            _ => config
+        let baking_flour = match config.version.supports(ScenarioFeature::HouseholdMilling) {
+            false => 0,
+            true => config
                 .food
                 .map_or(harvest, |policy| policy.inputs(Good::Bread, harvest)),
         };

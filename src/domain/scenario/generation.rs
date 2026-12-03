@@ -2,9 +2,9 @@ use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
     arithmetic::add,
     domain::{
-        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, ProductionMethod,
-        RentPolicy, State, Technology, employment, enterprise, food, prices, railway, research,
-        supply,
+        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, PerMille,
+        ProductionMethod, RentPolicy, State, Technology, employment, enterprise, food, prices,
+        railway, research, supply,
     },
 };
 use anyhow::{Result, anyhow};
@@ -87,7 +87,7 @@ impl Scenario {
         }
         config.prices = prices::StartingPrices::production(&config).food();
         config.household_liquidity = HouseholdLiquidity::PaycheckToPaycheck;
-        config.behavior.price_response = 1000;
+        config.behavior.price_response = PerMille::WHOLE;
         let commercial_farm_spacing = employment::InitialSettlement::new(&config).spacing();
         let mut grain_businesses = 0usize;
         (config.stores, config.distributors) = (0..config.firms)
@@ -111,7 +111,7 @@ impl Scenario {
                     _ if firm % 3 == 0 => 3,
                     _ => config.coverage,
                 },
-                margin_per_mille: 250,
+                margin_per_mille: PerMille::literal(250),
             })
             .partition(|site| {
                 site.good == Good::Bread
@@ -142,7 +142,7 @@ impl Scenario {
                     .enumerate()
                     .map(|(index, technology)| research::ResearchProject {
                         identity: 10_000_000 + u64::from(firm) * 5 + index as u64,
-                        prerequisites: technology.prerequisites(),
+                        prerequisites: technology.prerequisites().bits(),
                         outcomes: technology as u32,
                         inputs: [0; Good::COUNT],
                         labor_minutes: 30,

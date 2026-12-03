@@ -19,8 +19,13 @@ pub(in crate::simulation) fn registry_stride(
     let row_words = scenario.fields() * TICK_WORDS;
     let spare_rows = spare_bytes / (row_words * size_of::<u32>() * 2) as u64;
     let households = count - actors.firms();
-    let expected_entries =
-        households * scenario.config().entrepreneurship.interested_per_mille as usize / 1000;
+    let expected_entries = households
+        * scenario
+            .config()
+            .entrepreneurship
+            .interested_per_mille
+            .get() as usize
+        / 1000;
     let preferred =
         state_capacity(count).max((count + expected_entries.min(count / 8)).next_multiple_of(256));
     preferred

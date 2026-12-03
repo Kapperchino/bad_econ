@@ -51,7 +51,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
 
     let mut config: crate::domain::ScenarioConfig =
         serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     let population = config.population.as_mut().expect("explicit population");
     population.households[0].cash = 50_000;
     population.households[0].inventories[Good::Tools as usize - 1] = 2;
@@ -1541,7 +1541,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         ClaimContention::Absent => 100_000,
         ClaimContention::Present => 12,
     };
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     let population = config
         .population
         .as_mut()

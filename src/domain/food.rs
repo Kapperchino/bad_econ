@@ -1,3 +1,4 @@
+use super::policy::policy_document;
 use super::{
     Good, ProductionMethod, ScenarioConfig, Technique, enterprise::LandAccess, industry::Recipe,
 };
@@ -46,18 +47,37 @@ impl WheatHusbandry {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct FoodPolicy {
-    #[serde(default, skip_serializing_if = "MillCalibration::is_automatic")]
-    pub milling: MillCalibration,
-    pub medium_daily_salary: u32,
-    pub rich_daily_salary: u32,
-    pub wheat_kg_per_hectare: u32,
-    #[serde(default, skip_serializing_if = "WheatHusbandry::is_annual")]
-    pub commercial_wheat: WheatHusbandry,
-    #[serde(default, skip_serializing_if = "FoodIncome::is_nominal")]
-    pub income: FoodIncome,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "FoodDocument")]
+    pub struct FoodPolicy from #[serde(deny_unknown_fields)] FoodDocument {
+        #[serde(default, skip_serializing_if = "MillCalibration::is_automatic")]
+        pub milling: MillCalibration,
+        pub medium_daily_salary: u32,
+        pub rich_daily_salary: u32,
+        pub wheat_kg_per_hectare: u32,
+        #[serde(default, skip_serializing_if = "WheatHusbandry::is_annual")]
+        pub commercial_wheat: WheatHusbandry,
+        #[serde(default, skip_serializing_if = "FoodIncome::is_nominal")]
+        pub income: FoodIncome,
+    }
+}
+
+impl TryFrom<FoodDocument> for FoodPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: FoodDocument) -> Result<Self> {
+        let policy = document.policy();
+        match policy.medium_daily_salary > 0
+            && policy.medium_daily_salary < policy.rich_daily_salary
+            && (1..=10_000).contains(&policy.wheat_kg_per_hectare)
+        {
+            true => Ok(policy),
+            false => Err(anyhow!(
+                "food policy requires ordered salary thresholds and a positive crop yield"
+            )),
+        }
+    }
 }
 
 impl Default for FoodPolicy {
@@ -188,18 +208,6 @@ impl FoodPolicy {
                     * u64::from(config.household_need)
                     * u64::from(config.prices[2])))
             .clamp(1, 10),
-        }
-    }
-
-    pub fn new(policy: Self) -> Result<Self> {
-        match policy.medium_daily_salary > 0
-            && policy.medium_daily_salary < policy.rich_daily_salary
-            && (1..=10_000).contains(&policy.wheat_kg_per_hectare)
-        {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "food policy requires ordered salary thresholds and a positive crop yield"
-            )),
         }
     }
 

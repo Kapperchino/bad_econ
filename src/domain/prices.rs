@@ -98,7 +98,7 @@ impl StartingPrices {
         let units = u64::from(site.units_per_shift);
         let costs =
             u64::from(cost) * units + u64::from(config.wage) * u64::from(site.handling_minutes);
-        (costs * u64::from(1000 + site.margin_per_mille))
+        (costs * u64::from(1000 + site.margin_per_mille.get()))
             .div_ceil(units * 1000)
             .clamp(
                 u64::from(config.minimum_price),

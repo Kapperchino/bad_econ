@@ -1,5 +1,7 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{enterprise::*, food::FoodPolicy, *},
     simulation::Simulation,
@@ -33,17 +35,16 @@ fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -
 }
 
 fn pricing_config() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(1, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(1, 42, Experiment::Concentrated)?
+        .without_births()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_wages()
+        .config();
     config.food = Some(FoodPolicy::default());
     config.prices = FoodPolicy::PRICES;
     config.household_production = HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.wage_increment = 0;
     config.population = Some(Population {
         households: vec![HouseholdSeed {
             identity: 1,
@@ -119,7 +120,7 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
 fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     config.shipment_speed = config.map_size;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 400;
@@ -160,7 +161,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
 fn a_bakery_marks_down_its_first_batch_only_after_a_sales_opportunity_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     let bakery_seed = &mut config.population.as_mut().unwrap().firms[2];
     bakery_seed.cash = 100_000;
     bakery_seed.price = 40;
@@ -194,7 +195,7 @@ fn a_bakery_marks_down_its_first_batch_only_after_a_sales_opportunity_on_gpu() -
 fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     let population = config.population.as_mut().unwrap();
     population.households[0].inventories = [0; Good::COUNT];
     let mill = &mut population.firms[1];
@@ -247,7 +248,7 @@ fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
 fn a_mill_with_surplus_flour_preserves_working_capital_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     let population = config.population.as_mut().unwrap();
     population.firms[0].price = 31;
     population.firms[1].cash = 100_000;
@@ -316,7 +317,7 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
 #[test]
 fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     super::fixtures::add_bread_shops(&mut config, 5..6, Position { x: 500, y: 500 }, 500)?;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 80;

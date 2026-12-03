@@ -1137,7 +1137,7 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     let mut config = Scenario::baseline(8, 42, Experiment::Concentrated)?
         .config()
         .clone();
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
     config.companies = vec![Company {
         identity: 9,
         sites: vec![9, 10],
@@ -1391,11 +1391,11 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
         normal_day_minutes: 1440,
         work_cost_per_minute: 0,
         desired_wage: 1000,
-        mandate: 500,
-        withdrawal: 0,
-        alternatives: 0,
-        concentration: 0,
-        replacements: 0,
+        mandate: crate::domain::PerMille::literal(500),
+        withdrawal: crate::domain::PerMille::ZERO,
+        alternatives: crate::domain::PerMille::ZERO,
+        concentration: crate::domain::PerMille::ZERO,
+        replacements: crate::domain::PerMille::ZERO,
     });
     config.household_production = crate::domain::enterprise::HouseholdProduction::industrial();
     config.population = Some(Population {
@@ -1939,7 +1939,7 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
                         handling_minutes: 60,
                         units_per_shift: 2,
                         reserve_days: 1,
-                        margin_per_mille: 100,
+                        margin_per_mille: crate::domain::PerMille::literal(100),
                     })
                     .to_vec();
             }

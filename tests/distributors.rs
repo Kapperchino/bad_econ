@@ -1,5 +1,8 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
+use bad_econ::domain::ScenarioVersion;
 use bad_econ::{
     domain::{
         enterprise::{Distributor, HouseholdProduction},
@@ -9,29 +12,23 @@ use bad_econ::{
 };
 
 fn economy() -> Result<Scenario> {
-    let mut config = Scenario::baseline(3, 17, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.version = 7;
+    let mut config = ScenarioFixture::baseline(3, 17, Experiment::Baseline)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .fixed_prices()
+        .config();
+    config.version = ScenarioVersion::try_from(7)?;
     config.search_radius = 600;
     config.shipment_speed = 600;
     config.coverage = 2;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.price_response = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.population = Some(Population {
-        households: (1..=3)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: Position { x: 999, y: 0 },
-                cash: 10_000,
-                inventories: [0; Good::COUNT],
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 999, y: 0 },
+            cash: 10_000,
+            inventories: [0; Good::COUNT],
+        }
+        .seeds(1..=3),
         firms: vec![
             FirmSeed {
                 identity: 4,
@@ -77,7 +74,7 @@ fn economy() -> Result<Scenario> {
         handling_minutes: 60,
         units_per_shift: 24,
         reserve_days: 3,
-        margin_per_mille: 250,
+        margin_per_mille: PerMille::literal(250),
     }];
     Scenario::new(config)
 }
@@ -123,8 +120,8 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
     let mut config = economy()?.config().clone();
     config.household_production = HouseholdProduction::industrial();
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 1000,
-        industrial_per_mille: 1000,
+        small_business_per_mille: PerMille::WHOLE,
+        industrial_per_mille: PerMille::WHOLE,
     };
     let population = config.population.as_mut().unwrap();
     let shop = &mut population.firms[1];
@@ -350,10 +347,10 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
 #[test]
 fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result<()> {
     let mut config = economy()?.config().clone();
-    config.version = 8;
+    config.version = ScenarioVersion::try_from(8)?;
     config.wage = 1;
     config.behavior.wage_increment = 0;
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     config
         .stores
         .push(super::fixtures::merchant_site(4, Good::Bread));
@@ -394,7 +391,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
 #[test]
 fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gpu() -> Result<()> {
     let mut config = economy()?.config().clone();
-    config.behavior.price_response = 1000;
+    config.behavior.price_response = PerMille::WHOLE;
     config.behavior.wage_increment = 0;
     let dealer_seed = &mut config.population.as_mut().unwrap().firms[1];
     dealer_seed.inventories[Good::Steel as usize - 1] = 5;
@@ -422,7 +419,7 @@ fn orders_restore_a_discounted_secondary_shelf_to_its_delivered_cost_on_gpu() ->
     let mut config = economy()?.config().clone();
     config.economy = Economy::Industrial;
     config.household_production = HouseholdProduction::industrial();
-    config.behavior.price_response = 250;
+    config.behavior.price_response = PerMille::literal(250);
     config.behavior.wage_increment = 0;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].good = Good::Locomotives;
@@ -466,7 +463,7 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
     let device = support::device(64)?;
     for capacity in [49, 50] {
         let mut config = economy()?.config().clone();
-        config.version = 8;
+        config.version = ScenarioVersion::try_from(8)?;
         config.stores = std::mem::take(&mut config.distributors);
         let store = config.stores[0].clone();
         config.distributors.push(Distributor { firm: 6, ..store });
@@ -526,13 +523,13 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
 fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<()> {
     let mut config = economy()?.config().clone();
     config.household_production = HouseholdProduction::industrial();
-    config.version = 8;
+    config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
     config.search_radius = 500;
     config.shipment_speed = 500;
-    config.behavior.price_response = 400;
+    config.behavior.price_response = PerMille::literal(400);
     config.behavior.wage_increment = 0;
-    config.entrepreneurship.interested_per_mille = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     let terms = config.distributors[0].clone();
     config.distributors = (4..=6)
         .map(|firm| Distributor {
@@ -604,7 +601,7 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
 #[test]
 fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> Result<()> {
     let mut config = economy()?.config().clone();
-    config.version = 8;
+    config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
     let terms = config.distributors[0].clone();
     config.distributors.push(Distributor { firm: 4, ..terms });

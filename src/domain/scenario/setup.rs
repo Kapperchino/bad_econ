@@ -1,4 +1,4 @@
-use super::{Scenario, ScenarioConfig, generated_firm_identity, generated_good};
+use super::{Scenario, ScenarioConfig, ScenarioFeature, generated_firm_identity, generated_good};
 use crate::{
     arithmetic::add,
     domain::{
@@ -17,8 +17,12 @@ pub(super) struct GrainMarkets {
 
 impl GrainMarkets {
     fn new(config: &ScenarioConfig, merchants: &BTreeMap<u64, enterprise::MerchantSite>) -> Self {
-        match (config.version, config.economy, &config.population) {
-            (5.., crate::domain::Economy::Industrial, None) => {
+        match (
+            config.version.supports(ScenarioFeature::GrainDealers),
+            config.economy,
+            &config.population,
+        ) {
+            (true, crate::domain::Economy::Industrial, None) => {
                 let rows = |good| {
                     (0..config.firms as usize)
                         .filter(move |&firm| generated_good(config, firm) == good)

@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::{domain::*, runtime::SimulationCommand, simulation::Simulation};
@@ -6,16 +7,13 @@ use bad_econ::{domain::*, runtime::SimulationCommand, simulation::Simulation};
 fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() -> Result<()> {
     use bad_econ::domain::demography::{PersonSeed, Sex};
     use bad_econ::domain::enterprise::{EnterpriseState, HouseholdProduction};
-    let mut config = Scenario::baseline(3, 3, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(3, 3, Experiment::Concentrated)?
+        .stable_population()
+        .without_cold()
+        .config();
     config.household_cash = 10_000;
     config.household_production = HouseholdProduction::industrial();
     config.shipment_speed = 500;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.demography.mortality.famine_daily_ppm_at_thirty_days = 100_000;
     config.demography.mortality.famine_vulnerability_per_mille = [4000; 5];
     config.demography.people = vec![
@@ -113,14 +111,12 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
 
 #[test]
 fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<()> {
-    use bad_econ::simulation::{Device, MemoryBudget, Trace};
-    let mut config = Scenario::baseline(3000, 19, Experiment::Concentrated)?
-        .config()
-        .clone();
+    use bad_econ::simulation::{MemoryBudget, Trace};
+    let mut config = ScenarioFixture::baseline(3000, 19, Experiment::Concentrated)?.config();
     config.demography.annual_births_per_million_fertile_women = 1_000_000;
     config.demography.mortality.background_annual_ppm = [0; 5];
     config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
-    let mut simulation = Simulation::new(Scenario::new(config)?, Device::headless(64)?)?;
+    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
     let initial = simulation.download()?;
     for phase in Phase::ALL
         .into_iter()

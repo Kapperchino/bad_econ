@@ -1,3 +1,4 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::{Context, Result};
 use bad_econ::{
@@ -7,11 +8,10 @@ use bad_econ::{
 };
 
 fn planning_scenario() -> Result<Scenario> {
-    let mut config = Scenario::baseline(12, 81, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(12, 81, Experiment::Baseline)?
+        .retained_profits()
+        .config();
     config.firms = 6;
-    config.distribution_rate = 0;
     let position = Position { x: 0, y: 0 };
     config.resources = ResourceMap::Explicit {
         regions: vec![ResourceRegion::new(
@@ -25,15 +25,12 @@ fn planning_scenario() -> Result<Scenario> {
         )?],
     };
     config.population = Some(Population {
-        households: (1..=12)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position,
-                cash: 2000,
-                inventories: Good::food([0, 0, 2]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position,
+            cash: 2000,
+            inventories: Good::food([0, 0, 2]),
+        }
+        .seeds(1..=12),
         firms: vec![
             FirmSeed {
                 identity: 100,

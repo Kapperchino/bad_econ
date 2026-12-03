@@ -176,7 +176,7 @@ fn tools_market() -> anyhow::Result<Scenario> {
             handling_minutes: 60,
             units_per_shift: 1,
             reserve_days: 3,
-            margin_per_mille: 100,
+            margin_per_mille: crate::domain::PerMille::literal(100),
         })
         .collect();
     Scenario::new(settings)

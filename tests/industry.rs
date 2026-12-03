@@ -1,3 +1,4 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 
 use anyhow::Result;
@@ -8,33 +9,24 @@ use bad_econ::{
 };
 
 fn steelworks(coal: u64) -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(6, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(6, 42, Experiment::Concentrated)?
+        .inert_behavior()
+        .retained_profits()
+        .fixed_forecasts()
+        .config();
     config.coverage = 30;
     config.resources = ResourceMap::Explicit { regions: vec![] };
-    config.forecast_weight = 0;
-    config.distribution_rate = 0;
-    config.behavior = BehaviorPolicy {
-        work_fatigue: 0,
-        rest_recovery: 0,
-        wage_increment: 0,
-        price_response: 0,
-    };
     let position = Position { x: 0, y: 0 };
     let mut inventory = [0; Good::COUNT];
     inventory[Good::Iron as usize - 1] = 20;
     inventory[Good::Coal as usize - 1] = coal;
     config.population = Some(Population {
-        households: (1..=6)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position,
-                cash: 0,
-                inventories: Good::food([0, 0, 30]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position,
+            cash: 0,
+            inventories: Good::food([0, 0, 30]),
+        }
+        .seeds(1..=6),
         firms: [Good::Steel, Good::Iron, Good::Coal]
             .into_iter()
             .enumerate()
@@ -174,9 +166,13 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
 #[test]
 fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     use bad_econ::domain::food::{FoodPolicy, MillCalibration};
-    let mut config = Scenario::baseline(80, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(80, 42, Experiment::Concentrated)?
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_prices()
+        .fixed_wages()
+        .config();
     config.economy = Economy::Industrial;
     config.food = Some(FoodPolicy {
         milling: MillCalibration::Historical,
@@ -184,26 +180,18 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     });
     config.packet_minutes = 20;
     config.firms = 8;
-    config.forecast_weight = 0;
-    config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = 0;
-    config.behavior.wage_increment = 0;
-    config.behavior.price_response = 0;
     let position = Position { x: 500, y: 500 };
     let capacities = [1, 19, 20, 50, 20, 50, 20];
     let mut inventory = Good::food([200_000, 0, 0]);
     inventory[Good::Coal as usize - 1] = 100_000;
     inventory[Good::Tools as usize - 1] = 50;
     config.population = Some(Population {
-        households: (1..=80)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position,
-                cash: 10_000,
-                inventories: Good::food([0, 0, 300]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position,
+            cash: 10_000,
+            inventories: Good::food([0, 0, 300]),
+        }
+        .seeds(1..=80),
         firms: capacities
             .into_iter()
             .enumerate()

@@ -1,3 +1,4 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
 use bad_econ::{
@@ -44,9 +45,7 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
     assert_eq!(Weather::on_day(182).heating_units_per_person, 0);
     assert_eq!(Weather::on_day(365).temperature_celsius, -5);
 
-    let mut config = Scenario::baseline(30, 42, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(30, 42, Experiment::Baseline)?.config();
     config.household_production = HouseholdProduction::Available {
         milling_minutes: 30,
         baking_minutes: 30,
