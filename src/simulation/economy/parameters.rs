@@ -95,6 +95,10 @@ impl EconomyParameters {
         }
     }
 
+    pub fn early_round(&self) -> bool {
+        self.matching_round + 1 < super::policy::MATCHING_ROUNDS as u32
+    }
+
     pub fn supplier_limit(&self) -> u32 {
         select(
             comptime!(self.market == MarketFlag::Input(InputMarket::Grain)),

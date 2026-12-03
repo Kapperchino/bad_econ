@@ -56,6 +56,10 @@ impl<E: WordCode> Code<E> {
         self.bits == comptime!(code.word())
     }
 
+    pub fn is_not(&self, #[comptime] code: E) -> bool {
+        self.bits != comptime!(code.word())
+    }
+
     pub fn select(condition: bool, then: Code<E>, otherwise: Code<E>) -> Code<E> {
         Code::<E>::load(select(condition, then.bits, otherwise.bits))
     }

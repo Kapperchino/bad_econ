@@ -29,7 +29,7 @@ use super::{
     },
     pass::GpuPass,
     storage::{
-        codes::{Code, KernelActorKind, assigned_row, good_word, no_actor},
+        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, no_actor},
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
             FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults,

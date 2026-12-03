@@ -639,3 +639,8 @@ mod tests {
             .try_for_each(|divisor| check(&device, Some(divisor)))
     }
 }
+
+#[cube]
+pub fn divide_up(value: Ticks, divisor: u32, control: &[Atomic<u32>]) -> Ticks {
+    divide(plus(value, ticks(divisor - 1, 0)).record(control), divisor)
+}

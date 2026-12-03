@@ -1,4 +1,4 @@
-use crate::domain::{HiringTerm, enterprise::EnterpriseState};
+use crate::domain::{Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel};
 use crate::simulation::economy::*;
 
 #[derive(CubeType)]
@@ -33,11 +33,13 @@ struct StandingJob {
     active: bool,
 }
 
-#[repr(u32)]
-enum OutsideWork {
-    NewContract,
-    Unavailable,
-    Temporary,
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum OutsideWork {
+        NewContract = 0,
+        Unavailable = 1,
+        Temporary = 2,
+    }
 }
 
 #[cube]
@@ -53,23 +55,27 @@ impl StandingJob {
         }
     }
 
-    fn outside_work(&self, economy: &EconomyView<'_>, control: &[Atomic<u32>]) -> u32 {
+    fn outside_work(
+        &self,
+        economy: &EconomyView<'_>,
+        control: &[Atomic<u32>],
+    ) -> Code<OutsideWork> {
         let config = economy.ledger.config;
         let firm = assigned_row(self.employer);
-        let mut work = u32::new(comptime!(OutsideWork::NewContract as i64));
+        let mut work = code_word::<OutsideWork>(OutsideWork::NewContract);
         if self.active && economy.ledger.number(Field::Plan, firm) == 0 {
             let budget = ShiftBudget::new(&economy.ledger, control, firm);
             let seasonal = config.home.harvest_days < 365
                 && farming::FarmSite::new(firm, economy.actors.kind(firm).output())
                     .is_farm(&economy.ledger);
-            let funded = select(
+            let funded = Code::<OutsideWork>::select(
                 seasonal,
-                comptime!(OutsideWork::Temporary as u32),
-                comptime!(OutsideWork::Unavailable as u32),
+                Code::<OutsideWork>::of(OutsideWork::Temporary),
+                Code::<OutsideWork>::of(OutsideWork::Unavailable),
             );
-            work = select(lt(budget.cash, ticks(budget.pay, 0)), work, funded);
+            work = select(lt(budget.cash, ticks(budget.pay, 0)), work, funded.bits());
         }
-        work
+        Code::<OutsideWork>::load(work)
     }
 }
 
@@ -108,13 +114,14 @@ impl LaborSearch {
             && economy.ledger.number(Field::Employed, actor) == 0
             && economy.ledger.number(Field::Time, actor) > 0;
         let rural = economy.ledger.number(Field::LandPlots, actor) > 0;
-        let industrial = comptime!(config.economy == crate::domain::Economy::Industrial);
+        let industrial = comptime!(config.economy == Economy::Industrial);
         let open = available
             && !retained
             && (!industrial || !rural || parameters.matching_round + 1 == MATCHING_ROUNDS as u32);
         let firm = assigned_row(job.employer);
         let vacancies = if open {
-            job.outside_work(economy, control) != comptime!(OutsideWork::Unavailable as u32)
+            job.outside_work(economy, control)
+                .is_not(OutsideWork::Unavailable)
         } else {
             false
         };
@@ -147,21 +154,26 @@ pub(in crate::simulation::economy) fn finish_day(
     let continuing = job.active
         && (employer == 0
             || employer == job.employer
-            || job.outside_work(&*economy, control) == comptime!(OutsideWork::Temporary as u32));
+            || job
+                .outside_work(&*economy, control)
+                .is(OutsideWork::Temporary));
     let mut days = select(continuing, job.days, 0);
     if employer > 0 && !continuing {
         let firm = employer - 1;
         let good = economy.actors.kind(firm).output();
-        let producer = economy.ledger.number(Field::EnterpriseModel, firm) == 0;
+        let producer = economy
+            .ledger
+            .code::<EnterpriseModel>(firm)
+            .is(EnterpriseModel::Producer);
         let farm_term = select(
             economy.ledger.number(Field::LandPlots, actor) > 0,
-            comptime!(HiringTerm::Day as u32),
-            comptime!(HiringTerm::Year as u32),
+            term_days(HiringTerm::Day),
+            term_days(HiringTerm::Year),
         );
         let regular_term = select(
-            producer && good == comptime!(Good::Coal as u32),
-            comptime!(HiringTerm::Month as u32),
-            comptime!(HiringTerm::Fortnight as u32),
+            producer && good == good_word(Good::Coal),
+            term_days(HiringTerm::Month),
+            term_days(HiringTerm::Fortnight),
         );
         days = select(
             farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
@@ -211,11 +223,31 @@ pub(in crate::simulation::economy) fn payroll_members(
     }
 }
 
-#[repr(u32)]
-enum WageChange {
-    Hold,
-    Cut,
-    Raise,
+#[cube]
+fn term_days(#[comptime] term: HiringTerm) -> u32 {
+    comptime!(term as u32)
+}
+
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum WageChange {
+        Hold = 0,
+        Cut = 1,
+        Raise = 2,
+    }
+}
+
+impl WageChange {
+    const CUT_WORD: u32 = WageChange::Cut as u32;
+    const RAISE_WORD: u32 = WageChange::Raise as u32;
+}
+
+#[cube]
+fn spendable_cash(ledger: &Ledger<'_>, control: &[Atomic<u32>], firm: u32) -> Ticks {
+    positive(
+        ledger.value(Field::Cash, firm),
+        rent::obligation(ledger, control, firm),
+    )
 }
 
 #[cube]
@@ -229,7 +261,7 @@ fn standing_wage(ledger: &Ledger<'_>, firm: u32) -> u32 {
 #[cube]
 fn offer_wage(ledger: &mut Ledger<'_>, firm: u32, rate: u32, cap: Ticks) {
     let offered = max(minimum(ticks(rate, 0), cap).extract(LOW_WORD), MINIMUM_WAGE);
-    if comptime!(ledger.config.economy == crate::domain::Economy::Industrial) {
+    if comptime!(ledger.config.economy == Economy::Industrial) {
         ledger.set_number(Field::UncappedWage, firm, select(offered < rate, rate, 0));
     }
     ledger.set_number(Field::Wage, firm, offered);
@@ -243,14 +275,9 @@ pub(in crate::simulation::economy) fn post_wage(
 ) {
     let config = ledger.config;
     let minutes = ledger.number(Field::LaborMinutes, firm);
-    if comptime!(config.economy == crate::domain::Economy::Industrial)
-        && config.wage_increment > 0
-        && minutes > 0
+    if comptime!(config.economy == Economy::Industrial) && config.wage_increment > 0 && minutes > 0
     {
-        let cash = positive(
-            ledger.value(Field::Cash, firm),
-            rent::obligation(&*ledger, control, firm),
-        );
+        let cash = spendable_cash(&*ledger, control, firm);
         let rate = standing_wage(&*ledger, firm);
         offer_wage(ledger, firm, rate, divide(cash, minutes));
     }
@@ -269,7 +296,7 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
     let config = ledger.config;
     let plan = ledger.number(Field::Plan, firm);
     let increment = config.wage_increment;
-    if comptime!(config.economy == crate::domain::Economy::Industrial)
+    if comptime!(config.economy == Economy::Industrial)
         && increment > 0
         && previous_vacancies > 0
         && plan > previous_plan - previous_vacancies
@@ -277,10 +304,7 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
         let minutes = ledger.number(Field::LaborMinutes, firm);
         let wage = min(standing_wage(&*ledger, firm) + increment, MAXIMUM_WAGE);
         let budget = ShiftBudget {
-            cash: positive(
-                ledger.value(Field::Cash, firm),
-                rent::obligation(&*ledger, control, firm),
-            ),
+            cash: spendable_cash(&*ledger, control, firm),
             pay: wage * minutes,
         };
         let funded =
@@ -311,10 +335,10 @@ pub(in crate::simulation::economy) fn adjust_wage(
     let increment = config.wage_increment;
     if increment > 0 {
         let plan = ledger.number(Field::Plan, firm);
-        let industrial = comptime!(config.economy == crate::domain::Economy::Industrial);
+        let industrial = comptime!(config.economy == Economy::Industrial);
         let mut cash = ledger.value(Field::Cash, firm);
         let mut cut = true;
-        if comptime!(config.economy == crate::domain::Economy::Industrial) {
+        if comptime!(config.economy == Economy::Industrial) {
             cash = positive(cash, rent::obligation(&*ledger, control, firm));
             let seasonal_idle = plan == 0
                 && config.home.harvest_days < 365
@@ -332,23 +356,23 @@ pub(in crate::simulation::economy) fn adjust_wage(
             divide(cash, ledger.number(Field::LaborMinutes, firm)),
             select(industrial, 1, max(plan, 1)),
         );
-        let wage = if comptime!(config.economy == crate::domain::Economy::Industrial) {
+        let wage = if comptime!(config.economy == Economy::Industrial) {
             standing_wage(&*ledger, firm)
         } else {
             ledger.number(Field::Wage, firm)
         };
-        let change = select(
+        let change = Code::<WageChange>::select(
             !industrial && ledger.number(Field::Slots, firm) > 0,
-            comptime!(WageChange::Raise as u32),
-            select(
+            Code::<WageChange>::of(WageChange::Raise),
+            Code::<WageChange>::select(
                 cut,
-                comptime!(WageChange::Cut as u32),
-                comptime!(WageChange::Hold as u32),
+                Code::<WageChange>::of(WageChange::Cut),
+                Code::<WageChange>::of(WageChange::Hold),
             ),
         );
-        let offered = match change {
-            1 => max(wage, increment + MINIMUM_WAGE) - increment,
-            2 => wage + increment,
+        let offered = match change.bits() {
+            WageChange::CUT_WORD => max(wage, increment + MINIMUM_WAGE) - increment,
+            WageChange::RAISE_WORD => wage + increment,
             _ => wage,
         };
         let rate = min(offered, MAXIMUM_WAGE);

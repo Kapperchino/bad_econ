@@ -67,7 +67,7 @@ impl HouseholdRation {
     pub fn purchase(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
         select(
             comptime!(config.food_income == FoodIncome::PurchasingPower)
-                && parameters.matching_round + 1 < MATCHING_ROUNDS as u32,
+                && parameters.early_round(),
             self.minimum(),
             self.desired,
         )
@@ -129,10 +129,7 @@ impl HomeKitchen {
             times(bread, self.flour_units).record(control),
             ticks(self.remainder, 0),
         );
-        divide(
-            plus(missing, ticks(self.bread_units - 1, 0)).record(control),
-            self.bread_units,
-        )
+        divide_up(missing, self.bread_units, control)
     }
 
     fn scaled_bread(&self, flour: Ticks) -> CheckedTicks {
