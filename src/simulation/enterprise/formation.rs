@@ -1,6 +1,6 @@
-use super::opportunities;
+use super::{assets::TransferableAssets, opportunities, shares::SHARE_UNITS};
 use crate::domain::{
-    Actor, ActorKind, Field, Good, Scenario, State,
+    Actor, ActorKind, AssignedRow, Field, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
@@ -88,73 +88,82 @@ pub(in crate::simulation) fn enter(
             }
         },
     )?;
-    for (firm, entry) in rows.zip(&entries) {
-        let owner = entry.owner;
-        let cash = state.get(Field::Cash, owner);
-        let invested = cash / 2;
-        state.set(Field::Cash, owner, cash - invested);
-        state.set(Field::Cash, firm, invested);
-        state.set(Field::EnterpriseModel, firm, entry.model as u64);
-        let usage = PropertyUse::for_site(state, firm);
-        let project = match &scenario.config().property {
-            Some(property) => {
-                state.set(
-                    Field::PropertyRegion,
-                    firm,
-                    property.region(entry.position)? as u64 + 1,
-                );
-                state.set(Field::PropertyUse, firm, usage as u64);
-                state.set(Field::RequestedPlots, firm, 1);
-                state.set(Field::WorkersPerPlot, firm, 1);
-                ProjectStatus::Requested
-            }
-            None => ProjectStatus::Building,
-        };
-        state.set(Field::ProjectStatus, firm, project as u64);
-        state.set(
-            Field::ConstructionRemaining,
-            firm,
-            CONSTRUCTION_WORK_PER_PLOT.into(),
-        );
-        state.set(
-            Field::ConstructionDaysRemaining,
-            firm,
-            usage.construction_days().into(),
-        );
-        state.set(
-            Field::EnterpriseStatus,
-            firm,
-            EnterpriseState::Forming as u64,
-        );
-        state.set(Field::EquipmentCondition, firm, 1000);
-        state.set(Field::Wage, firm, scenario.config().wage.into());
-        state.set(Field::Price, firm, entry.price);
-        state.set(
-            Field::Demand,
-            firm,
-            entry.recipe.technique.output_ticks.into(),
-        );
-        state.set(Field::InvestmentFirm, owner, firm as u64 + 1);
-        state.set(Field::InvestmentGood, owner, 0);
-        state.set_recipe(firm, entry.recipe);
-        state.set(Field::MillSteamAccess, firm, entry.mill_steam_access);
-        state.set(Field::FirstInputCost, firm, entry.first_cost);
-        state.set(Field::SecondInputCost, firm, entry.second_cost);
-        if entry.model != EnterpriseModel::Producer {
-            state.set(Field::ReplacementCost, firm, entry.first_cost);
-            state.set(Field::StockCoverage, firm, 3);
-            state.set(Field::RetailMargin, firm, 250);
-        }
-        state.retain_basic_recipe(firm);
-        state.ownership.push(Ownership::new(Ownership {
-            firm: state.actors.at(firm).identity,
-            shares: vec![OwnershipShare {
-                household: state.actors.at(owner).identity,
-                units: 1_000_000,
-            }],
-        })?);
-    }
+    rows.zip(&entries)
+        .try_for_each(|(firm, entry)| open_enterprise(state, scenario, firm, entry))?;
     Ok(entries.len())
+}
+
+fn open_enterprise(
+    state: &mut State,
+    scenario: &Scenario,
+    firm: usize,
+    entry: &opportunities::EntryPlan,
+) -> Result<()> {
+    let owner = entry.owner;
+    let cash = state.get(Field::Cash, owner);
+    let invested = cash / 2;
+    state.set(Field::Cash, owner, cash - invested);
+    state.set(Field::Cash, firm, invested);
+    state.set_code(firm, entry.model);
+    let usage = PropertyUse::for_site(state, firm);
+    let project = match &scenario.config().property {
+        Some(property) => {
+            state.set(
+                Field::PropertyRegion,
+                firm,
+                AssignedRow::from(Some(property.region(entry.position)?)).word(),
+            );
+            state.set_code(firm, usage);
+            state.set(Field::RequestedPlots, firm, 1);
+            state.set(Field::WorkersPerPlot, firm, 1);
+            ProjectStatus::Requested
+        }
+        None => ProjectStatus::Building,
+    };
+    state.set_code(firm, project);
+    state.set(
+        Field::ConstructionRemaining,
+        firm,
+        CONSTRUCTION_WORK_PER_PLOT.into(),
+    );
+    state.set(
+        Field::ConstructionDaysRemaining,
+        firm,
+        usage.construction_days().into(),
+    );
+    state.set_code(firm, EnterpriseState::Forming);
+    state.set(Field::EquipmentCondition, firm, 1000);
+    state.set(Field::Wage, firm, scenario.config().wage.into());
+    state.set(Field::Price, firm, entry.price);
+    state.set(
+        Field::Demand,
+        firm,
+        entry.recipe.technique.output_ticks.into(),
+    );
+    state.set(
+        Field::InvestmentFirm,
+        owner,
+        AssignedRow::from(Some(firm)).word(),
+    );
+    state.set(Field::InvestmentGood, owner, 0);
+    state.set_recipe(firm, entry.recipe);
+    state.set(Field::MillSteamAccess, firm, entry.mill_steam_access);
+    state.set(Field::FirstInputCost, firm, entry.first_cost);
+    state.set(Field::SecondInputCost, firm, entry.second_cost);
+    if entry.model != EnterpriseModel::Producer {
+        state.set(Field::ReplacementCost, firm, entry.first_cost);
+        state.set(Field::StockCoverage, firm, 3);
+        state.set(Field::RetailMargin, firm, 250);
+    }
+    state.retain_basic_recipe(firm);
+    state.ownership.push(Ownership::new(Ownership {
+        firm: state.actors.at(firm).identity,
+        shares: vec![OwnershipShare {
+            household: state.actors.at(owner).identity,
+            units: SHARE_UNITS,
+        }],
+    })?);
+    Ok(())
 }
 
 pub(in crate::simulation) struct HouseholdFormation {
@@ -174,7 +183,6 @@ pub(in crate::simulation) fn form_households(
         .filter(|(_, request)| request.is(RequestKind::Household))
         .map(|(household, _)| household)
         .collect::<Vec<_>>();
-    let mut formations = Vec::with_capacity(splits.len());
     let before = state.actors.len();
     let rows = append_actors(
         state,
@@ -189,91 +197,127 @@ pub(in crate::simulation) fn form_households(
             capacity: 1,
         },
     )?;
-    for (household, parent) in rows.zip(splits) {
-        let person_identity = state.get(Field::SplitPerson, parent);
-        formations.push(HouseholdFormation {
-            parent,
-            household,
-            person: person_identity,
-        });
-        let living = state.get(Field::LivingMembers, parent);
-        for field in std::iter::once(Field::Cash)
-            .chain(Good::ALL.map(Field::inventory))
-            .chain([Field::LandPlots, Field::CropWork])
-        {
-            let assets = state.get(field, parent);
-            let share = assets / living.max(2);
-            state.set(field, parent, assets - share);
-            state.set(field, household, share);
-        }
-        state.set(
-            Field::ParentHousehold,
-            household,
-            state.actors.at(parent).identity,
-        );
-        state.set(Field::LivingMembers, household, 1);
-        if let Some(band) = [Field::YoungAdults, Field::OlderAdults]
-            .into_iter()
-            .find(|&field| state.get(field, parent) > 0)
-        {
-            let women = match band {
-                Field::YoungAdults => Field::FemaleYoungAdults,
-                _ => Field::FemaleOlderAdults,
-            };
-            let female = u64::from(state.get(women, parent) * 2 >= state.get(band, parent));
-            let retained = state.get(women, parent) - female;
-            let mother = u64::from(
-                band == Field::YoungAdults
-                    && state.get(Field::RecoveringMothers, parent) > retained,
-            );
-            for (field, amount) in [
-                (band, 1),
-                (women, female),
-                (Field::RecoveringMothers, mother),
-            ] {
-                state.set(field, parent, state.get(field, parent) - amount);
-                state.set(field, household, amount);
-            }
-            state.set(Field::EligibleWorkers, household, 1);
-            for field in [
-                Field::CohortFamineExposure,
-                Field::CohortColdExposure,
-                Field::Fatigue,
-            ] {
-                state.set(field, household, state.get(field, parent));
-            }
-        }
-        if requests[parent] == RequestWord::household(HouseholdSplit::SeparateOwner) {
-            state.set(
-                Field::InvestmentGood,
-                household,
-                state.get(Field::InvestmentGood, parent),
-            );
-            state.set(Field::InvestmentGood, parent, 0);
-        }
-        let remaining = living - 1;
-        state.set(Field::LivingMembers, parent, remaining);
-        state.set(
-            Field::HousingAvailable,
-            parent,
-            state.get(Field::HousingAvailable, parent).min(remaining),
-        );
-        state.set(Field::Price, household, state.get(Field::Price, parent));
-        state.set(
-            Field::FoodPrice,
-            household,
-            state.get(Field::FoodPrice, parent),
-        );
-        state.set(Field::EquipmentCondition, household, 1000);
-        state.set(Field::SplitPerson, parent, 0);
-        if let Some(property) = &scenario.config().property {
-            state.set(
-                Field::PropertyRegion,
-                household,
-                property.region(state.actors.at(household).position)? as u64 + 1,
-            );
-            state.set(Field::PropertyUse, household, PropertyUse::Housing as u64);
+    rows.zip(splits)
+        .map(|(household, parent)| split_household(state, scenario, requests, parent, household))
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdultCohort {
+    Young,
+    Older,
+}
+
+impl AdultCohort {
+    const ALL: [Self; 2] = [Self::Young, Self::Older];
+
+    fn members(self) -> Field {
+        match self {
+            Self::Young => Field::YoungAdults,
+            Self::Older => Field::OlderAdults,
         }
     }
-    Ok(formations)
+
+    fn women(self) -> Field {
+        match self {
+            Self::Young => Field::FemaleYoungAdults,
+            Self::Older => Field::FemaleOlderAdults,
+        }
+    }
+
+    fn departing_mother(self, state: &State, parent: usize, retained: u64) -> u64 {
+        u64::from(self == Self::Young && state.get(Field::RecoveringMothers, parent) > retained)
+    }
+
+    fn departing(state: &State, parent: usize) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|cohort| state.get(cohort.members(), parent) > 0)
+    }
+
+    fn move_member(self, state: &mut State, parent: usize, household: usize) {
+        let members = self.members();
+        let women = self.women();
+        let female = u64::from(state.get(women, parent) * 2 >= state.get(members, parent));
+        let retained = state.get(women, parent) - female;
+        let mother = self.departing_mother(state, parent, retained);
+        for (field, amount) in [
+            (members, 1),
+            (women, female),
+            (Field::RecoveringMothers, mother),
+        ] {
+            state.set(field, parent, state.get(field, parent) - amount);
+            state.set(field, household, amount);
+        }
+        state.set(Field::EligibleWorkers, household, 1);
+        for field in [
+            Field::CohortFamineExposure,
+            Field::CohortColdExposure,
+            Field::Fatigue,
+        ] {
+            state.set(field, household, state.get(field, parent));
+        }
+    }
+}
+
+fn split_household(
+    state: &mut State,
+    scenario: &Scenario,
+    requests: &[RequestWord],
+    parent: usize,
+    household: usize,
+) -> Result<HouseholdFormation> {
+    let formation = HouseholdFormation {
+        parent,
+        household,
+        person: state.get(Field::SplitPerson, parent),
+    };
+    let living = state.get(Field::LivingMembers, parent);
+    TransferableAssets::household().for_each(|column| {
+        let assets = state.get(column, parent);
+        let share = assets / living.max(2);
+        state.set(column, parent, assets - share);
+        state.set(column, household, share);
+    });
+    state.set(
+        Field::ParentHousehold,
+        household,
+        state.actors.at(parent).identity,
+    );
+    state.set(Field::LivingMembers, household, 1);
+    if let Some(cohort) = AdultCohort::departing(state, parent) {
+        cohort.move_member(state, parent, household);
+    }
+    if requests[parent] == RequestWord::household(HouseholdSplit::SeparateOwner) {
+        state.set(
+            Field::InvestmentGood,
+            household,
+            state.get(Field::InvestmentGood, parent),
+        );
+        state.set(Field::InvestmentGood, parent, 0);
+    }
+    let remaining = living - 1;
+    state.set(Field::LivingMembers, parent, remaining);
+    state.set(
+        Field::HousingAvailable,
+        parent,
+        state.get(Field::HousingAvailable, parent).min(remaining),
+    );
+    state.set(Field::Price, household, state.get(Field::Price, parent));
+    state.set(
+        Field::FoodPrice,
+        household,
+        state.get(Field::FoodPrice, parent),
+    );
+    state.set(Field::EquipmentCondition, household, 1000);
+    state.set(Field::SplitPerson, parent, 0);
+    if let Some(property) = &scenario.config().property {
+        state.set(
+            Field::PropertyRegion,
+            household,
+            AssignedRow::from(Some(property.region(state.actors.at(household).position)?)).word(),
+        );
+        state.set_code(household, PropertyUse::Housing);
+    }
+    Ok(formation)
 }
