@@ -11,7 +11,7 @@ mod scenario;
 mod state;
 
 pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Position};
-pub(crate) use audit::AuditedState;
+pub(crate) use audit::StateAudit;
 pub use checkpoint::{Checkpoint, Restored};
 pub use goods::{Good, GoodKind, PerGood};
 pub use inspection::{Inspection, InspectionRequest};

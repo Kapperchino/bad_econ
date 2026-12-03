@@ -1,5 +1,5 @@
 use super::{
-    ActorKind, AuditedState, Field, Good, HousingState, Scenario, State, StateColumn, calendar,
+    ActorKind, Field, Good, HousingState, Scenario, State, StateAudit, StateColumn, calendar,
     demography, diagnostics, enterprise, finance, railway, research,
 };
 use crate::arithmetic::add;
@@ -84,7 +84,7 @@ pub struct ObservationSnapshot {
 }
 impl ObservationSnapshot {
     pub fn from_state(scenario: &Scenario, state: &State) -> Result<Self> {
-        let state = AuditedState::new(scenario, state)?.state;
+        let state = StateAudit::new(scenario, state)?.state;
         let mut snapshot = Self {
             day: state.day,
             weather: scenario.weather(state.day),

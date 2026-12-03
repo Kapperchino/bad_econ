@@ -40,7 +40,7 @@ impl Simulation {
         );
         device.memory_budget.admit_estimate("scenario", required)?;
         device.reclaim_memory(required)?;
-        let _ = AuditedState::new(&scenario, &initial)?;
+        StateAudit::new(&scenario, &initial)?;
         let snapshot = ObservationSnapshot::default();
         let demography = demography::DemographyRuntime::new(&device, &scenario, &mut initial)?;
 
