@@ -17,7 +17,7 @@ use crate::{
             transport::railway::RouteAvailability,
         },
         runtime::profiling::MarketProfile,
-        storage::{flags, layout::WORD_BYTES},
+        storage::flags,
     },
 };
 use anyhow::Result;
@@ -86,7 +86,7 @@ impl MarketRound<'_> {
         match (
             self.market,
             self.trace,
-            simulation.freight_execution,
+            simulation.modes.freight_execution,
             simulation.device.capabilities.backend,
             self.count,
         ) {
@@ -314,7 +314,6 @@ impl Simulation {
         let start = flags::CONSTRUCTED_EVENTS_WORD;
         let rail = INPUT_RAIL_WORD - start;
         let words = self.device.read_range(&self.control, start, rail + 1)?;
-        self.readback_bytes += (words.len() * WORD_BYTES) as u64;
         Ok(InputActivity {
             candidates: words
                 [crate::simulation::economy::market::orders::PREPARATION_ACTORS_WORD - start]

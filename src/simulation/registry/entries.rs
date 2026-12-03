@@ -96,7 +96,6 @@ impl EntryGrowth {
 
 pub(in crate::simulation) struct EntryBatch {
     pub metadata: State,
-    pub readback_bytes: u64,
     pub formations: Vec<enterprise::HouseholdFormation>,
     pub brokers: Vec<u32>,
     indices: CubeTensor,
@@ -135,7 +134,7 @@ impl EntryBatch {
                 .iter()
                 .map(|&index| metadata.actors.at(index))
                 .collect(),
-            values: gathered.values,
+            values: gathered,
             ownership: Vec::new(),
             companies: Vec::new(),
             commercial_history: Vec::new(),
@@ -256,7 +255,6 @@ impl EntryBatch {
                 .map(|i| global_actor(i) as u32)
                 .collect(),
             metadata: grown,
-            readback_bytes: gathered.readback_bytes,
             formations,
             indices: device.tensor(&indices),
             values: device.tensor(bytemuck::cast_slice(&encode(&values))),

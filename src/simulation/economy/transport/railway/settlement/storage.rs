@@ -236,8 +236,6 @@ pub struct WaveBookings {
 }
 
 impl WaveBookings {
-    pub const BYTES: usize = 3 * size_of::<u32>();
-
     pub fn read(
         device: &Device,
         config: &Configuration,

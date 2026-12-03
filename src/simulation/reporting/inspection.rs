@@ -1,9 +1,5 @@
 use crate::domain::*;
-use crate::simulation::{
-    Simulation, decode,
-    economy::EconomyStage,
-    storage::layout::{TICK_BYTES, TICK_WORDS},
-};
+use crate::simulation::{Simulation, decode, economy::EconomyStage, storage::layout::TICK_WORDS};
 use anyhow::Result;
 
 impl Simulation {
@@ -33,7 +29,6 @@ impl Simulation {
             0,
             self.scenario.fields() * TICK_WORDS,
         )?);
-        self.readback_bytes += (values.len() * TICK_BYTES) as u64;
         Inspection::from_fields(
             &self.scenario,
             &self.metadata,

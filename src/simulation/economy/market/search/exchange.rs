@@ -3528,7 +3528,6 @@ pub(in crate::simulation) fn pending_seller_retries(
     let retry = simulation
         .device
         .read_range(&config.price_table, base + SELLER_RETRIES, 1)?;
-    simulation.readback_bytes += size_of::<u32>() as u64;
     if let Some(start) = start {
         eprintln!(
             "RECOVERY_READ day={} ns={}",
@@ -3992,7 +3991,7 @@ pub(in crate::simulation) fn report(
     simulation: &Simulation,
     market: crate::domain::Market,
     round: usize,
-) -> anyhow::Result<u64> {
+) -> anyhow::Result<()> {
     use crate::domain::wholesale;
     let config = &simulation.config;
     let firms = (config.actors - config.first_firm) as usize;
@@ -4123,5 +4122,5 @@ pub(in crate::simulation) fn report(
         words[RETRY_REQUESTS - DISCOVERY_COUNT],
         requests.len(),
     );
-    Ok(((words.len() + broker_words.len()) * size_of::<u32>()) as u64)
+    Ok(())
 }

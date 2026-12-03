@@ -121,7 +121,6 @@ impl Simulation {
         buffer: &CubeTensor,
     ) -> Result<()> {
         let words = self.device.read(buffer)?;
-        self.readback_bytes += size_of_val(words.as_slice()) as u64;
         let rows: &[ProducerPlanRecord] = bytemuck::cast_slice(&words);
         let day = self.day + 1;
         if self.profiling(ProfileChannel::Commercial) {
@@ -172,7 +171,6 @@ impl Simulation {
                     )
                 }),
             )?;
-            self.readback_bytes += (5 * count * size_of::<TickLayout>()) as u64;
             let value = |column: &[u32], index: usize| {
                 u64::from(bytemuck::cast_slice::<u32, TickLayout>(column)[index])
             };

@@ -170,7 +170,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
         let device = crate::simulation::tests::device(workgroup)?;
         let actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        expected.market_execution = MarketExecution::Original;
+        expected.modes.market_execution = MarketExecution::Original;
         for (case_index, case) in cases.iter().enumerate() {
             let mut state = initial.clone();
             state.set(Field::Cash, peer, case.cash);

@@ -188,8 +188,8 @@ impl InputBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.freight_execution,
-            simulation.market_execution,
+            simulation.modes.freight_execution,
+            simulation.modes.market_execution,
             simulation.metadata.actors.len(),
             goods.len(),
         ) {
@@ -297,7 +297,7 @@ impl InputBatch {
             .chain(recovery_profiles)
             .zip(self.goods.iter().chain(&self.goods))
             .try_for_each(|(profile, &good)| {
-                simulation.readback_bytes += profile.resolve(
+                profile.resolve(
                     Market::Input(good),
                     simulation.matching_round,
                     &simulation.config,
@@ -836,7 +836,7 @@ fn open<'p>(
     trace: Trace,
 ) -> Result<LaneSearch<'p>> {
     let market = Market::Input(good);
-    simulation.provisioning = Provisioning::Standard;
+    simulation.modes.provisioning = Provisioning::Standard;
     simulation.matching_round = 0;
     if let Some(sellers) = SellerDirectory::for_market(
         simulation.config.commercial_networks,
@@ -860,7 +860,7 @@ fn open<'p>(
     }
     let mut round = MarketRound::new(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
     round.initialize(simulation);
-    round.parameters.clock = round.clock(simulation, simulation.market_replay);
+    round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
     let routing = simulation.config.railway.route_availability();
     let (round, settlement) = match (round.parameters.clock, routing) {
         (MarketClock::Device, RouteAvailability::Dormant) => (
@@ -893,7 +893,7 @@ fn recovery<'p>(
     simulation.matching_round = 1;
     let mut round = MarketRound::new(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
     round.initialize(simulation);
-    round.parameters.clock = round.clock(simulation, simulation.market_replay);
+    round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
     let routing = simulation.config.railway.route_availability();
     let (round, settlement) = match round.parameters.clock {
         MarketClock::Device => (
@@ -999,8 +999,8 @@ impl RoundBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.freight_execution,
-            simulation.market_execution,
+            simulation.modes.freight_execution,
+            simulation.modes.market_execution,
             simulation.metadata.actors.len(),
             goods.len(),
         ) {
@@ -1041,7 +1041,7 @@ impl RoundBatch {
         let mut states = vec![RoundState::Opening; lanes.len()];
         let rounds = simulation.matching_rounds(Market::Input(self.goods[0]));
         (0..rounds).try_for_each(|round| -> Result<()> {
-            simulation.provisioning = Provisioning::Standard;
+            simulation.modes.provisioning = Provisioning::Standard;
             simulation.matching_round = round;
             let profiles = self.profiles(simulation);
             let active = states
@@ -1149,7 +1149,7 @@ fn open_round<'p>(
             let mut round =
                 MarketRound::new(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
             round.initialize(simulation);
-            round.parameters.clock = round.clock(simulation, simulation.market_replay);
+            round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
             (round, Settlement::Observed, BidRound::Open)
         }
     };
@@ -1249,7 +1249,7 @@ impl ConsumerBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.market_execution,
+            simulation.modes.market_execution,
             simulation.metadata.actors.len(),
             goods.len(),
             simulation.scenario.config().food.map(|food| food.income),
@@ -1321,7 +1321,7 @@ impl ConsumerBatch {
         schedule
             .into_iter()
             .try_for_each(|(stage, round)| -> Result<()> {
-                simulation.provisioning = provisioning;
+                simulation.modes.provisioning = provisioning;
                 simulation.matching_round = round;
                 let members = stage
                     .into_iter()
@@ -1373,7 +1373,7 @@ impl ConsumerBatch {
                 })
             })?;
         simulation.lanes.consumer_tables = Some(tables);
-        simulation.provisioning = Provisioning::Standard;
+        simulation.modes.provisioning = Provisioning::Standard;
         simulation.matching_round = MATCHING_ROUNDS - 1;
         Ok(())
     }
@@ -1388,7 +1388,7 @@ fn open_consumer<'p>(
     let market = Market::Consumer(good);
     let mut round = MarketRound::new(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
     round.initialize(simulation);
-    round.parameters.clock = round.clock(simulation, simulation.market_replay);
+    round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
     let collection = round.order_collection(simulation);
     let grain = round.prepare_supply(simulation, collection)?;
     Ok(LaneSearch {
@@ -1408,7 +1408,7 @@ fn resolve_profiles(
         .iter()
         .zip(profiles)
         .try_for_each(|(&index, profile)| {
-            simulation.readback_bytes += profile.resolve(
+            profile.resolve(
                 market(index),
                 simulation.matching_round,
                 &simulation.config,
@@ -1443,7 +1443,7 @@ impl FuelBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.market_execution,
+            simulation.modes.market_execution,
             simulation.metadata.actors.len(),
             goods
                 .iter()
@@ -1493,7 +1493,7 @@ impl FuelBatch {
             provisioning.rounds(simulation.matching_rounds(Market::Consumer(self.goods[0])));
         let mut activity = vec![LaneActivity::Searching; lanes.len()];
         (0..rounds).try_for_each(|round| -> Result<()> {
-            simulation.provisioning = provisioning;
+            simulation.modes.provisioning = provisioning;
             simulation.matching_round = round;
             let members = (0..lanes.len())
                 .filter(|&index| activity[index] == LaneActivity::Searching)

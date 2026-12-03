@@ -45,7 +45,7 @@ impl Simulation {
             self.market_result(evidence)?;
         }
         let active = round.prepare_orders(self)?;
-        match (active, self.market_execution) {
+        match (active, self.modes.market_execution) {
             (0, _) => Ok(()),
             (_, MarketExecution::Original) => round.clear_grouped(self, active, evidence),
             (_, MarketExecution::Reference) => round.clear_batched(self, evidence),
@@ -179,7 +179,6 @@ impl ReferenceRound {
                     decisions[batch.offset + index] = EventStatus::try_from(code)?.decision()?;
                 }
             }
-            simulation.readback_bytes += result.readback_bytes;
         }
         evidence.decisions.extend(decisions.into_iter().flatten());
         Ok(())
@@ -206,7 +205,6 @@ impl ReferenceRound {
                 decisions: Vec::new(),
                 depth: 0,
                 events: 0,
-                readback_bytes: 0,
                 status_start: 0,
             },
             _ => execute(

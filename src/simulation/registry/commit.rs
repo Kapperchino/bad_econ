@@ -146,7 +146,7 @@ impl Simulation {
         births: &[PendingRecord],
     ) -> Result<demography::DemographyRuntime> {
         #[cfg(test)]
-        let grown = match self.registry_execution {
+        let grown = match self.modes.registry_execution {
             RegistryExecution::Reference => {
                 let mut dense = vec![0; self.metadata.actors.len()];
                 for record in births {
@@ -184,9 +184,8 @@ impl Simulation {
             records,
             &self.searches.requests,
         )?;
-        self.readback_bytes += pending.readback_bytes;
         #[cfg(test)]
-        let pending = match self.registry_execution {
+        let pending = match self.modes.registry_execution {
             RegistryExecution::Gpu => pending,
             RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
                 &self.device.read(&self.enterprise_requests)?,
@@ -234,7 +233,7 @@ impl Simulation {
             }
         };
         #[cfg(test)]
-        let change = match (self.registry_execution, change) {
+        let change = match (self.modes.registry_execution, change) {
             (
                 RegistryExecution::Reference,
                 RegistryChange::Transitions(_) | RegistryChange::Entries(_),
@@ -305,10 +304,10 @@ impl Simulation {
         enterprise::enter(&mut state, &self.scenario, &requests)?;
         enterprise::transitions(&mut state, &self.scenario, &requests)?;
         let timings = self.timings.clone();
-        let readback = self.readback_bytes;
+        let readback = self.readback_bytes();
         self.replace(self.scenario.clone(), state)?;
         self.timings = timings;
-        self.readback_bytes += readback;
+        self.device.readbacks.carry(readback);
         Ok(())
     }
 }

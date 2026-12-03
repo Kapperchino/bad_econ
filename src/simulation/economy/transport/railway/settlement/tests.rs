@@ -1611,7 +1611,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
                 grown_capacity >= buffered.config.railway.freight.sorting.tile().max(2),
                 "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                 recovered.day,
-                buffered.freight_activity,
+                buffered.modes.freight_activity,
                 (0..seller)
                     .map(|actor| recovered.get(Field::Purchased, actor))
                     .sum::<u64>(),

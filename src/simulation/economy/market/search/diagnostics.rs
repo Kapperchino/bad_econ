@@ -10,7 +10,6 @@ pub(in crate::simulation) struct Procurement {
 pub(in crate::simulation) struct ProcurementReport {
     pub(in crate::simulation) scarcity_lower_bound: u128,
     pub(in crate::simulation) sampled_alternative_units: u128,
-    pub(in crate::simulation) readback_bytes: u64,
 }
 
 const ALTERNATIVE_WORDS: usize = 4;
@@ -103,7 +102,6 @@ impl Procurement {
             satisfied += usize::from(wanted > 0 && units >= wanted);
         }
         let missing = demand.saturating_sub(delivered);
-        let mut bytes = (stock.len() + buyers.len()) * size_of::<u32>();
         let bakery_rows = if good == Good::Flour && sim.profiling(ProfileChannel::StapleProcurement)
         {
             use crate::domain::enterprise::EnterpriseModel;
@@ -113,7 +111,6 @@ impl Procurement {
                 2 * (Field::EnterpriseModel as usize * sim.config.state_stride as usize + first),
                 2 * (actors - first),
             )?;
-            bytes += size_of_val(models.as_slice());
             Some(
                 models
                     .chunks_exact(2)
@@ -167,7 +164,6 @@ impl Procurement {
                 (&result, ALTERNATIVE_WORDS * actors),
                 (&faults, CONTROL_WORDS),
             ])?;
-            bytes += (choices.len() + status.len()) * size_of::<u32>();
             crate::simulation::storage::flags::FaultFlags::read(&status)?.into_result()?;
             let mut wanted = vec![0u128; actors];
             for choice in choices
@@ -193,7 +189,6 @@ impl Procurement {
         let report = ProcurementReport {
             scarcity_lower_bound: missing.saturating_sub(physical),
             sampled_alternative_units: alternatives,
-            readback_bytes: bytes as u64,
         };
         eprintln!(
             "PROCUREMENT day={} good={good:?} demand={demand} shipped={delivered} buyers={active} satisfied={satisfied} inventory={physical} sellable={available} physical_gap={} alternative_units={}",

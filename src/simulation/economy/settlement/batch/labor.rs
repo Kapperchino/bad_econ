@@ -357,7 +357,7 @@ mod tests {
         let device = crate::simulation::tests::device(workgroup)?;
         let actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        expected.market_execution = MarketExecution::Original;
+        expected.modes.market_execution = MarketExecution::Original;
         for mode in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for (case_index, case) in cases.iter().enumerate() {
                 let mut state = initial.clone();

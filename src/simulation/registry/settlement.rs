@@ -19,7 +19,6 @@ pub(in crate::simulation) struct SettlementBatch {
     pub ownership: Option<Vec<Ownership>>,
     pub companies: Option<Vec<crate::domain::company::Company>>,
     pub owners: Vec<OwnerChange>,
-    pub readback_bytes: u64,
     indices: CubeTensor,
     values: SettlementValues,
     moves: moves::IndependentMoves,
@@ -238,10 +237,6 @@ impl SettlementBatch {
                 )
             })
             .transpose()?;
-        let readback_bytes = living.readback_bytes()
-            + tiles
-                .as_ref()
-                .map_or(staged.readback_bytes(), |tiles| tiles.readback_bytes());
         let values = match &tiles {
             Some(tiles) => tiles.unpack(staged.elements),
             None => staged.read(device, state)?,
@@ -317,7 +312,6 @@ impl SettlementBatch {
             companies,
             ownership,
             owners,
-            readback_bytes,
             indices: staged.indices,
             moves,
             values: match tiles {

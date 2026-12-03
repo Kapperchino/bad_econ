@@ -6,7 +6,7 @@ use crate::{
     },
     simulation::{
         Simulation,
-        storage::layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, WORD_BYTES},
+        storage::layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     },
 };
 use anyhow::{Result, anyhow};
@@ -126,8 +126,6 @@ impl Simulation {
                 firms(quote(Good::Flour)),
                 firms(quote(Good::Bread)),
             ])?;
-            self.readback_bytes +=
-                (columns.iter().map(Vec::len).sum::<usize>() * WORD_BYTES) as u64;
             let [
                 cash,
                 grain,

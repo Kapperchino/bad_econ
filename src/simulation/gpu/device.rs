@@ -48,6 +48,11 @@ impl ReadbackMeter {
     pub fn bytes(&self) -> u64 {
         self.bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    pub(in crate::simulation) fn carry(&self, bytes: u64) {
+        self.bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +69,11 @@ thread_local! {
     static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 impl Device {
+    pub fn metered(mut self) -> Self {
+        self.readbacks = ReadbackMeter::default();
+        self
+    }
+
     pub fn thread_readback_calls() -> u64 {
         READS.get()
     }

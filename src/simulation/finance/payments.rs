@@ -140,7 +140,6 @@ pub fn bank_payments(
 pub struct BankPaymentResult {
     pub decisions: Vec<Decision>,
     pub frontier_depth: usize,
-    pub readback_bytes: u64,
 }
 
 pub fn post_bank_payments(
@@ -218,6 +217,5 @@ pub fn post_bank_payments(
     Ok(BankPaymentResult {
         decisions: result.decisions,
         frontier_depth: result.depth,
-        readback_bytes: result.readback_bytes,
     })
 }

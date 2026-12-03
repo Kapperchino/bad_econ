@@ -1167,7 +1167,7 @@ mod tests {
             assert_eq!(simulation.config.state_stride % 32, 0);
             assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
             simulation.config.enable_ring_occupancy(&device);
-            simulation.market_execution = execution;
+            simulation.modes.market_execution = execution;
             simulation.advance()?;
             let tracked = simulation.observe_rings(RingValidation::Occupied)?;
             let tracked_mask =

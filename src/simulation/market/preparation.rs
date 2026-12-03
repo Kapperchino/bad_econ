@@ -19,10 +19,7 @@ use crate::{
             parameters::EmptyOrderMode,
         },
         parallel::{self, ScanMode},
-        storage::{
-            flags,
-            layout::{DISCOVERY_BLOCK, WORD_BYTES},
-        },
+        storage::{flags, layout::DISCOVERY_BLOCK},
         system::{AsBufferArg, Dispatch, LaunchShape, System},
     },
 };
@@ -894,7 +891,6 @@ impl<'a> OrderSearch<'a> {
                 0,
                 suppliers as usize * 4,
             )?;
-            simulation.readback_bytes += ((records.len() + 1) * WORD_BYTES) as u64;
             let stocked = records
                 .chunks_exact(4)
                 .filter(|record| record[3] & 1 != 0)
@@ -926,7 +922,6 @@ impl<'a> OrderSearch<'a> {
                 simulation
                     .device
                     .read_range(&simulation.searches.requests, 0, 5 * count)?;
-            simulation.readback_bytes += ((words.len() + requests.len()) * WORD_BYTES) as u64;
             let minimum_quote = u64::from(words[search::MINIMUM_QUOTE_WORD]);
             let searches = words[orders::SEARCHES_WORD];
             let unaffordable = requests[..searches as usize]
@@ -953,7 +948,6 @@ impl<'a> OrderSearch<'a> {
                 0,
                 orders::WIDE_ORDERS_WORD + 1,
             )?;
-            simulation.readback_bytes += (words.len() * WORD_BYTES) as u64;
             eprintln!(
                 "ORDER_STATS {:?} {} mode={:?} fallback={} searches={} constructed={} completed={} frontier={}",
                 self.round.market,

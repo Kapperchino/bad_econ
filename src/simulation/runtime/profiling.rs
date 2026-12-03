@@ -173,15 +173,15 @@ impl MarketProfile {
         round: usize,
         config: &Configuration,
         control: &CubeTensor,
-    ) -> Result<u64> {
+    ) -> Result<()> {
         match self {
             Self::Freight(profile) if !profile.borrow().completed.is_empty() => {
                 let mut profile = profile.into_inner();
                 let bookings = WaveBookings::read(&profile.device, config, control)?;
                 profile.report(market, round, bookings);
-                Ok(WaveBookings::BYTES as u64)
+                Ok(())
             }
-            Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(0),
+            Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(()),
             Self::Enabled(measurements) | Self::Commercial(measurements) => {
                 for measurement in measurements.into_inner() {
                     let method = measurement.duration.timing_method();
@@ -199,7 +199,7 @@ impl MarketProfile {
                         ),
                     }
                 }
-                Ok(0)
+                Ok(())
             }
         }
     }

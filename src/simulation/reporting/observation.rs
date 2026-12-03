@@ -1,5 +1,5 @@
 use crate::simulation::{
-    Simulation, economy, finance, research,
+    Simulation, economy, research,
     storage::{flags::FaultFlags, layout::*},
 };
 #[cfg(test)]
@@ -15,15 +15,6 @@ pub(in crate::simulation) enum AuditExecution {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn account_research_readbacks(&mut self) {
-        let total = self
-            .research
-            .as_ref()
-            .map_or(0, research::ResearchRuntime::readback_bytes);
-        self.readback_bytes += total - self.research_readback;
-        self.research_readback = total;
-    }
-
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
         self.observe_rings(economy::accounting::audit::RingValidation::All)
     }
@@ -49,7 +40,7 @@ impl Simulation {
             rings,
         };
         #[cfg(test)]
-        match self.audit_execution {
+        match self.modes.audit_execution {
             AuditExecution::Original => {
                 if let Some(mask) = self.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
@@ -88,7 +79,6 @@ impl Simulation {
                     population,
                     (buffer, buffer.meta.num_elements()),
                 ])?;
-                self.readback_bytes += (summary.len() * WORD_BYTES) as u64;
                 (
                     totals,
                     control,
@@ -102,8 +92,6 @@ impl Simulation {
                 (totals, control, population, Default::default())
             }
         };
-        self.readback_bytes +=
-            ((totals.len() + control.len() + population.len()) * WORD_BYTES) as u64;
         let totals = SummaryLayout::new(&totals)?;
         let control = ObservationControlLayout::new(&control)?;
         FaultFlags::new(control.scheduler.faults)?.into_result()?;
@@ -113,10 +101,6 @@ impl Simulation {
             .map(|finance| finance.observe(&self.device, &self.state, self.day as u32))
             .transpose()?
             .unwrap_or_default();
-        self.readback_bytes += self
-            .finance
-            .as_ref()
-            .map_or(0, finance::FinanceRuntime::readback_bytes_per_observation);
         let snapshot = ObservationSnapshot {
             economy: diagnostics::EconomyObservation {
                 workforce: totals.workforce.into(),
@@ -206,7 +190,6 @@ impl Simulation {
             regions: control.regions.iter().map(|&n| u64::from(n)).collect(),
         };
         snapshot.audit(self.metadata.initial_cash, self.metadata.initial_goods)?;
-        self.account_research_readbacks();
         Ok(snapshot)
     }
 }

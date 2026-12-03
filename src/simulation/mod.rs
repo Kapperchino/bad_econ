@@ -55,7 +55,6 @@ pub struct Simulation {
     pub status: RuntimeState,
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
-    pub readback_bytes: u64,
     metadata: State,
     day: u64,
     audited_day: u64,
@@ -68,29 +67,61 @@ pub struct Simulation {
     spatial: CubeTensor,
     work: buffers::PhaseBuffers,
     searches: orders::SearchBuffers,
-    market_replay: MarketReplay,
-    freight_activity: FreightActivity,
-    freight_execution: FreightExecution,
-    market_execution: MarketExecution,
+    modes: ExecutionModes,
     control: CubeTensor,
     summary: CubeTensor,
     audit: economy::accounting::audit::AuditBuffers,
-    #[cfg(test)]
-    audit_execution: AuditExecution,
     finance: Option<finance::FinanceRuntime>,
     research: Option<research::ResearchRuntime>,
-    research_readback: u64,
     demography: demography::DemographyRuntime,
     enterprise_requests: CubeTensor,
     ownership: Option<ownership::OwnershipRuntime>,
     management: management::EnterpriseManagement,
     migrations: registry::MigrationRegistry,
-    #[cfg(test)]
-    registry_execution: RegistryExecution,
     procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
     matching_round: usize,
-    provisioning: Provisioning,
     lanes: market::LaneStore,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::simulation) struct ExecutionModes {
+    pub(in crate::simulation) market_replay: MarketReplay,
+    pub(in crate::simulation) freight_activity: FreightActivity,
+    pub(in crate::simulation) freight_execution: FreightExecution,
+    pub(in crate::simulation) market_execution: MarketExecution,
+    pub(in crate::simulation) provisioning: Provisioning,
+    #[cfg(test)]
+    pub(in crate::simulation) audit_execution: AuditExecution,
+    #[cfg(test)]
+    pub(in crate::simulation) registry_execution: RegistryExecution,
+}
+
+impl ExecutionModes {
+    fn initial() -> Self {
+        Self {
+            market_replay: MarketReplay::Reusable,
+            freight_activity: FreightActivity::Active,
+            freight_execution: FreightExecution::Synchronous,
+            market_execution: MarketExecution::Grouped,
+            provisioning: Provisioning::Standard,
+            #[cfg(test)]
+            audit_execution: AuditExecution::Tiled,
+            #[cfg(test)]
+            registry_execution: RegistryExecution::Gpu,
+        }
+    }
+
+    fn after_registry_growth(self, backend: capabilities::Backend) -> Self {
+        Self {
+            market_replay: match backend {
+                capabilities::Backend::Metal => MarketReplay::Reusable,
+                capabilities::Backend::Wgpu | capabilities::Backend::Other => {
+                    MarketReplay::RegistryGrowth
+                }
+            },
+            ..self
+        }
+    }
 }
 impl Simulation {
     pub fn actors(&self) -> &ActorRows {
@@ -98,5 +129,8 @@ impl Simulation {
     }
     pub fn memory_usage(&self) -> cubecl::MemoryUsage {
         self.device.memory_usage()
+    }
+    pub fn readback_bytes(&self) -> u64 {
+        self.device.readbacks.bytes()
     }
 }

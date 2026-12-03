@@ -25,7 +25,6 @@ use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 pub use kernels::{AttemptOutcome, Participation};
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -446,7 +445,6 @@ pub struct ResearchRuntime {
     dummy: CubeTensor,
     work_items: usize,
     state_words: usize,
-    readback_bytes: Cell<u64>,
     configuration_hash: String,
     capacity_limits: Arc<[CapacityLimit]>,
 }
@@ -495,7 +493,6 @@ impl ResearchRuntime {
             dummy: device.tensor(&[0; 2]),
             work_items: encoded.work_items,
             state_words: encoded.state.len(),
-            readback_bytes: Cell::new(0),
             configuration_hash: encoded.configuration_hash,
             capacity_limits,
         };
@@ -543,7 +540,6 @@ impl ResearchRuntime {
         if !stages.is_empty() {
             device.clear(&self.control);
             self.enqueue(device, main, &self.control, stages, day)?;
-            self.count_readback(CONTROL_WORDS);
             FaultFlags::read(&device.read(&self.control)?)?.into_result()?;
         }
         Ok(())
@@ -737,11 +733,6 @@ impl ResearchRuntime {
         )
     }
 
-    fn count_readback(&self, words: usize) {
-        self.readback_bytes
-            .set(self.readback_bytes.get() + (words * size_of::<u32>()) as u64);
-    }
-
     fn summarize_state(&self, device: &Device, state: &CubeTensor) -> Result<ResearchSummary> {
         device.clear(&self.control);
         self.summary_buffer(device, state, &self.control)?;
@@ -749,7 +740,6 @@ impl ResearchRuntime {
             (&self.control, CONTROL_WORDS),
             (&self.summary, SummaryLayout::WORDS),
         ])?;
-        self.count_readback(CONTROL_WORDS + SummaryLayout::WORDS);
         FaultFlags::read(&control)?.into_result()?;
         Ok(Self::decode_summary(&words))
     }
@@ -801,19 +791,13 @@ impl ResearchRuntime {
     }
 
     pub fn snapshot(&self, device: &Device) -> Result<ResearchSnapshot> {
-        self.count_readback(self.state_words);
         let words = device.read(&self.state)?;
         Ok(self.snapshot_from(words, self.summary(device)?))
     }
 
     pub fn audited_snapshot(&self, device: &Device) -> Result<ResearchSnapshot> {
         let summary = self.summarize_state(device, &self.audited)?;
-        self.count_readback(self.state_words);
         Ok(self.snapshot_from(device.read(&self.audited)?, summary))
-    }
-
-    pub fn readback_bytes(&self) -> u64 {
-        self.readback_bytes.get()
     }
 
     pub fn save_audited(&self, device: &Device) -> Result<()> {
@@ -859,18 +843,17 @@ mod tests {
             }],
             ..ResearchConfig::default()
         };
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::simulation::tests::device(64)?.metered();
         let runtime = ResearchRuntime::new(&device, &config, &scenario, &initial)?;
         let expected = runtime.snapshot(&device)?;
-        let readback = runtime.readback_bytes();
+        let readback = device.readbacks.bytes();
         let mut actors = initial.actors.clone();
         let mut addition = actors.at(firms[0]);
         addition.identity = actors.identities().iter().max().copied().unwrap_or(0) + 1;
         actors.extend([addition]);
         let grown = runtime.with_actors(&actors, actors.len() as u32)?;
         assert_eq!(grown.header.actors as usize, actors.len());
-        assert_eq!(grown.readback_bytes(), readback);
-        assert_eq!(runtime.readback_bytes(), readback);
+        assert_eq!(device.readbacks.bytes(), readback);
         assert_eq!(grown.snapshot(&device)?, expected);
         assert_eq!(grown.audited_snapshot(&device)?, expected);
         for firm in firms {

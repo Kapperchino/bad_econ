@@ -24,6 +24,15 @@ pub enum RuntimeState {
         message: String,
     },
 }
+impl RuntimeState {
+    pub fn operational(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Fault { .. } => Err(anyhow::anyhow!("reset or restore the faulted simulation")),
+            Self::Paused | Self::Running | Self::Advancing(_) => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PhaseTiming {
     pub phase: Phase,

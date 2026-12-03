@@ -412,14 +412,6 @@ impl FinanceRuntime {
         })
     }
 
-    pub fn readback_bytes_per_observation(&self) -> u64 {
-        (CONTROL_WORDS * WORD_BYTES * 2
-            + (5 * usize::from(self.bank_count > 0)
-                + usize::from(self.support_mode == SupportMode::Present))
-                * TICK_WORDS
-                * WORD_BYTES) as u64
-    }
-
     pub fn loan_count(&self) -> usize {
         self.loan_count
     }
@@ -441,21 +433,6 @@ impl FinanceRuntime {
                 .filter_map(LoanDecision::decode)
                 .collect(),
         }
-    }
-
-    pub fn phase_readback_bytes(&self) -> u64 {
-        (CONTROL_WORDS * WORD_BYTES) as u64
-    }
-
-    pub fn support_readback_bytes(&self) -> u64 {
-        match self.support_mode {
-            SupportMode::Absent => 0,
-            SupportMode::Present => (2 * CONTROL_WORDS * WORD_BYTES) as u64,
-        }
-    }
-
-    pub fn decision_readback_bytes(&self) -> u64 {
-        (self.loan_count * WORD_BYTES) as u64
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::domain::{Checkpoint, State};
 use crate::runtime::{ProfileChannel, StageTimer};
-use crate::simulation::{Simulation, gpu::tensor, storage::layout::TICK_BYTES};
+use crate::simulation::{Simulation, gpu::tensor};
 use anyhow::Result;
 
 #[derive(Clone, Copy)]
@@ -19,7 +19,6 @@ impl Simulation {
             }
             CopyDirection::Restore => self.audited.read_ticks(&self.device, &self.state)?,
         };
-        self.readback_bytes += (values.len() * TICK_BYTES) as u64;
         let count = self.metadata.actors.len();
         let stride = self.config.state_stride as usize;
         if stride != count {
@@ -43,7 +42,6 @@ impl Simulation {
                 CopyDirection::Restore => research.audited_snapshot(&self.device),
             })
             .transpose()?;
-        self.account_research_readbacks();
         Ok(State {
             people: self
                 .demography
@@ -106,7 +104,6 @@ impl Simulation {
                 CopyDirection::Restore => research.restore_audited(&self.device)?,
             }
         }
-        self.account_research_readbacks();
         research_started
             .synced(&self.device)?
             .report("COPYRESEARCH");

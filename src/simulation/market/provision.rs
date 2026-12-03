@@ -12,10 +12,7 @@ use crate::simulation::{
         transport::railway::{self, RailStage},
     },
     settlement,
-    storage::{
-        flags::{CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultFlags},
-        layout::WORD_BYTES,
-    },
+    storage::flags::{CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -26,7 +23,7 @@ impl ProvisionMarket {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        simulation.provisioning = self.provisioning;
+        simulation.modes.provisioning = self.provisioning;
         let market = self.market;
         if simulation.observes_staple_requests(market) && self.provisioning != Provisioning::Choice
         {
@@ -68,7 +65,10 @@ impl ProvisionMarket {
                 &simulation.work.proposals,
             );
             #[cfg(test)]
-            if !matches!(simulation.market_execution, super::MarketExecution::Grouped) {
+            if !matches!(
+                simulation.modes.market_execution,
+                super::MarketExecution::Grouped
+            ) {
                 simulation.fault_check()?;
             }
         }
@@ -115,7 +115,10 @@ impl ProvisionMarket {
             }
         })?;
         if self.provisioning == Provisioning::Standard
-            && matches!(simulation.market_execution, super::MarketExecution::Grouped)
+            && matches!(
+                simulation.modes.market_execution,
+                super::MarketExecution::Grouped
+            )
         {
             let recovery = economy::market::search::exchange::SellerRecovery::for_market(
                 simulation.config.commercial_networks,
@@ -150,7 +153,7 @@ impl ProvisionMarket {
         if let (Some(profile), Market::Input(good)) =
             (simulation.procurement_profile.take(), market)
         {
-            simulation.readback_bytes += profile.report(simulation, good)?.readback_bytes;
+            profile.report(simulation, good)?;
         }
         Ok(())
     }
@@ -252,7 +255,6 @@ impl Simulation {
         let filled = self
             .device
             .read_range(&self.control, orders::BREAD_FILLED_WORD, 1)?;
-        self.readback_bytes += WORD_BYTES as u64;
         Ok(match filled[0] {
             0 => MatchingState::Exhausted,
             _ => MatchingState::BreadOrders { capacity, queue },
@@ -272,7 +274,7 @@ impl Simulation {
         commercial_stage(self, "WholesaleQuotes", || {
             economy::market::search::wholesale::publish(self.gpu())
         });
-        self.freight_activity = match self.freight_activity {
+        self.modes.freight_activity = match self.modes.freight_activity {
             #[cfg(test)]
             FreightActivity::Unconditional => FreightActivity::Unconditional,
             _ => self.measure_freight_activity()?,
@@ -281,16 +283,18 @@ impl Simulation {
             eprintln!(
                 "FREIGHT_ACTIVITY {} {:?}",
                 self.day + 1,
-                self.freight_activity
+                self.modes.freight_activity
             );
         }
-        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) =
-            (self.freight_activity, self.freight_execution, trace)
-        {
+        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
+            self.modes.freight_activity,
+            self.modes.freight_execution,
+            trace,
+        ) {
             settlement::reserve_active_market(&self.device, &mut self.config)?;
         }
         let heating = self.config.heating_per_person;
-        let availability = match self.freight_activity {
+        let availability = match self.modes.freight_activity {
             FreightActivity::Dormant => railway::RouteAvailability::Dormant,
             _ => railway::RouteAvailability::Available,
         };
@@ -310,8 +314,9 @@ impl Simulation {
                     super::batch::BatchAction::Market => request.clear(self, trace, evidence),
                 },
             );
-        self.provisioning = Provisioning::Standard;
-        if let (FreightExecution::Buffered, Trace::Discard) = (self.freight_execution, trace) {
+        self.modes.provisioning = Provisioning::Standard;
+        if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
+        {
             self.railways(RailStage::DormantDemand);
         }
         self.config.railway.replace_route_availability(routing);
@@ -334,7 +339,6 @@ impl Simulation {
             (&self.work.feedback, FAULT_WORD + 1),
             (&self.control, CONTROL_WORDS),
         ])?;
-        self.readback_bytes += ((feedback.len() + cartage.len()) * WORD_BYTES) as u64;
         self.record_market_result(*ControlLayout::new(&cartage)?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;
         let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
@@ -346,7 +350,7 @@ impl Simulation {
             ),
             false => Ok(()),
         }?;
-        self.market_replay = MarketReplay::Reusable;
+        self.modes.market_replay = MarketReplay::Reusable;
         Ok(())
     }
     fn measure_freight_activity(&mut self) -> Result<FreightActivity> {
@@ -354,7 +358,6 @@ impl Simulation {
             0 => Ok(FreightActivity::Dormant),
             _ => {
                 let words = self.config.railway.operating_counts(&self.device)?;
-                self.readback_bytes += (words.len() * WORD_BYTES) as u64;
                 Ok(match words.into_iter().any(|word| word != 0) {
                     true => FreightActivity::Active,
                     false => FreightActivity::Dormant,
@@ -926,7 +929,7 @@ mod seller_feedback_canary {
             simulation.config.state_stride as usize,
         ));
         device.write(&simulation.state, bytemuck::cast_slice(&words));
-        simulation.provisioning = Provisioning::Choice;
+        simulation.modes.provisioning = Provisioning::Choice;
         Ok(simulation)
     }
 
@@ -1141,7 +1144,7 @@ mod continuation {
             .config
             .railway
             .replace_route_availability(RouteAvailability::Dormant);
-        simulation.freight_execution = FreightExecution::Buffered;
+        simulation.modes.freight_execution = FreightExecution::Buffered;
         let before = simulation.download()?;
         let capacity = before.actors.len();
         let mut control = vec![0; simulation.control.meta.num_elements()];
@@ -1171,7 +1174,7 @@ mod continuation {
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario, device)?;
-        expected.freight_activity = FreightActivity::Unconditional;
+        expected.modes.freight_activity = FreightActivity::Unconditional;
         for _ in 0..2 {
             for phase in Phase::ALL {
                 if let Phase::ProvisionPurchase = phase {
@@ -1199,7 +1202,7 @@ mod continuation {
                 );
                 assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
             }
-            assert_eq!(actual.freight_activity, FreightActivity::Dormant);
+            assert_eq!(actual.modes.freight_activity, FreightActivity::Dormant);
             assert_eq!(actual.snapshot, expected.snapshot);
         }
         Ok(())

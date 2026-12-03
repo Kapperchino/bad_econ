@@ -213,7 +213,6 @@ impl Simulation {
             &self.control,
             self.day as u32,
         );
-        self.readback_bytes += settlement.as_ref().map_or(0, |batch| batch.readback_bytes);
         checkpoint("RegistryApply");
         let population = grown
             .as_ref()

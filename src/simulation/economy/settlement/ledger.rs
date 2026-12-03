@@ -17,7 +17,6 @@ pub(in crate::simulation) struct Execution {
     pub(in crate::simulation) decisions: Vec<Decision>,
     pub(in crate::simulation) depth: usize,
     pub(in crate::simulation) events: usize,
-    pub(in crate::simulation) readback_bytes: u64,
     pub(in crate::simulation) status_start: usize,
 }
 pub(in crate::simulation) fn execute(
@@ -33,7 +32,6 @@ pub(in crate::simulation) fn execute(
         decisions: Vec::new(),
         depth: 0,
         events: 0,
-        readback_bytes: 0,
         status_start: 0,
     };
     match count {
@@ -77,7 +75,6 @@ pub(in crate::simulation) fn execute(
             );
             launch(SchedulerStage::CheckChains, count, parameters);
             let counters = SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
-            result.readback_bytes += (CONTROL_WORDS * WORD_BYTES) as u64;
             let mut status_offset = 0;
             counters.faults.into_result()?;
             match counters.shape() {
@@ -85,7 +82,6 @@ pub(in crate::simulation) fn execute(
                     launch(SchedulerStage::Chains, count, parameters);
                     let counters =
                         SchedulerControl::new(&device.read_range(control, 0, CONTROL_WORDS)?)?;
-                    result.readback_bytes += (CONTROL_WORDS * WORD_BYTES) as u64;
                     result.depth = counters.progress;
                     result.events = counters.completed;
                     counters.faults.into_result()?;
@@ -109,7 +105,6 @@ pub(in crate::simulation) fn execute(
                             0,
                             CONTROL_WORDS,
                         )?)?;
-                        result.readback_bytes += (CONTROL_WORDS * WORD_BYTES) as u64;
                         pending = counters.progress;
                         result.events = counters.completed;
                         counters.faults.into_result()?;
@@ -128,7 +123,6 @@ pub(in crate::simulation) fn execute(
                         total * ScratchLayout::STATUSES + status_offset,
                         count,
                     )?;
-                    result.readback_bytes += (count * WORD_BYTES) as u64;
                     result.decisions = statuses
                         .into_iter()
                         .map(|code| EventStatus::try_from(code)?.decision())

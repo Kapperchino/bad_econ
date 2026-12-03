@@ -12,7 +12,6 @@ const RECORD: usize = WIDTH + 1;
 pub(super) struct GatheredTiles {
     records: Vec<u64>,
     slots: Vec<u32>,
-    readback_bytes: u64,
 }
 
 impl GatheredTiles {
@@ -63,15 +62,7 @@ impl GatheredTiles {
                 *value |= u64::from(word) << shift;
             }
         }
-        Ok(Self {
-            records,
-            slots,
-            readback_bytes: (1 + words.len()) as u64 * size_of::<u32>() as u64,
-        })
-    }
-
-    pub fn readback_bytes(&self) -> u64 {
-        self.readback_bytes
+        Ok(Self { records, slots })
     }
 
     pub fn unpack(&self, elements: usize) -> Vec<u64> {
@@ -188,7 +179,7 @@ mod tests {
 
     #[test]
     fn sparse_settlement_tiles_preserve_field_boundaries_and_zeroed_rows_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::simulation::tests::device(64)?.metered();
         let stride = 80;
         let fields = 3;
         let rows = (1..stride).step_by(2).collect::<Vec<_>>();
@@ -203,13 +194,14 @@ mod tests {
         expected[positions[33]] = (1u64 << 40) + 11;
         expected[*positions.last().unwrap()] = 9;
         let state = device.tensor(bytemuck::cast_slice(&encode(&expected)));
+        let before = device.readbacks.bytes();
         let tiles = GatheredTiles::read(&device, &state, &indices, stride, positions.len())?;
         let mut selected = tiles.unpack(positions.len());
         assert_eq!(
             selected,
             positions.iter().map(|&i| expected[i]).collect::<Vec<_>>()
         );
-        assert_eq!(tiles.readback_bytes(), 4 + 3 * RECORD as u64 * 4);
+        assert_eq!(device.readbacks.bytes() - before, 4 + 3 * RECORD as u64 * 4);
         selected[33] = 0;
         selected[5] = u64::MAX;
         let changes = tiles.changes(&device, &selected);

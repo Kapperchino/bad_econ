@@ -1,15 +1,11 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
-#[cfg(test)]
-use crate::simulation::{AuditExecution, RegistryExecution};
 use crate::simulation::{
-    CopyDirection, Device, Simulation, demography,
+    CopyDirection, Device, ExecutionModes, Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
-    management,
-    market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning},
-    orders, ownership, registry, research,
+    management, orders, ownership, registry, research,
     storage::{buffers::PhaseBuffers, layout::*},
 };
 use crate::{domain::*, runtime::RuntimeState};
@@ -31,12 +27,12 @@ impl Simulation {
     pub(in crate::simulation) fn from_state(
         scenario: Scenario,
         mut initial: State,
-        mut device: Device,
+        device: Device,
     ) -> Result<Self> {
+        let mut device = device.metered();
         unsafe {
             device.client.set_stream(burn::tensor::StreamId::current());
         }
-        device.readbacks = crate::simulation::gpu::device::ReadbackMeter::default();
         let required = scenario.memory_estimate().max(
             initial.values.len() as u64 * 24
                 + initial.people.len() as u64 * 144
@@ -143,7 +139,6 @@ impl Simulation {
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
-            readback_bytes: 0,
             metadata: initial,
             day,
             audited_day: day,
@@ -156,28 +151,19 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_replay: MarketReplay::Reusable,
-            freight_activity: FreightActivity::Active,
-            freight_execution: FreightExecution::Synchronous,
-            market_execution: MarketExecution::Grouped,
+            modes: ExecutionModes::initial(),
             control,
             summary,
             audit,
-            #[cfg(test)]
-            audit_execution: AuditExecution::Tiled,
             finance,
             research,
-            research_readback: 0,
             demography,
             enterprise_requests,
             ownership,
             management,
             migrations,
-            #[cfg(test)]
-            registry_execution: RegistryExecution::Gpu,
             procurement_profile: None,
             matching_round: 0,
-            provisioning: Provisioning::Standard,
             lanes: Default::default(),
         };
         simulation.snapshot = simulation.observe()?;
@@ -194,11 +180,11 @@ impl Simulation {
     ) -> Result<()> {
         let device = self.device.clone();
         #[cfg(test)]
-        let registry_execution = self.registry_execution;
+        let registry_execution = self.modes.registry_execution;
         *self = Self::from_state(scenario, state, device)?;
         #[cfg(test)]
         {
-            self.registry_execution = registry_execution;
+            self.modes.registry_execution = registry_execution;
         }
         Ok(())
     }

@@ -24,10 +24,7 @@ use crate::{
             transport::railway::RouteAvailability,
         },
         runtime::profiling::MarketProfile,
-        storage::{
-            flags::{self, CONTROL_WORDS, ControlLayout, EventStatus},
-            layout::WORD_BYTES,
-        },
+        storage::flags::{self, CONTROL_WORDS, ControlLayout, EventStatus},
         system::{LaunchShape, System},
     },
 };
@@ -203,7 +200,7 @@ impl Simulation {
         self.fault_result(counters.faults)?;
         let execution = match self.next_phase {
             Phase::ProvisionPurchase => MarketExecution::Grouped,
-            _ => self.market_execution,
+            _ => self.modes.market_execution,
         };
         match execution {
             MarketExecution::Grouped => {
@@ -240,7 +237,7 @@ impl Simulation {
                 );
             });
         }
-        match self.market_execution {
+        match self.modes.market_execution {
             _ if self.market_has_freight(market) => {
                 self.device_market(market, phase, trace, evidence)
             }
@@ -280,7 +277,7 @@ impl Simulation {
         let profile = MarketProfile::new(&self.device, self.day + 1, market);
         let mut round = MarketRound::new(self, market, phase, trace, &profile)?;
         round.initialize(self);
-        round.parameters.clock = round.clock(self, self.market_replay);
+        round.parameters.clock = round.clock(self, self.modes.market_replay);
         let submission = round.submit(self, buyers)?;
         round.parameters.sort_source = submission.sort_source;
         let matching = round.complete_matching(self, submission.activity)?;
@@ -296,8 +293,7 @@ impl Simulation {
             self.record_market_decisions(round.count, evidence)?;
         }
         timer.report(format_args!("SUBMISSION {market:?} {}", round.index));
-        self.readback_bytes +=
-            profile.resolve(market, self.matching_round, &self.config, &self.control)?;
+        profile.resolve(market, self.matching_round, &self.config, &self.control)?;
         Ok(matching)
     }
 
@@ -319,8 +315,7 @@ impl Simulation {
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
         round.finish_commercial(self)?;
         round.record_feedback(self, FeedbackTiming::Terminal);
-        self.readback_bytes +=
-            profile.resolve(market, self.matching_round, &self.config, &self.control)?;
+        profile.resolve(market, self.matching_round, &self.config, &self.control)?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 
@@ -354,7 +349,7 @@ impl Simulation {
     }
 
     fn records_market_feedback(&self, market: Market) -> bool {
-        match (market, self.provisioning) {
+        match (market, self.modes.provisioning) {
             (Market::Labor | Market::Payroll | Market::Distribution, _)
             | (_, Provisioning::Minimum) => false,
             (Market::Household, _) | (_, Provisioning::Choice) => true,
@@ -370,7 +365,6 @@ impl Simulation {
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
         let words = self.device.read_range(&self.control, 0, CONTROL_WORDS)?;
-        self.readback_bytes += (CONTROL_WORDS * WORD_BYTES) as u64;
         ControlLayout::new(&words).copied()
     }
 
@@ -382,7 +376,6 @@ impl Simulation {
         let statuses = self
             .device
             .read_range(&self.work.scratch, 4 * count, count)?;
-        self.readback_bytes += (count * WORD_BYTES) as u64;
         evidence.decisions.extend(
             statuses
                 .into_iter()
@@ -398,8 +391,8 @@ impl Simulation {
 impl<'a> MarketRound<'a> {
     fn consumer_reserves(&self, simulation: &Simulation) -> ConsumerReserves {
         match (
-            simulation.market_execution,
-            simulation.provisioning,
+            simulation.modes.market_execution,
+            simulation.modes.provisioning,
             self.trace,
             self.index,
         ) {
@@ -462,7 +455,7 @@ impl<'a> MarketRound<'a> {
                 (
                     self.market,
                     self.trace,
-                    simulation.provisioning,
+                    simulation.modes.provisioning,
                     simulation.config.separate_stores
                 ),
                 (
@@ -584,7 +577,7 @@ impl<'a> MarketRound<'a> {
         let matching = match (
             simulation.market_has_freight(self.market),
             self.trace,
-            simulation.freight_execution,
+            simulation.modes.freight_execution,
         ) {
             (true, Trace::Record, _) | (true, _, FreightExecution::Synchronous) => {
                 self.finish_freight(simulation)?
@@ -608,7 +601,6 @@ impl<'a> MarketRound<'a> {
                     simulation
                         .device
                         .read_range(&simulation.control, first_word, filled + 1)?;
-                simulation.readback_bytes += ((filled + 1) * WORD_BYTES) as u64;
                 Ok(match (words[filled], batched) {
                     (0, _) => MatchingState::Exhausted,
                     (_, true) => MatchingState::BreadOrders {
@@ -638,14 +630,11 @@ impl<'a> MarketRound<'a> {
             (Trace::Discard, Market::Input(_), true) => {
                 let count = match &activity {
                     Some(activity) => activity.orders.count,
-                    None => {
-                        simulation.readback_bytes += WORD_BYTES as u64;
-                        simulation.device.read_range(
-                            &simulation.control,
-                            flags::CONSTRUCTED_EVENTS_WORD,
-                            1,
-                        )?[0] as usize
-                    }
+                    None => simulation.device.read_range(
+                        &simulation.control,
+                        flags::CONSTRUCTED_EVENTS_WORD,
+                        1,
+                    )?[0] as usize,
                 };
                 Ok(match (count, activity) {
                     (0, _) => MatchingState::Exhausted,
@@ -667,7 +656,7 @@ impl<'a> MarketRound<'a> {
             && self.parameters.discovery.indexed()
         {
             let metrics = self.parameters.commercial_metrics;
-            let recovery = match (self.index, simulation.provisioning) {
+            let recovery = match (self.index, simulation.modes.provisioning) {
                 (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
                     simulation.config.commercial_networks,
                     self.market,
@@ -683,7 +672,7 @@ impl<'a> MarketRound<'a> {
                 self.profile,
             );
             if metrics == Feature::Enabled {
-                simulation.readback_bytes += exchange::report(simulation, self.market, self.index)?;
+                exchange::report(simulation, self.market, self.index)?;
             }
         }
         if matches!(self.profile, MarketProfile::Commercial(_)) {
@@ -698,7 +687,6 @@ impl<'a> MarketRound<'a> {
                 "FULFILLMENT {:?} {} constructed={} fulfilled={}",
                 self.market, self.index, volume[0], volume[1]
             );
-            simulation.readback_bytes += 2 * WORD_BYTES as u64;
         }
         Ok(())
     }

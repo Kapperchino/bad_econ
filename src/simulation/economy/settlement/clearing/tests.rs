@@ -580,7 +580,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
     let device = crate::simulation::tests::device(workgroup)?;
     let actual = Simulation::new(scenario.clone(), device.clone())?;
     let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-    expected.market_execution = MarketExecution::Original;
+    expected.modes.market_execution = MarketExecution::Original;
     for seller in [Seller::Producer, Seller::Household, Seller::Retailer] {
         for case in &cases {
             let peer = match seller {
@@ -642,7 +642,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 let mut parameters =
                     simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
                 parameters.sort_count = 512;
-                let stages: &[EconomyStage] = match simulation.market_execution {
+                let stages: &[EconomyStage] = match simulation.modes.market_execution {
                     MarketExecution::Grouped => {
                         &[EconomyStage::GroupExecute, EconomyStage::GroupRemainder]
                     }

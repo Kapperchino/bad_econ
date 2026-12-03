@@ -60,7 +60,7 @@ fn compare_market_execution(scenario: Scenario, days: usize) -> Result<()> {
 fn compare_market_state(scenario: Scenario, initial: State, days: usize) -> Result<()> {
     let mut grouped = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
     let mut reference = Simulation::from_state(scenario, initial, device(64)?)?;
-    reference.market_execution = MarketExecution::Reference;
+    reference.modes.market_execution = MarketExecution::Reference;
     for day in 0..days {
         for phase in Phase::ALL {
             let expected = reference.phase(phase, Trace::Record)?;
@@ -210,7 +210,7 @@ fn grouped_market_faults_match_reference_and_restore_the_audited_state() -> Resu
             (MarketExecution::Reference, Trace::Record),
         ] {
             let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.market_execution = execution;
+            simulation.modes.market_execution = execution;
             for phase in Phase::ALL
                 .into_iter()
                 .take_while(|phase| *phase != case.phase)
@@ -653,7 +653,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         replace_people_preserving_workers(&mut expected, people);
         expected.next_identity += 1;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
-        let before = gpu.readback_bytes;
+        let before = gpu.readback_bytes();
         match registry::entries::EntryGrowth::new(
             &scenario,
             &gpu.metadata,
@@ -677,7 +677,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
                 gpu.commit_registry(plan, &pending.records)?;
             }
         }
-        assert!(gpu.readback_bytes - before < initial.values.len() as u64);
+        assert!(gpu.readback_bytes() - before < initial.values.len() as u64);
         let mut reference =
             Simulation::from_state(scenario.clone(), expected.clone(), device(64)?)?;
         assert!(gpu.download()? == reference.download()?);
@@ -1104,9 +1104,9 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
             &pending.records,
         )?
         .context("sparse settlements")?;
-        let readback = gpu.readback_bytes;
+        let readback = gpu.readback_bytes();
         gpu.commit_registry(plan, &pending.records)?;
-        assert!(gpu.readback_bytes - readback < 20 * scenario.fields() as u64 * 8);
+        assert!(gpu.readback_bytes() - readback < 20 * scenario.fields() as u64 * 8);
         enterprise::transitions(&mut initial, &scenario, &requests)?;
         let mut reference = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
         assert_eq!(gpu.download()?, reference.download()?);
@@ -1267,9 +1267,9 @@ fn device_markets_and_checkpoint_replay_match_original_gpu_phases() -> Result<()
         let mut expected = Simulation::new(scenario, device.clone())?;
         let traces = match case {
             Comparison::OriginalReplay => {
-                expected.market_execution = MarketExecution::Original;
-                expected.audit_execution = AuditExecution::Original;
-                expected.registry_execution = RegistryExecution::Reference;
+                expected.modes.market_execution = MarketExecution::Original;
+                expected.modes.audit_execution = AuditExecution::Original;
+                expected.modes.registry_execution = RegistryExecution::Reference;
                 [Trace::Record; 3]
             }
             Comparison::SparseTrace => [Trace::Discard, Trace::Record, Trace::Discard],
@@ -1415,7 +1415,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
         let mut outcomes = Vec::new();
         for execution in [MarketExecution::Grouped, MarketExecution::Original] {
             let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.market_execution = execution;
+            simulation.modes.market_execution = execution;
             let mut state = simulation.download()?;
             state.set(Field::Time, 0, u64::from(u32::MAX));
             for firm in 1..=9 {
@@ -1632,14 +1632,14 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 &simulation.work.events,
                 &vec![poison; simulation.work.events.meta.num_elements()],
             );
-            simulation.audit_execution = AuditExecution::Tiled;
+            simulation.modes.audit_execution = AuditExecution::Tiled;
             let actual = simulation.observe();
             let totals =
                 simulation
                     .device
                     .read_range(&simulation.summary, 0, SummaryLayout::WORDS)?;
             let control = simulation.device.read(&simulation.control)?;
-            simulation.audit_execution = AuditExecution::Original;
+            simulation.modes.audit_execution = AuditExecution::Original;
             let expected = simulation.observe();
             assert_eq!(actual.is_ok(), expected.is_ok());
             assert_eq!(
@@ -1681,7 +1681,7 @@ fn parallel_transit_audits_match_serial_mismatch_and_overflow_faults_on_gpu() ->
     );
     assert!(simulation.observe().is_err());
     let actual = FaultFlags::read(&simulation.device.read(&simulation.control)?)?;
-    simulation.audit_execution = AuditExecution::Original;
+    simulation.modes.audit_execution = AuditExecution::Original;
     assert!(simulation.observe().is_err());
     let expected = FaultFlags::read(&simulation.device.read(&simulation.control)?)?;
     assert_eq!(actual, expected);
@@ -1858,7 +1858,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
             );
         }
         let mut reference = Simulation::from_state(scenario, state, device.clone())?;
-        reference.registry_execution = RegistryExecution::Reference;
+        reference.modes.registry_execution = RegistryExecution::Reference;
         reference.commit_enterprises(RegistryAudit::Full)?;
         assert_eq!(actual, reference.download()?);
         sim.copy_audited(CopyDirection::Save)?;

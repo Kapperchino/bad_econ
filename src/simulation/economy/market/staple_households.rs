@@ -95,8 +95,6 @@ impl HouseholdMarketOpen {
             purchased,
             (&self.faults, 0, CONTROL_WORDS),
         ])?;
-        sim.readback_bytes +=
-            ((words.len() + closed_purchases.len() + faults.len()) * WORD_BYTES) as u64;
         FaultFlags::read(&faults)?.into_result()?;
         let orders: &[OpeningOrder] = bytemuck::cast_slice(&words);
         let totals = orders
@@ -133,7 +131,7 @@ impl HouseholdMarketOpen {
                     Ok::<_, anyhow::Error>(totals)
                 },
             )?;
-        let stage = match sim.provisioning {
+        let stage = match sim.modes.provisioning {
             Provisioning::Minimum => "minimum",
             Provisioning::Choice => "choice",
             Provisioning::Standard | Provisioning::Nonfuel { .. } => "standard",
@@ -188,8 +186,6 @@ impl Simulation {
                 ]
                 .map(|field| self.state_field_range(field)),
             )?;
-            self.readback_bytes += ((minimum.len() + desired.len() + shortage.len() + living.len())
-                * WORD_BYTES) as u64;
             let totals = self
                 .actors()
                 .iter()

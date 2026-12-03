@@ -46,7 +46,7 @@ impl Simulation {
             scan: parallel::ScanMode::new(&self.device),
             empty_orders: parameters::EmptyOrderMode::Settle,
             day,
-            matching_round: match self.provisioning {
+            matching_round: match self.modes.provisioning {
                 Provisioning::Standard | Provisioning::Nonfuel { .. } => self.matching_round as u32,
                 Provisioning::Minimum => 0,
                 Provisioning::Choice => MATCHING_ROUNDS as u32 - 1,
@@ -76,7 +76,7 @@ impl Simulation {
                 Market::Household => Good::Bread as u32,
                 _ => 0,
             },
-            discovery: match self.market_execution {
+            discovery: match self.modes.market_execution {
                 MarketExecution::Grouped => Discovery::Indexed,
                 #[cfg(test)]
                 MarketExecution::Original => Discovery::Original,

@@ -1,11 +1,10 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
 use super::{self as registry, records::PendingRecord};
 use crate::runtime::{ProfileChannel, StageTimer};
-use crate::simulation::capabilities::Backend;
 use crate::{
     domain::ActorRows,
     simulation::{
-        DeviceEconomy, MarketReplay, Simulation, economy,
+        DeviceEconomy, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
         runtime::profiling,
@@ -192,9 +191,6 @@ impl Simulation {
             status: self.status.clone(),
             snapshot: self.snapshot.clone(),
             timings: self.timings.clone(),
-            readback_bytes: self.readback_bytes
-                + batch.readback_bytes
-                + settlement.as_ref().map_or(0, |batch| batch.readback_bytes),
             metadata,
             day: self.day,
             audited_day: self.audited_day,
@@ -215,31 +211,21 @@ impl Simulation {
             spatial,
             work,
             searches,
-            market_replay: match self.device.capabilities.backend {
-                Backend::Metal => MarketReplay::Reusable,
-                _ => MarketReplay::RegistryGrowth,
-            },
-            freight_activity: self.freight_activity,
-            freight_execution: self.freight_execution,
-            market_execution: self.market_execution,
+            modes: self
+                .modes
+                .after_registry_growth(self.device.capabilities.backend),
             control: self.control.clone(),
             summary: self.summary.clone(),
             audit,
-            #[cfg(test)]
-            audit_execution: self.audit_execution,
             finance: None,
             research,
-            research_readback: self.research_readback,
             demography,
             enterprise_requests,
             ownership,
             management,
             migrations: plan.migrations,
-            #[cfg(test)]
-            registry_execution: self.registry_execution,
             procurement_profile: None,
             matching_round: self.matching_round,
-            provisioning: self.provisioning,
             lanes: std::mem::take(&mut self.lanes),
         };
         checkpoint("Buffers");
