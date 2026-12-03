@@ -1,6 +1,6 @@
 use super::flags::ControlLayout;
 
-use super::rows::{row_layout, tick_layout};
+use super::rows::{row_layout, tick_layout, word_layout};
 use super::words::ceildiv;
 use crate::{
     domain::{Actor, ActorRows, Good, Position, Scenario, ScenarioConfig, State},
@@ -326,19 +326,16 @@ impl ActorLayout {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ProposalLayout {
-    actor: u32,
-    quantity: TickLayout,
-    distance: u32,
-}
+word_layout!(
+    pub struct ProposalLayout {
+        actor: u32 => ACTOR,
+        quantity: TickLayout => QUANTITY,
+        distance: u32 => DISTANCE,
+    }
+);
 impl ProposalLayout {
-    pub const ACTOR: usize = offset_of!(Self, actor) / WORD_BYTES;
-    pub const QUANTITY_LOW: usize = offset_of!(Self, quantity) / WORD_BYTES + TickLayout::LOW;
-    pub const QUANTITY_HIGH: usize = offset_of!(Self, quantity) / WORD_BYTES + TickLayout::HIGH;
-    pub const DISTANCE: usize = offset_of!(Self, distance) / WORD_BYTES;
-    pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
+    pub const QUANTITY_LOW: usize = Self::QUANTITY + TickLayout::LOW;
+    pub const QUANTITY_HIGH: usize = Self::QUANTITY + TickLayout::HIGH;
 }
 
 #[repr(C)]
