@@ -1,13 +1,10 @@
-use super::acquisitions::PURCHASE;
 use crate::domain::{Field, Good, enterprise::EnterpriseState};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
+use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
+use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
 use cubecl::prelude::*;
-
-pub(in crate::simulation) const PRODUCER_ENTRY: u32 = 8 << 24;
-pub(in crate::simulation) const DISTRIBUTOR_ENTRY: u32 = 9 << 24;
-pub(in crate::simulation) const STORE_ENTRY: u32 = 12 << 24;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum EntryQuoteMode {
@@ -33,15 +30,15 @@ impl EntryPlan {
         state: &crate::domain::State,
         scenario: &crate::domain::Scenario,
         owner: usize,
-        request: u32,
+        request: RequestWord,
     ) -> anyhow::Result<Self> {
         use crate::domain::{Technique, enterprise::EnterpriseModel, industry::Recipe};
         use anyhow::{Context, anyhow};
         let config = scenario.config();
         let first_cost = state.get(Field::ReplacementCost, owner);
-        let plan = match request >> 24 {
-            0 => {
-                let good = Good::try_from(request)?;
+        let plan = match request.kind() {
+            Some(RequestKind::Produce) => {
+                let good = Good::try_from(request.bits())?;
                 Self {
                     owner,
                     good,
@@ -64,18 +61,22 @@ impl EntryPlan {
                     second_cost: 0,
                 }
             }
-            8 | 9 | 12 => {
-                let source = (request & 0x00ffffff)
-                    .checked_sub(1)
-                    .context("missing enterprise reference")? as usize;
+            Some(
+                RequestKind::ProducerEntry
+                | RequestKind::DistributorEntry
+                | RequestKind::StoreEntry,
+            ) => {
+                let source = request
+                    .checked_target()
+                    .context("missing enterprise reference")?;
                 let actor = state
                     .actors
                     .get(source)
                     .context("unknown enterprise reference")?;
                 let output = actor.kind.good().context("unknown enterprise output")?;
-                let model = match request >> 24 {
-                    8 => EnterpriseModel::Producer,
-                    9 => EnterpriseModel::Distributor,
+                let model = match request.kind() {
+                    Some(RequestKind::ProducerEntry) => EnterpriseModel::Producer,
+                    Some(RequestKind::DistributorEntry) => EnterpriseModel::Distributor,
                     _ => EnterpriseModel::Store,
                 };
                 let good = match (model, output) {
@@ -168,14 +169,14 @@ impl EntryPlan {
 
 #[cube]
 fn firms(spatial: &[u32], config: &EconomyConfig) -> u32 {
-    let cells = config.spatial_side * config.spatial_side;
-    spatial[(2 * (cells + 1 + config.actors) + cells) as usize]
+    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+    spatial[segments.total(SpatialSegment::Firms) as usize]
 }
 
 #[cube]
 fn firm_at(spatial: &[u32], config: &EconomyConfig, offset: u32) -> u32 {
-    let cells = config.spatial_side * config.spatial_side;
-    spatial[(2 * (cells + 1 + config.actors) + cells + 1 + offset % max(firms(spatial, config), 1))
+    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+    spatial[(segments.members(SpatialSegment::Firms) + offset % max(firms(spatial, config), 1))
         as usize]
 }
 
@@ -200,13 +201,13 @@ pub(super) fn purchase(
         let status = economy.ledger.number(Field::EnterpriseStatus, site);
         let cash = economy.ledger.value(Field::Cash, site);
         if related == 0
-            && site < 0x00ff_ffff
+            && site < RequestWord::PAYLOAD_MASK
             && economy.actors.owner(site) != owner
             && (status == comptime!(EnterpriseState::Operating as u32)
                 || status == comptime!(EnterpriseState::Dormant as u32))
             && !lt(available, maximum(ticks(1, 0), divide(cash, 2)))
         {
-            let request = comptime!(PURCHASE << 24) + site + 1;
+            let request = KernelRequest::targeting(RequestKind::Purchase, site).bits();
             let similar = economy.actors.kind(site).bits() == product
                 && economy.ledger.number(Field::EnterpriseModel, site) == model;
             related = select(similar, request, related);
@@ -350,7 +351,8 @@ pub(in crate::simulation) fn discover(
                     )
                     .value;
                     if lt(best, margin) && !lt(investment, needed) {
-                        selected = comptime!(PRODUCER_ENTRY) + source + 1;
+                        selected =
+                            KernelRequest::targeting(RequestKind::ProducerEntry, source).bits();
                         best = margin;
                         first_cost = first;
                         second_cost = second;
@@ -395,8 +397,8 @@ pub(in crate::simulation) fn discover(
                 if lt(best, margin) && !lt(investment, required) && quote <= config.maximum_price {
                     selected = select(
                         producer,
-                        comptime!(DISTRIBUTOR_ENTRY),
-                        comptime!(STORE_ENTRY),
+                        KernelRequest::bare(RequestKind::DistributorEntry).bits(),
+                        KernelRequest::bare(RequestKind::StoreEntry).bits(),
                     ) + source
                         + 1;
                     best = margin;

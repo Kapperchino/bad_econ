@@ -17,8 +17,12 @@ pub(super) use transitions::{transitions, transitions_in_rows};
 
 use super::{
     pass::GpuPass,
-    registry::records::{
-        CountRecords, ProposedRecord, RecordBuffers, RecordCountBuffers, RecordCountBuffersLaunch,
+    registry::{
+        records::{
+            CountRecords, ProposedRecord, RecordBuffers, RecordCountBuffers,
+            RecordCountBuffersLaunch,
+        },
+        request::{HouseholdSplit, KernelRequest, RequestKind},
     },
     storage::words::*,
     system::{AsBufferArg, System, gpu_passes},
@@ -30,9 +34,6 @@ use crate::domain::{
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use burn_wgpu::CubeTensor;
 use cubecl::{CubeDim, prelude::*};
-
-const FORM_HOUSEHOLD: u32 = 0x0100_0001;
-const SEPARATE_OWNER: u32 = 0x0100_0002;
 
 #[cube]
 pub(in crate::simulation) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
@@ -144,8 +145,8 @@ fn requests(
         let living = economy.ledger.value(Field::LivingMembers, actor);
         let people = founder_shares(&*economy, actor);
         let capital = divide(cash, people);
-        let pending_investment =
-            comptime!(config.cohorts == Feature::Enabled) && target.extract(0usize) >> 24 == 7;
+        let pending_investment = comptime!(config.cohorts == Feature::Enabled)
+            && KernelRequest::load(target.extract(0usize)).is(RequestKind::Invest);
         let eligible = !pending_investment
             && comptime!(config.home_mode == Feature::Enabled)
             && household
@@ -160,7 +161,12 @@ fn requests(
         let review = !equal(target, zero()) || (day + actor) % 30 == 0;
         if eligible && review {
             proposal = opportunities::discover(economy, spatial, quotes, actor, day, quote_mode);
-            let source = select(proposal >> 24 == 8, (proposal & 0x00ffffff) - 1, actor);
+            let discovered = KernelRequest::load(proposal);
+            let source = select(
+                discovered.is(RequestKind::ProducerEntry),
+                discovered.target(),
+                actor,
+            );
             if !crate::simulation::economy::property::PropertySite::new(source)
                 .authorized(&economy.ledger, actor)
             {
@@ -173,7 +179,7 @@ fn requests(
             .set(Field::InvestmentGood, actor, ticks(proposal, 0));
         let split = economy.ledger.value(Field::SplitPerson, actor);
         if !equal(split, zero()) && !lt(cash, ticks(5000, 0)) {
-            action = FORM_HOUSEHOLD;
+            action = KernelRequest::household(HouseholdSplit::Form).bits();
         }
         let moving = economy.ledger.number(Field::MoveDue, actor);
         let destination = economy.ledger.number(Field::MoveTarget, actor);
@@ -181,25 +187,33 @@ fn requests(
             let distance = economy.actors.distance(actor, destination - 1);
             let rural = !equal(economy.ledger.value(Field::LandPlots, actor), zero());
             let nearby = rural && distance <= config.commute_speed;
-            let migration = select(!lt(cash, ticks(100, 0)), 0x02000000u32 + destination, 0);
+            let migration = select(
+                !lt(cash, ticks(100, 0)),
+                KernelRequest::new(RequestKind::Move, destination).bits(),
+                0,
+            );
             action = select(
                 nearby,
-                comptime!(crate::simulation::registry::WAGE_DEPENDENCY),
+                KernelRequest::bare(RequestKind::WageDependency).bits(),
                 migration,
             );
         }
         if moving > 0 && moving <= day {
-            action = 0x03000000u32;
+            action = KernelRequest::bare(RequestKind::Arrive).bits();
         }
         let kind = economy.actors.kind(actor).bits();
         let status = economy.ledger.number(Field::EnterpriseStatus, actor);
         let living = economy.ledger.number(Field::LivingMembers, actor);
-        if kind == 0 && living == 0 && (action <= Good::COUNT as u32 || action >> 24 >= 8) {
+        let action_kind = KernelRequest::load(action).kind();
+        if kind == 0
+            && living == 0
+            && (action <= Good::COUNT as u32 || action_kind >= RequestKind::ProducerEntry as u32)
+        {
             action = 0;
         }
         let estate = economy.ledger.number(Field::EstateSettled, actor);
         if kind > 0 && status == comptime!(EnterpriseState::Liquidating as u32) {
-            action = 0x04000000u32;
+            action = KernelRequest::bare(RequestKind::Close).bits();
         }
         if kind == 0
             && living == 0
@@ -208,7 +222,7 @@ fn requests(
                     || estate == comptime!(EstateStatus::Unclaimed as u32))
                     && (day + actor) % 30 == 0))
         {
-            action = 0x05000000u32;
+            action = KernelRequest::bare(RequestKind::Estate).bits();
         }
         let pending = economy.ledger.number(Field::PendingCapacity, actor);
         let building = crate::simulation::economy::property::PropertySite::new(actor)
@@ -218,7 +232,7 @@ fn requests(
             && pending > 0
             && !building
         {
-            action = 0x06000000u32 + pending;
+            action = KernelRequest::new(RequestKind::Expand, pending).bits();
         }
         let invested = economy.ledger.value(Field::EquityInvested, actor);
         if action == 0
@@ -232,7 +246,7 @@ fn requests(
             for sample in 0..samples {
                 let candidate = select(
                     pending_investment,
-                    (target.extract(0usize) & 0x00ff_ffff) - 1,
+                    KernelRequest::load(target.extract(0usize)).target(),
                     actor + day * 17 + sample * 31,
                 ) % config.actors;
                 let candidate_kind = economy.actors.kind(candidate).bits();
@@ -263,7 +277,7 @@ fn requests(
                     && !equal(demand, zero())
                     && lt(funds, operating)
                 {
-                    action = 0x07000000u32 + candidate + 1;
+                    action = KernelRequest::targeting(RequestKind::Invest, candidate).bits();
                 }
             }
         }
@@ -291,16 +305,24 @@ fn requests(
                 ),
             );
         }
+        let action_kind = KernelRequest::load(action).kind();
+        let invests_or_later = action_kind >= RequestKind::Invest as u32;
+        let distributor_or_earlier = action_kind <= RequestKind::DistributorEntry as u32;
+        let store = action_kind == RequestKind::StoreEntry as u32;
         let ownership_change = (action > 0 && action <= Good::COUNT as u32)
-            || (action >> 24 >= 7 && action >> 24 <= 9)
-            || action >> 24 == 12;
+            || (invests_or_later && distributor_or_earlier)
+            || store;
         if people > 1 && ownership_change {
             economy
                 .ledger
                 .set(Field::InvestmentGood, actor, ticks(action, 0));
             let person = economy.ledger.value(Field::CohortDelegate, actor);
             economy.ledger.set(Field::SplitPerson, actor, person);
-            action = select(equal(person, zero()), 0, SEPARATE_OWNER);
+            action = select(
+                equal(person, zero()),
+                0,
+                KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
+            );
         }
         output[actor as usize] = action;
     }

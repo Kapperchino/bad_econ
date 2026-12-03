@@ -292,7 +292,12 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
         let values = decode(&state);
         let stride = actual.config.state_stride as usize;
         let producers = (0..scenario.config().households as usize)
-            .filter(|&owner| values[Field::InvestmentGood as usize * stride + owner] >> 24 == 8)
+            .filter(|&owner| {
+                crate::simulation::registry::request::RequestWord::from_bits(
+                    values[Field::InvestmentGood as usize * stride + owner] as u32,
+                )
+                .is(crate::simulation::registry::request::RequestKind::ProducerEntry)
+            })
             .collect::<Vec<_>>();
         match inputs {
             EntryInputs::Stocked => {

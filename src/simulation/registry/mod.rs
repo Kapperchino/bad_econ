@@ -5,13 +5,14 @@ pub(super) mod entries;
 mod growth;
 pub(super) mod metadata;
 pub(super) mod records;
+pub(super) mod request;
 pub(super) mod settlement;
 pub(super) mod spatial;
 mod staging;
 mod systems;
 mod transitions;
 use super::{
-    Device, enterprise,
+    Device,
     pass::GpuPass,
     storage::{
         layout::ActorLayout as A,
@@ -28,10 +29,9 @@ pub(super) use commit::RegistryAudit;
 pub(super) use commit::RegistryExecution;
 use cubecl::{CubeDim, prelude::*};
 use records::PendingRecord;
+use request::{KernelRequest, RequestKind};
 use std::collections::BTreeMap;
 use systems::*;
-
-pub(super) const WAGE_DEPENDENCY: u32 = 10 << 24;
 
 #[derive(Clone, Default)]
 pub(super) struct MigrationRegistry {
@@ -124,84 +124,142 @@ impl RegistryPlan {
         requests: &[PendingRecord],
         additions: usize,
     ) -> Result<Option<Self>> {
-        let supported = requests.iter().all(|record| match record.request >> 24 {
-            0 => record.request == 0,
-            2 | 3 | 10 => true,
-            4 | 5 | 7 | enterprise::acquisitions::PURCHASE => scenario.config().finance.is_none(),
-            6 => record.payload() > 0,
+        let supported = requests.iter().all(|record| match record.request.kind() {
+            Some(RequestKind::Produce) => record.request.is_none(),
+            Some(RequestKind::Move | RequestKind::Arrive | RequestKind::WageDependency) => true,
+            Some(
+                RequestKind::Close
+                | RequestKind::Estate
+                | RequestKind::Invest
+                | RequestKind::Purchase,
+            ) => scenario.config().finance.is_none(),
+            Some(RequestKind::Expand) => record.request.payload() > 0,
             _ => false,
         });
         match supported {
             false => Ok(None),
             true => {
-                let mut next = migrations.clone();
-                let mut actors = requests
-                    .iter()
-                    .any(|record| matches!(record.request >> 24, 3 | 6))
-                    .then(|| metadata.actors.clone_for_growth(additions));
-                let mut capacity_update = CapacityUpdate::Patch;
-                for record in requests {
-                    let index = record.actor as usize;
-                    let action = record.request;
-                    match action >> 24 {
-                        2 => {
-                            let destination = record.target();
-                            next.destinations.insert(
-                                index,
-                                actors
-                                    .as_ref()
-                                    .unwrap_or(&metadata.actors)
-                                    .get(destination)
-                                    .context("unknown moving destination")?
-                                    .position,
-                            );
-                        }
-                        3 => {
-                            let position = migrations
-                                .destinations
-                                .get(&index)
-                                .context("missing migration in progress")?;
-                            let rows = actors.as_mut().context("missing arrival registry")?;
-                            let mut actor = rows.at(index);
-                            actor.position = *position;
-                            rows.set(index, actor);
-                            next.destinations.remove(&index);
-                        }
-                        6 => {
-                            let rows = actors.as_mut().context("missing capacity registry")?;
-                            let mut actor = rows.at(index);
-                            if actor.capacity == 0 {
-                                capacity_update = CapacityUpdate::Rebuild;
-                            }
-                            actor.capacity = actor
-                                .capacity
-                                .checked_add(record.payload())
-                                .context("firm capacity exhausted")?;
-                            rows.set(index, actor);
-                        }
-                        _ => (),
-                    }
-                }
+                let initial = PlannedRegistry {
+                    migrations: migrations.clone(),
+                    actors: requests
+                        .iter()
+                        .any(|record| {
+                            matches!(
+                                record.request.kind(),
+                                Some(RequestKind::Arrive | RequestKind::Expand)
+                            )
+                        })
+                        .then(|| metadata.actors.clone_for_growth(additions)),
+                    capacity: CapacityUpdate::Patch,
+                };
+                let planned = requests.iter().try_fold(initial, |planned, record| {
+                    planned.apply(record, metadata, migrations)
+                })?;
                 let transition = match (
-                    requests.iter().any(|record| record.request >> 24 == 3),
-                    requests.iter().any(|record| record.request >> 24 == 6),
+                    requests
+                        .iter()
+                        .any(|record| record.request.is(RequestKind::Arrive)),
+                    requests
+                        .iter()
+                        .any(|record| record.request.is(RequestKind::Expand)),
                 ) {
                     (true, _) => RegistryTransition::Migration,
-                    (_, true) => RegistryTransition::Capacity(capacity_update),
+                    (_, true) => RegistryTransition::Capacity(planned.capacity),
                     _ => RegistryTransition::Unchanged,
                 };
                 Ok(Some(Self {
                     transition,
-                    actors,
+                    actors: planned.actors,
                     changes: requests
                         .iter()
                         .copied()
-                        .filter(|record| matches!(record.request >> 24, 3 | 6 | 10))
+                        .filter(|record| {
+                            matches!(
+                                record.request.kind(),
+                                Some(
+                                    RequestKind::Arrive
+                                        | RequestKind::Expand
+                                        | RequestKind::WageDependency
+                                )
+                            )
+                        })
                         .collect(),
-                    migrations: next,
+                    migrations: planned.migrations,
                 }))
             }
         }
+    }
+}
+
+fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State {
+    State {
+        day: metadata.day,
+        actors,
+        values,
+        ownership: Vec::new(),
+        companies: Vec::new(),
+        commercial_history: Vec::new(),
+        next_identity: metadata.next_identity,
+        initial_cash: metadata.initial_cash,
+        initial_goods: metadata.initial_goods,
+        initial_population: metadata.initial_population,
+        people: Vec::new(),
+        research: None,
+    }
+}
+
+struct PlannedRegistry {
+    migrations: MigrationRegistry,
+    actors: Option<ActorRows>,
+    capacity: CapacityUpdate,
+}
+
+impl PlannedRegistry {
+    fn apply(
+        mut self,
+        record: &PendingRecord,
+        metadata: &State,
+        migrations: &MigrationRegistry,
+    ) -> Result<Self> {
+        let index = record.actor as usize;
+        match record.request.kind() {
+            Some(RequestKind::Move) => {
+                let position = self
+                    .actors
+                    .as_ref()
+                    .unwrap_or(&metadata.actors)
+                    .get(record.request.target())
+                    .context("unknown moving destination")?
+                    .position;
+                self.migrations.destinations.insert(index, position);
+            }
+            Some(RequestKind::Arrive) => {
+                let position = *migrations
+                    .destinations
+                    .get(&index)
+                    .context("missing migration in progress")?;
+                let rows = self.actors.as_mut().context("missing arrival registry")?;
+                let mut actor = rows.at(index);
+                actor.position = position;
+                rows.set(index, actor);
+                self.migrations.destinations.remove(&index);
+            }
+            Some(RequestKind::Expand) => {
+                let rows = self.actors.as_mut().context("missing capacity registry")?;
+                let mut actor = rows.at(index);
+                self.capacity = match actor.capacity {
+                    0 => CapacityUpdate::Rebuild,
+                    _ => self.capacity,
+                };
+                actor.capacity = actor
+                    .capacity
+                    .checked_add(record.request.payload())
+                    .context("firm capacity exhausted")?;
+                rows.set(index, actor);
+            }
+            _ => (),
+        }
+        Ok(self)
     }
 }
 
@@ -228,25 +286,24 @@ fn transition(
     let actor = ABSOLUTE_POS as u32;
     let count = config.actors;
     if actor < count {
-        let action = requests[actor as usize];
-        let kind = action >> 24;
+        let request = KernelRequest::load(requests[actor as usize]);
+        let moving = request.is(RequestKind::Move);
         if comptime!(stage == Stage::Clear) {
             incoming[actor as usize].store(0);
         }
-        if comptime!(stage == Stage::Count) && kind == 2 {
-            let destination = (action & 0x00ffffff) - 1;
-            incoming[destination as usize].fetch_add(1);
+        if comptime!(stage == Stage::Count) && moving {
+            incoming[request.target() as usize].fetch_add(1);
         }
         if comptime!(stage == Stage::Apply) {
             let received = times32(incoming[actor as usize].load(), 100);
             let cash = economy.ledger.value(Field::Cash, actor);
             let available = plus(cash, received).value;
-            let moving_cost = select(kind == 2, ticks(100, 0), zero());
+            let moving_cost = select(moving, ticks(100, 0), zero());
             economy
                 .ledger
                 .set(Field::Cash, actor, minus(available, moving_cost));
             move_actor(economy, requests, actor, day);
-            if kind == 6 {
+            if request.is(RequestKind::Expand) {
                 economy.ledger.set(Field::PendingCapacity, actor, zero());
             }
         }
@@ -255,14 +312,14 @@ fn transition(
 
 #[cube]
 fn move_actor(economy: &mut EconomyView<'_>, requests: &[u32], actor: u32, day: u32) {
-    let action = requests[actor as usize];
-    let kind = action >> 24;
+    let request = KernelRequest::load(requests[actor as usize]);
     let config = economy.ledger.config;
-    if kind == 2 {
-        let destination = (action & 0x00ffffff) - 1;
+    if request.is(RequestKind::Move) {
+        let destination = request.target();
         let x = economy.actors.x(actor);
         let y = economy.actors.y(actor);
-        let arrived = requests[destination as usize] >> 24 == 3 && destination < actor;
+        let arrived = KernelRequest::load(requests[destination as usize]).is(RequestKind::Arrive)
+            && destination < actor;
         let dx = select(
             arrived,
             economy.ledger.number(Field::MoveX, destination),
@@ -286,11 +343,14 @@ fn move_actor(economy: &mut EconomyView<'_>, requests: &[u32], actor: u32, day: 
             plus(ticks(day, 0), ticks(duration, 0)).value,
         );
     }
-    if kind == 3 || kind == 10 {
+    let arriving = request.is(RequestKind::Arrive);
+    let dependent = request.is(RequestKind::WageDependency);
+    let settled = arriving || dependent;
+    if settled {
         economy.ledger.set(Field::MoveDue, actor, zero());
         economy.ledger.set(Field::MoveTarget, actor, zero());
     }
-    if (kind == 3 || kind == 10)
+    if settled
         && comptime!(
             config.property_mode == crate::simulation::economy::configuration::Feature::Enabled
                 || config.economy == crate::domain::Economy::Industrial

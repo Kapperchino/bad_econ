@@ -276,19 +276,7 @@ impl Simulation {
             next.day as u32,
         );
         checkpoint("Apply");
-        let rings = match (registry_audit, &settlement) {
-            #[cfg(test)]
-            (RegistryAudit::Full, _) => economy::accounting::audit::RingValidation::All,
-            (RegistryAudit::Validated, None) => {
-                economy::accounting::audit::RingValidation::Selected(&ring_indices)
-            }
-            (RegistryAudit::Validated, Some(settlement)) => {
-                economy::accounting::audit::RingValidation::Changed {
-                    entries: &ring_indices,
-                    settlements: settlement.indices(),
-                }
-            }
-        };
+        let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
         next.demography.remap_workers_from(
             &next.device,
             &next.state,
@@ -319,7 +307,8 @@ impl RegistryRuntimes {
     ) -> Result<Self> {
         std::thread::scope(|scope| {
             let ownership = scope.spawn(|| ownership::OwnershipRuntime::new(device, metadata));
-            let management = scope.spawn(|| management::EnterpriseManagement::new(device, metadata));
+            let management =
+                scope.spawn(|| management::EnterpriseManagement::new(device, metadata));
             let cloned = scope.spawn(|| scenario.clone());
             let audit = economy::accounting::audit::AuditBuffers::new(device, &metadata.actors);
             Ok(Self {

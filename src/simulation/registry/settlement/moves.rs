@@ -1,10 +1,14 @@
-use super::super::{PendingRecord, move_actor};
+use super::super::{
+    PendingRecord, move_actor,
+    request::{KernelRequest, RequestKind},
+};
 use crate::domain::Field;
 use crate::simulation::{
     Device, DeviceEconomy,
     economy::configuration::EconomyConfig,
     storage::{
         flags::{FaultFlags, KernelFaults},
+        rows::{RecordView, word_layout},
         state::{EconomyView, ReadLedger, ReadLedgerExpand},
         words::*,
     },
@@ -14,17 +18,14 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[repr(C)]
-#[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MoveAccount {
-    actor: u32,
-    earlier: u32,
-    later: u32,
-}
-
-impl MoveAccount {
-    const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-}
+word_layout!(
+    #[derive(Default)]
+    struct MoveAccount {
+        actor: u32 => ACTOR,
+        earlier: u32 => EARLIER,
+        later: u32 => LATER,
+    }
+);
 
 pub(super) struct IndependentMoves {
     accounts: Option<CubeTensor>,
@@ -37,9 +38,12 @@ impl IndependentMoves {
         settlement: &mut BTreeSet<usize>,
     ) -> Self {
         let mut neighbors = HashMap::<usize, Vec<usize>>::new();
-        for movement in requests.iter().filter(|record| record.request >> 24 == 2) {
+        for movement in requests
+            .iter()
+            .filter(|record| record.request.is(RequestKind::Move))
+        {
             let from = movement.actor as usize;
-            let to = movement.target();
+            let to = movement.request.target();
             neighbors.entry(from).or_default().push(to);
             neighbors.entry(to).or_default().push(from);
         }
@@ -54,11 +58,14 @@ impl IndependentMoves {
 
         let mut accounts = BTreeMap::<u32, MoveAccount>::new();
         for record in requests.iter().filter(|record| {
-            matches!(record.request >> 24, 2 | 3) && !settlement.contains(&(record.actor as usize))
+            matches!(
+                record.request.kind(),
+                Some(RequestKind::Move | RequestKind::Arrive)
+            ) && !settlement.contains(&(record.actor as usize))
         }) {
             accounts.entry(record.actor).or_default().actor = record.actor;
-            if record.request >> 24 == 2 {
-                let target = record.target() as u32;
+            if record.request.is(RequestKind::Move) {
+                let target = record.request.target() as u32;
                 let receiver = accounts.entry(target).or_default();
                 receiver.actor = target;
                 match record.actor < target {
@@ -110,14 +117,19 @@ fn post_moves(
 ) {
     let base = ABSOLUTE_POS * comptime!(MoveAccount::WORDS);
     if base < accounts.len() {
-        let actor = accounts[base];
-        let earlier = accounts[base + 1];
-        let later = accounts[base + 2];
+        let account = RecordView::at(accounts, base);
+        let actor = account.number(MoveAccount::ACTOR);
+        let earlier = account.number(MoveAccount::EARLIER);
+        let later = account.number(MoveAccount::LATER);
         let mut economy = EconomyView::new(state, actors, config);
         let cash = economy.ledger.value(Field::Cash, actor);
         let available = plus(cash, times32(earlier, 100)).record(control);
         let cost = ticks(
-            select(requests[actor as usize] >> 24u32 == 2u32, 100u32, 0u32),
+            select(
+                KernelRequest::load(requests[actor as usize]).is(RequestKind::Move),
+                100u32,
+                0u32,
+            ),
             0,
         );
         if lt(available, cost) {

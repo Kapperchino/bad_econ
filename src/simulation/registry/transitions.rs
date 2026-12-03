@@ -1,5 +1,7 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
-use super::{self as registry, records::PendingRecord, settlement::SettlementBatch};
+use super::{
+    self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
+};
 use crate::simulation::{
     Simulation,
     economy::{self, configuration, transport::railway::Network},
@@ -177,7 +179,9 @@ impl Simulation {
         let producer_orders = plan
             .changes
             .iter()
-            .any(|record| record.request >> 24 == 3 && rows.is_firm(record.actor as usize))
+            .any(|record| {
+                record.request.is(RequestKind::Arrive) && rows.is_firm(record.actor as usize)
+            })
             .then(|| {
                 economy::market::farm_offers::CommercialOrders::new(
                     &self.device,
@@ -225,16 +229,7 @@ impl Simulation {
             .transpose();
         checkpoint("RegistryPopulation");
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
-        let rings = match (audit, &settlement) {
-            #[cfg(test)]
-            (RegistryAudit::Full, _) => economy::accounting::audit::RingValidation::All,
-            (RegistryAudit::Validated, Some(batch)) => {
-                economy::accounting::audit::RingValidation::Selected(batch.indices())
-            }
-            (RegistryAudit::Validated, None) => {
-                economy::accounting::audit::RingValidation::Unchanged
-            }
-        };
+        let rings = audit.rings(None, settlement.as_ref());
         let registry_observation = economy::accounting::audit::RegistryObservation::new(
             audit,
             births,

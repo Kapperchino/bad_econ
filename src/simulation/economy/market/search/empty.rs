@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::SupplierCacheLayout;
+use crate::simulation::parallel::bits::next_power_of_two;
 
 pub(super) const BLOCK: u32 = 8;
 pub(super) const LIMIT: u32 = SupplierCacheLayout::SUPPLIER_LIMIT as u32;
@@ -151,7 +152,7 @@ pub(super) fn key(config: &EconomyConfig, x: u32, y: u32) -> u32 {
 
 #[cube]
 fn leaves(count: u32) -> u32 {
-    1u32 << (32 - (max(ceildiv(count, BLOCK), 1) - 1).leading_zeros())
+    next_power_of_two(ceildiv(count, BLOCK))
 }
 
 #[cube]

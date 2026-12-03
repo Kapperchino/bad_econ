@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 
 #[cube]
 fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
@@ -16,7 +17,7 @@ pub(super) fn sort(input: &mut SearchInput) {
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let base = grid_cube() as u32 * width;
     let items = min(max(orders, base) - base, width);
-    let length = 1u32 << (32 - (max(items, 1) - 1).leading_zeros());
+    let length = next_power_of_two(items);
     let mut keys = Shared::<[u64]>::new_slice(sorting::CHECKOUT_TILE);
     let mut i = UNIT_POS;
     while i < length {
@@ -34,7 +35,7 @@ pub(super) fn sort(input: &mut SearchInput) {
             }
             let seller =
                 input.proposals[buyer as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-            key = (u64::cast_from(seller) << 32) | u64::cast_from(priority);
+            key = pack_pair(seller, priority);
         }
         keys[i as usize] = key;
         i += CUBE_DIM;
@@ -44,15 +45,15 @@ pub(super) fn sort(input: &mut SearchInput) {
     let mut i = UNIT_POS;
     while i < items {
         let key = keys[i as usize];
-        let seller = u32::cast_from(key >> 32);
+        let seller = pair_high(key);
         if orders > width {
             input.scratch[(base + i) as usize] = seller;
-            input.scratch[(count + base + i) as usize] = u32::cast_from(key);
+            input.scratch[(count + base + i) as usize] = pair_low(key);
         } else {
-            let buyer = buyer_at(&*input, u32::cast_from(key));
+            let buyer = buyer_at(&*input, pair_low(key));
             input.scratch[(2 * count + i) as usize] = seller;
             input.scratch[(3 * count + i) as usize] = buyer;
-            let first = i == 0 || u32::cast_from(keys[(max(i, 1) - 1) as usize] >> 32) != seller;
+            let first = i == 0 || pair_high(keys[(max(i, 1) - 1) as usize]) != seller;
             if first {
                 let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
                 input.scratch[(5 * count + group) as usize] = i;
@@ -70,8 +71,10 @@ fn lower_bound(input: &SearchInput, start: u32, end: u32, key: u64) -> u32 {
     let mut high = end;
     while low < high {
         let mid = low + (high - low) / 2;
-        let other = (u64::cast_from(input.scratch[mid as usize]) << 32)
-            | u64::cast_from(input.scratch[(input.config.actors + mid) as usize]);
+        let other = pack_pair(
+            input.scratch[mid as usize],
+            input.scratch[(input.config.actors + mid) as usize],
+        );
         let earlier = other < key;
         low = select(earlier, mid + 1, low);
         high = select(earlier, high, mid);
@@ -88,7 +91,7 @@ pub(super) fn merge(input: &mut SearchInput) {
         let count = input.config.actors;
         let seller = input.scratch[i as usize];
         let priority = input.scratch[(count + i) as usize];
-        let key = (u64::cast_from(seller) << 32) | u64::cast_from(priority);
+        let key = pack_pair(seller, priority);
         let start = i / width * width;
         let mut rank = i - start;
         let mut first = i == start || input.scratch[(max(i, 1) - 1) as usize] != seller;

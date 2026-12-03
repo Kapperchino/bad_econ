@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::parallel::bits::pack_pair;
 
 pub(in crate::simulation) const SIDE: u32 = 32;
 const CAPACITY: u32 = 128;
@@ -129,7 +130,7 @@ pub(super) fn query(
         let distance = actors.distance(buyer, seller);
         let price = index::Supply::load(scratch, member).quote;
         let rank = select(member >= offset, member - offset, member + count - offset);
-        let key = (u64::cast_from(price) << 32) | u64::cast_from(rank);
+        let key = pack_pair(price, rank);
         if distance <= config.search_radius && !lt(cash, ticks(price, 0)) && key < best {
             best = key;
             chosen = seller;

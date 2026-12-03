@@ -1,5 +1,6 @@
 use super::booking::ReadyBooking;
 use super::*;
+use crate::simulation::parallel::bits::pack_pair;
 
 #[cfg(test)]
 mod tests;
@@ -244,7 +245,7 @@ impl GpuPass<BlockInput> for SortClaimBlocks {
                 if position < count {
                     index = input.claims[(source + position) as usize];
                     let claim = Claim::load(&input.claims, index);
-                    key = (u64::cast_from(claim.resource) << 32) | u64::cast_from(claim.priority);
+                    key = pack_pair(claim.resource, claim.priority);
                 }
                 keys[slot as usize] = key;
                 indices[slot as usize] = index;

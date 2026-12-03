@@ -1,5 +1,6 @@
 use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use super::orders;
+use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 use crate::simulation::{
     Device,
     economy::parameters::EconomyParameters,
@@ -148,7 +149,7 @@ fn input_tile(
 ) {
     let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
     let rotation = clock[crate::domain::Good::COUNT + 1usize];
-    let length = 1u32 << (32 - (max(orders, 1) - 1).leading_zeros());
+    let length = next_power_of_two(orders);
     let mut keys = Shared::<[u64]>::new_slice(INPUT_TILE);
     let mut slot = UNIT_POS;
     while slot < length {
@@ -170,7 +171,7 @@ fn input_tile(
                 actor - rotation,
                 actor + count - rotation,
             );
-            key = (u64::cast_from(peer) << 32) | u64::cast_from(priority);
+            key = pack_pair(peer, priority);
         }
         keys[slot as usize] = key;
         slot += CUBE_DIM;
@@ -180,10 +181,10 @@ fn input_tile(
     let mut slot = UNIT_POS;
     while slot < orders {
         let key = keys[slot as usize];
-        let peer = u32::cast_from(key >> 32);
-        let rotated = u32::cast_from(key) + rotation;
+        let peer = pair_high(key);
+        let rotated = pair_low(key) + rotation;
         let previous = keys[(max(slot, 1) - 1) as usize];
-        let first = slot == 0 || u32::cast_from(previous >> 32) != peer;
+        let first = slot == 0 || pair_high(previous) != peer;
         scratch[slot as usize] = peer;
         scratch[(count + slot) as usize] = select(rotated < count, rotated, rotated - count);
         scratch[(5 * count + slot) as usize] = select(first, slot, u32::MAX);
@@ -218,13 +219,13 @@ pub(in crate::simulation) fn sort_checkout(
 #[cube(launch)]
 fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let length = 1u32 << (32 - (max(orders, 1) - 1).leading_zeros());
+    let length = next_power_of_two(orders);
     let mut keys = Shared::<[u64]>::new_slice(CHECKOUT_TILE);
     let mut slot = UNIT_POS;
     while slot < length {
         let mut key = u64::cast_from(-1i64);
         if slot < orders {
-            key = (u64::cast_from(scratch[slot as usize]) << 32) | u64::cast_from(slot);
+            key = pack_pair(scratch[slot as usize], slot);
         }
         keys[slot as usize] = key;
         slot += CUBE_DIM;
@@ -234,8 +235,8 @@ fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
     let mut slot = UNIT_POS;
     while slot < orders {
         let key = keys[slot as usize];
-        scratch[(2 * count + slot) as usize] = u32::cast_from(key >> 32);
-        scratch[(3 * count + slot) as usize] = scratch[(count + u32::cast_from(key)) as usize];
+        scratch[(2 * count + slot) as usize] = pair_high(key);
+        scratch[(3 * count + slot) as usize] = scratch[(count + pair_low(key)) as usize];
         slot += CUBE_DIM;
     }
 }
@@ -251,7 +252,7 @@ pub(in crate::simulation::economy) fn seller_range_length(
     let mut high = orders;
     while low < high {
         let middle = low + (high - low) / 2;
-        let same = u32::cast_from(keys[middle as usize] >> 32) == seller;
+        let same = pair_high(keys[middle as usize]) == seller;
         low = select(same, middle + 1, low);
         high = select(same, high, middle);
     }
@@ -316,9 +317,9 @@ fn merge_lanes(key: u64, lane: u32, width: u32, stride: u32) -> u64 {
     let mut key = key;
     let mut step = stride;
     while step > 0 {
-        let high = plane_shuffle_xor(u32::cast_from(key >> 32), step);
-        let low = plane_shuffle_xor(u32::cast_from(key), step);
-        let other = (u64::cast_from(high) << 32) | u64::cast_from(low);
+        let high = plane_shuffle_xor(pair_high(key), step);
+        let low = plane_shuffle_xor(pair_low(key), step);
+        let other = pack_pair(high, low);
         let lower = (lane & width == 0) == (lane & step == 0);
         key = select(lower, min(key, other), max(key, other));
         step /= 2;

@@ -785,7 +785,7 @@ mod tests {
                 .filter(|(_, birth)| **birth > 0)
                 .map(|(actor, &birth)| PendingRecord {
                     actor: actor as u32,
-                    request: 0,
+                    request: crate::simulation::registry::request::RequestWord::NONE,
                     birth,
                 })
                 .collect::<Vec<_>>();

@@ -7,6 +7,7 @@ use crate::domain::{
     commerce::{PORTFOLIO_SLOTS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
+use crate::simulation::parallel::bits::pack_pair;
 use crate::simulation::{Simulation, storage::flags::FAULT_WORD};
 
 const REGIONS: usize = crate::domain::wholesale::REGIONS;
@@ -603,10 +604,8 @@ impl Listing {
     }
 
     fn precedes(&self, cost: u64, other: &Listing, other_cost: u64) -> bool {
-        let route =
-            (u64::cast_from(self.referral.first) << 32) | u64::cast_from(self.referral.second);
-        let alternative =
-            (u64::cast_from(other.referral.first) << 32) | u64::cast_from(other.referral.second);
+        let route = pack_pair(self.referral.first, self.referral.second);
+        let alternative = pack_pair(other.referral.first, other.referral.second);
         let earlier = route < alternative
             || (route == alternative && self.referral.third < other.referral.third);
         let preferred = self.seller < other.seller || (self.seller == other.seller && earlier);
@@ -2762,7 +2761,7 @@ pub(super) fn discover(input: &mut SearchInput) {
             same_venue && best.seller == seller
         } else {
             let lowest = parallel::reduce::<u64>(score, comptime!(Reduction::Minimum));
-            let route = (u64::cast_from(best.venue) << 32) | u64::cast_from(best.seller);
+            let route = pack_pair(best.venue, best.seller);
             let preferred = parallel::reduce::<u64>(
                 select(score == lowest, route, u64::MAX),
                 comptime!(Reduction::Minimum),

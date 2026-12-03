@@ -1,15 +1,20 @@
+use super::request::RequestKind;
 use super::*;
-use crate::simulation::storage::layout::{DISCOVERY_BLOCK, SpatialIndex};
-use crate::simulation::storage::state::ActorTable;
+use crate::simulation::parallel::search::{
+    Midpoint, SortedProbe, SortedProbeExpand, partition_point,
+};
+use crate::simulation::storage::{
+    layout::{SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments},
+    rows::{RecordView, word_layout},
+    state::ActorTable,
+};
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialGrowth {
     before: u32,
     added: u32,
-    side: u32,
-    radius: u32,
-    query_side: u32,
-    query_tile: u32,
+    market: SpatialGrid,
+    query: SpatialGrid,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -25,43 +30,24 @@ pub(in crate::simulation) fn extend(
     actors: &CubeTensor,
     additions: &ActorRows,
 ) -> CubeTensor {
-    let config = scenario.config();
     let count = actors.meta.num_elements() / A::WORDS;
-    let query_tile = config.map_size.div_ceil(128);
-    let growth = SpatialGrowth {
-        before: (count - additions.len()) as u32,
-        added: additions.len() as u32,
-        side: config.map_size.div_ceil(config.search_radius),
-        radius: config.search_radius,
-        query_side: config.map_size.div_ceil(query_tile),
-        query_tile,
-    };
-    let cells = (growth.side * growth.side) as usize;
-    let query_cells = (growth.query_side * growth.query_side) as usize;
-    let words = 3 * (cells + 1 + count)
-        + count.div_ceil(DISCOVERY_BLOCK as usize)
-        + 1
-        + count
-        + query_cells
-        + 1;
+    let layout = SpatialIndexLayout::new(scenario.config(), count);
     let added = device.tensor(&SpatialIndex::from_actors(scenario, additions).words);
-    let output = device.empty(words);
+    let output = device.empty(layout.words());
     device.clear(&output);
     SpatialGrowthSystem::launch_elements(
         device,
-        count.max(cells.max(query_cells) + 1),
+        count.max(layout.cells().max(layout.query.cells() as usize) + 1),
         SpatialGrowthInputLaunch {
             prior: prior.buffer_arg(),
             additions: added.into_buffer_arg(),
             actors: actors.buffer_arg(),
             output: output.buffer_arg(),
             growth: SpatialGrowthLaunch {
-                before: growth.before,
-                added: growth.added,
-                side: growth.side,
-                radius: growth.radius,
-                query_side: growth.query_side,
-                query_tile: growth.query_tile,
+                before: (count - additions.len()) as u32,
+                added: additions.len() as u32,
+                market: layout.market.launch(),
+                query: layout.query.launch(),
             },
         },
     );
@@ -78,8 +64,8 @@ fn cell(
     let x = actors.x(actor);
     let y = actors.y(actor);
     match kind {
-        CellKind::Market => y / growth.radius * growth.side + x / growth.radius,
-        CellKind::Query => y / growth.query_tile * growth.query_side + x / growth.query_tile,
+        CellKind::Market => growth.market.cell_at(x, y),
+        CellKind::Query => growth.query.cell_at(x, y),
     }
 }
 
@@ -127,18 +113,18 @@ fn merge(
     growth: &SpatialGrowth,
 ) {
     let id = ABSOLUTE_POS as u32;
-    let cells = growth.side * growth.side;
+    let cells = growth.market.cell_count();
     let before = growth.before;
     let added = growth.added;
     let count = before + added;
-    let prior_segment = cells + 1 + before;
-    let added_segment = cells + 1 + added;
-    let segment = cells + 1 + count;
+    let previous = SpatialSegments::new(cells, before);
+    let extension = SpatialSegments::new(cells, added);
+    let merged = SpatialSegments::new(cells, count);
     #[unroll]
     for part in 1..3u32 {
-        let old = part * prior_segment;
-        let extra = part * added_segment;
-        let destination = part * segment;
+        let old = previous.part(part);
+        let extra = extension.part(part);
+        let destination = merged.part(part);
         if id <= cells {
             output[(destination + id) as usize] =
                 prior[(old + id) as usize] + additions[(extra + id) as usize];
@@ -156,23 +142,24 @@ fn merge(
             output[(destination + cells + 1 + slot) as usize] = actor;
         }
     }
-    let prior_query = 3 * prior_segment + ceildiv(before, DISCOVERY_BLOCK) + 1;
-    let added_query = 3 * added_segment + ceildiv(added, DISCOVERY_BLOCK) + 1;
-    let query = 3 * segment + ceildiv(count, DISCOVERY_BLOCK) + 1;
-    if id <= growth.query_side * growth.query_side {
-        output[(query + count + id) as usize] = prior[(prior_query + before + id) as usize]
-            + additions[(added_query + added + id) as usize];
+    let prior_query = previous.query_members();
+    let added_query = extension.query_members();
+    let query = merged.query_members();
+    if id <= growth.query.cell_count() {
+        output[(merged.query_offsets() + id) as usize] = prior
+            [(previous.query_offsets() + id) as usize]
+            + additions[(extension.query_offsets() + id) as usize];
     }
     if id < before {
         let actor = prior[(prior_query + id) as usize];
         let cell = cell(actors, growth, actor, comptime!(CellKind::Query));
-        let slot = id + additions[(added_query + added + cell) as usize];
+        let slot = id + additions[(extension.query_offsets() + cell) as usize];
         output[(query + slot) as usize] = actor;
     }
     if id < added {
         let actor = additions[(added_query + id) as usize] + before;
         let cell = cell(actors, growth, actor, comptime!(CellKind::Query));
-        let slot = id + prior[(prior_query + before + cell + 1) as usize];
+        let slot = id + prior[(previous.query_offsets() + cell + 1) as usize];
         output[(query + slot) as usize] = actor;
     }
 }
@@ -192,16 +179,43 @@ enum SpatialPopulation {
     QueryActors,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct SpatialRecord {
-    cell: u32,
-    actor: u32,
+impl SpatialPopulation {
+    fn grid(self, layout: SpatialIndexLayout) -> SpatialGrid {
+        match self {
+            Self::MarketActors | Self::MarketFirms => layout.market,
+            Self::QueryActors => layout.query,
+        }
+    }
+
+    fn includes(self, actor: &crate::domain::Actor) -> bool {
+        match self {
+            Self::MarketFirms => actor.kind.is_firm(),
+            Self::MarketActors | Self::QueryActors => true,
+        }
+    }
+
+    fn segment(self, layout: SpatialIndexLayout) -> usize {
+        match self {
+            Self::MarketActors => layout.segment(SpatialSegment::Actors),
+            Self::MarketFirms => layout.segment(SpatialSegment::Firms),
+            Self::QueryActors => layout.query_members(),
+        }
+    }
+
+    fn border(self, layout: SpatialIndexLayout) -> u32 {
+        match self {
+            Self::MarketActors | Self::MarketFirms => layout.cells() as u32 + 1,
+            Self::QueryActors => 0,
+        }
+    }
 }
 
-impl SpatialRecord {
-    const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-}
+word_layout!(
+    struct SpatialRecord {
+        cell: u32 => CELL,
+        actor: u32 => ACTOR,
+    }
+);
 
 #[derive(CubeType, CubeLaunch)]
 struct SpatialMigrationParameters {
@@ -211,8 +225,7 @@ struct SpatialMigrationParameters {
     border: u32,
     before: u32,
     cells: u32,
-    side: u32,
-    radius: u32,
+    grid: SpatialGrid,
     removed_start: u32,
     removed_count: u32,
     inserted_start: u32,
@@ -226,44 +239,24 @@ pub(in crate::simulation) fn migrate(
 ) -> CubeTensor {
     let count = migration.current.len();
     let before = migration.previous.len();
-    let config = scenario.config();
-    let side = config.map_size.div_ceil(config.search_radius);
-    let cells = side * side;
-    let tile = config.map_size.div_ceil(128);
-    let query_side = config.map_size.div_ceil(tile);
-    let words = 3 * (cells as usize + 1 + count)
-        + count.div_ceil(DISCOVERY_BLOCK as usize)
-        + 1
-        + count
-        + (query_side * query_side + 1) as usize;
-    let output = device.empty(words);
+    let previous = SpatialIndexLayout::new(scenario.config(), before);
+    let current = SpatialIndexLayout::new(scenario.config(), count);
+    let output = device.empty(current.words());
     device.clear(&output);
     let arrivals = migration
         .requests
         .iter()
-        .filter(|record| record.request >> 24 == 3)
+        .filter(|record| record.request.is(RequestKind::Arrive))
         .map(|record| record.actor as usize)
         .collect::<Vec<_>>();
-    let records = |actors: &ActorRows, indices: &[usize], population| {
-        let (radius, side) = match population {
-            SpatialPopulation::MarketActors | SpatialPopulation::MarketFirms => {
-                (config.search_radius, side)
-            }
-            SpatialPopulation::QueryActors => {
-                let radius = config.map_size.div_ceil(128);
-                (radius, config.map_size.div_ceil(radius))
-            }
-        };
+    let records = |actors: &ActorRows, indices: &[usize], population: SpatialPopulation| {
+        let grid = population.grid(current);
         let mut records = indices
             .iter()
             .filter_map(|&index| {
                 let actor = actors.at(index);
-                let included = match population {
-                    SpatialPopulation::MarketFirms => actor.kind.is_firm(),
-                    _ => true,
-                };
-                included.then_some(SpatialRecord {
-                    cell: actor.position.y / radius * side + actor.position.x / radius,
+                population.includes(&actor).then_some(SpatialRecord {
+                    cell: grid.cell(actor.position),
                     actor: index as u32,
                 })
             })
@@ -287,50 +280,27 @@ pub(in crate::simulation) fn migrate(
         let inserted_count = inserted.len();
         removed.extend(inserted);
         let changes = device.tensor(bytemuck::cast_slice(&removed));
+        let grid = population.grid(current);
+        let members = match population {
+            SpatialPopulation::MarketFirms => migration.previous.firms(),
+            SpatialPopulation::MarketActors | SpatialPopulation::QueryActors => before,
+        };
         let parameters = SpatialMigrationParametersLaunch {
-            source: cells + 1 + before as u32,
-            target: cells + 1 + count as u32,
-            members: before as u32,
-            border: cells + 1,
+            source: population.segment(previous) as u32,
+            target: population.segment(current) as u32,
+            members: members as u32,
+            border: population.border(current),
             before: before as u32,
-            cells,
-            side,
-            radius: config.search_radius,
+            cells: grid.cells(),
+            grid: grid.launch(),
             removed_start: 0,
             removed_count: removed_count as u32,
             inserted_start: removed_count as u32,
             inserted_count: inserted_count as u32,
         };
-        let parameters = match population {
-            SpatialPopulation::MarketActors => parameters,
-            SpatialPopulation::MarketFirms => SpatialMigrationParametersLaunch {
-                source: parameters.source * 2,
-                target: parameters.target * 2,
-                members: migration.previous.firms() as u32,
-                ..parameters
-            },
-            SpatialPopulation::QueryActors => {
-                let radius = config.map_size.div_ceil(128);
-                SpatialMigrationParametersLaunch {
-                    source: parameters.source * 3
-                        + before.div_ceil(DISCOVERY_BLOCK as usize) as u32
-                        + 1,
-                    target: parameters.target * 3
-                        + count.div_ceil(DISCOVERY_BLOCK as usize) as u32
-                        + 1,
-                    border: 0,
-                    radius,
-                    cells: query_side * query_side,
-                    side: query_side,
-                    ..parameters
-                }
-            }
-        };
         SpatialMigrationSystem::launch_elements(
             device,
-            (parameters.members as usize)
-                .max(inserted_count)
-                .max(parameters.cells as usize + 1),
+            members.max(inserted_count).max(grid.cells() as usize + 1),
             SpatialMigrationInputLaunch {
                 prior: migration.spatial.buffer_arg(),
                 actors: migration.actors.buffer_arg(),
@@ -380,40 +350,78 @@ impl GpuPass<SpatialMigrationInput> for MigrateSpatialRows {
 }
 
 #[cube]
-fn changed_offset(changes: &[u32], start: u32, count: u32, cell: u32, actor: u32) -> u32 {
-    let mut low = 0u32;
-    let mut high = count;
-    while low < high {
-        let middle = (low + high) / 2;
-        let base = ((start + middle) * SpatialRecord::WORDS as u32) as usize;
-        let other_cell = changes[base];
-        let other_actor = changes[base + 1];
-        let before = other_cell < cell || (other_cell == cell && other_actor < actor);
-        low = select(before, middle + 1, low);
-        high = select(before, high, middle);
-    }
-    low
+fn change(changes: &[u32], index: u32) -> RecordView<'_> {
+    RecordView::at(changes, (index * SpatialRecord::WORDS as u32) as usize)
+}
+
+#[derive(CubeType)]
+struct ChangeOrder<'a> {
+    changes: &'a [u32],
+    start: u32,
+    cell: u32,
+    actor: u32,
 }
 
 #[cube]
-fn prior_offset(
-    prior: &[u32],
-    actors: &ActorTable<'_>,
-    parameters: &SpatialMigrationParameters,
+impl<'a> SortedProbe for ChangeOrder<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        let record = change(self.changes, self.start + index);
+        let other_cell = record.number(SpatialRecord::CELL);
+        let other_actor = record.number(SpatialRecord::ACTOR);
+        other_cell < self.cell || (other_cell == self.cell && other_actor < self.actor)
+    }
+}
+
+#[cube]
+fn changed_offset<'a>(changes: &'a [u32], start: u32, count: u32, cell: u32, actor: u32) -> u32 {
+    let order = ChangeOrder::<'a> {
+        changes,
+        start,
+        cell,
+        actor,
+    };
+    partition_point::<ChangeOrder<'a>>(&order, 0u32, count, comptime!(Midpoint::Sum))
+}
+
+#[derive(CubeType)]
+struct PriorOrder<'a, 'b> {
+    prior: &'a [u32],
+    actors: &'a ActorTable<'b>,
+    parameters: &'a SpatialMigrationParameters,
+    cell: u32,
+    actor: u32,
+}
+
+#[cube]
+impl<'a, 'b> SortedProbe for PriorOrder<'a, 'b> {
+    fn precedes(&self, index: u32) -> bool {
+        let other = self.prior[(self.parameters.source + self.parameters.border + index) as usize];
+        let other_cell = previous_cell(self.actors, self.parameters, other);
+        other_cell < self.cell || (other_cell == self.cell && other < self.actor)
+    }
+}
+
+#[cube]
+fn prior_offset<'a, 'b>(
+    prior: &'a [u32],
+    actors: &'a ActorTable<'b>,
+    parameters: &'a SpatialMigrationParameters,
     cell: u32,
     actor: u32,
 ) -> u32 {
-    let mut low = 0u32;
-    let mut high = parameters.members;
-    while low < high {
-        let middle = (low + high) / 2;
-        let other = prior[(parameters.source + parameters.border + middle) as usize];
-        let other_cell = previous_cell(actors, parameters, other);
-        let before = other_cell < cell || (other_cell == cell && other < actor);
-        low = select(before, middle + 1, low);
-        high = select(before, high, middle);
-    }
-    low
+    let order = PriorOrder::<'a, 'b> {
+        prior,
+        actors,
+        parameters,
+        cell,
+        actor,
+    };
+    partition_point::<PriorOrder<'a, 'b>>(
+        &order,
+        0u32,
+        parameters.members,
+        comptime!(Midpoint::Sum),
+    )
 }
 
 #[cube]
@@ -424,7 +432,7 @@ fn previous_cell(
 ) -> u32 {
     let x = actors.x(actor);
     let y = actors.y(actor);
-    y / parameters.radius * parameters.side + x / parameters.radius
+    parameters.grid.cell_at(x, y)
 }
 
 #[cube]
@@ -472,9 +480,9 @@ fn migrate_rows(
         );
         let mut retained = true;
         if removed < parameters.removed_count {
-            let base =
-                ((parameters.removed_start + removed) * SpatialRecord::WORDS as u32) as usize;
-            retained = changes[base + 1] != actor;
+            retained = change(changes, parameters.removed_start + removed)
+                .number(SpatialRecord::ACTOR)
+                != actor;
         }
         if retained {
             let inserted = changed_offset(
@@ -489,9 +497,9 @@ fn migrate_rows(
         }
     }
     if id < parameters.inserted_count {
-        let base = ((parameters.inserted_start + id) * SpatialRecord::WORDS as u32) as usize;
-        let cell = changes[base];
-        let actor = changes[base + 1];
+        let record = change(changes, parameters.inserted_start + id);
+        let cell = record.number(SpatialRecord::CELL);
+        let actor = record.number(SpatialRecord::ACTOR);
         let previous = prior_offset(prior, actors, parameters, cell, actor);
         let removed = changed_offset(
             changes,
@@ -550,7 +558,9 @@ mod tests {
                 .iter()
                 .map(|&actor| PendingRecord {
                     actor: actor as u32,
-                    request: 3 << 24,
+                    request: super::super::request::RequestWord::bare(
+                        super::super::request::RequestKind::Arrive,
+                    ),
                     birth: 0,
                 })
                 .collect::<Vec<_>>();

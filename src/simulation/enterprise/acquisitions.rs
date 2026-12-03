@@ -1,3 +1,4 @@
+use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::add,
     domain::{
@@ -8,8 +9,6 @@ use crate::{
 };
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(in crate::simulation) const PURCHASE: u32 = 11;
 
 struct TargetValue {
     assets: i128,
@@ -237,20 +236,20 @@ impl Purchase {
 pub(super) fn settle(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
     global_row: impl Fn(usize) -> usize,
 ) -> Result<()> {
     let mut bids = requests
         .iter()
         .enumerate()
-        .filter(|(_, request)| **request >> 24 == PURCHASE)
+        .filter(|(_, request)| request.is(RequestKind::Purchase))
         .peekable();
     if bids.peek().is_some() {
         let index = CompanyIndex::new(state);
         let mut traded = BTreeSet::new();
         let mut merged = Vec::new();
         for (bidder, request) in bids {
-            let target = (request & 0x00ff_ffff) as usize - 1;
+            let target = request.target();
             if let Some(sale) =
                 Purchase::negotiate(state, scenario, &index, &traded, bidder, target)
             {

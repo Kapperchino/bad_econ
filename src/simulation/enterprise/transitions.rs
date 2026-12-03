@@ -2,13 +2,14 @@ use super::{acquisitions, formation::form_households, settlement::Settlement};
 use crate::{
     arithmetic::add,
     domain::{Economy, Field, Position, Scenario, State, demography::LivingState},
+    simulation::registry::request::{RequestKind, RequestWord},
 };
 use anyhow::{Context, Result, anyhow};
 
 pub(in crate::simulation) fn transitions(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
 ) -> Result<()> {
     transitions_in_rows(state, scenario, requests, |row| row)
 }
@@ -16,7 +17,7 @@ pub(in crate::simulation) fn transitions(
 pub(in crate::simulation) fn transitions_in_rows(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
     global_row: impl Fn(usize) -> usize,
 ) -> Result<()> {
     let formations = form_households(state, scenario, requests)?;
@@ -35,13 +36,12 @@ pub(in crate::simulation) fn transitions_in_rows(
         }
     }
     let settlement = Settlement::new(scenario, state, requests)?;
-    for (actor, &action) in requests.iter().enumerate() {
-        match action >> 24 {
-            2 => {
-                let destination = (action & 0x00ffffff)
-                    .checked_sub(1)
-                    .context("missing migration destination")?
-                    as usize;
+    for (actor, &request) in requests.iter().enumerate() {
+        match request.kind() {
+            Some(RequestKind::Move) => {
+                let destination = request
+                    .checked_target()
+                    .context("missing migration destination")?;
                 let position = state
                     .actors
                     .get(destination)
@@ -68,7 +68,7 @@ pub(in crate::simulation) fn transitions_in_rows(
                     .max(1);
                 state.set(Field::MoveDue, actor, state.day + u64::from(duration));
             }
-            3 => {
+            Some(RequestKind::Arrive) => {
                 let mut household = state.actors.at(actor);
                 household.position = Position {
                     x: state.get(Field::MoveX, actor) as u32,
@@ -84,12 +84,12 @@ pub(in crate::simulation) fn transitions_in_rows(
                     state.set(Field::CropWork, actor, 0);
                 }
             }
-            10 => {
+            Some(RequestKind::WageDependency) => {
                 state.set(Field::MoveTarget, actor, 0);
                 state.set(Field::LandPlots, actor, 0);
                 state.set(Field::CropWork, actor, 0);
             }
-            6 => {
+            Some(RequestKind::Expand) => {
                 let mut firm = state.actors.at(actor);
                 firm.capacity = firm
                     .capacity
@@ -98,9 +98,9 @@ pub(in crate::simulation) fn transitions_in_rows(
                 state.actors.set(actor, firm);
                 state.set(Field::PendingCapacity, actor, 0);
             }
-            7 => settlement.invest(state, actor, (action & 0x00ff_ffff) as usize - 1)?,
-            4 => settlement.close_firm(state, actor)?,
-            5 => settlement.inherit(state, actor)?,
+            Some(RequestKind::Invest) => settlement.invest(state, actor, request.target())?,
+            Some(RequestKind::Close) => settlement.close_firm(state, actor)?,
+            Some(RequestKind::Estate) => settlement.inherit(state, actor)?,
             _ => (),
         }
     }

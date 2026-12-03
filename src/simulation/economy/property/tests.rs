@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Position, Scenario};
-use crate::simulation::{economy::configuration::Configuration, encode};
+use crate::simulation::{economy::configuration::Configuration, encode, parallel::bits::pack_pair};
 use anyhow::Result;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -171,7 +171,7 @@ fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
         let eligible = economy.actors.kind(household).is_household()
             && plots > 0
             && trip <= config.search_radius;
-        let rank = (u64::cast_from(trip) << 32) | u64::cast_from(household);
+        let rank = pack_pair(trip, household);
         nearest = min(nearest, select(eligible, rank, u64::MAX));
         household += CUBE_DIM;
     }

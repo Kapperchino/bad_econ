@@ -1,3 +1,4 @@
+use super::request::{KernelRequest, RequestKind};
 use super::*;
 
 #[derive(CubeType, CubeLaunch)]
@@ -58,12 +59,13 @@ impl GpuPass<CapacityInput> for PatchCapacity {
         let index = ABSOLUTE_POS;
         if index < input.actors.len() {
             let count = input.requests.len();
-            let action = input.requests[index % count];
+            let request = KernelRequest::load(input.requests[index % count]);
             let mut value = input.actors[index];
             let field = index / count;
             let capacity = field == A::CAPACITY || (field == A::GEOGRAPHIC_CAPACITY && value > 0);
-            if capacity && action >> 24 == 6 {
-                value += action & 0x00ffffff;
+            let expanding = request.is(RequestKind::Expand);
+            if capacity && expanding {
+                value += request.payload();
             }
             input.output[index] = value;
         }
