@@ -374,11 +374,11 @@ impl DeviceVector {
     pub fn from_ticks(device: &Device, values: &[u64]) -> Result<Self> {
         match values.len() <= MAX_DIMENSION {
             true => {
-                let mut bounds = Vec::with_capacity(values.len() * 2);
-                for &value in values {
-                    bounds.push(TickEstimate::new(value as f32)?.0);
-                }
-                bounds.extend_from_within(..);
+                let estimates = values
+                    .iter()
+                    .map(|&value| TickEstimate::new(value as f32).map(|estimate| estimate.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let bounds = [estimates.as_slice(), estimates.as_slice()].concat();
                 Ok(Self {
                     data: tensor::floats(device, [2, values.len()], &bounds),
                     length: values.len(),

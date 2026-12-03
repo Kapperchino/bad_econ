@@ -34,12 +34,14 @@ impl CapabilityGraph {
             )),
             true => {
                 let row_words = self.nodes.div_ceil(32);
-                let mut adjacency = vec![0; self.nodes * row_words];
-                for edge in &self.edges {
-                    adjacency
-                        [edge.prerequisite as usize * row_words + edge.dependent as usize / 32] |=
-                        1 << (edge.dependent % 32);
-                }
+                let adjacency = self.edges.iter().fold(
+                    vec![0; self.nodes * row_words],
+                    |mut adjacency, edge| {
+                        adjacency[edge.prerequisite as usize * row_words
+                            + edge.dependent as usize / 32] |= 1 << (edge.dependent % 32);
+                        adjacency
+                    },
+                );
                 Ok(DeviceCapabilityGraph {
                     adjacency: device.tensor(non_empty(&adjacency)),
                     labels: device.tensor(non_empty(labels)),
