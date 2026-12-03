@@ -137,8 +137,7 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> u32 {
     ) && config.home.harvest_days < 365
     {
         output * 365 * config.home.cultivation_minutes
-            > labor
-                * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
+            > labor * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
     } else {
         output * config.home.cultivation_minutes > labor
     };
@@ -201,10 +200,7 @@ fn consolidate(economy: &mut EconomyView<'_>, spatial: &[u32], control: &[Atomic
 fn local_plots(economy: &EconomyView<'_>, household: u32) -> u64 {
     let plots = economy.ledger.number(Field::LandPlots, household);
     u64::cast_from(select(
-        economy
-            .actors
-            .kind(household)
-            .is(comptime!(ActorKind::Household)),
+        economy.actors.kind(household).is_household(),
         plots,
         0,
     ))
@@ -441,10 +437,7 @@ fn allocate(economy: &mut EconomyView<'_>, control: &[Atomic<u32>], region: u32)
             }
         }
         for actor in 0..config.actors {
-            if economy
-                .actors
-                .kind(actor)
-                .is(comptime!(ActorKind::Household))
+            if economy.actors.kind(actor).is_household()
                 && contains(&economy.actors, config, region, actor)
             {
                 free = PropertySite::new(actor).allocate(&mut economy.ledger, control, free);
@@ -749,10 +742,7 @@ impl PropertySite {
         let ledger = &mut economy.ledger;
         let plots = ledger.value(Field::OccupiedPlots, actor);
         let built = ledger.value(Field::ReservedPlots, actor);
-        let firm = !economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household));
+        let firm = !economy.actors.kind(actor).is_household();
         let workers = ledger.number(Field::WorkersPerPlot, actor);
         let developed = plus(plots, built).record(control);
         let target = times(developed, workers).record(control);

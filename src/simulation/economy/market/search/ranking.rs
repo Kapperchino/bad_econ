@@ -27,7 +27,7 @@ impl workgroup::TreeStorage for CandidateTree {
 
 #[cube]
 pub(super) fn group_winner(rank: CandidateRank, #[comptime] mode: parallel::ScanMode) -> u32 {
-    let mut winner = u32::new(comptime!(i64::from(NO_ACTOR)));
+    let mut winner = no_actor();
     if comptime!(mode == parallel::ScanMode::Plane) {
         let local = plane_winner(rank);
         if CUBE_DIM <= PLANE_DIM {

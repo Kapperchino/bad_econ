@@ -121,7 +121,7 @@ pub(super) fn query(
     let count = spatial[1usize];
     let offset = (rotation + buyer) % max(count, 1);
     let mut best = u64::new(-1);
-    let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+    let mut chosen = no_actor();
     let mut trip = 0u32;
     for slot in 0..searches[start as usize] {
         let member = searches[(start + 1 + slot) as usize];

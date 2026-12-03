@@ -7,7 +7,7 @@ use crate::{
         economy::{configuration::EconomyConfig, parameters::EconomyParameters},
         market::Provisioning,
         storage::{
-            flags::{ActorKind, CONTROL_WORDS, FaultFlags},
+            flags::{CONTROL_WORDS, FaultFlags},
             layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, WORD_BYTES},
             state::{EconomyView, ReadLedger, ReadLedgerExpand},
             words::Ticks,
@@ -253,11 +253,7 @@ fn capture_orders(
     let actor = grid_position() as u32;
     if actor < parameters.count {
         let mut economy = EconomyView::new(state, actors, &config);
-        if economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household))
-        {
+        if economy.actors.kind(actor).is_household() {
             let order = PurchaseRequest::new(
                 &mut economy,
                 spatial,

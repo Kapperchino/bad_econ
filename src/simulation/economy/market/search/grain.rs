@@ -12,16 +12,12 @@ pub(super) fn collect_firms(
 ) {
     let config = economy.ledger.config;
     let member = grid_position() as u32;
-    let mut firm = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut firm = no_actor();
     let mut household_quote = u32::new(comptime!(i64::from(u32::MAX)));
     if member < spatial[1usize] {
         let actor = spatial[(2 + member) as usize];
         index::Supply::new(economy, actor, comptime!(Good::Grain as u32)).store(cache, member);
-        if !economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household))
-        {
+        if !economy.actors.kind(actor).is_household() {
             firm = actor;
         } else {
             household_quote = economy.ledger.number(Field::GrainQuote, actor);

@@ -126,10 +126,7 @@ impl CandidateTile {
         });
         let mut offer = Candidate::empty();
         let mut relevant = true;
-        let household = economy
-            .actors
-            .kind(buyer.id)
-            .is(comptime!(ActorKind::Household));
+        let household = economy.actors.kind(buyer.id).is_household();
         if comptime!(
             source == index::SupplySource::Index
                 && matches!(parameters.market, MarketFlag::Input(_))
@@ -243,7 +240,7 @@ pub(in crate::simulation::economy) fn supplier_stride(
     let sampled =
         comptime!(parameters.market == MarketFlag::Household) && length > HOUSEHOLD_SEARCH_SAMPLES;
     let industrial = comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-        && !actors.kind(buyer).is(comptime!(ActorKind::Household));
+        && !actors.kind(buyer).is_household();
     if (sampled || industrial) && length > 1 {
         stride = coprime_stride(
             length,
@@ -458,10 +455,7 @@ impl ScoringTarget {
     ) -> Ticks {
         let mut score = price;
         if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-            && !economy
-                .actors
-                .kind(buyer)
-                .is(comptime!(ActorKind::Household))
+            && !economy.actors.kind(buyer).is_household()
         {
             let target = match comptime!(self.basis) {
                 TargetBasis::Wanted => input_target(economy, parameters, buyer, self.quantity),
@@ -657,7 +651,7 @@ impl OfferRequest {
         let mut eligible = false;
         let mut margin_rejected = false;
         let mut seen_supply = false;
-        let mut empty_seller = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut empty_seller = no_actor();
         let mut empty_quantity = zero();
         let empty_score = ticks(u32::MAX, u32::MAX);
         let mut score = zero();

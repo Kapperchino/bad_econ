@@ -4,7 +4,10 @@ use crate::{
     simulation::{
         Device,
         parallel::ScanMode,
-        storage::layout::{NO_ACTOR, ProposalLayout},
+        storage::{
+            codes::no_actor,
+            layout::{NO_ACTOR, ProposalLayout},
+        },
     },
 };
 use anyhow::Result;
@@ -305,7 +308,7 @@ impl GpuPass<ProposalInput> for ProposalPass {
         let count = input.parameters.count;
         match comptime!(input.stage) {
             ProposalStage::CountDirect => {
-                let mut peer = u32::new(comptime!(i64::from(NO_ACTOR)));
+                let mut peer = no_actor();
                 if id < count {
                     let actor = (id + input.parameters.settlement_rotation) % count;
                     peer = input.proposals[actor as usize * ProposalLayout::WORDS];

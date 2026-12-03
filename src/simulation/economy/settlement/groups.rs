@@ -45,7 +45,7 @@ impl<'a> GroupedOrders<'a> {
         let control = self.control;
         let parameters = self.parameters;
         let count = parameters.count;
-        let mut peer = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut peer = no_actor();
         if id < count {
             peer = self.proposals
                 [(parameters.offset + id) as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
@@ -73,7 +73,7 @@ impl<'a> GroupedOrders<'a> {
         let lane = UNIT_POS as usize;
         let mut keys = Shared::<[u32]>::new_slice(256usize);
         let mut items = Shared::<[u32]>::new_slice(256usize);
-        let mut key = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut key = no_actor();
         let mut item = 0u32;
         if id < active {
             key = self.scratch[id as usize];

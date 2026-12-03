@@ -770,7 +770,7 @@ fn search_regions(
     let count = config.market_table[row];
     let first_bound = (u64::cast_from(config.market_table[row + 1]) << 32)
         | u64::cast_from(config.market_table[row + 2]);
-    let mut first = u32::new(comptime!(i64::from(NO_ACTOR)));
+    let mut first = no_actor();
     if count > 0 && first_bound < best {
         let region = WarehouseRegion::at(config, base, row, 0, index, origin);
         if region.live != 0 {

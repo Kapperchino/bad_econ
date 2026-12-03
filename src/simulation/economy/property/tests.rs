@@ -168,10 +168,7 @@ fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
     while household < config.actors {
         let plots = economy.ledger.number(Field::LandPlots, household);
         let trip = economy.actors.distance(farm, household);
-        let eligible = economy
-            .actors
-            .kind(household)
-            .is(comptime!(ActorKind::Household))
+        let eligible = economy.actors.kind(household).is_household()
             && plots > 0
             && trip <= config.search_radius;
         let rank = (u64::cast_from(trip) << 32) | u64::cast_from(household);

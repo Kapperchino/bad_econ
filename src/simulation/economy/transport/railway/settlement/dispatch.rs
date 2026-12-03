@@ -456,7 +456,7 @@ impl FreightSettlementInput {
                     first =
                         self.scratch[(self.parameters.sort_source + slot - 1) as usize] != seller;
                 }
-                if first && actors.kind(seller).is(comptime!(ActorKind::Household)) {
+                if first && actors.kind(seller).is_household() {
                     resource = seller;
                 }
             }

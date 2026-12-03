@@ -35,10 +35,7 @@ pub(in crate::simulation::economy) fn merchant_pickup(
 impl FreightPayment {
     pub fn new(economy: &EconomyView<'_>, buyer: u32, seller: u32, distance: u32) -> Self {
         let ledger = &economy.ledger;
-        let household = economy
-            .actors
-            .kind(buyer)
-            .is(comptime!(ActorKind::Household));
+        let household = economy.actors.kind(buyer).is_household();
         let pickup = !household && merchant_pickup(ledger, buyer, seller);
         let delivery = !household && !pickup && pricing::distributor(ledger, seller);
         let fare = trip_rate(ledger.config, distance);

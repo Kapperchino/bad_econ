@@ -41,18 +41,6 @@ impl ResourceRegion {
         }
     }
 
-    pub fn good(&self) -> Good {
-        self.good
-    }
-
-    pub fn lower(&self) -> Position {
-        self.lower
-    }
-
-    pub fn upper(&self) -> Position {
-        self.upper
-    }
-
     pub fn contains(&self, position: Position) -> bool {
         (self.lower.x..self.upper.x).contains(&position.x)
             && (self.lower.y..self.upper.y).contains(&position.y)

@@ -188,7 +188,7 @@ impl<'a> EconomyView<'a> {
                 );
                 let k = self.actors.kind(actor);
                 match k.bits() {
-                    ActorKind::HOUSEHOLD_BITS => {
+                    ActorKind::HOUSEHOLD_WORD => {
                         totals.add(
                             SummaryLayout::HOMELESS_HOUSEHOLDS as usize,
                             ticks(
@@ -314,7 +314,7 @@ impl<'a> EconomyView<'a> {
                     }
                 }
                 match k.bits() {
-                    ActorKind::HOUSEHOLD_BITS => {
+                    ActorKind::HOUSEHOLD_WORD => {
                         let working = self.ledger.number(Field::Worker, actor) != NO_ACTOR
                             && self.ledger.number(Field::LivingMembers, actor) > 0;
                         let subsistence =

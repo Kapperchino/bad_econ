@@ -68,7 +68,7 @@ pub(super) fn discoverable(
             let distributor = pricing::merchant(&economy.ledger, firm);
             let k = economy.actors.kind(firm);
             let status = economy.ledger.number(Field::EnterpriseStatus, firm);
-            let producer = !k.is(comptime!(ActorKind::Household))
+            let producer = !k.is_household()
                 && k.output() == good
                 && status
                     < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32);

@@ -582,7 +582,7 @@ impl<'a> EmptySuppliers<'a> {
         let blocks = ceildiv(count, BLOCK);
         let first = self.first_block(key(config, buyer.location.x, buyer.location.y));
         let mut winner = Winner {
-            actor: u32::new(comptime!(i64::from(NO_ACTOR))),
+            actor: no_actor(),
             trip: 0u32,
             score: u32::new(comptime!(i64::from(u32::MAX))),
             cell: u32::new(comptime!(i64::from(u32::MAX))),
@@ -665,7 +665,7 @@ impl<'a> EmptySuppliers<'a> {
         let spatial = self.spatial;
         let count = spatial[1usize];
         let entries = captured >> CACHE_ENTRIES_SHIFT;
-        let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut chosen = no_actor();
         match entries {
             0 => (),
             1 => {
@@ -703,7 +703,7 @@ impl<'a> EmptySuppliers<'a> {
                 }
             }
         }
-        let mut actor = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut actor = no_actor();
         let mut trip = 0u32;
         if chosen < count {
             actor = spatial[(2 + chosen) as usize];
@@ -737,7 +737,7 @@ impl<'a> EmptySuppliers<'a> {
             && cache[cash_low as usize] == buyer.cash.extract(LOW_WORD)
             && cache[cash_high as usize] == buyer.cash.extract(HIGH_WORD);
         let mut offer = Offer {
-            actor: u32::new(comptime!(i64::from(NO_ACTOR))),
+            actor: no_actor(),
             trip: 0u32,
         };
         if cached {

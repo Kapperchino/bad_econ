@@ -103,7 +103,7 @@ impl PurchaseRequest {
                 purchase.prepare(&mut order, good, comptime!(quotes), comptime!(reserves));
             }
             MarketFlag::Household => {
-                order.search = kind.is(comptime!(ActorKind::Household));
+                order.search = kind.is_household();
                 let ledger = &economy.ledger;
                 let ration = food::HouseholdRation::new(ledger, id);
                 let days = food::HouseholdRation::shopping_days(config);
@@ -132,7 +132,7 @@ impl PurchaseRequest {
                         parameters.market,
                         MarketFlag::Input(_) | MarketFlag::Household
                     )
-            ) && kind.is(comptime!(ActorKind::Household))
+            ) && kind.is_household()
                 && (good == Good::Flour as u32 || good == Good::Bread as u32)
             {
                 let daily =
@@ -176,7 +176,7 @@ impl PurchaseRequest {
                 order.purchasing_power =
                     enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
             }
-            if !kind.is(comptime!(ActorKind::Household)) {
+            if !kind.is_household() {
                 order.purchasing_power = positive(
                     order.purchasing_power,
                     economy.ledger.value(Field::CartagePayable, id),
@@ -198,7 +198,7 @@ impl PurchaseRequest {
     ) {
         let config = economy.ledger.config;
         let pricing = pricing::FirmPricing::new(id, k.output(), control);
-        let mut search = !k.is(comptime!(ActorKind::Household))
+        let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);
         let mut wanted = ticks(
@@ -225,14 +225,14 @@ impl PurchaseRequest {
                 times(secondary, coverage.secondary_days(good)).record(control)
             };
         }
-        if !k.is(comptime!(ActorKind::Household))
+        if !k.is_household()
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_mode == Feature::Enabled)
         {
             wanted = ProducerReplenishment::new(&*economy, control, id, k.output())
                 .units(comptime!(ReplenishmentMargin::Apply));
         }
-        if k.is(comptime!(ActorKind::Household))
+        if k.is_household()
             && (good == comptime!(Good::Grain as u32) || good == comptime!(Good::Flour as u32))
             && food::HomeKitchen::available(&economy.ledger, id)
             && economy.ledger.number(Field::LivingMembers, id) > 0
@@ -258,7 +258,7 @@ impl PurchaseRequest {
                 )
             };
         }
-        if !k.is(comptime!(ActorKind::Household))
+        if !k.is_household()
             && comptime!(
                 config.home_mode == Feature::Enabled && config.property_mode == Feature::Disabled
             )
@@ -270,7 +270,7 @@ impl PurchaseRequest {
             wanted = select(search, maximum(wanted, ticks(5, 0)), ticks(5, 0));
             search = true;
         }
-        if !k.is(comptime!(ActorKind::Household))
+        if !k.is_household()
             && k.bits() != comptime!(Good::Railway as u32)
             && good == comptime!(Good::Tools as u32)
             && comptime!(config.home_mode == Feature::Enabled)

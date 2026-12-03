@@ -18,9 +18,9 @@ pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution}
 pub use phase::{Market, Phase, PhaseEvidence};
 pub use scenario::{Experiment, SCENARIO_VERSION, Scenario, ScenarioConfig};
 pub use state::{
-    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, PRODUCTION_FIELDS,
-    RetailAccount, STATE_HASH_VERSION, State, StateColumn, TRANSIT_FIELDS, TradingRelationship,
-    USED_FIELDS,
+    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, GoodAccount,
+    PRODUCTION_FIELDS, RetailAccount, STATE_HASH_VERSION, State, StateColumn, TRANSIT_FIELDS,
+    TradingRelationship, USED_FIELDS,
 };
 
 pub mod bargaining;

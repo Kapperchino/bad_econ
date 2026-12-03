@@ -77,34 +77,6 @@ impl From<Market> for MarketFlag {
     }
 }
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActorKind {
-    Household = 0,
-}
-impl ActorKind {
-    pub const HOUSEHOLD_BITS: u32 = 0;
-}
-#[derive(CubeType, Clone, Copy)]
-pub struct KernelActorKind {
-    bits: u32,
-}
-#[cube]
-impl KernelActorKind {
-    pub fn load(bits: u32) -> KernelActorKind {
-        KernelActorKind { bits }
-    }
-    pub fn bits(&self) -> u32 {
-        self.bits
-    }
-    pub fn is(&self, #[comptime] kind: ActorKind) -> bool {
-        self.bits == comptime!(kind as u32)
-    }
-    pub fn output(&self) -> u32 {
-        self.bits
-    }
-}
-
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct FaultFlags: u32 {
@@ -212,6 +184,7 @@ impl EventStatus {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelEventStatus {
     bits: u32,
 }
@@ -242,6 +215,7 @@ impl KernelEventStatus {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelFaults {
     bits: u32,
 }
@@ -279,6 +253,7 @@ impl KernelFaults {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelAuthorization {
     bits: u32,
 }

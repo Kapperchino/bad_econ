@@ -60,15 +60,14 @@ impl<'a> ActorDay<'a> {
         let day = self.day;
         let config = ledger.config;
         for good in 1u32..Good::COUNT as u32 + 1 {
-            let slot = BASE_FIELDS as u32 + (good - 1) * config.ring + day % config.ring;
+            let slot = ledger.delivery_slot(good - 1, day % config.ring);
             let delivery = ledger.value_at(slot, id);
-            ledger.increase_at(control, good, id, delivery);
-            let transit_field = TRANSIT_FIELDS as u32 + good - 1;
-            let available = ledger.value_at(transit_field, id);
+            ledger.increase_good(control, GoodAccount::Inventory, good, id, delivery);
+            let available = ledger.good_value(GoodAccount::Transit, good, id);
             if lt(available, delivery) {
                 KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control);
             }
-            ledger.set_at(transit_field, id, minus(available, delivery));
+            ledger.set_good(GoodAccount::Transit, good, id, minus(available, delivery));
             let total = ledger.value(Field::Transit, id);
             ledger.set(Field::Transit, id, minus(total, delivery));
             ledger.set_number_at(slot, id, 0u32);
@@ -106,7 +105,7 @@ impl<'a> ActorDay<'a> {
                 proposals[at + word] = 0;
             }
         }
-        if !kind.is(comptime!(ActorKind::Household)) {
+        if !kind.is_household() {
             let cash = economy.ledger.value(Field::Cash, id);
             let rent = economy.ledger.value(Field::RentalIncome, id);
             economy.ledger.set(Field::BusinessOpeningCash, id, cash);
@@ -116,7 +115,7 @@ impl<'a> ActorDay<'a> {
             employment::post_wage(&mut economy.ledger, control, id);
             railway::offer_crew_jobs(economy, control, id);
         }
-        if !kind.is(comptime!(ActorKind::Household))
+        if !kind.is_household()
             && kind.bits() != comptime!(Good::Housing as u32)
             && kind.bits() != comptime!(Good::Railway as u32)
         {
@@ -314,7 +313,7 @@ impl<'a> ActorDay<'a> {
                 .set_number(Field::CartageCapacity, id, crew * shift);
             economy.ledger.set_number(Field::Pipeline, id, 0);
         }
-        if kind.is(comptime!(ActorKind::Household)) {
+        if kind.is_household() {
             employment::finish_day(economy, control, id);
         }
         if kind.bits() == comptime!(Good::Grain as u32) {
@@ -350,7 +349,7 @@ impl<'a> ActorDay<'a> {
                 .ledger
                 .increase(control, Field::UnscaledProduced, id, completed);
         }
-        if kind.is(comptime!(ActorKind::Household))
+        if kind.is_household()
             && comptime!(config.home_mode == Feature::Enabled)
             && economy.ledger.number(Field::LivingMembers, id) > 0
         {
@@ -379,7 +378,7 @@ impl<'a> ActorDay<'a> {
         let config = economy.ledger.config;
         let kind = economy.actors.kind(id);
         match kind.bits() {
-            ActorKind::HOUSEHOLD_BITS => {
+            ActorKind::HOUSEHOLD_WORD => {
                 let paid = household_production::PaidWork::load(&economy.ledger, control, id);
                 let prior_income = economy.ledger.value(Field::IncomeForecast, id);
                 let income = KernelObservation {
@@ -538,7 +537,7 @@ impl<'a> ActorDay<'a> {
         let day = self.day;
         let config = economy.ledger.config;
         let kind = economy.actors.kind(id);
-        if !kind.is(comptime!(ActorKind::Household)) {
+        if !kind.is_household() {
             let business = u32::cast_from(kind.bits() == comptime!(Good::Housing as u32))
                 + 2 * u32::cast_from(kind.bits() == comptime!(Good::Railway as u32));
             let revenue = match select(pricing::merchant(&economy.ledger, id), 3, business) {
@@ -564,9 +563,7 @@ impl<'a> ActorDay<'a> {
                 plus(plus(revenue, rail_revenue).record(control), cartage_revenue).record(control),
             );
         }
-        if kind.is(comptime!(ActorKind::Household))
-            && comptime!(config.home_mode == Feature::Enabled)
-        {
+        if kind.is_household() && comptime!(config.home_mode == Feature::Enabled) {
             enterprises::household_quote(&mut economy.ledger, control, id);
             household_production::HouseholdFarm::new(&mut economy.ledger, control, id, day)
                 .close_grain_sales();
@@ -579,7 +576,7 @@ impl<'a> ActorDay<'a> {
                 firm.advance_lifecycle(economy, day);
             }
         }
-        if !kind.is(comptime!(ActorKind::Household))
+        if !kind.is_household()
             && kind.bits() != comptime!(Good::Housing as u32)
             && kind.bits() != comptime!(Good::Railway as u32)
         {

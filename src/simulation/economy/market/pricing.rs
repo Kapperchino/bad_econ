@@ -321,7 +321,7 @@ impl<'a> FirmPricing<'a> {
         if seller_fare > 0 && (clearance || ordinary) {
             let output = max(ledger.number(Field::OutputTicks, self.firm), 1);
             let mut cost = zero();
-            if !kind.is(comptime!(ActorKind::Household)) {
+            if !kind.is_household() {
                 cost = if clearance {
                     batch_pay(ledger, self.firm)
                 } else if merchant(ledger, self.firm) && self.good != kind.output() {
@@ -908,10 +908,7 @@ impl<'a> ReplacementMarket<'a> {
                             && FirmPricing::new(seller, good, control)
                                 .offers_delivery(economy, buyer, trip, price)
                         {
-                            let shelf_price = economy
-                                .actors
-                                .kind(buyer)
-                                .is(comptime!(ActorKind::Household));
+                            let shelf_price = economy.actors.kind(buyer).is_household();
                             let mut days = 0u32;
                             let mut delivered = price;
                             if !construction && !shelf_price {

@@ -17,8 +17,10 @@ pub(crate) fn mobility(
 ) {
     let config = economy.ledger.config;
     let needs_food = economy.ledger.number(Field::Shortage, household) > 0
-        && economy.ledger.number(Field::FoodAccess, household)
-            == comptime!(FoodAccess::MissingSupply as u32);
+        && economy
+            .ledger
+            .code::<FoodAccess>(household)
+            .is(FoodAccess::MissingSupply);
     let idle = economy.ledger.number(Field::Employed, household) == 0;
     let landless = economy.ledger.number(Field::LandPlots, household) == 0;
     let settled = economy.ledger.number(Field::MoveDue, household) == 0;
@@ -33,18 +35,11 @@ pub(crate) fn mobility(
     if target == 0 && needs_food && idle && landless && settled && alive {
         for sample in 0..16u32 {
             let candidate = (household + day * 17 + sample * 31) % config.actors;
-            let receiving = !economy
-                .actors
-                .kind(candidate)
-                .is(comptime!(ActorKind::Household))
+            let receiving = !economy.actors.kind(candidate).is_household()
                 || economy.ledger.number(Field::LivingMembers, candidate) > 0;
             let accessible = receiving
                 && pricing::household_seller(&economy.ledger, candidate)
-                && household_production::offers(
-                    &*economy,
-                    candidate,
-                    comptime!(Good::Bread as u32),
-                );
+                && household_production::offers(&*economy, candidate, good_word(Good::Bread));
             let trip = economy.actors.distance(household, candidate);
             let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
             let food = times32(
@@ -102,8 +97,10 @@ pub(in crate::simulation::economy) fn expand(
     if owned > 0 {
         let firm = owned - 1;
         let capacity = economy.actors.capacity(firm);
-        let status = economy.ledger.number(Field::EnterpriseStatus, firm);
-        let operating = status == comptime!(EnterpriseState::Operating as u32);
+        let operating = economy
+            .ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
         let added_workers = comptime!(match config.property_mode {
             Feature::Disabled => 1u32,
             Feature::Enabled => 0u32,
@@ -131,8 +128,8 @@ pub(in crate::simulation::economy) fn expand(
         let site = property::PropertySite::new(firm);
         if operating
             && interested
-            && economy.actors.kind(firm).bits() != comptime!(Good::Housing as u32)
-            && economy.actors.kind(firm).bits() != comptime!(Good::Railway as u32)
+            && !economy.actors.kind(firm).produces(Good::Housing)
+            && !economy.actors.kind(firm).produces(Good::Railway)
             && busy
             && lt(target, demand)
             && funded
@@ -165,18 +162,16 @@ pub(in crate::simulation::economy) fn expands(economy: &EconomyView<'_>, firm: u
             .fold(0u32, |mask, good| mask | (1 << good as u32))
     );
     let industrial_producer = industrial_goods & (1u32 << kind.output()) != 0
-        && economy.ledger.number(Field::EnterpriseModel, firm)
-            == comptime!(EnterpriseModel::Producer as u32);
+        && economy
+            .ledger
+            .code::<EnterpriseModel>(firm)
+            .is(EnterpriseModel::Producer);
     let workers = economy.actors.capacity(firm);
     let homes = times32(
         economy.ledger.number(Field::OccupiedPlots, firm),
         economy.ledger.number(Field::OutputTicks, firm),
     );
-    let capacity = select(
-        kind.bits() == comptime!(Good::Housing as u32),
-        homes,
-        ticks(workers, 0),
-    );
+    let capacity = select(kind.produces(Good::Housing), homes, ticks(workers, 0));
     let at_industrial_capacity = !lt(
         capacity,
         ticks(comptime!(BusinessScale::INDUSTRIAL_CAPACITY), 0),
@@ -234,18 +229,18 @@ impl<'a> FirmPolicy<'a> {
     pub fn maintain(&self, ledger: &mut Ledger<'_>, packets: u32) {
         let control = self.control;
         let firm = self.firm;
-        let status = ledger.number(Field::EnterpriseStatus, firm);
+        let status = ledger.code::<EnterpriseState>(firm);
         let condition = ledger.number(Field::EquipmentCondition, firm);
         let worn = max(condition, min(packets, 1000)) - min(packets, 1000);
         let tools = ledger.value(Field::Tools, firm);
-        let maintenance = worn < 700
-            && !equal(tools, zero())
-            && status == comptime!(EnterpriseState::Operating as u32);
+        let maintenance =
+            worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
         if maintenance {
             ledger.set(Field::Tools, firm, minus(tools, ticks(1, 0)));
-            ledger.increase_at(
+            ledger.increase_good(
                 control,
-                USED_FIELDS as u32 + comptime!(Good::Tools as u32) - 1,
+                GoodAccount::Used,
+                good_word(Good::Tools),
                 firm,
                 ticks(1, 0),
             );
@@ -261,9 +256,10 @@ impl<'a> FirmPolicy<'a> {
         let funded = !lt(ledger.value(Field::Cash, firm), ticks(5000, 0));
         if safety == 0 && !equal(spare, zero()) && funded {
             ledger.set(Field::Tools, firm, minus(spare, ticks(1, 0)));
-            ledger.increase_at(
+            ledger.increase_good(
                 control,
-                USED_FIELDS as u32 + comptime!(Good::Tools as u32) - 1,
+                GoodAccount::Used,
+                good_word(Good::Tools),
                 firm,
                 ticks(1, 0),
             );
@@ -306,7 +302,7 @@ impl<'a> FirmPolicy<'a> {
     pub fn advance_lifecycle(&self, economy: &mut EconomyView<'_>, day: u32) {
         let firm = self.firm;
         let config = economy.ledger.config;
-        let status = economy.ledger.number(Field::EnterpriseStatus, firm);
+        let status = economy.ledger.code::<EnterpriseState>(firm);
         let cash = economy.ledger.value(Field::Cash, firm);
         let payroll = times32(
             economy.ledger.number(Field::Wage, firm),
@@ -333,38 +329,28 @@ impl<'a> FirmPolicy<'a> {
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
         let viable = match u32::cast_from(pricing::merchant(&economy.ledger, firm)) {
             1 => {
-                status == comptime!(EnterpriseState::Forming as u32)
-                    || (good == comptime!(Good::Grain as u32) && funded)
+                status.is(EnterpriseState::Forming)
+                    || (good == good_word(Good::Grain) && funded)
                     || self.retail_viable(&economy.ledger)
             }
             _ => sales || funded || carrying,
         };
         let inactive = economy.ledger.number(Field::IdleDays, firm);
         let days = select(viable && current, 0, min(inactive + 1, 365));
-        let funded_state = select(
+        let funded_state = Code::select(
             funded,
-            comptime!(EnterpriseState::Operating as u32),
-            comptime!(EnterpriseState::Dormant as u32),
+            Code::of(EnterpriseState::Operating),
+            Code::of(EnterpriseState::Dormant),
         );
-        let active_state = select(
-            status == comptime!(EnterpriseState::Forming as u32),
-            status,
-            funded_state,
-        );
-        let next = select(
+        let active_state = Code::select(status.is(EnterpriseState::Forming), status, funded_state);
+        let next = Code::select(
             days >= 30,
-            comptime!(EnterpriseState::Liquidating as u32),
+            Code::of(EnterpriseState::Liquidating),
             active_state,
         );
-        let next = select(
-            status >= comptime!(EnterpriseState::Liquidating as u32),
-            status,
-            next,
-        );
+        let next = Code::select(status.at_least(EnterpriseState::Liquidating), status, next);
         economy.ledger.set_number(Field::IdleDays, firm, days);
-        economy
-            .ledger
-            .set_number(Field::EnterpriseStatus, firm, next);
+        economy.ledger.set_code(firm, next);
     }
 
     fn method_output(
@@ -513,10 +499,7 @@ impl<'a> FirmPolicy<'a> {
         let cash = economy.ledger.value(Field::Cash, firm);
         let distributor = pricing::merchant(&economy.ledger, firm);
         let mut available = cash;
-        if !economy
-            .actors
-            .kind(firm)
-            .is(comptime!(ActorKind::Household))
+        if !economy.actors.kind(firm).is_household()
             && (comptime!(config.home_mode == Feature::Enabled) || distributor)
         {
             let labor = times32(
@@ -556,11 +539,7 @@ impl<'a> FirmPolicy<'a> {
             }
             available = positive(cash, payroll);
         }
-        if !economy
-            .actors
-            .kind(firm)
-            .is(comptime!(ActorKind::Household))
-        {
+        if !economy.actors.kind(firm).is_household() {
             available = positive(available, rent::obligation(&economy.ledger, control, firm));
         }
         available

@@ -58,6 +58,37 @@ pub struct BrokerageAccount {
 
 pub const BASE_FIELDS: usize = PRODUCTION_FIELDS + Good::COUNT;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoodAccount {
+    Inventory,
+    Used,
+    Transit,
+    Consumption,
+    HouseholdOutput,
+}
+
+impl GoodAccount {
+    pub const fn first_column(self) -> usize {
+        match self {
+            Self::Inventory => Field::Grain as usize,
+            Self::Used => USED_FIELDS,
+            Self::Transit => TRANSIT_FIELDS,
+            Self::Consumption => CONSUMPTION_FIELDS,
+            Self::HouseholdOutput => PRODUCTION_FIELDS,
+        }
+    }
+
+    pub const fn column(self, good: Good) -> StateColumn {
+        match self {
+            Self::Inventory => StateColumn::Inventory(good),
+            Self::Used => StateColumn::Used(good),
+            Self::Transit => StateColumn::Transit(good),
+            Self::Consumption => StateColumn::Consumption(good),
+            Self::HouseholdOutput => StateColumn::HouseholdOutput(good),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateColumn {
     Field(Field),
@@ -103,11 +134,13 @@ impl StateColumn {
     pub const fn index(self) -> usize {
         match self {
             Self::Field(field) => field as usize,
-            Self::Inventory(good) => good as usize,
-            Self::Used(good) => USED_FIELDS + good.index(),
-            Self::Transit(good) => TRANSIT_FIELDS + good.index(),
-            Self::Consumption(good) => CONSUMPTION_FIELDS + good.index(),
-            Self::HouseholdOutput(good) => PRODUCTION_FIELDS + good.index(),
+            Self::Inventory(good) => GoodAccount::Inventory.first_column() + good.index(),
+            Self::Used(good) => GoodAccount::Used.first_column() + good.index(),
+            Self::Transit(good) => GoodAccount::Transit.first_column() + good.index(),
+            Self::Consumption(good) => GoodAccount::Consumption.first_column() + good.index(),
+            Self::HouseholdOutput(good) => {
+                GoodAccount::HouseholdOutput.first_column() + good.index()
+            }
             Self::Shipment { good, slot, ring } => BASE_FIELDS + good.index() * ring + slot,
             Self::Cartage { good, days, ring } => {
                 BASE_FIELDS + (Good::COUNT + good.index()) * ring + days
