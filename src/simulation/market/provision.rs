@@ -1193,3 +1193,166 @@ mod continuation {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod shop_knowledge {
+    use super::*;
+    use crate::domain::{
+        Experiment, Field, FirmSeed, HouseholdSeed, Population, Position, Scenario, ShopDiscovery,
+        State, Technique,
+        enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
+    };
+    use crate::simulation::Device;
+
+    const HOUSEHOLDS: usize = 4096;
+    const SHOPPERS: usize = 4;
+    const DEAR: usize = HOUSEHOLDS;
+    const CHEAP: usize = HOUSEHOLDS + 1;
+    const MIDDLE: usize = HOUSEHOLDS + 2;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Information {
+        Unaware,
+        Informed,
+    }
+
+    impl Information {
+        fn discovery(self) -> Result<ShopDiscovery> {
+            match self {
+                Self::Unaware => ShopDiscovery::try_from(0),
+                Self::Informed => Ok(ShopDiscovery::COMPLETE),
+            }
+        }
+
+        fn regular(self, buyer: usize) -> u64 {
+            match (self, buyer % 2) {
+                (Self::Unaware, 0) => DEAR as u64 + 1,
+                _ => CHEAP as u64 + 1,
+            }
+        }
+    }
+
+    fn fixture(device: &Device) -> Result<Simulation> {
+        let mut config = Scenario::industrial(HOUSEHOLDS as u32, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.coverage = 1;
+        config.firms = 3;
+        config.search_radius = config.map_size;
+        config.commercial_networks = CommercialNetworks::Disabled;
+        config.rent = None;
+        config.research = None;
+        config.railway = Default::default();
+        config.distributors.clear();
+        config.behavior.shop_discovery = ShopDiscovery::try_from(0)?;
+        let position = Position { x: 500, y: 500 };
+        config.stores = (DEAR..=MIDDLE)
+            .map(|row| MerchantSite {
+                firm: row as u64 + 1,
+                good: Good::Bread,
+                handling_minutes: 1,
+                units_per_shift: 24,
+                reserve_days: 1,
+                margin_per_mille: 250,
+            })
+            .collect();
+        config.population = Some(Population {
+            households: (0..HOUSEHOLDS)
+                .map(|row| HouseholdSeed {
+                    identity: row as u64 + 1,
+                    position,
+                    cash: if row < SHOPPERS { 100 } else { 0 },
+                    inventories: [0; Good::COUNT],
+                    fatigue: 0,
+                })
+                .collect(),
+            firms: [12, 10, 11]
+                .into_iter()
+                .enumerate()
+                .map(|(index, price)| FirmSeed {
+                    identity: (DEAR + index + 1) as u64,
+                    owner: 1,
+                    position,
+                    good: Good::Bread,
+                    cash: 1000,
+                    inventories: Good::food([0, 0, 24]),
+                    capacity: 1,
+                    technique: Technique::new(1, 1, 2).expect("valid bread recipe"),
+                    wage: 1,
+                    price,
+                })
+                .collect(),
+        });
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        for buyer in 0..HOUSEHOLDS {
+            let ration = if buyer < SHOPPERS { 2 } else { 0 };
+            state.set(Field::FoodNeed, buyer, ration);
+            state.set(Field::NutritionNeed, buyer, ration);
+            state.set(Field::LandPlots, buyer, 0);
+        }
+        (0..SHOPPERS)
+            .filter(|buyer| buyer % 2 == 0)
+            .for_each(|buyer| state.set(Field::BreadShop, buyer, DEAR as u64 + 1));
+        for seller in DEAR..=MIDDLE {
+            state.set(
+                Field::EnterpriseStatus,
+                seller,
+                EnterpriseState::Operating as u64,
+            );
+            state.set(Field::RetailOpen, seller, 24);
+        }
+        let mut simulation = Simulation::new(scenario, device.clone())?;
+        let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
+            &state.values,
+            state.actors.len(),
+            simulation.config.state_stride as usize,
+        ));
+        device.write(&simulation.state, bytemuck::cast_slice(&words));
+        simulation.provisioning = Provisioning::Choice;
+        Ok(simulation)
+    }
+
+    fn shop(device: &Device, information: Information, trace: Trace) -> Result<State> {
+        let mut simulation = fixture(device)?;
+        simulation.set_shop_discovery(information.discovery()?);
+        ProvisionMarket {
+            market: Market::Household,
+            provisioning: Provisioning::Choice,
+        }
+        .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
+        simulation.fault_check()?;
+        simulation.download()
+    }
+
+    #[test]
+    fn households_compare_bread_prices_only_at_shops_they_know_on_gpu() -> Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        for information in [Information::Unaware, Information::Informed] {
+            let checkout = shop(&device, information, Trace::Discard)?;
+            let traced = shop(&device, information, Trace::Record)?;
+            assert_eq!(checkout.values, traced.values, "{information:?}");
+            let regulars = (0..SHOPPERS)
+                .map(|buyer| checkout.get(Field::BreadShop, buyer))
+                .collect::<Vec<_>>();
+            let expected = (0..SHOPPERS)
+                .map(|buyer| information.regular(buyer))
+                .collect::<Vec<_>>();
+            assert_eq!(regulars, expected, "{information:?}");
+            let sales = [DEAR, CHEAP, MIDDLE].map(|store| checkout.get(Field::Sales, store));
+            match information {
+                Information::Unaware => {
+                    assert!(
+                        sales[0] > 0 && sales[0] == sales[1] && sales[2] == 0,
+                        "{sales:?}"
+                    )
+                }
+                Information::Informed => {
+                    assert!(sales[0] == 0 && sales[1] > 0 && sales[2] == 0, "{sales:?}")
+                }
+            }
+            assert!((0..SHOPPERS).all(|buyer| checkout.get(Field::Bread, buyer) > 0));
+        }
+        Ok(())
+    }
+}

@@ -23,6 +23,7 @@ impl Scenario {
             ownership: Vec::new(),
             companies: Vec::new(),
             commercial_history: Vec::new(),
+            shop_discovery: self.config.behavior.shop_discovery,
         }
     }
 

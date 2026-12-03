@@ -21,6 +21,7 @@ fn network() -> Result<ScenarioConfig> {
         rest_recovery: 0,
         wage_increment: 0,
         price_response: 0,
+        ..BehaviorPolicy::default()
     };
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];

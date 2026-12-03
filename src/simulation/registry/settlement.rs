@@ -269,6 +269,7 @@ impl SettlementBatch {
             initial_population: metadata.initial_population,
             people: Vec::new(),
             research: None,
+            shop_discovery: metadata.shop_discovery,
         };
         let mut actions = vec![0; selected.len()];
         for record in requests.iter().filter(|record| record.request > 0) {

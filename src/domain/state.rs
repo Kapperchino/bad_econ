@@ -7,8 +7,8 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v42";
-pub const USED_FIELDS: usize = Field::MillSteamAccess as usize + 1;
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v43";
+pub const USED_FIELDS: usize = Field::BreadShop as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
@@ -240,6 +240,7 @@ pub enum Field {
     DeliveryEscrow,
     OutboundFreight,
     MillSteamAccess,
+    BreadShop,
 }
 impl Field {
     pub fn inventory(good: Good) -> Self {
@@ -287,6 +288,8 @@ pub struct State {
     pub companies: Vec<company::Company>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commercial_history: Vec<u32>,
+    #[serde(default, skip_serializing_if = "super::ShopDiscovery::is_complete")]
+    pub shop_discovery: super::ShopDiscovery,
 }
 impl State {
     pub(super) fn retire_construction_stock(
@@ -519,6 +522,7 @@ impl State {
         hash.update(STATE_HASH_VERSION.as_bytes());
         hash.update([0]);
         hash.update(self.day.to_le_bytes());
+        hash.update(self.shop_discovery.per_mille().to_le_bytes());
         hash.update(self.next_identity.to_le_bytes());
         hash.update(self.initial_cash.to_le_bytes());
         hash.update(self.initial_population.to_le_bytes());

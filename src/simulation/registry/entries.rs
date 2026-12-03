@@ -145,6 +145,7 @@ impl EntryBatch {
             research: metadata.research.clone(),
             people: metadata.people.clone(),
             initial_population: metadata.initial_population,
+            shop_discovery: metadata.shop_discovery,
         };
         let mut compact_requests = vec![0; selected.len()];
         for record in &entries.entries {
@@ -199,6 +200,7 @@ impl EntryBatch {
             ownership: metadata.ownership.clone(),
             companies: metadata.companies.clone(),
             commercial_history: Vec::new(),
+            shop_discovery: metadata.shop_discovery,
         };
         grown
             .actors

@@ -32,6 +32,12 @@ impl FoodSearchResult {
             )
         };
         ledger.set_number(Field::FoodAccess, buyer, access);
+        let regular = select(
+            self.seller != NO_ACTOR && !self.used_fallback,
+            self.seller + 1,
+            ledger.number(Field::BreadShop, buyer),
+        );
+        ledger.set_number(Field::BreadShop, buyer, regular);
     }
 }
 

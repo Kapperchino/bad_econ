@@ -30,6 +30,8 @@ mod filter;
 mod fuel;
 pub(in crate::simulation) mod grain;
 mod index;
+mod knowledge;
+pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation::economy) mod relationships;
 pub(in crate::simulation) use index::SupplySource;

@@ -52,7 +52,7 @@ mod supply;
 pub(crate) mod wholesale;
 pub use payroll::{MAX_TAX_BRACKETS, PAYROLL_SCALE, PayrollPolicy, TaxBracket};
 pub use population::{
-    BehaviorPolicy, FirmSeed, HouseholdSeed, InitialTotals, Population, Technique,
+    BehaviorPolicy, FirmSeed, HouseholdSeed, InitialTotals, Population, ShopDiscovery, Technique,
 };
 pub use resources::{ProductionSite, ResourceMap, ResourceRegion};
 pub(crate) use supply::SupplierCacheLayout;

@@ -127,6 +127,15 @@ pub(in crate::simulation::economy) fn propose(
         let mut empty_trip = 0u32;
         let mut empty_score = ticks(u32::MAX, u32::MAX);
         let mut missing_supply = false;
+        let mut regular = 0u32;
+        if comptime!(market == MarketFlag::Household) {
+            regular = economy.ledger.number(Field::BreadShop, id);
+        }
+        let knowledge = search::ShopKnowledge::new(config, parameters, regular, id);
+        let mut known_seller = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut known_quantity = zero();
+        let mut known_trip = 0u32;
+        let mut known_best = ticks(u32::MAX, u32::MAX);
         let mut purchasing_power = economy.ledger.value(Field::Cash, id);
         match market {
             MarketFlag::Labor => {
@@ -395,6 +404,16 @@ pub(in crate::simulation::economy) fn propose(
                                         trip = dist;
                                         best = score;
                                     }
+                                    if comptime!(market == MarketFlag::Household)
+                                        && eligible
+                                        && knowledge.knows(firm)
+                                        && (known_seller == NO_ACTOR || lt(score, known_best))
+                                    {
+                                        known_seller = firm;
+                                        known_quantity = amount;
+                                        known_trip = dist;
+                                        known_best = score;
+                                    }
                                 }
                             }
                             j += 1;
@@ -406,6 +425,11 @@ pub(in crate::simulation::economy) fn propose(
                 }
                 y += 1;
             }
+        }
+        if comptime!(market == MarketFlag::Household) && known_seller != NO_ACTOR {
+            chosen = known_seller;
+            quantity = known_quantity;
+            trip = known_trip;
         }
         if chosen == NO_ACTOR && empty_seller != NO_ACTOR {
             chosen = empty_seller;

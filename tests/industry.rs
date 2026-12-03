@@ -20,6 +20,7 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
         rest_recovery: 0,
         wage_increment: 0,
         price_response: 0,
+        ..BehaviorPolicy::default()
     };
     let position = Position { x: 0, y: 0 };
     let mut inventory = [0; Good::COUNT];

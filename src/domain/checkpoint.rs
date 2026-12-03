@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CHECKPOINT_VERSION: u32 = 40;
+const CHECKPOINT_VERSION: u32 = 41;
 const LEGACY_USED_FIELDS: usize = Field::MaintenanceWork as usize;
 const LEGACY_FIELD_GAP: usize = USED_FIELDS - LEGACY_USED_FIELDS;
 
@@ -92,7 +92,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             .get("version")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(23..=39) => (),
+            Some(23..=40) => (),
             Some(version) if version == u64::from(CHECKPOINT_VERSION) => (),
             _ => Err(anyhow!(
                 "unsupported checkpoint format: expected 23 through {CHECKPOINT_VERSION}"
@@ -109,6 +109,24 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             checksum: String,
         }
         let mut current: Current = serde_json::from_value(document.0)?;
+        if matches!(current.version, 35..=40) {
+            match current.checksum == Self::checksum(&current.scenario, &current.state)? {
+                true => (),
+                false => Err(anyhow!(
+                    "invalid checkpoint checksum before adding bread shops"
+                ))?,
+            }
+            let count = current.state.actors.len();
+            let offset = Field::BreadShop as usize * count;
+            current
+                .state
+                .values
+                .splice(offset..offset, std::iter::repeat_n(0, count));
+            current.checksum = Self::checksum(&current.scenario, &current.state)?;
+        }
+        if current.version == 40 {
+            current.version = CHECKPOINT_VERSION;
+        }
         if current.version < 29 {
             let scenario = Scenario::new(current.scenario.clone())?;
             let count = current.state.actors.len();

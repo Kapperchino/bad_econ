@@ -3,6 +3,7 @@ use crate::simulation::Device;
 use anyhow::Result;
 use burn::tensor::Shape;
 use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]
@@ -11,6 +12,13 @@ pub(in crate::simulation) enum Stream {
     Research = 0,
     Strikes = 1,
     Demography = 2,
+}
+
+#[cube]
+pub(in crate::simulation) fn mix(mut value: u32) -> u32 {
+    value = (value ^ (value >> 16)) * 0x85ebca6bu32;
+    value = (value ^ (value >> 13)) * 0xc2b2ae35u32;
+    value ^ (value >> 16)
 }
 
 pub(in crate::simulation) fn samples(

@@ -73,12 +73,55 @@ impl Technique {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct ShopDiscovery(u32);
+
+impl ShopDiscovery {
+    pub const COMPLETE: Self = Self(1000);
+
+    pub fn per_mille(self) -> u32 {
+        self.0
+    }
+
+    pub fn is_complete(&self) -> bool {
+        *self == Self::COMPLETE
+    }
+}
+
+impl Default for ShopDiscovery {
+    fn default() -> Self {
+        Self::COMPLETE
+    }
+}
+
+impl TryFrom<u32> for ShopDiscovery {
+    type Error = anyhow::Error;
+
+    fn try_from(per_mille: u32) -> Result<Self> {
+        match per_mille {
+            0..=1000 => Ok(Self(per_mille)),
+            _ => Err(anyhow!(
+                "shop discovery must be between 0 and 1000 per mille"
+            )),
+        }
+    }
+}
+
+impl From<ShopDiscovery> for u32 {
+    fn from(discovery: ShopDiscovery) -> Self {
+        discovery.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BehaviorPolicy {
     pub work_fatigue: u32,
     pub rest_recovery: u32,
     pub wage_increment: u32,
     pub price_response: u32,
+    #[serde(default, skip_serializing_if = "ShopDiscovery::is_complete")]
+    pub shop_discovery: ShopDiscovery,
 }
 impl Default for BehaviorPolicy {
     fn default() -> Self {
@@ -87,6 +130,7 @@ impl Default for BehaviorPolicy {
             rest_recovery: 20,
             wage_increment: 1,
             price_response: 1000,
+            shop_discovery: ShopDiscovery::COMPLETE,
         }
     }
 }

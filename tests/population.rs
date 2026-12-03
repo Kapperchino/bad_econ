@@ -12,6 +12,7 @@ fn scenario() -> Result<Scenario> {
         rest_recovery: 17,
         wage_increment: 0,
         price_response: 0,
+        ..BehaviorPolicy::default()
     };
     config.resources = ResourceMap::Explicit {
         regions: vec![ResourceRegion::new(
@@ -544,6 +545,7 @@ fn legacy_checkpoints_migrate_and_resume_on_gpu() -> Result<()> {
             Field::PrimaryRetailUnfilled,
             Field::UncappedWage,
             Field::FinishedToday,
+            Field::BreadShop,
         ] {
             expected.set(field, row, 0);
         }
@@ -555,6 +557,50 @@ fn legacy_checkpoints_migrate_and_resume_on_gpu() -> Result<()> {
     restored.advance()?;
     replay.advance()?;
     assert_eq!(restored.download()?, replay.download()?);
+    Ok(())
+}
+
+#[test]
+fn runtime_shop_discovery_and_regular_bakeries_survive_checkpoints_on_gpu() -> Result<()> {
+    use bad_econ::simulation::Simulation;
+    use sha2::{Digest, Sha256};
+
+    let device = support::device(64)?;
+    let scenario = scenario()?;
+    let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+    assert_eq!(simulation.shop_discovery(), ShopDiscovery::COMPLETE);
+    let discovery = ShopDiscovery::try_from(250)?;
+    simulation.set_shop_discovery(discovery);
+    simulation.advance()?;
+    let mut state = simulation.download()?;
+    assert_eq!(state.shop_discovery, discovery);
+    let rows = state.actors.len();
+    state.set(Field::BreadShop, 0, rows as u64);
+    let checkpoint = Checkpoint::new(&scenario, &state)?;
+    let mut restored = Simulation::from_checkpoint(checkpoint.clone(), device.clone())?;
+    assert_eq!(restored.shop_discovery(), discovery);
+    assert_eq!(restored.download()?, state);
+
+    let mut legacy_state = state.clone();
+    legacy_state.shop_discovery = ShopDiscovery::COMPLETE;
+    legacy_state
+        .values
+        .drain(Field::BreadShop as usize * rows..USED_FIELDS * rows);
+    let checksum = bad_econ::arithmetic::hex(&Sha256::digest(serde_json::to_vec(&(
+        scenario.config(),
+        &legacy_state,
+    ))?));
+    let mut legacy = serde_json::to_value(checkpoint)?;
+    legacy["state"] = serde_json::to_value(&legacy_state)?;
+    legacy["version"] = 40.into();
+    assert!(serde_json::from_value::<Checkpoint>(legacy.clone()).is_err());
+    legacy["checksum"] = checksum.into();
+    let mut expected = state.clone();
+    expected.shop_discovery = ShopDiscovery::COMPLETE;
+    (0..rows).for_each(|row| expected.set(Field::BreadShop, row, 0));
+    let mut migrated = Simulation::from_checkpoint(serde_json::from_value(legacy)?, device)?;
+    assert_eq!(migrated.shop_discovery(), ShopDiscovery::COMPLETE);
+    assert_eq!(migrated.download()?, expected);
     Ok(())
 }
 
