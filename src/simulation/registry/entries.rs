@@ -1,6 +1,7 @@
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
 use crate::domain::Good;
+use crate::simulation::system::{GroupSpan, MAX_GRID_GROUPS};
 use crate::simulation::{encode, enterprise, storage::layout::TICK_WORDS};
 use std::collections::BTreeSet;
 
@@ -284,11 +285,11 @@ impl EntryBatch {
                 };
                 let old_width = before * TICK_WORDS / width;
                 let new_width = stride * TICK_WORDS / width;
-                let groups = new_width.div_ceil(device.workgroup as usize * 4);
+                let span = GroupSpan::new(new_width.div_ceil(device.workgroup as usize * 4));
                 let grid = CubeCount::Static(
-                    groups.min(65535) as u32,
-                    fields.min(65535) as u32,
-                    groups.div_ceil(65535) as u32,
+                    span.columns as u32,
+                    fields.min(MAX_GRID_GROUPS) as u32,
+                    span.layers as u32,
                 );
                 let dimensions = CubeDim::new_1d(device.workgroup);
                 grow_fields::launch(
