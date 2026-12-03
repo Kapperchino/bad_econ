@@ -302,11 +302,13 @@ fn prepare_discovery(
     dispatches: &mut [u32],
     #[comptime] stage: SearchStage,
 ) {
-    let count = config.price_table[base(&config)
-        + comptime!(match stage {
-            SearchStage::DiscoverRetryBrokers => RETRY_COUNT,
-            _ => DISCOVERY_COUNT,
-        })]
+    let count = config.price_table[counter(
+        &config,
+        comptime!(match stage {
+            SearchStage::DiscoverRetryBrokers => Counter::Retries,
+            _ => Counter::Discoveries,
+        }),
+    )]
     .load();
     orders::store_dispatch(dispatches, 0, count);
 }
@@ -418,15 +420,12 @@ fn request_amounts(
 
 #[cube]
 fn load_sum(sums: &[u32], index: u32) -> u64 {
-    let index = 2 * index as usize;
-    u64::cast_from(sums[index]) | (u64::cast_from(sums[index + 1]) << 32)
+    read_wide_words(sums, 2 * index as usize)
 }
 
 #[cube]
 fn store_sum(sums: &mut [u32], index: u32, value: u64) {
-    let index = 2 * index as usize;
-    sums[index] = value as u32;
-    sums[index + 1] = (value >> 32) as u32;
+    write_wide_words(sums, 2 * index as usize, value);
 }
 
 #[cube(launch)]
@@ -512,6 +511,33 @@ fn accept_orders(
     }
 }
 
+#[derive(Clone, Copy)]
+struct RequestQueue {
+    count: Counter,
+    requests: Counter,
+    brokers: Counter,
+    ordinal: Column,
+}
+
+impl RequestQueue {
+    const fn of(buyers: SearchBuyers) -> Self {
+        match buyers {
+            SearchBuyers::Prepared => Self {
+                count: Counter::InitialOrders,
+                requests: Counter::InitialRequests,
+                brokers: Counter::InitialBrokers,
+                ordinal: Column::Ordinal,
+            },
+            SearchBuyers::BrokerRetries => Self {
+                count: Counter::Retries,
+                requests: Counter::RetryRequests,
+                brokers: Counter::RetryBrokers,
+                ordinal: Column::RequestNext,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum GroupLayout {
     Spans,
@@ -527,42 +553,25 @@ fn group_requests(
 ) {
     let mut slot = grid_position() as u32;
     let firms = config.actors - config.first_firm;
-    let count = config.price_table[base(&config)
-        + comptime!(match buyers {
-            SearchBuyers::Prepared => INITIAL_COUNT,
-            SearchBuyers::BrokerRetries => RETRY_COUNT,
-        })]
-    .load();
+    let count =
+        config.price_table[counter(&config, comptime!(RequestQueue::of(buyers).count))].load();
     while slot < count {
         let buyer = queued(&config, slot);
         let broker = read(&config, buyer, comptime!(Column::Matched));
         if broker < config.actors {
-            let ordinal = read(
-                &config,
-                buyer,
-                comptime!(match buyers {
-                    SearchBuyers::Prepared => Column::Ordinal,
-                    SearchBuyers::BrokerRetries => Column::RequestNext,
-                }),
-            );
+            let ordinal = read(&config, buyer, comptime!(RequestQueue::of(buyers).ordinal));
             let start = broker_field(&config, broker, comptime!(BrokerField::RetryStart));
             match comptime!(pass) {
                 GroupLayout::Spans => {
                     if ordinal == 0 {
                         let requests =
                             broker_value(&config, broker, comptime!(BrokerField::RequestCount));
-                        let from = config.price_table[base(&config)
-                            + comptime!(match buyers {
-                                SearchBuyers::Prepared => INITIAL_REQUESTS,
-                                SearchBuyers::BrokerRetries => RETRY_REQUESTS,
-                            })]
+                        let from = config.price_table
+                            [counter(&config, comptime!(RequestQueue::of(buyers).requests))]
                         .fetch_add(requests);
                         config.commercial().brokers[start].store(from);
-                        let job = config.price_table[base(&config)
-                            + comptime!(match buyers {
-                                SearchBuyers::Prepared => INITIAL_BROKERS,
-                                SearchBuyers::BrokerRetries => RETRY_BROKERS,
-                            })]
+                        let job = config.price_table
+                            [counter(&config, comptime!(RequestQueue::of(buyers).brokers))]
                         .fetch_add(1);
                         scratch[(firms + job) as usize] = broker;
                     }
@@ -669,12 +678,8 @@ fn allocate_groups(
 ) {
     parameters.refresh(&mut config);
     let firms = config.actors - config.first_firm;
-    let jobs = config.price_table[base(&config)
-        + comptime!(match buyers {
-            SearchBuyers::Prepared => INITIAL_BROKERS,
-            SearchBuyers::BrokerRetries => RETRY_BROKERS,
-        })]
-    .load();
+    let jobs =
+        config.price_table[counter(&config, comptime!(RequestQueue::of(buyers).brokers))].load();
     let mut job = grid_cube() as u32;
     while job < jobs {
         let broker = scratch[(firms + job) as usize];
@@ -753,7 +758,7 @@ fn allocate_groups(
 #[test]
 fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() -> anyhow::Result<()>
 {
-    use crate::domain::{Experiment, Market, Phase, Scenario, wholesale};
+    use crate::domain::{Experiment, Market, Phase, Scenario};
     let scenario = Scenario::industrial(20_000, 42, Experiment::Baseline)?;
     let device = crate::simulation::tests::device(64)?;
     let first = scenario.population_rows();
@@ -761,13 +766,11 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     assert!(firms > 128);
     let simulation = Simulation::new(scenario, device.clone())?;
     let config = &simulation.config;
-    let base = wholesale::TRIP_FARES
-        + wholesale::fare_words(config.search_radius)
-        + wholesale::quote_words(firms);
+    let table = PriceTable::of(config);
     let region = crate::simulation::gpu::tensor::word_slice(
         &config.price_table,
-        base + HEADER,
-        firms.next_multiple_of(FIRM_LANES) * FIRM_WORDS,
+        table.firm_rows(),
+        firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
     );
     let mut rows = device.read(&region)?;
     let brokers = [0usize, 1];
@@ -811,10 +814,8 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         parameters.settlement_rotation = (first + rotation) as u32;
         device.write(&region, &rows);
         for broker in brokers {
-            let count = config.broker_directory.actors.len();
-            let offset = config.broker_table.meta.num_elements() - count * BROKER_WORDS
-                + broker * LIVE_WORDS;
-            let mut fields = [0; BROKER_HEADER];
+            let offset = BrokerTable::of(config).row(broker as u32);
+            let mut fields = [0; BrokerField::COUNT];
             fields[BrokerField::Capacity as usize] = capacities[broker];
             fields[BrokerField::LaborMinutes as usize] = 1;
             fields[BrokerField::Output as usize] = 1;
@@ -823,7 +824,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
                 &crate::simulation::gpu::tensor::word_slice(
                     &config.broker_table,
                     offset,
-                    BROKER_HEADER,
+                    BrokerField::COUNT,
                 ),
                 &fields,
             );
@@ -837,7 +838,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         device.write(
             &crate::simulation::gpu::tensor::word_slice(
                 &config.price_table,
-                base + HEADER + (FIRM_WORDS + 1) * firms.next_multiple_of(256),
+                table.request_mask(),
                 mask.len(),
             ),
             &mask,
@@ -851,7 +852,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
                 device.write(
                     &crate::simulation::gpu::tensor::word_slice(
                         &config.price_table,
-                        base + HEADER + FIRM_WORDS * firms.next_multiple_of(256),
+                        table.queue(),
                         queue.len(),
                     ),
                     &queue,
@@ -859,10 +860,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
                 device.write(
                     &crate::simulation::gpu::tensor::word_slice(
                         &config.price_table,
-                        base + match group {
-                            SearchBuyers::Prepared => INITIAL_COUNT,
-                            SearchBuyers::BrokerRetries => RETRY_COUNT,
-                        },
+                        table.counter(RequestQueue::of(group).count),
                         3,
                     ),
                     &[queue.len() as u32, 0, 0],

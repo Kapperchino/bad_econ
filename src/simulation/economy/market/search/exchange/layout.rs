@@ -1,0 +1,406 @@
+use super::*;
+use crate::domain::codes::WordCode;
+use crate::ledger::TickLayout;
+use crate::simulation::storage::rows::word_layout;
+
+pub(super) const REGIONS: usize = crate::domain::wholesale::REGIONS;
+pub(super) const LISTINGS: usize = 8;
+pub(super) const FIRM_LANES: usize = 32;
+pub(super) const FIRM_BLOCK: u32 = 256;
+pub(super) const CUSTOMER_SHARDS: usize = 4;
+pub(super) const PARTNER_CAP: usize = 4;
+pub(super) const PARTNER_LANES: u32 = PARTNER_CAP as u32;
+pub(super) const BROKER_TERMS: usize = 10;
+pub(super) const BROKER_TERM_LANES: u32 = BROKER_TERMS as u32;
+pub(super) const MASKS: usize = 2 * Good::COUNT;
+pub(super) const HEADER: usize = Counter::SellerSource as usize + 1;
+pub(super) const OFFER_WORDS: usize = Column::ChargeHigh as usize + 1 - Column::Venue as usize;
+
+#[derive(Clone, Copy)]
+pub(super) enum Counter {
+    MarketGood,
+    Discoveries,
+    Retries,
+    RetryRequests,
+    RetryBrokers,
+    InitialOrders,
+    InitialRequests,
+    InitialBrokers,
+    SellerRetries,
+    SellerSource,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum Column {
+    TopologyDirty,
+    Venue,
+    Seller,
+    Parent,
+    ParentSecond,
+    ParentThird,
+    Ask,
+    Rate,
+    QuantityLow,
+    QuantityHigh,
+    UnitScore,
+    Risk,
+    Proven,
+    ChargeLow,
+    ChargeHigh,
+    Matched,
+    DirectSeller,
+    DirectQuantityLow,
+    DirectQuantityHigh,
+    DirectScoreLow,
+    DirectScoreHigh,
+    DirectReliable,
+    DiscoveryPlan,
+    PriceTarget,
+    PriceTargetHigh,
+    KnownVenue,
+    ListingsEvaluated,
+    Settled,
+    FallbackLow,
+    FallbackHigh,
+    SellerDecision,
+    AuthorizedUnits,
+    Shortfall,
+    ShortfallLow,
+    ShortfallHigh,
+    FailedSeller,
+    Administration,
+    SupplierRisk,
+    HouseholdRisk,
+    HouseholdPeer,
+    LiveAsk,
+    LiveStockLow,
+    LiveStockHigh,
+    LiveFlags,
+    EarlyRelease,
+    FreshRelease,
+    HeldRelease,
+    RequestNext,
+    Ordinal,
+    RequestQuantity,
+}
+
+impl Column {
+    pub(super) const COUNT: usize = Column::RequestQuantity as usize + 1;
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WideColumn {
+    Quantity,
+    DirectQuantity,
+    DirectScore,
+    PriceTarget,
+    Charge,
+    Fallback,
+    Shortfall,
+    LiveStock,
+}
+
+impl WideColumn {
+    pub(super) const fn low(self) -> Column {
+        match self {
+            Self::Quantity => Column::QuantityLow,
+            Self::DirectQuantity => Column::DirectQuantityLow,
+            Self::DirectScore => Column::DirectScoreLow,
+            Self::PriceTarget => Column::PriceTarget,
+            Self::Charge => Column::ChargeLow,
+            Self::Fallback => Column::FallbackLow,
+            Self::Shortfall => Column::ShortfallLow,
+            Self::LiveStock => Column::LiveStockLow,
+        }
+    }
+
+    pub(super) const fn high(self) -> Column {
+        match self {
+            Self::Quantity => Column::QuantityHigh,
+            Self::DirectQuantity => Column::DirectQuantityHigh,
+            Self::DirectScore => Column::DirectScoreHigh,
+            Self::PriceTarget => Column::PriceTargetHigh,
+            Self::Charge => Column::ChargeHigh,
+            Self::Fallback => Column::FallbackHigh,
+            Self::Shortfall => Column::ShortfallHigh,
+            Self::LiveStock => Column::LiveStockHigh,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BrokerField {
+    Capacity,
+    QuotedUnits,
+    RequestCount,
+    RequestHead,
+    Reserved,
+    SettledUnits,
+    Customers,
+    CreditLow,
+    CreditHigh,
+    InitialRequests,
+    SettledBefore,
+    PriorOrders,
+    ReservedOrders,
+    LaborMinutes,
+    Output,
+    RetryStart,
+    Listings,
+    RebuiltPasses,
+    LocalDirty,
+    FirstDirty,
+    SecondDirty,
+    EligibleListings,
+}
+
+impl BrokerField {
+    pub(super) const COUNT: usize = BrokerField::EligibleListings as usize + 1;
+}
+
+word_layout!(pub(super) struct FirmRow {
+    columns: [u32; Column::COUNT] => COLUMNS,
+    topology: [u32; MASKS] => TOPOLOGY,
+    held: [u32; OFFER_WORDS] => HELD,
+});
+
+word_layout!(pub(super) struct CustomerZone {
+    demand: TickLayout => DEMAND,
+    buyer: u32 => BUYER,
+});
+
+word_layout!(pub(super) struct ListingQuote {
+    ask: u32 => ASK,
+    stock: TickLayout => STOCK,
+});
+
+word_layout!(pub(super) struct BrokerRow {
+    fields: [u32; BrokerField::COUNT] => FIELDS,
+    customers: [CustomerZone; CUSTOMER_ZONES * CUSTOMER_SHARDS] => CUSTOMERS,
+    quotes: [ListingQuote; LISTINGS] => QUOTES,
+});
+
+impl BrokerRow {
+    pub(super) fn field(&self, field: BrokerField) -> u32 {
+        self.fields[field as usize]
+    }
+}
+
+word_layout!(pub(super) struct Route {
+    seller: u32 => SELLER,
+    referral: [u32; 3] => REFERRAL,
+    proven: u32 => PROVEN,
+});
+
+word_layout!(pub(super) struct PartnerDependency {
+    peer: u32 => PEER,
+    volume: TickLayout => VOLUME,
+});
+
+word_layout!(pub(super) struct SiteDependency {
+    x: u32 => X,
+    y: u32 => Y,
+    ask: u32 => ASK,
+    stock: TickLayout => STOCK,
+    model: u32 => MODEL,
+});
+
+word_layout!(pub(super) struct ZoneDependency {
+    customers: CustomerZone => CUSTOMERS,
+    x: u32 => X,
+    y: u32 => Y,
+    model: u32 => MODEL,
+});
+
+word_layout!(pub(super) struct RouteFields {
+    routes: [Route; STORED_LISTINGS] => ROUTES,
+    owner: u32 => OWNER,
+    terms: [u32; BROKER_TERMS] => TERMS,
+    enabled: u32 => ENABLED,
+    partners: [PartnerDependency; PARTNER_CAP] => PARTNERS,
+    sites: [SiteDependency; DIRECT_LISTINGS] => SITES,
+    zones: [ZoneDependency; CUSTOMER_ZONES] => ZONES,
+    published: u32 => PUBLISHED,
+});
+
+const _: () = assert!(RouteFields::WORDS == CACHE_WORDS && Route::WORDS == LISTING_WORDS);
+const _: () = assert!(
+    FirmRow::COLUMNS == 0
+        && BrokerRow::FIELDS == 0
+        && Route::SELLER == 0
+        && PartnerDependency::PEER == 0
+        && ZoneDependency::CUSTOMERS == 0
+        && RouteFields::ROUTES == 0
+);
+
+#[cube]
+pub(in crate::simulation) fn firm_word(slot: usize, field: usize) -> usize {
+    slot / FIRM_LANES * (FirmRow::WORDS * FIRM_LANES) + field * FIRM_LANES + slot % FIRM_LANES
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation) struct PriceTable {
+    radius: u32,
+    blocks: u32,
+}
+
+#[cube]
+impl PriceTable {
+    pub fn new(config: &EconomyConfig) -> PriceTable {
+        PriceTable {
+            radius: config.search_radius,
+            blocks: ceildiv(config.actors - config.first_firm, FIRM_BLOCK),
+        }
+    }
+
+    pub fn base(&self) -> usize {
+        comptime!(crate::domain::wholesale::TRIP_FARES + 1 + REGIONS * REGIONS)
+            + self.radius as usize
+            + (self.blocks * FIRM_BLOCK) as usize * comptime!(crate::domain::wholesale::QUOTE_WORDS)
+    }
+
+    pub fn counter(&self, #[comptime] counter: Counter) -> usize {
+        self.base() + comptime!(counter as usize)
+    }
+
+    pub fn firm_field(&self, slot: usize, field: usize) -> usize {
+        self.base() + comptime!(HEADER) + firm_word(slot, field)
+    }
+
+    pub fn queue(&self) -> usize {
+        self.base()
+            + comptime!(HEADER)
+            + self.blocks as usize * comptime!(FIRM_BLOCK as usize * FirmRow::WORDS)
+    }
+
+    pub fn request_mask(&self) -> usize {
+        self.queue() + (self.blocks * FIRM_BLOCK) as usize
+    }
+
+    pub fn household_risk(&self, seller: u32) -> usize {
+        self.request_mask() + (self.blocks * comptime!(FIRM_BLOCK / u32::BITS) + seller) as usize
+    }
+}
+
+impl PriceTable {
+    pub(in crate::simulation) fn sized(radius: u32, firms: usize) -> Self {
+        Self {
+            radius,
+            blocks: firms.div_ceil(FIRM_BLOCK as usize) as u32,
+        }
+    }
+
+    pub(in crate::simulation) fn of(config: &configuration::Configuration) -> Self {
+        Self::sized(
+            config.search_radius,
+            (config.actors - config.first_firm) as usize,
+        )
+    }
+
+    pub(in crate::simulation) fn exchange_words(firms: usize, households: usize) -> usize {
+        let table = Self::sized(0, firms);
+        table.household_risk(households as u32) - table.base()
+    }
+
+    pub(in crate::simulation) fn firm_rows(self) -> usize {
+        self.firm_field(0, 0)
+    }
+
+    #[cfg(test)]
+    pub(in crate::simulation) fn column(self, slot: usize, column: Column) -> usize {
+        self.firm_field(slot, column as usize)
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation) struct BrokerTable {
+    map: usize,
+    brokers: u32,
+    words: u32,
+}
+
+#[cube]
+impl BrokerTable {
+    pub fn new(config: &EconomyConfig) -> BrokerTable {
+        BrokerTable {
+            map: broker_map_words((config.actors - config.first_firm) as usize),
+            brokers: config.brokers,
+            words: ceildiv(config.brokers, u32::BITS),
+        }
+    }
+
+    pub fn region_starts(&self) -> usize {
+        self.map
+    }
+
+    pub fn directory(&self) -> usize {
+        self.map + comptime!(REGIONS + 1)
+    }
+
+    pub fn active(&self) -> usize {
+        self.directory() + self.brokers as usize
+    }
+
+    pub fn ranks(&self) -> usize {
+        self.active() + self.words as usize
+    }
+
+    pub fn region_offsets(&self) -> usize {
+        self.active() + 2 * self.words as usize
+    }
+
+    pub fn members(&self) -> usize {
+        self.region_offsets() + comptime!(REGIONS + 1)
+    }
+
+    pub fn masks(&self) -> usize {
+        self.members() + self.brokers as usize
+    }
+
+    pub fn row(&self, slot: u32) -> usize {
+        self.masks() + self.brokers as usize + slot as usize * comptime!(BrokerRow::WORDS)
+    }
+
+    pub fn route_book(&self, slot: u32, good: u32) -> usize {
+        let stride = self.brokers as usize;
+        self.masks()
+            + stride
+            + stride
+                * (comptime!(BrokerRow::WORDS)
+                    + (good - 1) as usize * comptime!(RouteFields::WORDS))
+            + slot as usize
+    }
+}
+
+impl BrokerTable {
+    pub(in crate::simulation) const BROKER_WORDS: usize =
+        BrokerRow::WORDS + Good::COUNT * RouteFields::WORDS;
+
+    pub(in crate::simulation) fn sized(firms: usize, brokers: usize) -> Self {
+        Self {
+            map: broker_map_words(firms),
+            brokers: brokers as u32,
+            words: brokers.div_ceil(u32::BITS as usize) as u32,
+        }
+    }
+
+    pub(in crate::simulation) fn of(config: &configuration::Configuration) -> Self {
+        Self::sized(
+            (config.actors - config.first_firm) as usize,
+            config.broker_directory.actors.len(),
+        )
+    }
+
+    pub(in crate::simulation) fn length(self) -> usize {
+        self.row(0) + self.brokers as usize * Self::BROKER_WORDS
+    }
+
+    pub(in crate::simulation) fn rows(self) -> std::ops::Range<usize> {
+        self.row(0)..self.row(self.brokers)
+    }
+
+    pub(in crate::simulation) fn route_books(self, good: Good) -> std::ops::Range<usize> {
+        let start = self.route_book(0, good.word());
+        start..start + self.brokers as usize * RouteFields::WORDS
+    }
+}

@@ -10,7 +10,7 @@ pub(super) fn household_good(good: u32) -> bool {
 
 #[cube]
 fn household_risk(config: &EconomyConfig, seller: u32) -> usize {
-    request_mask(config) + (ceildiv(config.actors - config.first_firm, 256) * 8 + seller) as usize
+    PriceTable::new(config).household_risk(seller)
 }
 
 #[cube]
@@ -129,10 +129,7 @@ pub(in crate::simulation::economy::market::search) fn supply(
     } else {
         let flags = read(config, seller, comptime!(Column::LiveFlags));
         supply.quote = read(config, seller, comptime!(Column::LiveAsk));
-        supply.available = ticks(
-            read(config, seller, comptime!(Column::LiveStockLow)),
-            read(config, seller, comptime!(Column::LiveStockHigh)),
-        );
+        supply.available = read_wide(config, seller, comptime!(WideColumn::LiveStock));
         supply.offered = flags & 1 != 0;
         supply.producer = flags & 2 != 0;
     }
@@ -150,17 +147,11 @@ pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters,
     let risk = forecast(config, parameters, seller, stock);
     write(config, seller, risk, comptime!(Column::SupplierRisk));
     write(config, seller, supply.quote, comptime!(Column::LiveAsk));
-    write(
+    write_wide(
         config,
         seller,
-        supply.available.extract(LOW_WORD),
-        comptime!(Column::LiveStockLow),
-    );
-    write(
-        config,
-        seller,
-        supply.available.extract(HIGH_WORD),
-        comptime!(Column::LiveStockHigh),
+        supply.available,
+        comptime!(WideColumn::LiveStock),
     );
     write(
         config,

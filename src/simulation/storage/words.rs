@@ -313,6 +313,31 @@ pub fn write_tick_words(values: &mut [u32], word: usize, value: Ticks) {
     values[word + HIGH_WORD] = value.extract(HIGH_WORD);
 }
 
+#[cube]
+pub fn load_tick_pair(words: &[Atomic<u32>], at: usize, #[comptime] offset: usize) -> Ticks {
+    ticks(
+        words[at + offset].load(),
+        words[at + comptime!(offset + 1)].load(),
+    )
+}
+
+#[cube]
+pub fn store_tick_pair(words: &[Atomic<u32>], at: usize, #[comptime] offset: usize, value: Ticks) {
+    words[at + offset].store(value.extract(LOW_WORD));
+    words[at + comptime!(offset + 1)].store(value.extract(HIGH_WORD));
+}
+
+#[cube]
+pub fn read_wide_words(values: &[u32], word: usize) -> u64 {
+    u64::cast_from(values[word]) | (u64::cast_from(values[word + 1]) << 32)
+}
+
+#[cube]
+pub fn write_wide_words(values: &mut [u32], word: usize, value: u64) {
+    values[word] = value as u32;
+    values[word + 1] = (value >> 32) as u32;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
