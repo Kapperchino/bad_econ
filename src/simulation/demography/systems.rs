@@ -1,8 +1,13 @@
 use super::{
-    DemographyPolicy, OBSERVATION_METRICS, OBSERVATION_SHARDS, PersonLayout as P, PopulationModel,
-    Stage, WorkerRemapping,
+    DemographyPolicy, HouseholdRange, LIVING, NO_WORKER, OBSERVATION_SHARDS, PersonLayout as P,
+    PersonTotals as T, PopulationModel, Stage, WorkerRemapping,
 };
-use crate::domain::{Field, demography::Occupation, enterprise::EnterpriseState};
+use crate::domain::{
+    Field,
+    demography::{DeathCause, Occupation},
+    enterprise::EnterpriseState,
+};
+use crate::ledger::TickLayout;
 use crate::simulation::{
     economy::configuration::{EconomyConfig, Feature},
     storage::{
@@ -42,6 +47,16 @@ impl Kernel for HouseholdDemography {
     }
 }
 
+const BACKGROUND: u32 = DeathCause::Background as u32;
+const OCCUPATIONAL: u32 = DeathCause::Occupational as u32;
+const FAMINE: u32 = DeathCause::Famine as u32;
+const FAMINE_LOW: usize = T::FAMINE_EXPOSURE + TickLayout::LOW;
+const FAMINE_HIGH: usize = T::FAMINE_EXPOSURE + TickLayout::HIGH;
+const COLD_LOW: usize = T::COLD_EXPOSURE + TickLayout::LOW;
+const COLD_HIGH: usize = T::COLD_EXPOSURE + TickLayout::HIGH;
+const HEADER: usize = P::vector(P::IDENTITY);
+const STATUS: usize = P::vector(P::CAUSE);
+
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct PopulationInput {
     pub state: Box<[u32]>,
@@ -64,10 +79,10 @@ impl Kernel for PopulationCounting {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
             let base = index * P::WORDS;
-            let shard = index % OBSERVATION_SHARDS * OBSERVATION_METRICS;
+            let shard = index % OBSERVATION_SHARDS * T::WORDS;
             let cause = input.people[base + P::CAUSE];
-            if cause == 0 {
-                input.output[shard].fetch_add(1);
+            if cause == LIVING {
+                input.output[shard + T::LIVING].fetch_add(1);
                 let age = input.people[base + P::AGE];
                 let household = input.people[base + P::HOUSEHOLD];
                 let selected = ledger.number(Field::Worker, household) == index as u32;
@@ -105,43 +120,45 @@ impl Kernel for PopulationCounting {
                     code_word::<Occupation>(Occupation::Dependent),
                     category,
                 );
-                input.output[shard + 8 + category as usize].fetch_add(1);
-                input.output[shard + 1].fetch_add(u32::cast_from(dependent));
+                input.output[shard + T::OCCUPATIONS + category as usize].fetch_add(1);
+                input.output[shard + T::DEPENDENTS].fetch_add(u32::cast_from(dependent));
             } else {
                 match cause {
-                    1 => {
-                        input.output[shard + 2].fetch_add(1);
+                    BACKGROUND => {
+                        input.output[shard + comptime!(T::deaths(DeathCause::Background))]
+                            .fetch_add(1);
                     }
-                    2 => {
-                        input.output[shard + 3].fetch_add(1);
+                    OCCUPATIONAL => {
+                        input.output[shard + comptime!(T::deaths(DeathCause::Occupational))]
+                            .fetch_add(1);
                     }
-                    3 => {
-                        input.output[shard + 4].fetch_add(1);
+                    FAMINE => {
+                        input.output[shard + comptime!(T::deaths(DeathCause::Famine))].fetch_add(1);
                     }
                     _ => (),
                 }
             }
             let work = input.people[base + P::WORK];
             if work > 0 {
-                input.output[shard + 5].fetch_add(work);
+                input.output[shard + T::WORK].fetch_add(work);
             }
             let exposure = input.people[base + P::EXPOSURE];
             let mut famine_carry = 0u32;
             if exposure > 0 {
-                let previous = input.output[shard + 6].fetch_add(exposure);
+                let previous = input.output[shard + FAMINE_LOW].fetch_add(exposure);
                 famine_carry = u32::cast_from(exposure > u32::MAX - previous);
             }
             if famine_carry > 0 {
-                input.output[shard + 7].fetch_add(famine_carry);
+                input.output[shard + FAMINE_HIGH].fetch_add(famine_carry);
             }
             let cold_exposure = input.people[base + P::SEX_AND_COLD_EXPOSURE] >> 1;
             let mut cold_carry = 0u32;
             if cold_exposure > 0 {
-                let prior_cold = input.output[shard + 14].fetch_add(cold_exposure);
+                let prior_cold = input.output[shard + COLD_LOW].fetch_add(cold_exposure);
                 cold_carry = u32::cast_from(cold_exposure > u32::MAX - prior_cold);
             }
             if cold_carry > 0 {
-                input.output[shard + 15].fetch_add(cold_carry);
+                input.output[shard + COLD_HIGH].fetch_add(cold_carry);
             }
         }
     }
@@ -194,15 +211,16 @@ impl Kernel for WorkerRemappingSystem {
                     match comptime!(input.remapping) {
                         WorkerRemapping::Births => worker = start + selected - old_start,
                         WorkerRemapping::Formations => {
-                            worker = u32::new(comptime!(i64::from(u32::MAX)));
+                            worker = u32::new(comptime!(i64::from(NO_WORKER)));
                             let identity =
-                                input.previous_people[selected as usize * (P::WORDS / 4)];
+                                input.previous_people[selected as usize * P::VECTORS + HEADER];
                             for offset in 0..count {
                                 let person =
-                                    input.people[(start + offset) as usize * (P::WORDS / 4)];
-                                if person.extract(P::IDENTITY) == identity.extract(P::IDENTITY)
-                                    && person.extract(P::IDENTITY + 1)
-                                        == identity.extract(P::IDENTITY + 1)
+                                    input.people[(start + offset) as usize * P::VECTORS + HEADER];
+                                if person.extract(comptime!(P::lane(P::IDENTITY)))
+                                    == identity.extract(comptime!(P::lane(P::IDENTITY)))
+                                    && person.extract(comptime!(P::lane(P::IDENTITY) + 1))
+                                        == identity.extract(comptime!(P::lane(P::IDENTITY) + 1))
                                 {
                                     worker = start + offset;
                                 }
@@ -211,17 +229,17 @@ impl Kernel for WorkerRemappingSystem {
                     }
                 }
                 if old_count == 0 {
-                    worker = u32::new(comptime!(i64::from(u32::MAX)));
+                    worker = u32::new(comptime!(i64::from(NO_WORKER)));
                 }
-                if worker == u32::MAX && selected != u32::MAX {
+                if worker == NO_WORKER && selected != NO_WORKER {
                     for offset in 0..count {
-                        let header = input.people[(start + offset) as usize * (P::WORDS / 4)];
-                        let status = input.people[(start + offset) as usize * (P::WORDS / 4) + 1];
-                        let age = header.extract(P::AGE);
+                        let header = input.people[(start + offset) as usize * P::VECTORS + HEADER];
+                        let status = input.people[(start + offset) as usize * P::VECTORS + STATUS];
+                        let age = header.extract(comptime!(P::lane(P::AGE)));
                         let eligible = age >= input.minimum_age
                             && age < input.retirement_age
-                            && status.extract(P::CAUSE - 4) == 0;
-                        if eligible && worker == u32::MAX {
+                            && status.extract(comptime!(P::lane(P::CAUSE))) == LIVING;
+                        if eligible && worker == NO_WORKER {
                             worker = start + offset;
                         }
                     }
@@ -240,13 +258,15 @@ impl Kernel for PopulationTotals {
 
     fn execute(mut input: PopulationTotalsInput) {
         let metric = ABSOLUTE_POS;
-        if metric < OBSERVATION_METRICS && metric != 7 && metric != 15 {
+        if metric < T::WORDS && metric != FAMINE_HIGH && metric != COLD_HIGH {
             input.output[metric] = input.sums[metric] as u32;
-            if metric == 6 {
-                input.output[7usize] = ((input.sums[6usize] >> 32) + input.sums[7usize]) as u32;
+            if metric == FAMINE_LOW {
+                input.output[FAMINE_HIGH] =
+                    ((input.sums[FAMINE_LOW] >> 32) + input.sums[FAMINE_HIGH]) as u32;
             }
-            if metric == 14 {
-                input.output[15usize] = ((input.sums[14usize] >> 32) + input.sums[15usize]) as u32;
+            if metric == COLD_LOW {
+                input.output[COLD_HIGH] =
+                    ((input.sums[COLD_LOW] >> 32) + input.sums[COLD_HIGH]) as u32;
             }
         }
     }
@@ -302,8 +322,10 @@ impl Kernel for BirthRanges {
             if CUBE_POS > 0 {
                 offset += input.scratch[input.births.len() + CUBE_POS - 1];
             }
-            input.ranges[actor * 2] = input.old[actor * 2] + offset;
-            input.ranges[actor * 2 + 1] = input.old[actor * 2 + 1] + birth;
+            input.ranges[actor * HouseholdRange::WORDS + HouseholdRange::START] =
+                input.old[actor * HouseholdRange::WORDS + HouseholdRange::START] + offset;
+            input.ranges[actor * HouseholdRange::WORDS + HouseholdRange::COUNT] =
+                input.old[actor * HouseholdRange::WORDS + HouseholdRange::COUNT] + birth;
         }
     }
 }
@@ -375,11 +397,14 @@ impl Kernel for PopulationGrowth {
 
     fn execute(mut input: PopulationGrowthInput) {
         let index = ABSOLUTE_POS;
-        if index < input.people as usize * (P::WORDS / 4) {
-            let person = index / (P::WORDS / 4);
-            let household = input.source[person * (P::WORDS / 4)].extract(P::HOUSEHOLD) as usize;
-            let offset = input.new_ranges[household * 2] - input.old_ranges[household * 2];
-            let destination = index + offset as usize * (P::WORDS / 4);
+        if index < input.people as usize * P::VECTORS {
+            let person = index / P::VECTORS;
+            let household = input.source[person * P::VECTORS + HEADER]
+                .extract(comptime!(P::lane(P::HOUSEHOLD))) as usize;
+            let offset = input.new_ranges
+                [household * HouseholdRange::WORDS + HouseholdRange::START]
+                - input.old_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
+            let destination = index + offset as usize * P::VECTORS;
             let value = input.source[index];
             let mut copies = PopulationCopies::new(&mut input.target, &mut input.audited);
             copies.write(destination, value);
@@ -407,25 +432,35 @@ impl Kernel for NewbornInitialization {
     fn execute(mut input: NewbornInput) {
         let household = ABSOLUTE_POS;
         if household < input.births.len() && input.births[household] > 0 {
-            let start = input.old_ranges[household * 2];
-            let count = input.old_ranges[household * 2 + 1];
-            let destination = input.new_ranges[household * 2];
-            let base = (destination + count) as usize * (P::WORDS / 4);
+            let start = input.old_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
+            let count = input.old_ranges[household * HouseholdRange::WORDS + HouseholdRange::COUNT];
+            let destination =
+                input.new_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
+            let base = (destination + count) as usize * P::VECTORS;
             let identity = plus(
                 ticks(input.next_low, input.next_high),
                 ticks(destination - start, 0),
             )
             .value;
             let mut header = Vector::<u32, Const<4>>::new(0);
-            header.insert(P::IDENTITY, identity.extract(0usize));
-            header.insert(P::IDENTITY + 1, identity.extract(1usize));
-            header.insert(P::HOUSEHOLD, household as u32);
+            header.insert(
+                comptime!(P::lane(P::IDENTITY)),
+                identity.extract(TickLayout::LOW),
+            );
+            header.insert(
+                comptime!(P::lane(P::IDENTITY) + 1),
+                identity.extract(TickLayout::HIGH),
+            );
+            header.insert(comptime!(P::lane(P::HOUSEHOLD)), household as u32);
             let mut status = Vector::<u32, Const<4>>::new(0);
-            status.insert(P::SEX_AND_COLD_EXPOSURE - 4, input.births[household] - 1);
+            status.insert(
+                comptime!(P::lane(P::SEX_AND_COLD_EXPOSURE)),
+                input.births[household] - 1,
+            );
             let mut copies = PopulationCopies::new(&mut input.target, &mut input.audited);
-            copies.write(base, header);
-            copies.write(base + 1, status);
-            copies.write(base + 2, Vector::new(0));
+            copies.write(base + HEADER, header);
+            copies.write(base + STATUS, status);
+            copies.write(base + comptime!(P::vector(P::WORK)), Vector::new(0));
         }
     }
 }
