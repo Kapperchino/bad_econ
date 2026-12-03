@@ -38,6 +38,8 @@ use crate::simulation::storage::codes::{Code, KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
+const ENTRY_CAPITAL: u32 = 10_000;
+
 fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
     match kind {
         ActorKind::Firm(Good::Housing) => 0,
@@ -173,7 +175,7 @@ fn requests(
             && !equal(living, zero())
             && equal(invested, zero())
             && equal(arrears, zero())
-            && !lt(capital, ticks(10_000, 0));
+            && !lt(capital, ticks(ENTRY_CAPITAL, 0));
         let mut proposal = 0;
         let review = !equal(target, zero()) || (day + actor) % 30 == 0;
         if eligible && review {

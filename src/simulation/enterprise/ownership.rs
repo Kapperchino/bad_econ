@@ -53,6 +53,52 @@ struct ShareAccount {
     units: u32,
 }
 
+impl ShareAccount {
+    fn parties(&self) -> [usize; 2] {
+        [self.firm, self.household]
+    }
+}
+
+struct ShareIndex {
+    offsets: Vec<u32>,
+    entries: Vec<u32>,
+}
+
+impl ShareIndex {
+    fn new(accounts: &[ShareAccount], actors: usize) -> Result<Self> {
+        let count = u32::try_from(
+            accounts
+                .len()
+                .checked_mul(2)
+                .context("too many share accounts")?,
+        )?;
+        let counts = accounts.iter().flat_map(ShareAccount::parties).fold(
+            vec![0u32; actors],
+            |mut counts, actor| {
+                counts[actor] += 1;
+                counts
+            },
+        );
+        let offsets = std::iter::once(0)
+            .chain(counts.iter().scan(0u32, |end, &count| {
+                *end += count;
+                Some(*end)
+            }))
+            .collect::<Vec<_>>();
+        let (entries, _) = accounts.iter().enumerate().fold(
+            (vec![0; count as usize], offsets.clone()),
+            |(mut entries, mut cursors), (index, account)| {
+                for actor in account.parties() {
+                    entries[cursors[actor] as usize] = index as u32;
+                    cursors[actor] += 1;
+                }
+                (entries, cursors)
+            },
+        );
+        Ok(Self { offsets, entries })
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DistributionShare {
@@ -70,45 +116,28 @@ pub(in crate::simulation) struct OwnershipRuntime {
 impl OwnershipRuntime {
     pub fn new(device: &Device, state: &State) -> Result<Self> {
         let actors = IdentityIndex::new(state.actors.identities());
-        let mut accounts = Vec::new();
-        for ownership in &state.ownership {
-            let firm = actors
-                .actor(ownership.firm)
-                .context("missing ownership firm")?;
-            for share in &ownership.shares {
-                let household = actors
-                    .actor(share.household)
-                    .context("missing shareholder")?;
-                accounts.push(ShareAccount {
-                    firm,
-                    household,
-                    units: share.units,
-                });
-            }
-        }
-        let count = u32::try_from(
-            accounts
-                .len()
-                .checked_mul(2)
-                .context("too many share accounts")?,
-        )?;
-        let mut offsets = vec![0u32; state.actors.len() + 1];
-        for account in &accounts {
-            offsets[account.firm + 1] += 1;
-            offsets[account.household + 1] += 1;
-        }
-        for actor in 0..state.actors.len() {
-            offsets[actor + 1] += offsets[actor];
-        }
-        let mut entries = vec![0; count as usize];
-        for (index, account) in accounts.iter().enumerate() {
-            for actor in [account.firm, account.household] {
-                entries[offsets[actor] as usize] = index as u32;
-                offsets[actor] += 1;
-            }
-        }
-        offsets.rotate_right(1);
-        offsets[0] = 0;
+        let accounts = state
+            .ownership
+            .iter()
+            .try_fold(Vec::new(), |accounts, ownership| {
+                let firm = actors
+                    .actor(ownership.firm)
+                    .context("missing ownership firm")?;
+                ownership
+                    .shares
+                    .iter()
+                    .try_fold(accounts, |mut accounts, share| {
+                        accounts.push(ShareAccount {
+                            firm,
+                            household: actors
+                                .actor(share.household)
+                                .context("missing shareholder")?,
+                            units: share.units,
+                        });
+                        anyhow::Ok(accounts)
+                    })
+            })?;
+        let index = ShareIndex::new(&accounts, state.actors.len())?;
         let shares = accounts
             .iter()
             .map(|account| {
@@ -127,8 +156,8 @@ impl OwnershipRuntime {
                     .map(|account| account.household as u32)
                     .collect::<Vec<_>>(),
             ),
-            offsets: device.tensor(&offsets),
-            entries: device.tensor(&entries),
+            offsets: device.tensor(&index.offsets),
+            entries: device.tensor(&index.entries),
         })
     }
     pub fn distribute(

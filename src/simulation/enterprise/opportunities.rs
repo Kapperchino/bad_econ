@@ -1,6 +1,9 @@
+use super::ENTRY_CAPITAL;
 use crate::domain::{
-    Field, Good,
+    Field, Good, Scenario, State, Technique,
     enterprise::{EnterpriseModel, EnterpriseState},
+    food::FlourMill,
+    industry::Recipe,
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
@@ -8,7 +11,10 @@ use crate::simulation::storage::codes::good_word;
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
+use anyhow::{Context, anyhow};
 use cubecl::prelude::*;
+
+const NO_QUOTE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum EntryQuoteMode {
@@ -21,8 +27,8 @@ pub(in crate::simulation) struct EntryPlan {
     pub owner: usize,
     pub good: Good,
     pub position: crate::domain::Position,
-    pub model: crate::domain::enterprise::EnterpriseModel,
-    pub recipe: crate::domain::industry::Recipe,
+    pub model: EnterpriseModel,
+    pub recipe: Recipe,
     pub price: u64,
     pub first_cost: u64,
     pub second_cost: u64,
@@ -31,143 +37,167 @@ pub(in crate::simulation) struct EntryPlan {
 
 impl EntryPlan {
     pub fn new(
-        state: &crate::domain::State,
-        scenario: &crate::domain::Scenario,
+        state: &State,
+        scenario: &Scenario,
         owner: usize,
         request: RequestWord,
     ) -> anyhow::Result<Self> {
-        use crate::domain::{Technique, enterprise::EnterpriseModel, industry::Recipe};
-        use anyhow::{Context, anyhow};
-        let config = scenario.config();
-        let first_cost = state.get(Field::ReplacementCost, owner);
         let plan = match request.kind() {
-            Some(RequestKind::Produce) => {
-                let good = Good::try_from(request.bits())?;
-                Self {
-                    owner,
-                    good,
-                    position: state.actors.at(owner).position,
-                    model: EnterpriseModel::Producer,
-                    recipe: match good {
-                        Good::Flour if config.historical_mills() => {
-                            crate::domain::food::FlourMill::TraditionalWindmill.recipe(config)
-                        }
-                        _ => Recipe {
-                            technique: Technique::new(240, 20, 20)?,
-                            inputs: good.inputs(),
-                        },
-                    },
-                    mill_steam_access: 0,
-                    price: state
-                        .get(Field::Price, owner)
-                        .max(u64::from(config.prices[2])),
-                    first_cost,
-                    second_cost: 0,
-                }
-            }
+            Some(RequestKind::Produce) => Self::producing(state, scenario, owner, request)?,
             Some(
-                RequestKind::ProducerEntry
+                kind @ (RequestKind::ProducerEntry
                 | RequestKind::DistributorEntry
-                | RequestKind::StoreEntry,
-            ) => {
-                let source = request
-                    .checked_target()
-                    .context("missing enterprise reference")?;
-                let actor = state
-                    .actors
-                    .get(source)
-                    .context("unknown enterprise reference")?;
-                let output = actor.kind.good().context("unknown enterprise output")?;
-                let model = match request.kind() {
-                    Some(RequestKind::ProducerEntry) => EnterpriseModel::Producer,
-                    Some(RequestKind::DistributorEntry) => EnterpriseModel::Distributor,
-                    _ => EnterpriseModel::Store,
-                };
-                let good = match (model, output) {
-                    (EnterpriseModel::Store, Good::Grain) => Good::Bread,
-                    _ => output,
-                };
-                let recipe = match model {
-                    EnterpriseModel::Distributor | EnterpriseModel::Store => Recipe {
-                        technique: Technique::new(60, 0, 24)?,
-                        inputs: [None, None],
-                    },
-                    EnterpriseModel::Producer
-                        if good == Good::Flour && config.historical_mills() =>
-                    {
-                        crate::domain::food::FlourMill::TraditionalWindmill.recipe(config)
-                    }
-                    EnterpriseModel::Producer => {
-                        let input = |field| match state.get(field, source) {
-                            0 => Ok(None),
-                            index => Good::try_from(index as u32).map(Some),
-                        };
-                        Recipe {
-                            technique: Technique::new(
-                                state.get(Field::BasicLaborMinutes, source) as u32,
-                                state.get(Field::BasicInputTicks, source) as u32,
-                                state.get(Field::BasicOutputTicks, source) as u32,
-                            )?,
-                            inputs: [
-                                input(Field::BasicFirstInput)?,
-                                input(Field::BasicSecondInput)?,
-                            ],
-                        }
-                    }
-                };
-                Self {
-                    owner,
-                    good,
-                    position: match model {
-                        EnterpriseModel::Producer => actor.position,
-                        EnterpriseModel::Distributor | EnterpriseModel::Store => {
-                            state.actors.at(owner).position
-                        }
-                    },
-                    model,
-                    recipe,
-                    price: match model {
-                        EnterpriseModel::Producer => state.get(Field::Price, source),
-                        EnterpriseModel::Distributor | EnterpriseModel::Store => {
-                            first_cost * 1250 / 1000
-                                + u64::from(
-                                    60 * config.wage
-                                        + config.rent.map_or(0, |rent| rent.firm_daily),
-                                )
-                                .div_ceil(24)
-                        }
-                    },
-                    first_cost,
-                    second_cost: state.get(Field::SecondInputCost, owner),
-                    mill_steam_access: match (model, good) {
-                        (EnterpriseModel::Producer, Good::Flour) => {
-                            state.get(Field::MillSteamAccess, source)
-                        }
-                        _ => 0,
-                    },
-                }
-            }
+                | RequestKind::StoreEntry),
+            ) => Self::sourced(state, scenario, owner, request, sourced_model(kind))?,
             _ => Err(anyhow!("unsupported enterprise entry request"))?,
         };
-        match state.actors.kind(owner).is_household()
-            && state.get(Field::Cash, owner) >= 10_000
-            && state.get(Field::RentArrears, owner) == 0
-            && config.property.as_ref().is_none_or(|property| {
-                property.region(plan.position).is_ok_and(|region| {
-                    property.regions[region].landowner == state.actors.at(owner).identity
-                })
+        plan.admitted(state, scenario)
+    }
+
+    fn producing(
+        state: &State,
+        scenario: &Scenario,
+        owner: usize,
+        request: RequestWord,
+    ) -> anyhow::Result<Self> {
+        let config = scenario.config();
+        let good = Good::try_from(request.bits())?;
+        Ok(Self {
+            owner,
+            good,
+            position: state.actors.at(owner).position,
+            model: EnterpriseModel::Producer,
+            recipe: match good {
+                Good::Flour if config.historical_mills() => {
+                    FlourMill::TraditionalWindmill.recipe(config)
+                }
+                _ => Recipe {
+                    technique: Technique::new(240, 20, 20)?,
+                    inputs: good.inputs(),
+                },
+            },
+            mill_steam_access: 0,
+            price: state
+                .get(Field::Price, owner)
+                .max(u64::from(config.prices[2])),
+            first_cost: state.get(Field::ReplacementCost, owner),
+            second_cost: 0,
+        })
+    }
+
+    fn sourced(
+        state: &State,
+        scenario: &Scenario,
+        owner: usize,
+        request: RequestWord,
+        model: EnterpriseModel,
+    ) -> anyhow::Result<Self> {
+        let config = scenario.config();
+        let first_cost = state.get(Field::ReplacementCost, owner);
+        let source = request
+            .checked_target()
+            .context("missing enterprise reference")?;
+        let actor = state
+            .actors
+            .get(source)
+            .context("unknown enterprise reference")?;
+        let output = actor.kind.good().context("unknown enterprise output")?;
+        let good = match (model, output) {
+            (EnterpriseModel::Store, Good::Grain) => Good::Bread,
+            _ => output,
+        };
+        let recipe = match model {
+            EnterpriseModel::Distributor | EnterpriseModel::Store => Recipe {
+                technique: Technique::new(60, 0, 24)?,
+                inputs: [None, None],
+            },
+            EnterpriseModel::Producer if good == Good::Flour && config.historical_mills() => {
+                FlourMill::TraditionalWindmill.recipe(config)
+            }
+            EnterpriseModel::Producer => {
+                let input = |field| match state.get(field, source) {
+                    0 => Ok(None),
+                    index => Good::try_from(index as u32).map(Some),
+                };
+                Recipe {
+                    technique: Technique::new(
+                        state.get(Field::BasicLaborMinutes, source) as u32,
+                        state.get(Field::BasicInputTicks, source) as u32,
+                        state.get(Field::BasicOutputTicks, source) as u32,
+                    )?,
+                    inputs: [
+                        input(Field::BasicFirstInput)?,
+                        input(Field::BasicSecondInput)?,
+                    ],
+                }
+            }
+        };
+        Ok(Self {
+            owner,
+            good,
+            position: match model {
+                EnterpriseModel::Producer => actor.position,
+                EnterpriseModel::Distributor | EnterpriseModel::Store => {
+                    state.actors.at(owner).position
+                }
+            },
+            model,
+            recipe,
+            price: match model {
+                EnterpriseModel::Producer => state.get(Field::Price, source),
+                EnterpriseModel::Distributor | EnterpriseModel::Store => {
+                    first_cost * 1250 / 1000
+                        + u64::from(
+                            60 * config.wage + config.rent.map_or(0, |rent| rent.firm_daily),
+                        )
+                        .div_ceil(24)
+                }
+            },
+            first_cost,
+            second_cost: state.get(Field::SecondInputCost, owner),
+            mill_steam_access: match (model, good) {
+                (EnterpriseModel::Producer, Good::Flour) => {
+                    state.get(Field::MillSteamAccess, source)
+                }
+                _ => 0,
+            },
+        })
+    }
+
+    fn landowner_site(&self, state: &State, scenario: &Scenario) -> bool {
+        scenario.config().property.as_ref().is_none_or(|property| {
+            property.region(self.position).is_ok_and(|region| {
+                property.regions[region].landowner == state.actors.at(self.owner).identity
             })
+        })
+    }
+
+    fn admitted(self, state: &State, scenario: &Scenario) -> anyhow::Result<Self> {
+        let config = scenario.config();
+        let owner = self.owner;
+        match state.actors.kind(owner).is_household()
+            && state.get(Field::Cash, owner) >= u64::from(ENTRY_CAPITAL)
+            && state.get(Field::RentArrears, owner) == 0
+            && self.landowner_site(state, scenario)
             && (u64::from(config.minimum_price)..=u64::from(config.maximum_price))
-                .contains(&plan.price)
+                .contains(&self.price)
         {
-            true => Ok(plan),
+            true => Ok(self),
             false => Err(anyhow!(
                 "enterprise entry lacks invested funds or a valid quote: owner {owner}, cash {}, arrears {}, quote {}",
                 state.get(Field::Cash, owner),
                 state.get(Field::RentArrears, owner),
-                plan.price,
+                self.price,
             )),
         }
+    }
+}
+
+fn sourced_model(kind: RequestKind) -> EnterpriseModel {
+    match kind {
+        RequestKind::ProducerEntry => EnterpriseModel::Producer,
+        RequestKind::DistributorEntry => EnterpriseModel::Distributor,
+        _ => EnterpriseModel::Store,
     }
 }
 
@@ -230,7 +260,7 @@ fn input_price(
     day: u32,
 ) -> u32 {
     let config = economy.ledger.config;
-    let mut price = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut price = u32::new(comptime!(i64::from(NO_QUOTE)));
     if good == 0 {
         price = 0;
     }
@@ -336,7 +366,7 @@ pub(in crate::simulation) fn discover(
                 let second = entry_quote(
                     &*economy, spatial, quotes, source, inputs, day, 1, quote_mode,
                 );
-                if first < u32::MAX && second < u32::MAX {
+                if first < NO_QUOTE && second < NO_QUOTE {
                     let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
                     let seasonal = config.home.harvest_days < 365
