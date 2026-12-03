@@ -91,6 +91,14 @@ impl MarketProposal {
     }
 }
 
+#[derive(CubeType)]
+struct Candidate {
+    seller: u32,
+    quantity: Ticks,
+    trip: u32,
+    score: Ticks,
+}
+
 #[allow(
     clippy::collapsible_match,
     reason = "CubeCL uses explicit runtime branches"
@@ -120,10 +128,12 @@ pub(in crate::simulation::economy) fn propose(
         let good = parameters.traded_good();
         let mut wanted = ticks(0u32, 0u32);
         let mut seen_supply = false;
-        let mut empty_seller = no_actor();
-        let mut empty_quantity = zero();
-        let mut empty_trip = 0u32;
-        let mut empty_score = ticks(u32::MAX, u32::MAX);
+        let mut empty = Candidate {
+            seller: no_actor(),
+            quantity: zero(),
+            trip: 0u32,
+            score: ticks(u32::MAX, u32::MAX),
+        };
         let mut missing_supply = false;
         let mut purchasing_power = economy.ledger.value(Field::Cash, id);
         match market {
@@ -339,12 +349,12 @@ pub(in crate::simulation::economy) fn propose(
                                             && !offered
                                             && quote > 0
                                             && !equal(affordable, zero())
-                                            && lt(score, empty_score)
+                                            && lt(score, empty.score)
                                         {
-                                            empty_seller = firm;
-                                            empty_quantity = affordable;
-                                            empty_trip = dist;
-                                            empty_score = score;
+                                            empty.seller = firm;
+                                            empty.quantity = affordable;
+                                            empty.trip = dist;
+                                            empty.score = score;
                                         }
                                         let amount = minimum(
                                             minimum(
@@ -401,10 +411,10 @@ pub(in crate::simulation::economy) fn propose(
                 y += 1;
             }
         }
-        if chosen == NO_ACTOR && empty_seller != NO_ACTOR {
-            chosen = empty_seller;
-            quantity = empty_quantity;
-            trip = empty_trip;
+        if chosen == NO_ACTOR && empty.seller != NO_ACTOR {
+            chosen = empty.seller;
+            quantity = empty.quantity;
+            trip = empty.trip;
             missing_supply = true;
         }
         if comptime!(market == MarketFlag::Household) {
