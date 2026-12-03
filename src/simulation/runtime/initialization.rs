@@ -189,6 +189,7 @@ impl Simulation {
             procurement_profile: None,
             matching_round: 0,
             provisioning: Provisioning::Standard,
+            lanes: Default::default(),
         };
         simulation.snapshot = simulation.observe()?;
         simulation.copy_audited(CopyDirection::Save)?;

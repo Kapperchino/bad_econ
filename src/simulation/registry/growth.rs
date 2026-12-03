@@ -95,7 +95,7 @@ impl Simulation {
         let stride = allocation.stride;
         let state = batch.grow(&self.device, &self.state, self.scenario.fields(), stride);
         checkpoint("GrowState");
-        let settlement = registry::settlement::SettlementBatch::new(
+        let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
             &self.scenario,
             &batch.metadata,
@@ -110,30 +110,38 @@ impl Simulation {
             actors.extend(metadata.actors.iter_from(actors.len()));
             metadata.actors = actors;
         }
-        if let Some(batch) = &settlement {
+        if let Some(batch) = &mut settlement {
             batch.update_owners(&mut metadata.actors);
-            if let Some(companies) = &batch.companies {
-                metadata.companies.clone_from(companies);
+            if let Some(companies) = batch.companies.take() {
+                metadata.companies = companies;
             }
-        }
-        if let Some(ownership) = settlement
-            .as_ref()
-            .and_then(|batch| batch.ownership.as_ref())
-        {
-            metadata.ownership = ownership.clone();
+            if let Some(ownership) = batch.ownership.take() {
+                metadata.ownership = ownership;
+            }
         }
         let rental_changes = plan
             .changed_rentals(settlement.as_ref())
             .collect::<Vec<_>>();
         let started = Instant::now();
-        let mut config = self.config.updated_for_registry(
-            &self.device,
-            &self.scenario,
-            &self.metadata.actors,
-            &metadata,
-            &rental_changes,
-            &batch.brokers,
-        );
+        let (mut config, runtimes) = std::thread::scope(|scope| {
+            let runtimes =
+                scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
+            let config = self.config.updated_for_registry(
+                &self.device,
+                &self.scenario,
+                &self.metadata.actors,
+                &metadata,
+                &rental_changes,
+                &batch.brokers,
+            );
+            (config, joined(runtimes))
+        });
+        let RegistryRuntimes {
+            ownership,
+            management,
+            audit,
+            scenario,
+        } = runtimes?;
         config.set_state_stride(&self.device, stride as u32);
         if std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
             eprintln!(
@@ -189,9 +197,7 @@ impl Simulation {
             .as_ref()
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
-        let ownership = Some(ownership::OwnershipRuntime::new(&self.device, &metadata)?);
-        let management = management::EnterpriseManagement::new(&self.device, &metadata);
-        let audit = economy::accounting::audit::AuditBuffers::new(&self.device, &metadata.actors);
+
         checkpoint("Miscellaneous");
         let searches = self.searches.resized(&self.device, &metadata.actors);
         let work = self.work.resized(
@@ -201,7 +207,7 @@ impl Simulation {
             config.separate_stores,
         );
         let mut next = Self {
-            scenario: self.scenario.clone(),
+            scenario,
             device: self.device.clone(),
             status: self.status.clone(),
             snapshot: self.snapshot.clone(),
@@ -254,6 +260,7 @@ impl Simulation {
             procurement_profile: None,
             matching_round: self.matching_round,
             provisioning: self.provisioning,
+            lanes: std::mem::take(&mut self.lanes),
         };
         checkpoint("Buffers");
         next.device.clear_except_fault(&next.control);
@@ -295,4 +302,38 @@ impl Simulation {
         checkpoint("RegistryCommit");
         Ok(())
     }
+}
+
+struct RegistryRuntimes {
+    ownership: Option<ownership::OwnershipRuntime>,
+    management: management::EnterpriseManagement,
+    audit: economy::accounting::audit::AuditBuffers,
+    scenario: crate::simulation::Scenario,
+}
+
+impl RegistryRuntimes {
+    fn new(
+        device: &crate::simulation::Device,
+        scenario: &crate::simulation::Scenario,
+        metadata: &crate::domain::State,
+    ) -> Result<Self> {
+        std::thread::scope(|scope| {
+            let ownership = scope.spawn(|| ownership::OwnershipRuntime::new(device, metadata));
+            let management = scope.spawn(|| management::EnterpriseManagement::new(device, metadata));
+            let cloned = scope.spawn(|| scenario.clone());
+            let audit = economy::accounting::audit::AuditBuffers::new(device, &metadata.actors);
+            Ok(Self {
+                ownership: Some(joined(ownership)?),
+                management: joined(management),
+                audit,
+                scenario: joined(cloned),
+            })
+        })
+    }
+}
+
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }

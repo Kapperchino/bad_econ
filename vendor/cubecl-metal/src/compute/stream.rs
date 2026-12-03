@@ -251,6 +251,8 @@ pub struct MetalQueue {
     max_submitted_ops: usize,
     in_flight: std::collections::VecDeque<(u64, usize)>,
     idle_ops_per_batch: usize,
+    shallow_ops_per_batch: usize,
+    deep_ops_per_batch: usize,
     /// The profile windows open on this stream, and the command buffers they measure.
     pub profile_windows: ProfileWindows,
     /// The first GPU-time fault a completed command buffer reported, sticky
@@ -364,22 +366,28 @@ impl MetalQueue {
     pub fn encoded(&mut self, ops: usize, bytes: usize) {
         self.batch_ops += ops;
         self.batch_bytes += bytes;
-        let threshold = match self.batch_ops >= self.idle_ops_per_batch && self.idle() {
-            true => self.idle_ops_per_batch,
-            false => self.max_ops_per_batch,
+        let pending = self.event_counter - self.shared_event.signaledValue().min(self.event_counter);
+        let threshold = match pending {
+            0 => self.idle_ops_per_batch,
+            1 => self.shallow_ops_per_batch,
+            2 => self.deep_ops_per_batch,
+            _ => self.max_ops_per_batch,
         };
         if self.batch_ops >= threshold {
             self.flush();
         }
     }
 
-    fn idle(&self) -> bool {
-        self.shared_event.signaledValue() >= self.event_counter
-    }
-
     /// Commit the open batch — or an empty command buffer when none is open —
     /// signalling an event once everything submitted so far has run.
     pub fn flush(&mut self) -> MetalEvent {
+        if self.batch.is_none() {
+            return MetalEvent::new(
+                self.shared_event.clone(),
+                self.event_counter,
+                self.fault.clone(),
+            );
+        }
         self.event_counter += 1;
         let signal_value = self.event_counter;
         let signal = (self.shared_event.clone(), signal_value);
@@ -389,6 +397,7 @@ impl MetalQueue {
             None => Batch::open(&self.queue),
         };
         let command_buffer = batch.commit(signal, self.fault.clone());
+        ACTIVITY.store(activity_clock(), std::sync::atomic::Ordering::Relaxed);
 
         let ops_in_batch = self.batch_ops;
 
@@ -743,6 +752,8 @@ impl EventStreamBackend for MetalStreamBackend {
     type Event = MetalEvent;
 
     fn create_stream(&self) -> Result<Self::Stream, ServerError> {
+        static KEEPALIVE: std::sync::Once = std::sync::Once::new();
+        KEEPALIVE.call_once(|| KeepAlive::start(&self.device));
         let queue = (*self.device)
             .newCommandQueue()
             .expect("Failed to create command queue");
@@ -792,7 +803,9 @@ impl EventStreamBackend for MetalStreamBackend {
                 submitted_ops: 0,
                 max_submitted_ops,
                 in_flight: std::collections::VecDeque::new(),
-                idle_ops_per_batch: 8,
+                idle_ops_per_batch: 2,
+                shallow_ops_per_batch: 8,
+                deep_ops_per_batch: 24,
                 profile_windows: ProfileWindows::default(),
                 fault: Arc::new(Mutex::new(None)),
             })),
@@ -826,5 +839,102 @@ impl EventStreamBackend for MetalStreamBackend {
 
     fn wait_event_sync(event: Self::Event) -> Result<(), ServerError> {
         event.wait_sync()
+    }
+}
+
+
+static ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn activity_clock() -> u64 {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+enum Heat {
+    Quiet,
+    Busy,
+}
+
+struct KeepAlive {
+    pipeline: Retained<ProtocolObject<dyn objc2_metal::MTLComputePipelineState>>,
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+}
+
+unsafe impl Send for KeepAlive {}
+
+impl KeepAlive {
+    const ITERATIONS: u32 = 100_000;
+    const IDLE_AFTER_MICROS: u64 = 10_000;
+    const SOURCE: &'static str = "#include <metal_stdlib>\nusing namespace metal;\nkernel void keepalive(device uint* out [[buffer(0)]], constant uint& n [[buffer(1)]]) {\n    uint x = 1;\n    for (uint i = 0; i < n; i++) { x = x * 1664525u + 1013904223u; }\n    if (x == 7) { out[0] = x; }\n}\n";
+
+    fn new(device: &Retained<ProtocolObject<dyn MTLDevice>>) -> Option<Self> {
+        use objc2_metal::MTLLibrary;
+        let source = objc2_foundation::NSString::from_str(Self::SOURCE);
+        let library = device.newLibraryWithSource_options_error(&source, None).ok()?;
+        let function =
+            library.newFunctionWithName(&objc2_foundation::NSString::from_str("keepalive"))?;
+        Some(Self {
+            pipeline: device
+                .newComputePipelineStateWithFunction_error(&function)
+                .ok()?,
+            buffer: device.newBufferWithLength_options(16, MTLResourceOptions::StorageModeShared)?,
+            queue: device.newCommandQueue()?,
+        })
+    }
+
+    fn heat() -> Heat {
+        let idle = activity_clock()
+            .saturating_sub(ACTIVITY.load(std::sync::atomic::Ordering::Relaxed));
+        match idle > Self::IDLE_AFTER_MICROS {
+            true => Heat::Quiet,
+            false => Heat::Busy,
+        }
+    }
+
+    fn submit(&self) -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        let command_buffer = self.queue.commandBuffer()?;
+        let encoder = command_buffer.computeCommandEncoder()?;
+        encoder.setComputePipelineState(&self.pipeline);
+        unsafe {
+            encoder.setBuffer_offset_atIndex(Some(&self.buffer), 0, 0);
+            encoder.setBytes_length_atIndex(NonNull::from(&Self::ITERATIONS).cast(), 4, 1);
+        }
+        let one = MTLSize {
+            width: 1,
+            height: 1,
+            depth: 1,
+        };
+        encoder.dispatchThreadgroups_threadsPerThreadgroup(one, one);
+        encoder.endEncoding();
+        command_buffer.commit();
+        Some(command_buffer)
+    }
+
+    fn pause() -> Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        std::thread::sleep(std::time::Duration::from_micros(500));
+        None
+    }
+
+    fn run(self) {
+        let mut previous: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>> = None;
+        loop {
+            let next = match Self::heat() {
+                Heat::Quiet => Self::pause(),
+                Heat::Busy => self.submit().or_else(Self::pause),
+            };
+            if let Some(previous) = previous.take() {
+                previous.waitUntilCompleted();
+            }
+            previous = next;
+        }
+    }
+
+    fn start(device: &Retained<ProtocolObject<dyn MTLDevice>>) {
+        if let Some(keepalive) = Self::new(device) {
+            let _ = std::thread::Builder::new()
+                .name("metal-keepalive".into())
+                .spawn(move || keepalive.run());
+        }
     }
 }

@@ -487,3 +487,30 @@ impl HeatingDemand {
         ledger.set_number(Field::HeatingServed, household, served);
     }
 }
+
+#[cube]
+pub(in crate::simulation::economy) fn cap_fuel_order(
+    ledger: &Ledger<'_>,
+    proposals: &mut [u32],
+    control: &[Atomic<u32>],
+    parameters: &EconomyParameters,
+    household: u32,
+) {
+    use crate::simulation::storage::layout::ProposalLayout;
+    let base = household as usize * ProposalLayout::WORDS;
+    if household < ledger.config.first_firm && proposals[base + ProposalLayout::ACTOR] != NO_ACTOR {
+        let ordered = ticks(
+            proposals[base + ProposalLayout::QUANTITY_LOW],
+            proposals[base + ProposalLayout::QUANTITY_HIGH],
+        );
+        let target = HeatingDemand::new(ledger, household).purchase_target(
+            ledger,
+            control,
+            parameters,
+            parameters.traded_good(),
+        );
+        let quantity = minimum(ordered, target);
+        proposals[base + ProposalLayout::QUANTITY_LOW] = quantity.extract(LOW_WORD);
+        proposals[base + ProposalLayout::QUANTITY_HIGH] = quantity.extract(HIGH_WORD);
+    }
+}

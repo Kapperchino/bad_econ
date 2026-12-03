@@ -169,7 +169,7 @@ pub(super) fn sort(
     #[comptime] directory: ShopDirectory,
 ) {
     let count = spatial[(config.spatial_side * config.spatial_side) as usize];
-    if CUBE_POS == 0 && count > 0 && count <= LIMIT {
+    if grid_cube() == 0 && count > 0 && count <= LIMIT {
         let chunk = LIMIT / CUBE_DIM;
         let start = UNIT_POS * chunk;
         let end = min(start + chunk, count);
@@ -251,7 +251,7 @@ pub(super) fn sort_scalar(
     searches: &mut [u32],
 ) {
     let count = spatial[(config.spatial_side * config.spatial_side) as usize];
-    let member = ABSOLUTE_POS as u32;
+    let member = grid_position() as u32;
     if member < count && count <= LIMIT {
         let key = scratch[(5 * config.actors + member) as usize];
         let mut rank = 0u32;
@@ -353,7 +353,7 @@ pub(super) fn bounds(
 ) {
     let count = spatial[(config.spatial_side * config.spatial_side) as usize];
     if count <= LIMIT {
-        let mut invocation = ABSOLUTE_POS as u32;
+        let mut invocation = grid_position() as u32;
         if comptime!(mode == parallel::ScanMode::Plane) && PLANE_DIM == 32 {
             invocation /= 32;
         }

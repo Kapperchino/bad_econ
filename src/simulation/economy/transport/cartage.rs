@@ -167,11 +167,23 @@ pub(in crate::simulation::economy) fn booking_field(
     )
 }
 
+const FLEET_PLANE: u32 = 32;
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum CartageStage {
     Fleet,
+    FleetPlane,
     Household,
     Pay,
+}
+
+impl CartageStage {
+    fn lanes(self) -> u32 {
+        match self {
+            CartageStage::FleetPlane => FLEET_PLANE,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -358,22 +370,73 @@ fn collect(
 }
 
 #[cube]
+fn haul_plane(
+    economy: &mut EconomyView<'_>,
+    control: &[Atomic<u32>],
+    manifest: &[u32],
+    #[comptime] manifest_mode: Feature,
+    driver: u32,
+    first: u32,
+    count: u32,
+    day: u32,
+) {
+    let config = economy.ledger.config;
+    let lane = UNIT_POS_PLANE;
+    let slots = ceildiv(config.actors, count);
+    let shift = day % slots;
+    let mut working = plane_broadcast(
+        u32::cast_from(economy.ledger.number(Field::CartageCapacity, driver) > 0),
+        0u32,
+    );
+    let mut base = 0u32;
+    while base < slots && working == 1 {
+        let client = first + ((base + lane + shift) % slots) * count;
+        let eligible = base + lane < slots && client < config.actors && (client != driver || count == 1);
+        let freight = economy.ledger.value(Field::RoadFreight, select(eligible, client, driver));
+        let mut pending = plane_sum(u32::cast_from(eligible && !equal(freight, zero())) << lane);
+        while pending != 0 && working == 1 {
+            let next = pending.trailing_zeros();
+            if lane == 0 {
+                collect(
+                    economy,
+                    control,
+                    manifest,
+                    manifest_mode,
+                    driver,
+                    first + ((base + next + shift) % slots) * count,
+                    day,
+                    comptime!(Field::CartageCapacity),
+                );
+            }
+            working = plane_broadcast(
+                u32::cast_from(economy.ledger.number(Field::CartageCapacity, driver) > 0),
+                0u32,
+            );
+            pending &= pending - 1;
+        }
+        base += FLEET_PLANE;
+    }
+}
+
+#[cube]
 impl GpuPass<CartageInput> for HaulGoods {
     type Output = ();
 
     fn execute(mut input: CartageInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let index = ABSOLUTE_POS as u32;
+        let index = ABSOLUTE_POS as u32 / comptime!(input.stage.lanes());
         let partners = input.drivers.len() as u32 - input.firms;
         let count = match comptime!(input.stage) {
-            CartageStage::Fleet => input.firms,
+            CartageStage::Fleet | CartageStage::FleetPlane => input.firms,
             CartageStage::Household => input.roster[(partners - 1) as usize],
             CartageStage::Pay => input.drivers.len() as u32,
         };
         if index < count && input.control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
         {
             let driver = match comptime!(input.stage) {
-                CartageStage::Fleet | CartageStage::Pay => input.drivers[index as usize],
+                CartageStage::Fleet | CartageStage::FleetPlane | CartageStage::Pay => {
+                    input.drivers[index as usize]
+                }
                 CartageStage::Household => input.roster[(partners + index) as usize],
             };
             match comptime!(input.stage) {
@@ -402,6 +465,16 @@ impl GpuPass<CartageInput> for HaulGoods {
                         slot += 1;
                     }
                 }
+                CartageStage::FleetPlane => haul_plane(
+                    &mut economy,
+                    &input.control,
+                    &input.manifest,
+                    comptime!(input.manifest_mode),
+                    driver,
+                    (index + input.offset % count + input.round * count / 2) % count,
+                    count,
+                    input.day,
+                ),
                 CartageStage::Pay => {
                     let fee = economy.ledger.value(Field::FreightEscrow, driver);
                     economy
@@ -471,8 +544,21 @@ pub(in crate::simulation) fn dispatch(
             config.cartage_firms,
         );
     }
-    let fleet =
-        (config.cartage_firms > 0).then_some((CartageStage::Fleet, day, 0, config.cartage_firms));
+    let hardware = &device.client.properties().hardware;
+    let fleet_stage = match (
+        &device.cube,
+        hardware.plane_size_min,
+        hardware.plane_size_max,
+    ) {
+        (cubecl::Device::Metal(_), FLEET_PLANE, FLEET_PLANE) => CartageStage::FleetPlane,
+        _ => CartageStage::Fleet,
+    };
+    let fleet = (config.cartage_firms > 0).then_some((
+        fleet_stage,
+        day,
+        0,
+        config.cartage_firms * fleet_stage.lanes(),
+    ));
     let rotation = crate::arithmetic::DrawKey {
         seed,
         day: day.into(),

@@ -25,7 +25,7 @@ pub(super) fn masks(config: &EconomyConfig) -> usize {
 #[cube]
 pub(super) fn index(input: &SearchInput) {
     let config = &input.config;
-    if CUBE_POS == 0 && config.brokers > 0 {
+    if grid_cube() == 0 && config.brokers > 0 {
         let brokers = &config.commercial().brokers;
         let active = active_brokers(config);
         let words = ceildiv(config.brokers, 32);

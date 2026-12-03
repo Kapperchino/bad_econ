@@ -665,7 +665,7 @@ pub(in crate::simulation::economy) fn index_offer_prices(
     let cells = config.spatial_side * config.spatial_side;
     let segment = 2 * (cells + 1 + config.actors);
     let firms = spatial[(segment + cells) as usize];
-    let first = CUBE_POS as u32 * DISCOVERY_BLOCK;
+    let first = grid_cube() as u32 * DISCOVERY_BLOCK;
     let mut member = first + UNIT_POS;
     while member < min(first + DISCOVERY_BLOCK, firms) {
         let seller = spatial[(segment + cells + 1 + member) as usize];
@@ -689,7 +689,7 @@ pub(in crate::simulation::economy) fn index_quote_masks(
     firms: u32,
     #[comptime] market: MarketFlag,
 ) {
-    let rotation = ABSOLUTE_POS as u32;
+    let rotation = grid_position() as u32;
     let quotes = FirmQuotes::new(1, firms);
     if rotation < firms {
         let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);

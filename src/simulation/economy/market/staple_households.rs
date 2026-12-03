@@ -1,3 +1,4 @@
+use crate::simulation::gpu::lanes::{grid_position};
 use super::{demand::PurchaseRequest, pricing::QuoteSource};
 use crate::{
     domain::{Field, Market, Phase},
@@ -249,7 +250,7 @@ fn capture_orders(
     config: EconomyConfig,
     parameters: EconomyParameters,
 ) {
-    let actor = ABSOLUTE_POS as u32;
+    let actor = grid_position() as u32;
     if actor < parameters.count {
         let mut economy = EconomyView::new(state, actors, &config);
         if economy

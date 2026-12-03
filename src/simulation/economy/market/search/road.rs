@@ -31,7 +31,7 @@ pub(super) fn prepare(
     searches: &mut [u32],
     control: &[Atomic<u32>],
 ) {
-    let tile = CUBE_POS as u32;
+    let tile = grid_cube() as u32;
     let count = spatial[1usize];
     let start = base(config, tile);
     let active = count > 0

@@ -155,7 +155,7 @@ fn cheapest(
 pub(super) fn search(input: &mut SearchInput) {
     let actors = input.config.actors;
     let jobs = input.control[SEARCHES_WORD].load();
-    let mut job = ABSOLUTE_POS as u32;
+    let mut job = grid_position() as u32;
     while job < jobs {
         let buyer = input.searches[job as usize];
         let demand = BuyerDemand::load(&input.searches, actors, buyer);
@@ -164,7 +164,7 @@ pub(super) fn search(input: &mut SearchInput) {
             record_success(&input.searches, &input.successes, &input.parameters, buyer);
         }
         proposal.store(&mut input.proposals, buyer);
-        job += CUBE_COUNT as u32 * CUBE_DIM;
+        job += grid_cubes() as u32 * CUBE_DIM;
     }
 }
 
@@ -231,7 +231,7 @@ pub(super) fn refresh(input: &mut SearchInput) {
 pub(super) fn place(input: &mut SearchInput) {
     let actors = input.config.actors;
     let candidates = input.control[orders::PREPARATION_ACTORS_WORD].load();
-    let mut slot = ABSOLUTE_POS as u32;
+    let mut slot = grid_position() as u32;
     while slot < candidates {
         let buyer = input.searches[(5 * actors + slot) as usize];
         let priority = input.searches[(BREAD_PRIORITY_FIELD * actors + buyer) as usize];
@@ -279,13 +279,13 @@ pub(super) fn place(input: &mut SearchInput) {
                 order.purchasing_power,
             );
         }
-        slot += CUBE_DIM * CUBE_COUNT as u32;
+        slot += CUBE_DIM * grid_cubes() as u32;
     }
 }
 
 #[cube]
 pub(super) fn fill(input: &mut SearchInput) {
-    let mut group = CUBE_POS as u32;
+    let mut group = grid_cube() as u32;
     let groups = input.control[orders::RANGE_SLOTS_WORD].load();
     let count = input.config.actors;
     let source = input.parameters.sort_source;
@@ -367,13 +367,13 @@ pub(super) fn fill(input: &mut SearchInput) {
                 );
             }
         }
-        group += CUBE_COUNT as u32;
+        group += grid_cubes() as u32;
     }
 }
 
 #[cube]
 pub(super) fn post(input: &mut SearchInput) {
-    let slot = ABSOLUTE_POS as u32;
+    let slot = grid_position() as u32;
     if slot < input.control[CONSTRUCTED_EVENTS_WORD].load() {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
         groups::GroupedOrders::new(

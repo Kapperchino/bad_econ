@@ -110,7 +110,7 @@ impl StapleJournal {
 pub(in crate::simulation) fn publish_staple_observations(feedback: &[Atomic<u32>], actors: u32) {
     let journal = StapleJournal::new(actors);
     let count = feedback[journal.cursor as usize].load();
-    let mut record = ABSOLUTE_POS;
+    let mut record = grid_position();
     while record < count as usize && feedback[FAULT_WORD].load() == 0 {
         let at = journal.record_offset(record as u32);
         let seller = feedback[(at + 1) as usize].load();
@@ -121,6 +121,6 @@ pub(in crate::simulation) fn publish_staple_observations(feedback: &[Atomic<u32>
         if !equal(quantity, zero()) {
             market::feedback::add_count(feedback, journal.observations + 2 * seller, quantity);
         }
-        record += CUBE_COUNT as usize * CUBE_DIM as usize;
+        record += grid_cubes() as usize * CUBE_DIM as usize;
     }
 }

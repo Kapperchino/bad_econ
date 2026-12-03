@@ -87,6 +87,50 @@ impl HomeProduction {
         }
     }
 }
+#[derive(Clone)]
+pub(in crate::simulation) struct LaneTable {
+    pub(in crate::simulation) mode: crate::simulation::gpu::lanes::LaneMode,
+    pub(in crate::simulation) table: burn_wgpu::CubeTensor,
+    pub(in crate::simulation) count: u32,
+}
+
+impl LaneTable {
+    pub(in crate::simulation) fn single(device: &Device) -> Self {
+        Self {
+            mode: crate::simulation::gpu::lanes::LaneMode::Single,
+            table: device.tensor(&[0; 2 * crate::simulation::gpu::lanes::LaneSlot::COUNT + 1]),
+            count: 1,
+        }
+    }
+
+    pub(in crate::simulation) fn batched(table: burn_wgpu::CubeTensor, count: u32) -> Self {
+        Self {
+            mode: crate::simulation::gpu::lanes::LaneMode::Batched,
+            table,
+            count,
+        }
+    }
+
+    pub(in crate::simulation) fn spread(
+        &self,
+        dispatch: crate::simulation::system::Dispatch,
+    ) -> crate::simulation::system::Dispatch {
+        use crate::simulation::system::Dispatch;
+        match (self.mode, dispatch) {
+            (
+                crate::simulation::gpu::lanes::LaneMode::Batched,
+                Dispatch::Grid(cubecl::CubeCount::Static(x, y, _)),
+            ) => Dispatch::Grid(cubecl::CubeCount::Static(x, y, self.count)),
+            (_, dispatch) => dispatch,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct LaneTableArgument {
+    pub table: Box<[u32]>,
+}
+
 #[derive(CubeType, CubeLaunch)]
 pub struct CommercialTables {
     pub portfolios: Box<[Atomic<u32>]>,
@@ -164,6 +208,9 @@ pub struct EconomyConfig {
     pub bargaining: BargainingConfig,
     pub price_table: Box<[Atomic<u32>]>,
     commercial: ComptimeOption<CommercialTables>,
+    lanes: ComptimeOption<LaneTableArgument>,
+    #[cube(comptime)]
+    pub lane_mode: crate::simulation::gpu::lanes::LaneMode,
     #[cube(comptime)]
     pub home_mode: Feature,
     pub tax_brackets: Sequence<TaxBracket>,
@@ -209,6 +256,19 @@ impl CartageAccounts {
 impl EconomyConfig {
     pub fn commercial(&self) -> &CommercialTables {
         self.commercial.as_ref().unwrap()
+    }
+
+    pub fn lane_table(&self) -> &[u32] {
+        &self.lanes.as_ref().unwrap().table
+    }
+
+    pub fn rebase_brokers(&mut self) {
+        let brokers = crate::simulation::gpu::lanes::lane_window(
+            &self.commercial.as_ref().unwrap().brokers,
+            self.lane_table(),
+            comptime!(crate::simulation::gpu::lanes::LaneSlot::Brokers as u32),
+        );
+        self.commercial.as_mut().unwrap().brokers = brokers;
     }
 }
 
@@ -305,6 +365,7 @@ impl MarketOpening {
 }
 
 pub struct Configuration {
+    pub(in crate::simulation) lanes: LaneTable,
     pub heating_per_person: u32,
     rentals: crate::domain::landlords::RentalRegistry,
     pub actors: u32,
@@ -799,6 +860,7 @@ impl Configuration {
             scenario.ring() as u32,
         );
         Self {
+            lanes: LaneTable::single(device),
             heating_per_person: crate::domain::calendar::Weather::on_day(state.day)
                 .heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille,
@@ -1055,6 +1117,14 @@ impl Configuration {
             bargaining: self.bargaining.launch(),
             price_table: self.price_table.buffer_arg(),
             commercial: None.into(),
+            lanes: match self.lanes.mode {
+                crate::simulation::gpu::lanes::LaneMode::Single => None,
+                crate::simulation::gpu::lanes::LaneMode::Batched => Some(LaneTableArgumentLaunch {
+                    table: self.lanes.table.buffer_arg(),
+                }),
+            }
+            .into(),
+            lane_mode: self.lanes.mode,
             home_mode: self.home_mode,
             tax_brackets: self
                 .tax_brackets

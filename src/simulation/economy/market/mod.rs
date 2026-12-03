@@ -64,7 +64,7 @@ fn start_market(
     heating: u32,
     #[comptime] start: MarketStart,
 ) {
-    let id = ABSOLUTE_POS as u32;
+    let id = grid_position() as u32;
     if id == 0 {
         if comptime!(start == MarketStart::ContinueCheckout) {
             let batch = comptime!(configuration::CHECKOUT_CLOCK_START);

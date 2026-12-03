@@ -30,7 +30,7 @@ impl GpuPass<IndexInput> for StoreOffsets {
                 &mut input.spatial,
                 &mut input.scratch,
                 &input.parameters,
-                ABSOLUTE_POS as u32,
+                grid_position() as u32,
             );
         }
         input
@@ -48,7 +48,7 @@ impl GpuPass<IndexInput> for StoreMembers {
                 &mut input.spatial,
                 &mut input.scratch,
                 &input.parameters,
-                ABSOLUTE_POS as u32,
+                grid_position() as u32,
             );
         }
     }
@@ -129,7 +129,7 @@ pub(in crate::simulation::economy) fn index_count(
     if member < config.actors {
         scratch[member as usize] = prefix.inclusive;
     }
-    let block = CUBE_POS as u32;
+    let block = grid_cube() as u32;
     if UNIT_POS == 0 && block < ceildiv(config.actors, CUBE_DIM) {
         scratch[(config.actors + block) as usize] = prefix.total;
     }
@@ -206,7 +206,7 @@ pub(in crate::simulation::economy) fn index_prices(
     let config = ledger.config;
     let cells = config.spatial_side * config.spatial_side;
     let count = spatial[cells as usize];
-    let block = CUBE_POS as u32;
+    let block = grid_cube() as u32;
     let mut quote = u32::new(comptime!(i64::from(u32::MAX)));
     let mut member = block * DISCOVERY_BLOCK + UNIT_POS;
     while member < min((block + 1) * DISCOVERY_BLOCK, count) {

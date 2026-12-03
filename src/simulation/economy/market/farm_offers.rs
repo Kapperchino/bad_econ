@@ -80,6 +80,19 @@ pub(in crate::simulation) struct CommercialOrders {
 }
 
 impl CommercialOrders {
+    pub(in crate::simulation) fn tensors(&self) -> [&CubeTensor; 3] {
+        [&self.firms, &self.bids, &self.sellers]
+    }
+
+    pub(in crate::simulation) fn with_tensors(&self, [firms, bids, sellers]: [CubeTensor; 3]) -> Self {
+        Self {
+            firms,
+            bids,
+            sellers,
+            count: self.count,
+        }
+    }
+
     pub fn new(
         device: &Device,
         actors: &ActorRows,
@@ -256,7 +269,7 @@ fn publish_bids(
     #[comptime] round: BidRound,
 ) {
     parameters.refresh(&mut config);
-    let slot = ABSOLUTE_POS;
+    let slot = grid_position();
     let mut active = 0u32;
     if slot < firms.len() {
         let firm = firms[slot];
@@ -321,8 +334,8 @@ fn publish_bids(
     if slot < firms.len() {
         bids[prefix + slot] = rank.inclusive;
     }
-    if UNIT_POS == 0 && CUBE_POS < ceildiv(firms.len() as u32, CUBE_DIM) as usize {
-        bids[prefix + firms.len() + CUBE_POS] = rank.total;
+    if UNIT_POS == 0 && grid_cube() < ceildiv(firms.len() as u32, CUBE_DIM) as usize {
+        bids[prefix + firms.len() + grid_cube()] = rank.total;
     }
 }
 
@@ -343,7 +356,7 @@ fn bid_prefix(bids: &[u32], prefix: usize, firms: u32, end: u32) -> u32 {
 #[cube(launch)]
 fn index_bids(actors: &[u32], firms: &[u32], bids: &mut [u32], sellers: &mut [u32]) {
     let count = firms.len() as u32;
-    let slot = ABSOLUTE_POS as u32;
+    let slot = grid_position() as u32;
     if slot == 0 {
         sellers[0usize] = 0;
     }
@@ -714,7 +727,7 @@ fn submit_surplus(
     mut parameters: EconomyParameters,
 ) {
     parameters.refresh(&mut config);
-    let seller = first_seller + ABSOLUTE_POS as u32;
+    let seller = first_seller + grid_position() as u32;
     let count = bids[firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS - 1)];
     if seller < config.actors && count > 0 {
         let mut economy = EconomyView::new(state, actors, &config);
@@ -813,7 +826,7 @@ fn collect_sellers(
     mut parameters: EconomyParameters,
 ) {
     parameters.refresh(&mut config);
-    let seller = first_seller + ABSOLUTE_POS as u32;
+    let seller = first_seller + grid_position() as u32;
     let count = bids[firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS - 1)];
     let mut eligible = 0u32;
     if seller < config.actors && count > 0 {
@@ -847,8 +860,8 @@ fn submit_surplus_planes(
     mut parameters: EconomyParameters,
 ) {
     parameters.refresh(&mut config);
-    let planes = CUBE_COUNT as u32 * (CUBE_DIM / comptime!(pricing::SEARCH_PLANE));
-    let mut slot = ABSOLUTE_POS as u32 / comptime!(pricing::SEARCH_PLANE);
+    let planes = grid_cubes() as u32 * (CUBE_DIM / comptime!(pricing::SEARCH_PLANE));
+    let mut slot = grid_position() as u32 / comptime!(pricing::SEARCH_PLANE);
     let total = sellers[0usize];
     let count = bids[firms as usize * comptime!(BID_COLUMNS) + comptime!(BID_BORDER_WORDS - 1)];
     while slot < total {
@@ -926,7 +939,7 @@ mod tests {
         stocks: &[u32],
         buyers: &mut [u32],
     ) {
-        let slot = ABSOLUTE_POS;
+        let slot = grid_position();
         if slot < stocks.len() {
             let economy = EconomyView::new(state, actors, &config);
             let ask = Ask {

@@ -53,7 +53,7 @@ pub(super) fn stock_limits(
     successes: &[Atomic<u32>],
 ) {
     let config = ledger.config;
-    let member = ABSOLUTE_POS as u32;
+    let member = grid_position() as u32;
     let cells = config.spatial_side * config.spatial_side;
     if member < spatial[cells as usize] {
         let peer = spatial[(cells + 1 + member) as usize];
@@ -112,7 +112,7 @@ pub(super) fn buyers(
     parameters: &EconomyParameters,
 ) {
     let config = economy.ledger.config;
-    let position = ABSOLUTE_POS as u32;
+    let position = grid_position() as u32;
     let count = config.actors;
     let mut kept = false;
     if position < count {
@@ -172,7 +172,7 @@ pub(super) fn orders(
         && parameters.traded_good() != comptime!(Good::Bread as u32)
     {
         let masks = ceildiv(parameters.count, 32);
-        let word = ABSOLUTE_POS as u32;
+        let word = grid_position() as u32;
         let mut count = 0u32;
         if word < masks {
             let original = successes[word as usize].load();
@@ -221,7 +221,7 @@ pub(super) fn finish(
         && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
     {
         let cells = config.spatial_side * config.spatial_side;
-        let member = ABSOLUTE_POS as u32;
+        let member = grid_position() as u32;
         let mut count = 0u32;
         let mut kept = 0u32;
         if member < spatial[cells as usize] {

@@ -294,6 +294,7 @@ impl Simulation {
             _ => railway::RouteAvailability::Available,
         };
         let routing = self.config.railway.replace_route_availability(availability);
+        let batches = super::batch::Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
             .filter(|request| match (request.market, request.provisioning) {
@@ -301,7 +302,11 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(|request| request.clear(self, trace, evidence));
+            .try_for_each(|request| match batches.action(request.market, request.provisioning) {
+                super::batch::BatchAction::Clear(batch) => batches.clear(batch, self, trace),
+                super::batch::BatchAction::Skip => Ok(()),
+                super::batch::BatchAction::Market => request.clear(self, trace, evidence),
+            });
         self.provisioning = Provisioning::Standard;
         if let (FreightExecution::Buffered, Trace::Discard) = (self.freight_execution, trace) {
             self.railways(RailStage::DormantDemand);

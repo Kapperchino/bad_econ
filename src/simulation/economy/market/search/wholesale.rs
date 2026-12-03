@@ -134,7 +134,7 @@ pub(in crate::simulation) fn publish(gpu: DeviceEconomy<'_>) {
 
 #[cube(launch)]
 fn reset_prices(table: &mut [u32], actors: u32, quotes: &mut [u32], firms: u32, radius: u32) {
-    let slot = ABSOLUTE_POS;
+    let slot = grid_position();
     if slot < firms as usize {
         quotes[quote_slot(radius, slot)] = 0;
         table[RegionDirectory::new(start(actors), firms).site_heads + slot] = 0;
@@ -160,7 +160,7 @@ fn list_wholesalers(
     config: EconomyConfig,
     table: &[Atomic<u32>],
 ) {
-    let firm = config.first_firm + ABSOLUTE_POS as u32;
+    let firm = config.first_firm + grid_position() as u32;
     if firm < config.actors {
         let economy = EconomyView::new(state, actors, &config);
         let ledger = &economy.ledger;
@@ -248,7 +248,7 @@ impl WarehouseListings {
 
 #[cube(launch)]
 fn cheapest_warehouses(actors: &[u32], table: &[Atomic<u32>], config: EconomyConfig) {
-    let cell = ABSOLUTE_POS;
+    let cell = grid_position();
     if cell < comptime!(LOWEST_ASKS) {
         let base = start(config.actors);
         let mut link = table[base + cell].load();
@@ -349,7 +349,7 @@ fn csr_offsets(table: &mut [u32], actors: u32, firms: u32, #[comptime] scan: par
 
 #[cube(launch)]
 fn csr_fill(table: &mut [u32], config: EconomyConfig) {
-    let cell = ABSOLUTE_POS;
+    let cell = grid_position();
     if cell < comptime!(LOWEST_ASKS) {
         let base = start(config.actors);
         let count = table[base + comptime!(CSR_COUNTS) + cell];
@@ -412,7 +412,7 @@ pub(super) fn refresh_offers(input: &mut SearchInput) {
     let good = input.parameters.traded_good();
     let base = start(input.config.actors);
     let index = (good - 1) as usize;
-    let slot = ABSOLUTE_POS;
+    let slot = grid_position();
     let count = input.config.market_table[base + comptime!(OFFER_COUNTS) + index];
     if input.config.market_table[base + comptime!(LOWEST_ASKS) + index] > 0 && slot < count as usize
     {

@@ -218,7 +218,7 @@ impl Procurement {
 
 #[cube(launch)]
 fn record_demand(requests: &[u32], control: &[Atomic<u32>], buyers: &mut [u64], actors: u32) {
-    let slot = ABSOLUTE_POS;
+    let slot = grid_position();
     if slot < control[SEARCHES_WORD].load() as usize {
         let actor = requests[slot];
         let at = actor as usize * 3;
@@ -237,7 +237,7 @@ fn record_deliveries(
     count: u32,
     source: u32,
 ) {
-    let slot = ABSOLUTE_POS as u32;
+    let slot = grid_position() as u32;
     if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
         let buyer = scratch[(source + count + slot) as usize];
         let status = KernelEventStatus::load(scratch, 4 * count + buyer);
@@ -260,7 +260,7 @@ fn closing_stock(
     stock: &mut [u64],
     good: u32,
 ) {
-    let id = ABSOLUTE_POS as u32;
+    let id = grid_position() as u32;
     if id < config.actors {
         let economy = EconomyView::new(state, actors, &config);
         let supply = index::Supply::new(&economy, id, good);
@@ -287,7 +287,7 @@ fn probe_alternatives(
     results: &mut [u32],
     parameters: EconomyParameters,
 ) {
-    let buyer = ABSOLUTE_POS as u32;
+    let buyer = grid_position() as u32;
     if buyer < config.actors {
         let at = buyer as usize * 3;
         let mut seller = u32::new(comptime!(NO_ACTOR as i64));

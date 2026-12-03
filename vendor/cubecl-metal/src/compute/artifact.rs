@@ -139,7 +139,8 @@ impl MetalArtifactCompiler {
     /// Has the device build `entry`'s library and pipeline.
     pub fn build(&self, entry: &MslCacheEntry) -> Result<MetalCompiledKernel, CompilationError> {
         let cube_dim = entry.cube_dim.into();
-        let pipeline = self.create_pipeline(&entry.source, &entry.entrypoint_name, cube_dim)?;
+        let source = rewrite_atomics(&entry.source);
+        let pipeline = self.create_pipeline(&source, &entry.entrypoint_name, cube_dim)?;
         Ok(MetalCompiledKernel {
             pipeline,
             cube_dim,
@@ -213,5 +214,68 @@ impl MetalArtifactCompiler {
         }
 
         Ok(pipeline)
+    }
+}
+
+fn identifier_counts(source: &str) -> std::collections::HashMap<&str, usize> {
+    let mut counts = std::collections::HashMap::new();
+    let bytes = source.as_bytes();
+    let mut start = None;
+    for (index, byte) in bytes.iter().enumerate() {
+        let word = byte.is_ascii_alphanumeric() || *byte == b'_';
+        match (word, start) {
+            (true, None) => start = Some(index),
+            (false, Some(begin)) => {
+                *counts.entry(&source[begin..index]).or_insert(0) += 1;
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    counts
+}
+
+fn rewrite_atomics(source: &str) -> String {
+    let counts = identifier_counts(source);
+    let mut output = String::with_capacity(source.len() + 512);
+    for line in source.split_inclusive('\n') {
+        let store = line
+            .trim_start()
+            .strip_prefix("uint32_t const ")
+            .and_then(|rest| {
+                let name = rest.split(' ').next()?;
+                let call = rest.find(" = atomic_exchange_explicit(")?;
+                (counts.get(name) == Some(&1)).then(|| &rest[call + 3..])
+            });
+        match store {
+            Some(call) => {
+                output.push_str(&call.trim_end().replacen(
+                    "atomic_exchange_explicit(",
+                    "atomic_store_explicit(",
+                    1,
+                ));
+                output.push('\n');
+            }
+            None => output.push_str(line),
+        }
+    }
+    let communicates =
+        output.contains("threadgroup_barrier") || output.contains("atomic_compare_exchange");
+    let device_load = match communicates {
+        true => "atomic_load_explicit(p, memory_order_relaxed)",
+        false => "*reinterpret_cast<device T*>(p)",
+    };
+    let helpers = format!(
+        "template<typename T> inline T plain_load(device atomic<T>* p, memory_order) {{ return {device_load}; }}\n\
+         template<typename T> inline T plain_load(const device atomic<T>* p, memory_order) {{ return *reinterpret_cast<const device T*>(p); }}\n\
+         template<typename T> inline T plain_load(threadgroup atomic<T>* p, memory_order) {{ return atomic_load_explicit(p, memory_order_relaxed); }}\n"
+    );
+    let output = output.replace("atomic_load_explicit(", "plain_load(");
+    match output.find("using namespace metal;\n") {
+        Some(at) => {
+            let split = at + "using namespace metal;\n".len();
+            format!("{}{}{}", &output[..split], helpers, &output[split..])
+        }
+        None => output,
     }
 }

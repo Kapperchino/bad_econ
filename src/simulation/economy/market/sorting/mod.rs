@@ -1,3 +1,4 @@
+use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use super::orders;
 use crate::simulation::{
     Device,
@@ -589,7 +590,7 @@ impl GpuPass<SortInput> for Sort {
     fn execute(mut input: SortInput) {
         if orders::faults_clear(&input.control) {
             let size = orders::RadixPassSize::new(&input.control, &input.parameters);
-            input.sort(ABSOLUTE_POS as u32, &size);
+            input.sort(grid_position() as u32, &size);
         }
     }
 }
@@ -598,13 +599,13 @@ impl GpuPass<SortInput> for Sort {
 fn sort_blocks(mut input: SortInput) {
     if orders::faults_clear(&input.control) {
         let size = orders::RadixPassSize::new(&input.control, &input.parameters);
-        let mut group = CUBE_POS as u32;
+        let mut group = grid_cube() as u32;
         while group < size.blocks {
             input.sort(group * CUBE_DIM + UNIT_POS, &size);
             if comptime!(input.stage == SortStage::Local) {
                 sync_cube();
             }
-            group += CUBE_COUNT as u32;
+            group += grid_cubes() as u32;
         }
     }
 }

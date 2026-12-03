@@ -40,13 +40,13 @@ pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
 
 pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = CONTROL_WORDS + 7;
 pub(in crate::simulation) const INPUT_RAIL_WORD: usize = orders::WIDE_ORDERS_WORD;
-pub(in crate::simulation::economy) const UNMATCHED_WORD: usize = CONTROL_WORDS + 9;
+pub(in crate::simulation) const UNMATCHED_WORD: usize = CONTROL_WORDS + 9;
 pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
 pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
 const UNMATCHED_FIELD: u32 = 13;
 pub(in crate::simulation::economy) const BREAD_PRIORITY_FIELD: u32 = 10;
 pub(in crate::simulation) const INPUT_BUYERS_FIELD: u32 = 12;
-pub(in crate::simulation::economy) const GRAIN_FIRMS_WORD: usize = CONTROL_WORDS + 8;
+pub(in crate::simulation) const GRAIN_FIRMS_WORD: usize = CONTROL_WORDS + 8;
 
 #[cfg(test)]
 mod tests;
@@ -88,10 +88,14 @@ pub(in crate::simulation) enum SearchStage {
     IndexLocalShops,
     ResetExchangeQuotes,
     BuildExchangeQuotes,
+    BuildExchangeQuotesPlane,
     LocateBrokerCustomers,
     ShareExchangeListings,
     ForwardExchangeListings,
     ExtendExchangeListings,
+    ShareExchangeListingsPlane,
+    ForwardExchangeListingsPlane,
+    ExtendExchangeListingsPlane,
     RequestBroker,
     RequestBrokerPlane,
     QueueBrokerDiscovery,
@@ -256,6 +260,21 @@ pub(in crate::simulation) struct SearchInput {
 pub(in crate::simulation) struct MarketSearch;
 pub(in crate::simulation) struct Search;
 
+#[cube]
+impl SearchInput {
+    fn rebase_lane(&mut self) {
+        self.control = lane_window(&self.control, self.config.lane_table(), comptime!(LaneSlot::Control as u32));
+        self.proposals = lane_window(&self.proposals, self.config.lane_table(), comptime!(LaneSlot::Proposals as u32));
+        self.scratch = lane_window(&self.scratch, self.config.lane_table(), comptime!(LaneSlot::Scratch as u32));
+        self.searches = lane_window(&self.searches, self.config.lane_table(), comptime!(LaneSlot::Requests as u32));
+        self.successes = lane_window(&self.successes, self.config.lane_table(), comptime!(LaneSlot::Successes as u32));
+        self.spatial = lane_window(&self.spatial, self.config.lane_table(), comptime!(LaneSlot::Spatial as u32));
+        self.config.price_table = lane_window(&self.config.price_table, self.config.lane_table(), comptime!(LaneSlot::Prices as u32));
+        self.config.market_table = lane_window(&self.config.market_table, self.config.lane_table(), comptime!(LaneSlot::Markets as u32));
+        self.config.rebase_brokers();
+    }
+}
+
 impl System for MarketSearch {
     type Input = SearchInput;
     type Passes = gpu_passes![Search];
@@ -266,6 +285,9 @@ impl GpuPass<SearchInput> for Search {
     type Output = ();
 
     fn execute(mut input: SearchInput) {
+        if comptime!(input.config.lane_mode == LaneMode::Batched) {
+            input.rebase_lane();
+        }
         match comptime!(input.program.suppliers) {
             SupplierSearch::SingleCell { shipment_speed } => {
                 input.config.spatial_side = 1;
@@ -307,7 +329,7 @@ impl GpuPass<SearchInput> for Search {
                 | SearchStage::ContinueBreadOrders
                 | SearchStage::PrepareCandidates
                 | SearchStage::PrepareSelected => {
-                    let mut group = CUBE_POS as u32;
+                    let mut group = grid_cube() as u32;
                     let groups = match comptime!(input.program.stage) {
                         SearchStage::PrepareSelected => {
                             let clear = ceildiv(input.config.actors, 32)
@@ -317,11 +339,11 @@ impl GpuPass<SearchInput> for Search {
                                 CUBE_DIM,
                             )
                         }
-                        _ => CUBE_COUNT as u32,
+                        _ => grid_cubes() as u32,
                     };
                     while group < groups {
                         input.prepare_buyer(group * CUBE_DIM + UNIT_POS);
-                        group += CUBE_COUNT as u32;
+                        group += grid_cubes() as u32;
                         sync_cube();
                     }
                 }
@@ -348,6 +370,7 @@ impl GpuPass<SearchInput> for Search {
                     exchange::reset(&mut input);
                 }
                 SearchStage::BuildExchangeQuotes => exchange::list(&mut input),
+                SearchStage::BuildExchangeQuotesPlane => exchange::list_plane(&mut input),
                 SearchStage::ShareExchangeListings => {
                     exchange::share(&mut input, comptime!(exchange::Propagation::First))
                 }
@@ -356,6 +379,15 @@ impl GpuPass<SearchInput> for Search {
                 }
                 SearchStage::ExtendExchangeListings => {
                     exchange::share(&mut input, comptime!(exchange::Propagation::Third))
+                }
+                SearchStage::ShareExchangeListingsPlane => {
+                    exchange::share_plane(&mut input, comptime!(exchange::Propagation::First))
+                }
+                SearchStage::ForwardExchangeListingsPlane => {
+                    exchange::share_plane(&mut input, comptime!(exchange::Propagation::Second))
+                }
+                SearchStage::ExtendExchangeListingsPlane => {
+                    exchange::share_plane(&mut input, comptime!(exchange::Propagation::Third))
                 }
                 SearchStage::LocateBrokerCustomers => exchange::locate_customers(&input),
                 SearchStage::RequestBroker
@@ -448,13 +480,13 @@ impl GpuPass<SearchInput> for Search {
                             &mut input.scratch,
                             &input.control,
                             &input.parameters,
-                            ABSOLUTE_POS as u32,
+                            grid_position() as u32,
                         );
                         if comptime!(matches!(
                             input.parameters.market,
                             MarketFlag::Consumer(_) | MarketFlag::Household
                         )) {
-                            let job = ABSOLUTE_POS as u32;
+                            let job = grid_position() as u32;
                             if job < input.control[SEARCHES_WORD].load() {
                                 let actor = input.searches[job as usize];
                                 let peer = input.proposals[actor as usize * ProposalLayout::WORDS

@@ -91,6 +91,7 @@ pub struct Simulation {
     procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
     matching_round: usize,
     provisioning: Provisioning,
+    lanes: market::LaneStore,
 }
 impl Simulation {
     pub fn actors(&self) -> &ActorRows {

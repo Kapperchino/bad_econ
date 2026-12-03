@@ -38,8 +38,8 @@ impl SearchInput {
             SearchStage::SearchBreadPool | SearchStage::SearchBreadOffers
         ));
         let config = economy.ledger.config;
-        let mut job = ABSOLUTE_POS as u32;
-        let stride = CUBE_COUNT as u32 * CUBE_DIM;
+        let mut job = grid_position() as u32;
+        let stride = grid_cubes() as u32 * CUBE_DIM;
         let jobs = control[SEARCHES_WORD].load();
         let mut lowest_price = 0u32;
         if pooled {

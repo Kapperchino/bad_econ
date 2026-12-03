@@ -1,3 +1,4 @@
+use crate::simulation::gpu::lanes::{grid_cube};
 use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
@@ -478,7 +479,7 @@ pub(in crate::simulation) fn compact_proposal(
         scratch[(6 * count + id) as usize] = prefix.inclusive;
     }
     if UNIT_POS == 0 {
-        scratch[(7 * count + CUBE_POS as u32) as usize] = prefix.total;
+        scratch[(7 * count + grid_cube() as u32) as usize] = prefix.total;
     }
 }
 
@@ -491,7 +492,7 @@ pub(in crate::simulation) fn compact_fill(
     id: u32,
 ) {
     let count = parameters.count;
-    let block = CUBE_POS as u32;
+    let block = grid_cube() as u32;
     if id == 0 {
         let blocks = ceildiv(count, CUBE_DIM);
         control[CONSTRUCTED_EVENTS_WORD].store(scratch[(7 * count + blocks - 1) as usize]);

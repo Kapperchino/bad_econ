@@ -11,7 +11,7 @@ pub(super) fn collect_firms(
     control: &[Atomic<u32>],
 ) {
     let config = economy.ledger.config;
-    let member = ABSOLUTE_POS as u32;
+    let member = grid_position() as u32;
     let mut firm = u32::new(comptime!(i64::from(u32::MAX)));
     let mut household_quote = u32::new(comptime!(i64::from(u32::MAX)));
     if member < spatial[1usize] {
@@ -46,7 +46,7 @@ pub(super) fn collect_firms(
 
 #[cube]
 pub(super) fn refresh_supply(economy: &EconomyView<'_>, spatial: &[u32], cache: &mut [u32]) {
-    let member = ABSOLUTE_POS as u32;
+    let member = grid_position() as u32;
     if member < spatial[1usize] {
         let seller = spatial[(2 + member) as usize];
         index::Supply::new(economy, seller, comptime!(Good::Grain as u32)).store(cache, member);

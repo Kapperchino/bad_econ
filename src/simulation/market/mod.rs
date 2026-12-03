@@ -1,3 +1,5 @@
+mod batch;
+pub(in crate::simulation) use batch::LaneStore;
 mod freight;
 mod preparation;
 mod provision;

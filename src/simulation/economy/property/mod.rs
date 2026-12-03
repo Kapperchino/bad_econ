@@ -20,6 +20,8 @@ enum PropertyStage {
     Consolidate,
 }
 
+const CONSOLIDATION_WORKGROUP: usize = 256;
+
 #[repr(u32)]
 enum ConsolidationState {
     Ineligible,
@@ -102,7 +104,7 @@ pub(in crate::simulation) fn launch(
             _ => config.actors as usize,
         };
         let workgroup = match stage {
-            PropertyStage::Consolidate => 256,
+            PropertyStage::Consolidate => CONSOLIDATION_WORKGROUP as u32,
             _ => device.workgroup,
         };
         PropertySystem::launch(
@@ -122,56 +124,76 @@ pub(in crate::simulation) fn launch(
 }
 
 #[cube]
+fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> u32 {
+    let config = economy.ledger.config;
+    let output = economy.ledger.number(Field::OutputTicks, farm);
+    let labor = economy.ledger.number(Field::LaborMinutes, farm);
+    let operating = economy.ledger.number(Field::EnterpriseStatus, farm)
+        == comptime!(EnterpriseState::Operating as u32);
+    let producer = economy.ledger.number(Field::EnterpriseModel, farm) == 0;
+    let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
+    let labor_efficient = if comptime!(
+        config.commercial_wheat == crate::domain::food::WheatHusbandry::NorfolkFourCourse
+    ) && config.home.harvest_days < 365
+    {
+        output * 365 * config.home.cultivation_minutes
+            > labor
+                * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
+    } else {
+        output * config.home.cultivation_minutes > labor
+    };
+    select(
+        operating
+            && producer
+            && output * 365 > config.home.annual_yield_per_plot
+            && labor_efficient,
+        select(
+            completed,
+            comptime!(ConsolidationState::Ready as u32),
+            comptime!(ConsolidationState::Building as u32),
+        ),
+        comptime!(ConsolidationState::Ineligible as u32),
+    )
+}
+
+#[cube]
 fn consolidate(economy: &mut EconomyView<'_>, spatial: &[u32], control: &[Atomic<u32>]) {
     let config = economy.ledger.config;
-    for index in 0..config.grain_farms.len() - 1 {
-        let farm = config.grain_farms[index];
-        let output = economy.ledger.number(Field::OutputTicks, farm);
-        let labor = economy.ledger.number(Field::LaborMinutes, farm);
-        let operating = economy.ledger.number(Field::EnterpriseStatus, farm)
-            == comptime!(EnterpriseState::Operating as u32);
-        let producer = economy.ledger.number(Field::EnterpriseModel, farm) == 0;
-        let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
-        let required = economy.ledger.number(Field::PendingCapacity, farm);
-        let labor_efficient = if comptime!(
-            config.commercial_wheat == crate::domain::food::WheatHusbandry::NorfolkFourCourse
-        ) && config.home.harvest_days < 365
-        {
-            output * 365 * config.home.cultivation_minutes
-                > labor
-                    * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
-        } else {
-            output * config.home.cultivation_minutes > labor
-        };
-        let status = select(
-            operating
-                && producer
-                && output * 365 > config.home.annual_yield_per_plot
-                && labor_efficient,
-            select(
-                completed,
-                comptime!(ConsolidationState::Ready as u32),
-                comptime!(ConsolidationState::Building as u32),
-            ),
+    let farms = config.grain_farms.len() as u32 - 1;
+    let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
+    let mut start = 0u32;
+    while start < farms {
+        let farm = config.grain_farms[min(start + UNIT_POS, farms - 1) as usize];
+        statuses[UNIT_POS as usize] = select(
+            start + UNIT_POS < farms,
+            consolidation_status(&*economy, farm),
             comptime!(ConsolidationState::Ineligible as u32),
         );
-        if status == comptime!(ConsolidationState::Ready as u32) {
-            let replacement = divide(
-                plus(
-                    times32(required, output * 365),
-                    ticks(config.home.annual_yield_per_plot - 1, 0),
-                )
-                .record(control),
-                config.home.annual_yield_per_plot,
-            );
-            consolidate_farm(
-                economy,
-                spatial,
-                control,
-                farm,
-                replacement.extract(LOW_WORD),
-            );
+        sync_cube();
+        for offset in 0..min(CUBE_DIM, farms - start) {
+            if statuses[offset as usize] == comptime!(ConsolidationState::Ready as u32) {
+                let farm = config.grain_farms[(start + offset) as usize];
+                let output = economy.ledger.number(Field::OutputTicks, farm);
+                let required = economy.ledger.number(Field::PendingCapacity, farm);
+                let replacement = divide(
+                    plus(
+                        times32(required, output * 365),
+                        ticks(config.home.annual_yield_per_plot - 1, 0),
+                    )
+                    .record(control),
+                    config.home.annual_yield_per_plot,
+                );
+                consolidate_farm(
+                    economy,
+                    spatial,
+                    control,
+                    farm,
+                    replacement.extract(LOW_WORD),
+                );
+            }
         }
+        sync_cube();
+        start += CUBE_DIM;
     }
 }
 

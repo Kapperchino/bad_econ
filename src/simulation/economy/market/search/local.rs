@@ -19,7 +19,7 @@ pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &[u32], buyer: u3
 #[cube]
 pub(super) fn index_pickups(input: &mut SearchInput) {
     let config = &input.config;
-    let cell = ABSOLUTE_POS as u32;
+    let cell = grid_position() as u32;
     let width = ceildiv(config.map_size, comptime!(LOCAL_SIDE));
     let side = ceildiv(config.map_size, width);
     if cell < side * side {
@@ -135,7 +135,7 @@ const SHOP_MASKS: u32 = 7;
 
 #[cube]
 pub(super) fn index_staple_shops(input: &mut SearchInput) {
-    let member = ABSOLUTE_POS as u32;
+    let member = grid_position() as u32;
     let config = &input.config;
     let cells = config.spatial_side * config.spatial_side;
     let count = input.spatial[cells as usize];
@@ -250,7 +250,7 @@ impl SearchInput {
 impl SearchInput {
     pub(super) fn collect_local(&mut self) {
         let count = self.control[SEARCHES_WORD].load();
-        let mut group = CUBE_POS as u32;
+        let mut group = grid_cube() as u32;
         while group < ceildiv(count, CUBE_DIM) {
             let job = group * CUBE_DIM + UNIT_POS;
             let mut buyer = 0u32;
@@ -333,7 +333,7 @@ impl SearchInput {
                 }
             }
             sync_cube();
-            group += CUBE_COUNT as u32;
+            group += grid_cubes() as u32;
         }
     }
 }

@@ -13,10 +13,10 @@ pub(super) fn weight(searches: &[u32], actors: u32, buyer: u32) -> u32 {
 }
 
 #[derive(CubeType, Clone, Copy)]
-struct Sample {
-    buyer: u32,
-    weight: u32,
-    log: u32,
+pub(super) struct Sample {
+    pub(super) buyer: u32,
+    pub(super) weight: u32,
+    pub(super) log: u32,
 }
 
 #[cube]
@@ -32,8 +32,21 @@ fn salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
 }
 
 #[cube]
+pub(super) fn zone_salt(broker: u32, good: u32, seed: u32, day: u32) -> u32 {
+    salt(broker, good, seed, day)
+}
+
+#[cube]
 impl Sample {
-    fn new(buyer: u32, weight: u32, salt: u32) -> Self {
+    pub(super) fn empty() -> Self {
+        Sample {
+            buyer: NO_ACTOR,
+            weight: 0,
+            log: 1,
+        }
+    }
+
+    pub(super) fn new(buyer: u32, weight: u32, salt: u32) -> Self {
         let draw = max(mix(salt ^ buyer), 1);
         let exponent = draw.leading_zeros();
         let mut mantissa = (draw << exponent) >> 16;
@@ -52,7 +65,7 @@ impl Sample {
         }
     }
 
-    fn precedes(&self, other: &Sample) -> bool {
+    pub(super) fn precedes(&self, other: &Sample) -> bool {
         let left = times32(self.log, other.weight);
         let right = times32(other.log, self.weight);
         lt(left, right) || (equal(left, right) && self.buyer < other.buyer)
@@ -137,7 +150,7 @@ mod tests {
 
     #[cube(launch)]
     fn sample_pairs(results: &mut [u32], seed: u32, good: u32, day: u32) {
-        let id = ABSOLUTE_POS as u32;
+        let id = grid_position() as u32;
         let at = id as usize * 4;
         if at < results.len() {
             let salt = salt(id % 17, good, seed, day);

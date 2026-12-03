@@ -218,7 +218,7 @@ impl SupplierBlockStats {
 #[cube]
 impl SearchInput {
     pub(super) fn list_input_offers(&mut self) {
-        let member = ABSOLUTE_POS as u32;
+        let member = grid_position() as u32;
         let cells = self.config.spatial_side * self.config.spatial_side;
         if member < self.spatial[cells as usize] {
             let firm = self.spatial[(cells + 1 + member) as usize];
@@ -245,7 +245,7 @@ impl SearchInput {
         if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
             pricing::index_offer_prices(economy, spatial, parameters);
         }
-        let start = CUBE_POS as u32 * (DISCOVERY_BLOCK / BLOCK);
+        let start = grid_cube() as u32 * (DISCOVERY_BLOCK / BLOCK);
         let end = min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK));
         let width = match comptime!(reduction) {
             parallel::ScanMode::Plane => min(PLANE_DIM, CUBE_DIM),
@@ -342,9 +342,9 @@ impl SearchInput {
         }
         if good == comptime!(Good::Bread as u32) {
             let minimum = parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum));
-            if UNIT_POS == 0 && CUBE_POS as u32 * DISCOVERY_BLOCK < count {
+            if UNIT_POS == 0 && grid_cube() as u32 * DISCOVERY_BLOCK < count {
                 let base = 3 * (cells + 1 + config.actors);
-                spatial[(base + CUBE_POS as u32) as usize] = minimum;
+                spatial[(base + grid_cube() as u32) as usize] = minimum;
             }
         }
     }

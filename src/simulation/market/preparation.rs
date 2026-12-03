@@ -1,3 +1,4 @@
+use crate::simulation::gpu::lanes::LaneMode;
 use super::{MarketRound, scope::Preparation};
 use crate::{
     domain::{Good, Market},
@@ -34,10 +35,17 @@ struct OrderSearch<'a> {
     collection: OrderCollection,
     members: usize,
     buyers: SearchBuyers,
+    reservation: Reservation,
 }
 
-#[derive(Clone, Copy)]
-enum GrainSearch {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reservation {
+    Immediate,
+    Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GrainSearch {
     Standard,
     FirmIndex,
 }
@@ -72,19 +80,70 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         collection: OrderCollection,
     ) -> Result<()> {
+        self.prepare_orders_with(simulation, collection, Reservation::Immediate)
+    }
+
+    pub(super) fn prepare_orders_with(
+        self,
+        simulation: &mut Simulation,
+        collection: OrderCollection,
+        reservation: Reservation,
+    ) -> Result<()> {
+        let grain = self.prepare_supply(simulation, collection)?;
+        self.collect_orders(simulation, collection, reservation, grain)
+    }
+
+    pub(super) fn prepare_supply(
+        self,
+        simulation: &mut Simulation,
+        collection: OrderCollection,
+    ) -> Result<GrainSearch> {
         let search = OrderSearch::new(self, simulation, collection);
-        let preparation = Preparation::new(self.market, self.index);
-        search.refresh_index(simulation, preparation);
+        search.refresh_index(simulation, Preparation::new(self.market, self.index));
         let grain = search.grain_search(simulation);
         search.prepare_suppliers(simulation, grain)?;
+        Ok(grain)
+    }
+
+    pub(super) fn collect_orders(
+        self,
+        simulation: &mut Simulation,
+        collection: OrderCollection,
+        reservation: Reservation,
+        grain: GrainSearch,
+    ) -> Result<()> {
+        let search = OrderSearch {
+            reservation,
+            ..OrderSearch::new(self, simulation, collection)
+        };
         match self.market {
             Market::Labor | Market::Payroll | Market::Distribution => {
-                self.prepare_proposals(simulation, preparation)
+                self.prepare_proposals(simulation, Preparation::new(self.market, self.index))
             }
             _ => search.collect(simulation, grain)?,
         }
-        self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
-        Ok(())
+        match (simulation.config.lanes.mode, collection) {
+            (LaneMode::Batched, OrderCollection::Bitmap | OrderCollection::ConsumerMask) => Ok(()),
+            _ => simulation.each_lane(|simulation| {
+                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+                Ok(())
+            }),
+        }
+    }
+
+    pub(super) fn finish_collection(
+        self,
+        simulation: &mut Simulation,
+        collection: OrderCollection,
+    ) -> Result<()> {
+        match (simulation.config.lanes.mode, collection) {
+            (_, OrderCollection::Bitmap | OrderCollection::ConsumerMask) => {
+                OrderSearch::new(self, simulation, collection).finish_orders(simulation)?;
+                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn checkout_tile(mut self, simulation: &Simulation) -> u32 {
@@ -137,6 +196,17 @@ impl MarketRound<'_> {
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
     }
 
+    pub(super) fn reserve_broker_capacity(self, simulation: &Simulation, collection: OrderCollection) {
+        use crate::domain::enterprise::CommercialNetworks;
+        let exchange =
+            search::exchange::applies(simulation.config.commercial_networks, self.market)
+                && self.parameters.discovery.indexed();
+        if exchange && simulation.config.commercial_networks == CommercialNetworks::Enabled {
+            OrderSearch::new(self, simulation, collection)
+                .launch(simulation, SearchStage::ReserveBrokerCapacity);
+        }
+    }
+
     pub(super) fn compact_sparse_input(self, simulation: &Simulation) {
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         search.scan_successes(simulation);
@@ -158,6 +228,7 @@ impl<'a> OrderSearch<'a> {
             collection,
             members,
             buyers: SearchBuyers::Prepared,
+            reservation: Reservation::Immediate,
         }
     }
 
@@ -395,8 +466,11 @@ impl<'a> OrderSearch<'a> {
             self.launch(simulation, BuildExchangeQuotes);
         }
         self.launch(simulation, preparation);
-        self.round
-            .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+        simulation.each_lane(|simulation| {
+            self.round
+                .launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+            Ok(())
+        })?;
         if listings {
             if self.round.index == 0 {
                 self.launch(simulation, LocateBrokerCustomers);
@@ -442,7 +516,7 @@ impl<'a> OrderSearch<'a> {
         };
         self.launch(simulation, stage);
         if exchange && simulation.config.commercial_networks == CommercialNetworks::Enabled {
-            self.allocate_broker_requests(simulation)?;
+            simulation.each_lane(|simulation| self.allocate_broker_requests(simulation))?;
             self.launch(simulation, QueueBrokerShortfalls);
             self.launch(simulation, RetryBrokerCapacity);
             self.launch(simulation, DiscoverRetryBrokers);
@@ -451,17 +525,31 @@ impl<'a> OrderSearch<'a> {
                 ..*self
             };
             retry.launch(simulation, stage);
-            retry.allocate_broker_requests(simulation)?;
+            simulation.each_lane(|simulation| retry.allocate_broker_requests(simulation))?;
             self.launch(simulation, PublishBrokerOrders);
-            self.launch(simulation, ReserveBrokerCapacity);
+            match self.reservation {
+                Reservation::Immediate => self.launch(simulation, ReserveBrokerCapacity),
+                Reservation::Deferred => (),
+            }
         }
         self.filter_orders(simulation);
+        match (simulation.config.lanes.mode, self.collection) {
+            (LaneMode::Batched, OrderCollection::Bitmap | OrderCollection::ConsumerMask) => Ok(()),
+            _ => self.finish_orders(simulation),
+        }
+    }
+
+    fn finish_orders(&self, simulation: &mut Simulation) -> Result<()> {
+        use SearchStage::*;
         if matches!(
             self.collection,
             OrderCollection::Bitmap | OrderCollection::ConsumerMask
         ) {
-            self.scan_successes(simulation);
-            self.launch(simulation, Compact);
+            simulation.each_lane(|simulation| {
+                self.scan_successes(simulation);
+                self.launch(simulation, Compact);
+                Ok(())
+            })?;
         }
         if let EmptyOrderMode::FeedbackOnly = self.round.parameters.empty_orders {
             self.launch(simulation, FinishFiltered);
@@ -545,6 +633,10 @@ impl<'a> OrderSearch<'a> {
             hardware.plane_size_max,
         ) {
             (RequestBroker, Device::Metal(_), ScanMode::Plane, 32, 32) => RequestBrokerPlane,
+            (BuildExchangeQuotes, Device::Metal(_), _, 32, 32) => BuildExchangeQuotesPlane,
+            (ShareExchangeListings, Device::Metal(_), _, 32, 32) => ShareExchangeListingsPlane,
+            (ForwardExchangeListings, Device::Metal(_), _, 32, 32) => ForwardExchangeListingsPlane,
+            (ExtendExchangeListings, Device::Metal(_), _, 32, 32) => ExtendExchangeListingsPlane,
             _ => stage,
         };
         let dispatch_stage = match stage {
@@ -595,7 +687,10 @@ impl<'a> OrderSearch<'a> {
         }
         MarketSearch::launch(
             &simulation.device,
-            self.dispatch_count(simulation, dispatch_stage, workgroup),
+            simulation
+                .config
+                .lanes
+                .spread(self.dispatch_count(simulation, dispatch_stage, workgroup)),
             CubeDim::new_1d(workgroup),
             SearchInputLaunch {
                 state: simulation.state.buffer_arg(),
@@ -627,7 +722,7 @@ impl<'a> OrderSearch<'a> {
         let dispatches = &simulation.searches.dispatches;
         match (stage, &device.cube) {
             _ if self.buyers == SearchBuyers::BrokerRetries => match device.cube {
-                Device::Metal(_) => CubeCount::Static(32, 1, 1).into(),
+                Device::Metal(_) => orders::job_dispatch(dispatches, orders::SEARCH_DISPATCH, count),
                 _ => simulation.config.commercial_orders.discovery_dispatch(
                     device,
                     &simulation.config,
@@ -724,6 +819,18 @@ impl<'a> OrderSearch<'a> {
                 device.count(slots.max(256)).into()
             }
             (
+                BuildExchangeQuotesPlane
+                | ShareExchangeListingsPlane
+                | ForwardExchangeListingsPlane
+                | ExtendExchangeListingsPlane,
+                _,
+            ) => device
+                .count(
+                    simulation.config.broker_directory.actors.len()
+                        * crate::domain::commerce::PORTFOLIO_SLOTS,
+                )
+                .into(),
+            (
                 BuildExchangeQuotes
                 | ShareExchangeListings
                 | ForwardExchangeListings
@@ -752,12 +859,9 @@ impl<'a> OrderSearch<'a> {
             (RequestBrokerPlane, _)
             | (DiscoverBrokers | DiscoverRetryBrokers, Device::Metal(_)) => {
                 let limit = match (stage, self.round.market) {
+                    (RequestBrokerPlane, _) => 1024,
                     (DiscoverBrokers, Market::Input(Good::Grain | Good::Flour)) => 4096,
-                    (
-                        DiscoverBrokers,
-                        Market::Input(Good::Bread | Good::Tools | Good::Locomotives),
-                    ) => 1024,
-                    _ => 256,
+                    _ => 1024,
                 };
                 let firms = count - simulation.config.first_firm as usize;
                 CubeCount::Static(firms.clamp(1, limit) as u32, 1, 1).into()

@@ -14,7 +14,7 @@ pub(super) fn sort(input: &mut SearchInput) {
     let count = input.config.actors;
     let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
-    let base = CUBE_POS as u32 * width;
+    let base = grid_cube() as u32 * width;
     let items = min(max(orders, base) - base, width);
     let length = 1u32 << (32 - (max(items, 1) - 1).leading_zeros());
     let mut keys = Shared::<[u64]>::new_slice(sorting::CHECKOUT_TILE);
@@ -81,7 +81,7 @@ fn lower_bound(input: &SearchInput, start: u32, end: u32, key: u64) -> u32 {
 
 #[cube]
 pub(super) fn merge(input: &mut SearchInput) {
-    let mut i = ABSOLUTE_POS as u32;
+    let mut i = grid_position() as u32;
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
     while i < orders && orders > width {
@@ -120,6 +120,6 @@ pub(super) fn merge(input: &mut SearchInput) {
             input.scratch[(5 * count + group) as usize] = rank;
             input.scratch[(6 * count + group) as usize] = past - rank;
         }
-        i += CUBE_DIM * CUBE_COUNT as u32;
+        i += CUBE_DIM * grid_cubes() as u32;
     }
 }

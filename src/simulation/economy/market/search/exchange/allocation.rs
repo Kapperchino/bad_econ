@@ -17,6 +17,28 @@ pub(in crate::simulation) struct BrokerOrders {
 }
 
 impl BrokerOrders {
+    pub(in crate::simulation) fn tensors(&self) -> [&CubeTensor; 5] {
+        [
+            &self.scratch,
+            &self.prefixes,
+            &self.control,
+            &self.dispatches,
+            &self.amount_dispatches,
+        ]
+    }
+
+    pub(in crate::simulation) fn from_tensors(
+        [scratch, prefixes, control, dispatches, amount_dispatches]: [CubeTensor; 5],
+    ) -> Self {
+        Self {
+            scratch,
+            prefixes,
+            control,
+            dispatches,
+            amount_dispatches,
+        }
+    }
+
     pub(in crate::simulation) fn new(
         device: &Device,
         networks: CommercialNetworks,
@@ -298,7 +320,7 @@ fn rotated_buyer(config: &EconomyConfig, parameters: &EconomyParameters, slot: u
 #[cube(launch)]
 fn request_flags(mut config: EconomyConfig, flags: &mut [u32], mut parameters: EconomyParameters) {
     parameters.refresh(&mut config);
-    let word = ABSOLUTE_POS as u32;
+    let word = grid_position() as u32;
     if word < ceildiv(config.actors - config.first_firm, 32) {
         let at = request_mask(&config) + word as usize;
         let mut mask = config.price_table[at].load();
@@ -350,7 +372,7 @@ fn encode_orders(
     mut parameters: EconomyParameters,
 ) {
     parameters.refresh(&mut config);
-    let word = ABSOLUTE_POS as u32;
+    let word = grid_position() as u32;
     let firms = config.actors - config.first_firm;
     if word < ceildiv(firms, 32) {
         let mut mask = config.price_table[request_mask(&config) + word as usize].load();
@@ -379,7 +401,7 @@ fn request_amounts(
     control: &[Atomic<u32>],
     source: u32,
 ) {
-    let mut slot = ABSOLUTE_POS as u32;
+    let mut slot = grid_position() as u32;
     let firms = config.actors - config.first_firm;
     let count = control[CONSTRUCTED_EVENTS_WORD].load();
     while slot < count {
@@ -389,7 +411,7 @@ fn request_amounts(
             slot,
             u64::cast_from(read(&config, buyer, comptime!(Column::RequestQuantity))),
         );
-        slot += CUBE_COUNT as u32 * CUBE_DIM;
+        slot += grid_cubes() as u32 * CUBE_DIM;
     }
 }
 
@@ -409,7 +431,7 @@ fn store_sum(sums: &mut [u32], index: u32, value: u64) {
 #[cube(launch)]
 fn scan_amounts(sums: &mut [u32], control: &[Atomic<u32>], offset: u32, bound: u32, divisor: u32) {
     let count = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), divisor);
-    let mut block = CUBE_POS as u32;
+    let mut block = grid_cube() as u32;
     while count > 1 && block < ceildiv(count, CUBE_DIM) {
         let slot = block * CUBE_DIM + UNIT_POS;
         let start = offset / 2;
@@ -425,7 +447,7 @@ fn scan_amounts(sums: &mut [u32], control: &[Atomic<u32>], offset: u32, bound: u
             store_sum(sums, start + bound + block, prefix.total);
         }
         sync_cube();
-        block += CUBE_COUNT as u32;
+        block += grid_cubes() as u32;
     }
 }
 
@@ -438,13 +460,13 @@ fn add_amount_offsets(
     divisor: u32,
 ) {
     let count = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), divisor);
-    let mut slot = ABSOLUTE_POS as u32 + CUBE_DIM;
+    let mut slot = grid_position() as u32 + CUBE_DIM;
     while slot < count {
         let start = offset / 2;
         let value =
             load_sum(&*sums, start + slot) + load_sum(&*sums, start + bound + slot / CUBE_DIM - 1);
         store_sum(sums, start + slot, value);
-        slot += CUBE_COUNT as u32 * CUBE_DIM;
+        slot += grid_cubes() as u32 * CUBE_DIM;
     }
 }
 
@@ -456,7 +478,7 @@ fn accept_orders(
     control: &[Atomic<u32>],
     source: u32,
 ) {
-    let mut slot = ABSOLUTE_POS as u32;
+    let mut slot = grid_position() as u32;
     while slot < control[CONSTRUCTED_EVENTS_WORD].load() {
         let key = scratch[(source + slot) as usize];
         let buyer = scratch[(source + config.actors - config.first_firm + slot) as usize];
@@ -485,7 +507,7 @@ fn accept_orders(
             read(&config, buyer, comptime!(Column::RequestQuantity)),
         );
         apply(&config, buyer, broker, accepted);
-        slot += CUBE_COUNT as u32 * CUBE_DIM;
+        slot += grid_cubes() as u32 * CUBE_DIM;
     }
 }
 
@@ -502,7 +524,7 @@ fn group_requests(
     #[comptime] pass: GroupLayout,
     #[comptime] buyers: SearchBuyers,
 ) {
-    let mut slot = ABSOLUTE_POS as u32;
+    let mut slot = grid_position() as u32;
     let firms = config.actors - config.first_firm;
     let count = config.price_table[base(&config)
         + comptime!(match buyers {
@@ -549,7 +571,7 @@ fn group_requests(
                 }
             }
         }
-        slot += CUBE_COUNT as u32 * CUBE_DIM;
+        slot += grid_cubes() as u32 * CUBE_DIM;
     }
 }
 
@@ -652,7 +674,7 @@ fn allocate_groups(
             SearchBuyers::BrokerRetries => RETRY_BROKERS,
         })]
     .load();
-    let mut job = CUBE_POS as u32;
+    let mut job = grid_cube() as u32;
     while job < jobs {
         let broker = scratch[(firms + job) as usize];
         let start = broker_value(&config, broker, comptime!(BrokerField::RetryStart));
@@ -722,7 +744,7 @@ fn allocate_groups(
                 index += CUBE_DIM;
             }
         }
-        job += CUBE_COUNT as u32;
+        job += grid_cubes() as u32;
     }
 }
 

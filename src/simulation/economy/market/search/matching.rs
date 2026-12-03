@@ -34,7 +34,7 @@ impl SearchInput {
                 }),
             )
         };
-        let mut job = CUBE_POS as u32;
+        let mut job = grid_cube() as u32;
         while job < jobs {
             let id = if retry {
                 exchange::queued(config, job)
@@ -483,7 +483,7 @@ impl SearchInput {
                 }
             }
             sync_cube();
-            job += CUBE_COUNT as u32;
+            job += grid_cubes() as u32;
         }
     }
 }

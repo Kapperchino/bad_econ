@@ -13,6 +13,7 @@ const COMPANY_WORDS: usize = 4;
 const SEGMENT_WORDS: usize = 7;
 const REGION_WORDS: usize = 3;
 const UNREACHABLE: u32 = u32::MAX / 4;
+const ROUTE_PLANE: u32 = 32;
 
 mod network;
 mod operations;
@@ -47,6 +48,7 @@ enum RailPass {
     DirtyCarriers,
     PrepareRoutes,
     Routes,
+    RoutesPlane,
     Quotes,
     Inbound,
     CompleteQuotes,
@@ -90,6 +92,7 @@ impl GpuPass<RailInput> for AdvanceRailways {
             RailPass::DirtyCarriers => input.config.railway.mark_dirty_carriers(&levels),
             RailPass::PrepareRoutes => input.config.railway.prepare_routes(&levels),
             RailPass::Routes => input.config.railway.rebuild_routes(&levels),
+            RailPass::RoutesPlane => input.config.railway.rebuild_routes_plane(&levels),
             RailPass::Quotes => input
                 .config
                 .railway
@@ -115,15 +118,21 @@ pub fn launch(
     stage: RailStage,
 ) {
     if config.railway.company_count > 0 {
+        let hardware = &device.client.properties().hardware;
+        let routes = match (
+            &device.cube,
+            hardware.plane_size_min,
+            hardware.plane_size_max,
+        ) {
+            (cubecl::Device::Metal(_), ROUTE_PLANE, ROUTE_PLANE) => RailPass::RoutesPlane,
+            _ => RailPass::Routes,
+        };
+        let planned = [RailPass::DirtyCarriers, RailPass::PrepareRoutes, routes];
         let passes: &[RailPass] = match stage {
             RailStage::Infrastructure => &[RailPass::Infrastructure],
             RailStage::DormantDemand => &[RailPass::DormantDemand],
             RailStage::Access => &[RailPass::Access],
-            RailStage::Routes => &[
-                RailPass::DirtyCarriers,
-                RailPass::PrepareRoutes,
-                RailPass::Routes,
-            ],
+            RailStage::Routes => &planned,
             RailStage::Quotes if config.railway.route_index != 0 => &[
                 RailPass::Quotes,
                 RailPass::Inbound,
@@ -141,6 +150,7 @@ pub fn launch(
                 RailPass::DormantDemand => config.railway.region_count,
                 RailPass::Access => config.actors,
                 RailPass::Routes => config.railway.route_rows,
+                RailPass::RoutesPlane => config.railway.route_rows * ROUTE_PLANE,
                 RailPass::Inbound => config.railway.nodes,
                 RailPass::Quotes => config.railway.nodes * config.railway.nodes * config.ring,
                 RailPass::PrepareRoutes | RailPass::CompleteQuotes => 1,

@@ -283,6 +283,13 @@ impl EconomyInput {
                         comptime!(Posting::ApplyActor),
                     );
                 }
+                EconomyStage::CapFuelOrders => households::consumption::cap_fuel_order(
+                    &economy.ledger,
+                    proposals,
+                    control,
+                    parameters,
+                    id,
+                ),
                 EconomyStage::Summarize => economy.summarize(bundles, control, id),
                 EconomyStage::Inspect => economy.ledger.inspect(proposals, parameters, id),
             }

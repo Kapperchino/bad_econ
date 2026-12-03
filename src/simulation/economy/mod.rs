@@ -19,6 +19,7 @@ use property::{landlords, rent};
 use settlement::{batch, clearing, events, groups, scheduler};
 use transport::{cartage, railway};
 
+use super::gpu::lanes::{LaneMode, LaneSlot, grid_cube, grid_cubes, grid_position, lane_window};
 use super::{
     households::{KernelFatigue, KernelObservation, ObservationKind},
     negotiation::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
@@ -100,6 +101,7 @@ pub enum EconomyStage {
     ApplyInputQuotes,
     IndexStores,
     RetailOrders,
+    CapFuelOrders,
 }
 
 impl EconomyStage {

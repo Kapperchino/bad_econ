@@ -93,7 +93,7 @@ fn bakery_flour_demand(
     parameters: EconomyParameters,
     output: &mut [u64],
 ) {
-    let index = ABSOLUTE_POS;
+    let index = grid_position();
     let baker = config.first_firm + index as u32;
     if baker < config.actors {
         let mut economy = EconomyView::new(state, actors, &config);

@@ -27,7 +27,7 @@ pub(super) enum MarketBuyers {
     SellerRetries(usize),
 }
 
-fn input_capacity(orders: usize, actors: usize) -> usize {
+pub(super) fn input_capacity(orders: usize, actors: usize) -> usize {
     match orders {
         1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
         1..=INPUT_TILE => INPUT_TILE,
@@ -41,7 +41,7 @@ pub(super) struct MarketSubmission {
 }
 
 impl MarketSubmission {
-    fn settled(sort_source: u32) -> Self {
+    pub(super) fn settled(sort_source: u32) -> Self {
         Self {
             sort_source,
             activity: None,
@@ -222,28 +222,28 @@ impl MarketRound<'_> {
         capacity: usize,
         routing: RouteAvailability,
     ) -> Result<u32> {
+        self.prepare_orders(simulation, bounded_collection(capacity))?;
+        self.settle_bounded_input(simulation, capacity, routing)
+    }
+
+    pub(super) fn settle_bounded_input(
+        self,
+        simulation: &mut Simulation,
+        capacity: usize,
+        routing: RouteAvailability,
+    ) -> Result<u32> {
         let input = InputOrders {
             count: capacity,
             routing,
         };
-        match capacity {
-            1..=INPUT_TILE => {
-                self.prepare_orders(simulation, OrderCollection::InputTile)?;
-                match (capacity, routing) {
-                    (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                        self.settle_sparse_input(simulation, input)
-                    }
-                    _ => self.settle_orders(simulation, SettlementOrders::Continuation(input)),
-                }
+        match (bounded_collection(capacity), capacity, routing) {
+            (OrderCollection::InputTile, 1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
+                self.settle_sparse_input(simulation, input)
             }
-            2049..=32768 => {
-                self.prepare_orders(simulation, OrderCollection::InputQueue)?;
+            (OrderCollection::InputQueue, _, _) => {
                 self.settle_orders(simulation, SettlementOrders::InputQueue(input))
             }
-            _ => {
-                self.prepare_orders(simulation, OrderCollection::Bitmap)?;
-                self.settle_orders(simulation, SettlementOrders::Continuation(input))
-            }
+            _ => self.settle_orders(simulation, SettlementOrders::Continuation(input)),
         }
     }
 
@@ -254,6 +254,13 @@ impl MarketRound<'_> {
 
     fn submit_sparse_input(self, simulation: &mut Simulation) -> Result<MarketSubmission> {
         self.prepare_orders(simulation, OrderCollection::InputTile)?;
+        self.settle_observed_input(simulation)
+    }
+
+    pub(super) fn settle_observed_input(
+        self,
+        simulation: &mut Simulation,
+    ) -> Result<MarketSubmission> {
         let activity = simulation.observe_input_orders()?;
         let orders = activity.orders;
         let sort_source = match (orders.count, self.parameters.clock) {
@@ -320,5 +327,13 @@ impl Simulation {
                 },
             },
         })
+    }
+}
+
+pub(super) fn bounded_collection(capacity: usize) -> OrderCollection {
+    match capacity {
+        1..=INPUT_TILE => OrderCollection::InputTile,
+        2049..=32768 => OrderCollection::InputQueue,
+        _ => OrderCollection::Bitmap,
     }
 }
