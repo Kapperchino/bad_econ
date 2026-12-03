@@ -237,13 +237,12 @@ impl Simulation {
         );
         self.device.write(&table, &clock);
         round.submit_checkout_continuation(self, queue)?;
-        let filled = self
-            .device
-            .read_range(&self.control, orders::BREAD_FILLED_WORD, 1)?;
-        Ok(match filled[0] {
-            0 => MatchingState::Exhausted,
-            _ => MatchingState::BreadOrders { capacity, queue },
-        })
+        Ok(
+            match super::ControlWords::single(self, orders::BREAD_FILLED_WORD)? {
+                0 => MatchingState::Exhausted,
+                _ => MatchingState::BreadOrders { capacity, queue },
+            },
+        )
     }
 
     pub(in crate::simulation) fn provision(

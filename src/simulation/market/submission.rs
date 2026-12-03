@@ -1,6 +1,6 @@
 use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
-use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
+use super::{ControlWords, FreightExecution, InputOrders, MarketRound, StageTiming};
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::Backend;
 use crate::{
@@ -9,10 +9,7 @@ use crate::{
         Simulation, Trace,
         economy::{
             EconomyStage,
-            market::{
-                search::{INPUT_RAIL_WORD, OrderCollection},
-                sorting::INPUT_TILE,
-            },
+            market::{search::OrderCollection, sorting::INPUT_TILE},
             parameters::MarketClock,
             transport::railway::RouteAvailability,
         },
@@ -29,11 +26,15 @@ pub(super) enum MarketBuyers {
     SellerRetries(usize),
 }
 
+pub(super) fn rounded_capacity(orders: usize, actors: usize) -> usize {
+    orders.next_power_of_two().min(actors)
+}
+
 pub(super) fn input_capacity(orders: usize, actors: usize) -> usize {
     match orders {
         1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
         1..=INPUT_TILE => INPUT_TILE,
-        _ => orders.next_power_of_two().min(actors),
+        _ => rounded_capacity(orders, actors),
     }
 }
 
@@ -270,10 +271,10 @@ impl MarketRound<'_> {
     ) -> Result<u32> {
         match (orders.count, orders.routing) {
             (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                let window = self.profile.start(&simulation.device);
-                self.sort_input_tile(simulation);
                 self.profile
-                    .end(&simulation.device, window, "SORT", "InputTile");
+                    .measure(&simulation.device, "SORT", "InputTile", || {
+                        self.sort_input_tile(simulation)
+                    });
                 self.parameters.sort_source = 0;
                 self.launch_stage(
                     simulation,
@@ -294,16 +295,13 @@ impl MarketRound<'_> {
 
 impl Simulation {
     fn observe_input_orders(&mut self) -> Result<InputActivity> {
-        let start = flags::CONSTRUCTED_EVENTS_WORD;
-        let rail = INPUT_RAIL_WORD - start;
-        let words = self.device.read_range(&self.control, start, rail + 1)?;
+        let words =
+            ControlWords::read(self, flags::CONSTRUCTED_EVENTS_WORD, flags::INPUT_RAIL_WORD)?;
         Ok(InputActivity {
-            candidates: words
-                [crate::simulation::economy::market::orders::PREPARATION_ACTORS_WORD - start]
-                as usize,
+            candidates: words.word(flags::PREPARATION_ACTORS_WORD) as usize,
             orders: InputOrders {
-                count: words[0] as usize,
-                routing: match words[rail] {
+                count: words.word(flags::CONSTRUCTED_EVENTS_WORD) as usize,
+                routing: match words.word(flags::INPUT_RAIL_WORD) {
                     0 => RouteAvailability::Dormant,
                     _ => RouteAvailability::Available,
                 },

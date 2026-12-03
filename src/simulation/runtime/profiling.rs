@@ -285,3 +285,18 @@ impl crate::simulation::Simulation {
         result
     }
 }
+
+impl MarketProfile {
+    pub(in crate::simulation) fn measure<T>(
+        &self,
+        device: &Device,
+        family: &'static str,
+        stage: impl Debug,
+        launch: impl FnOnce() -> T,
+    ) -> T {
+        let window = self.start(device);
+        let result = launch();
+        self.end(device, window, family, stage);
+        result
+    }
+}
