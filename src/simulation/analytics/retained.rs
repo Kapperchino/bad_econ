@@ -282,10 +282,7 @@ impl AugmentedInverse {
 
 mod retained_kernels {
     use super::super::kernels::{Bounds, divide_product};
-    use crate::simulation::{
-        pass::GpuPass,
-        system::{System, gpu_passes},
-    };
+    use crate::simulation::system::Kernel;
     use cubecl::prelude::*;
 
     #[derive(CubeType, CubeLaunch)]
@@ -298,16 +295,10 @@ mod retained_kernels {
     }
 
     pub(super) struct ReciprocalReference;
-    pub(super) struct InvertReference;
-
-    impl System for ReciprocalReference {
-        type Input = ReciprocalInput;
-        type Passes = gpu_passes![InvertReference];
-    }
 
     #[cube]
-    impl GpuPass<ReciprocalInput> for InvertReference {
-        type Output = ();
+    impl Kernel for ReciprocalReference {
+        type Input = ReciprocalInput;
 
         fn execute(mut input: ReciprocalInput) {
             if ABSOLUTE_POS == 0 {

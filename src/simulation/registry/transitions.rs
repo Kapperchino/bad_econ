@@ -1,5 +1,6 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
 use super::{self as registry, records::PendingRecord, settlement::SettlementBatch};
+use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::{
     Simulation,
     economy::{self, configuration, transport::railway::Network},
@@ -7,8 +8,7 @@ use crate::simulation::{
     gpu::tensor,
     runtime::profiling,
 };
-use anyhow::{Context, Result, anyhow};
-use std::time::Instant;
+use anyhow::{Context, Result};
 
 struct RegistryBindings {
     rows: Option<crate::domain::ActorRows>,
@@ -202,12 +202,8 @@ impl Simulation {
             spatial,
         };
         checkpoint("RegistryBuffers");
-        match self.device.reclaim_memory(0)?.bytes_reserved <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "registry capacity exhausted while preparing GPU transitions"
-            ))?,
-        }
+        self.device
+            .admit("registry capacity while preparing GPU transitions", 0)?;
         self.device.clear_except_fault(&self.control);
         apply_records(
             self.gpu(),
@@ -240,7 +236,7 @@ impl Simulation {
             births,
             settlement.as_ref(),
         );
-        if std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some() {
+        if ProfileChannel::Registry.enabled() {
             eprintln!("REGISTRY {} Observation {registry_observation:?}", self.day);
         }
         let observation = population
@@ -261,14 +257,9 @@ impl Simulation {
                 })
             })
             .and_then(|observation| {
-                match self.device.reclaim_memory(0)?.bytes_reserved
-                    <= self.device.memory_budget.bytes()
-                {
-                    true => Ok(observation),
-                    false => Err(anyhow!(
-                        "registry capacity exhausted while auditing GPU transitions"
-                    )),
-                }
+                self.device
+                    .admit("registry capacity while auditing GPU transitions", 0)?;
+                Ok(observation)
             });
         checkpoint("RegistryObservation");
         match observation {
@@ -287,20 +278,14 @@ impl Simulation {
                         _,
                     )
                     | (_, registry::RegistryTransition::Migration, _, 1..) => {
-                        let started = Instant::now();
+                        let timer = StageTimer::start(ProfileChannel::Stages);
                         self.config.update_rentals(
                             &self.device,
                             &self.scenario,
                             &self.metadata,
                             plan.changed_rentals(settlement.as_ref()),
                         );
-                        if std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
-                            eprintln!(
-                                "CONFIG {} {:.3}",
-                                self.day,
-                                started.elapsed().as_secs_f64() * 1000.0
-                            );
-                        }
+                        timer.report(format_args!("CONFIG {}", self.day));
                     }
                     _ => (),
                 }

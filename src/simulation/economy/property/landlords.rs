@@ -5,6 +5,7 @@ use crate::domain::{
 };
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -28,16 +29,10 @@ struct RentalInput {
 }
 
 struct RentalBusinesses;
-struct AdvanceRentals;
-
-impl System for RentalBusinesses {
-    type Input = RentalInput;
-    type Passes = gpu_passes![AdvanceRentals];
-}
 
 #[cube]
-impl GpuPass<RentalInput> for AdvanceRentals {
-    type Output = ();
+impl Kernel for RentalBusinesses {
+    type Input = RentalInput;
 
     fn execute(mut input: RentalInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);

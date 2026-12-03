@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
 use burn_wgpu::CubeTensor;
 
@@ -103,8 +104,7 @@ impl Procurement {
         }
         let missing = demand.saturating_sub(delivered);
         let mut bytes = (stock.len() + buyers.len()) * size_of::<u32>();
-        let bakery_rows = if good == Good::Flour
-            && sim.market_profiling("BAD_ECON_PROFILE_STAPLE_PROCUREMENT")
+        let bakery_rows = if good == Good::Flour && sim.profiling(ProfileChannel::StapleProcurement)
         {
             use crate::domain::enterprise::EnterpriseModel;
             let first = sim.config.first_firm as usize;

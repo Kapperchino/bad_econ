@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::capabilities::PlaneWidth;
 use crate::{
     domain::{Experiment, Scenario},
     simulation::{Simulation, encode, registry, tests::device},
@@ -32,13 +33,11 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             ))),
         );
         let mask = simulation.snapshot_copy.ring_mask().expect("ring mask");
-        let hardware = &simulation.device.client.properties().hardware;
         let tracking = match (
             parallel::ScanMode::new(&simulation.device),
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            simulation.device.capabilities.plane_width(),
         ) {
-            (parallel::ScanMode::Plane, 32, 32) => RingTracking::ObservedPlane,
+            (parallel::ScanMode::Plane, PlaneWidth::Fixed(32)) => RingTracking::ObservedPlane,
             _ => RingTracking::Observed,
         };
         crate::simulation::gpu::tensor::reset_ring_mask(
@@ -48,12 +47,14 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
         );
         ActorValidation::launch(
             &simulation.device,
-            dispatch(
-                &simulation.device,
-                count.div_ceil(workgroup as usize),
-                Good::COUNT + 1,
+            LaunchShape::new(
+                dispatch(
+                    &simulation.device,
+                    count.div_ceil(workgroup as usize),
+                    Good::COUNT + 1,
+                ),
+                CubeDim::new_1d(workgroup),
             ),
-            CubeDim::new_1d(workgroup),
             ValidationInputLaunch {
                 state: simulation.state.buffer_arg(),
                 actors: simulation.actors.buffer_arg(),
@@ -74,12 +75,14 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             .tensor(&(0..count as u32).collect::<Vec<_>>());
         SelectedValidation::launch(
             &simulation.device,
-            dispatch(
-                &simulation.device,
-                count.div_ceil(workgroup as usize),
-                Good::COUNT,
+            LaunchShape::new(
+                dispatch(
+                    &simulation.device,
+                    count.div_ceil(workgroup as usize),
+                    Good::COUNT,
+                ),
+                CubeDim::new_1d(workgroup),
             ),
-            CubeDim::new_1d(workgroup),
             SelectedValidationInputLaunch {
                 state: simulation.state.buffer_arg(),
                 indices: indices.into_buffer_arg(),

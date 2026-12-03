@@ -21,7 +21,7 @@ use super::{
         CountRecords, ProposedRecord, RecordBuffers, RecordCountBuffers, RecordCountBuffersLaunch,
     },
     storage::words::*,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, LaunchShape, Pipeline, System, gpu_passes},
 };
 use crate::domain::{
     Field, Good,
@@ -29,7 +29,7 @@ use crate::domain::{
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use burn_wgpu::CubeTensor;
-use cubecl::{CubeDim, prelude::*};
+use cubecl::prelude::*;
 
 const FORM_HOUSEHOLD: u32 = 0x0100_0001;
 const SEPARATE_OWNER: u32 = 0x0100_0002;
@@ -56,19 +56,12 @@ struct ProposalInput {
     quote_mode: opportunities::EntryQuoteMode,
 }
 
-struct EnterpriseProposals;
 struct ProposeEnterprises;
 struct EntryQuotes;
-struct PrepareEntryQuotes;
-
-impl System for EntryQuotes {
-    type Input = ProposalInput;
-    type Passes = gpu_passes![PrepareEntryQuotes];
-}
 
 #[cube]
-impl GpuPass<ProposalInput> for PrepareEntryQuotes {
-    type Output = ();
+impl Kernel for EntryQuotes {
+    type Input = ProposalInput;
 
     fn execute(mut input: ProposalInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -87,10 +80,7 @@ impl GpuPass<ProposalInput> for PrepareEntryQuotes {
     }
 }
 
-impl System for EnterpriseProposals {
-    type Input = ProposalInput;
-    type Passes = gpu_passes![ProposeEnterprises, CountRecords];
-}
+type EnterpriseProposals = Pipeline<ProposalInput, gpu_passes![ProposeEnterprises, CountRecords]>;
 
 #[cube]
 impl GpuPass<ProposalInput> for ProposeEnterprises {
@@ -351,14 +341,8 @@ fn propose_quotes(
     };
     EntryQuotes::launch(
         device,
-        cube_count.clone(),
-        CubeDim::new_1d(device.workgroup),
+        LaunchShape::dispatched(device, cube_count.clone()),
         input(),
     );
-    EnterpriseProposals::launch(
-        device,
-        cube_count,
-        CubeDim::new_1d(device.workgroup),
-        input(),
-    );
+    EnterpriseProposals::launch(device, LaunchShape::dispatched(device, cube_count), input());
 }

@@ -1,5 +1,7 @@
 use super::*;
+use crate::simulation::capabilities::Backend;
 use crate::simulation::parallel;
+use crate::simulation::system::Kernel;
 use bytemuck::{Pod, Zeroable};
 
 #[repr(C)]
@@ -84,8 +86,8 @@ impl PendingRecords {
                 output: output.buffer_arg(),
             },
         );
-        let prefix = match (&device.cube, actors) {
-            (cubecl::Device::Metal(_), 4096..) => (actors / 64).min(16_384),
+        let prefix = match (device.capabilities.backend, actors) {
+            (Backend::Metal, 4096..) => (actors / 64).min(16_384),
             _ => 0,
         };
         let initial = device.read_range(output, 0, 1 + prefix * PendingRecord::WORDS)?;
@@ -151,16 +153,10 @@ struct RequestInput {
 }
 
 struct RequestExpansion;
-struct ExpandRequests;
-
-impl System for RequestExpansion {
-    type Input = RequestInput;
-    type Passes = gpu_passes![ExpandRequests];
-}
 
 #[cube]
-impl GpuPass<RequestInput> for ExpandRequests {
-    type Output = ();
+impl Kernel for RequestExpansion {
+    type Input = RequestInput;
 
     fn execute(mut input: RequestInput) {
         let id = ABSOLUTE_POS;
@@ -204,12 +200,6 @@ struct RecordCompactionInput {
 
 struct RecordCompaction;
 pub(in crate::simulation) struct CountRecords;
-struct WriteRecords;
-
-impl System for RecordCompaction {
-    type Input = RecordCompactionInput;
-    type Passes = gpu_passes![WriteRecords];
-}
 
 #[cube]
 impl GpuPass<ProposedRecord> for CountRecords {
@@ -233,8 +223,8 @@ impl GpuPass<ProposedRecord> for CountRecords {
 }
 
 #[cube]
-impl GpuPass<RecordCompactionInput> for WriteRecords {
-    type Output = ();
+impl Kernel for RecordCompaction {
+    type Input = RecordCompactionInput;
 
     fn execute(mut input: RecordCompactionInput) {
         write_records(
@@ -268,6 +258,7 @@ fn write_records(requests: &[u32], births: &[u32], scratch: &mut [u32], output: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::system::{Pipeline, gpu_passes};
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
@@ -275,13 +266,9 @@ mod tests {
         records: RecordCountBuffers,
     }
 
-    struct PendingCounting;
     struct LoadRequest;
 
-    impl System for PendingCounting {
-        type Input = RequestsInput;
-        type Passes = gpu_passes![LoadRequest, CountRecords];
-    }
+    type PendingCounting = Pipeline<RequestsInput, gpu_passes![LoadRequest, CountRecords]>;
 
     #[cube]
     impl GpuPass<RequestsInput> for LoadRequest {
@@ -342,8 +329,7 @@ mod tests {
                 let output = device.tensor(&vec![u32::MAX; count * 3 + 1]);
                 PendingCounting::launch(
                     &device,
-                    device.count(count),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
                     RequestsInputLaunch {
                         requests: requests.buffer_arg(),
                         records: RecordCountBuffersLaunch {
@@ -363,8 +349,8 @@ mod tests {
                     &output,
                 )?;
                 assert_eq!(actual.records, expected, "{workgroup} {scan:?} {count}");
-                let minimum = match (&device.cube, count) {
-                    (cubecl::Device::Metal(_), 4096..) => count / 64,
+                let minimum = match (device.capabilities.backend, count) {
+                    (Backend::Metal, 4096..) => count / 64,
                     _ => 0,
                 };
                 assert_eq!(

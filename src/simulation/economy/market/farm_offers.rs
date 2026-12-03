@@ -2,6 +2,7 @@ use crate::domain::{
     ActorRows, Market,
     enterprise::{CommercialNetworks, EnterpriseState},
 };
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::*;
 use crate::simulation::{Device, DeviceEconomy};
 use burn_wgpu::CubeTensor;
@@ -84,7 +85,10 @@ impl CommercialOrders {
         [&self.firms, &self.bids, &self.sellers]
     }
 
-    pub(in crate::simulation) fn with_tensors(&self, [firms, bids, sellers]: [CubeTensor; 3]) -> Self {
+    pub(in crate::simulation) fn with_tensors(
+        &self,
+        [firms, bids, sellers]: [CubeTensor; 3],
+    ) -> Self {
         Self {
             firms,
             bids,
@@ -185,14 +189,12 @@ impl CommercialOrders {
                 SellerDirectory::Firms => gpu.config.first_firm,
             };
             let candidates = (gpu.config.actors - first_seller) as usize;
-            let hardware = &device.client.properties().hardware;
             let plane = matches!(
                 (
                     gpu.config.commercial_networks,
-                    hardware.plane_size_min,
-                    hardware.plane_size_max,
+                    device.capabilities.plane_width(),
                 ),
-                (CommercialNetworks::Enabled, 32, 32)
+                (CommercialNetworks::Enabled, PlaneWidth::Fixed(32))
             );
             let limit = match (plane, sellers) {
                 (true, SellerDirectory::FarmsAndFirms) => SURPLUS_VISITS,

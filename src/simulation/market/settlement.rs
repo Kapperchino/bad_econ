@@ -1,4 +1,5 @@
 use super::{InputOrders, MarketRound};
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::{
     domain::{Good, Market},
     simulation::{
@@ -19,7 +20,7 @@ use crate::{
             transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
         },
         runtime::profiling::MarketProfile,
-        system::{AsBufferArg, System},
+        system::{AsBufferArg, LaunchShape, System},
     },
 };
 use anyhow::Result;
@@ -76,21 +77,10 @@ impl MarketRound<'_> {
         let batch = self.settlement_batch(simulation);
         match (
             self.pools_checkout(simulation),
-            &simulation.device.cube,
-            simulation
-                .device
-                .client
-                .properties()
-                .hardware
-                .plane_size_min,
-            simulation
-                .device
-                .client
-                .properties()
-                .hardware
-                .plane_size_max,
+            simulation.device.capabilities.backend,
+            simulation.device.capabilities.plane_width(),
         ) {
-            (true, cubecl::Device::Metal(_), 32, 32) => self.fill_checkout(simulation),
+            (true, Backend::Metal, PlaneWidth::Fixed(32)) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
         if self.market == Market::Household
@@ -128,7 +118,7 @@ impl MarketRound<'_> {
             _ if self.pools_checkout(simulation)
                 && self.index > 0
                 && limit <= sorting::CHECKOUT_TILE
-                && matches!(simulation.device.cube, cubecl::Device::Metal(_)) =>
+                && simulation.device.capabilities.metal() =>
             {
                 sorting::sort_checkout(
                     &simulation.device,
@@ -230,8 +220,7 @@ impl MarketRound<'_> {
         match batch {
             MarketBatch::Payroll => PayrollSettlement::launch(
                 device,
-                groups(),
-                workgroup,
+                LaunchShape::new(groups(), workgroup),
                 PayrollInputLaunch {
                     state: simulation.state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
@@ -244,8 +233,7 @@ impl MarketRound<'_> {
             ),
             MarketBatch::Labor(execution) => LaborSettlement::launch(
                 device,
-                groups(),
-                workgroup,
+                LaunchShape::new(groups(), workgroup),
                 LaborInputLaunch {
                     proposals: simulation.work.proposals.buffer_arg(),
                     state: simulation.state.buffer_arg(),
@@ -259,8 +247,7 @@ impl MarketRound<'_> {
             MarketBatch::Quantity => {
                 QuantitySettlement::launch(
                     device,
-                    groups(),
-                    workgroup,
+                    LaunchShape::new(groups(), workgroup),
                     QuantityInputLaunch {
                         state: simulation.state.buffer_arg(),
                         actors: simulation.actors.buffer_arg(),

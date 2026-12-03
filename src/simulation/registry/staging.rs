@@ -1,6 +1,7 @@
 use super::*;
+use crate::simulation::capabilities::Backend;
+use crate::simulation::system::Kernel;
 use crate::simulation::{decode, storage::layout::TICK_WORDS};
-use anyhow::anyhow;
 
 #[derive(Default)]
 pub(super) struct LivingRows {
@@ -83,26 +84,23 @@ impl StagedRows {
             Staging::Settlement { fields } => fields,
         };
         let elements = selected.len() * fields;
-        let required = elements as u64 * 16;
-        let reserved = device.reclaim_memory(required)?.bytes_reserved;
-        match reserved.saturating_add(required) <= device.memory_budget.bytes() {
-            true => Ok(Self {
-                indices: device.tensor(
-                    &selected
-                        .iter()
-                        .map(|&actor| actor as u32)
-                        .collect::<Vec<_>>(),
-                ),
-                stride: state.meta.num_elements() / (source_fields * TICK_WORDS),
-                elements,
-            }),
-            false => Err(match staging {
-                Staging::Entry => anyhow!("entry staging exceeds the device memory budget"),
-                Staging::Settlement { .. } => {
-                    anyhow!("settlement staging exceeds the device memory budget")
-                }
-            }),
-        }
+        device.admit(
+            match staging {
+                Staging::Entry => "entry staging",
+                Staging::Settlement { .. } => "settlement staging",
+            },
+            elements as u64 * 16,
+        )?;
+        Ok(Self {
+            indices: device.tensor(
+                &selected
+                    .iter()
+                    .map(|&actor| actor as u32)
+                    .collect::<Vec<_>>(),
+            ),
+            stride: state.meta.num_elements() / (source_fields * TICK_WORDS),
+            elements,
+        })
     }
 
     pub(super) fn readback_bytes(&self) -> u64 {
@@ -110,8 +108,8 @@ impl StagedRows {
     }
 
     pub(super) fn read_entry(&self, device: &Device, state: &CubeTensor) -> Result<EntryValues> {
-        match (&device.cube, self.elements) {
-            (cubecl::Device::Metal(_), 16_384..=4_194_304) => self.read_packed(device, state),
+        match (device.capabilities.backend, self.elements) {
+            (Backend::Metal, 16_384..=4_194_304) => self.read_packed(device, state),
             _ => Ok(EntryValues {
                 values: self.read(device, state)?,
                 readback_bytes: self.readback_bytes(),
@@ -230,16 +228,10 @@ struct TransferInput {
 }
 
 struct RegistryTransfers;
-struct TransferRows;
-
-impl System for RegistryTransfers {
-    type Input = TransferInput;
-    type Passes = gpu_passes![TransferRows];
-}
 
 #[cube]
-impl GpuPass<TransferInput> for TransferRows {
-    type Output = ();
+impl Kernel for RegistryTransfers {
+    type Input = TransferInput;
 
     fn execute(mut input: TransferInput) {
         transfer_rows(

@@ -3,6 +3,7 @@ use crate::domain::{
     Field,
     demography::{DAYS_PER_YEAR, PROBABILITY_SCALE, PopulationObservation},
 };
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{
     Device,
     economy::configuration::{Configuration, EconomyConfig},
@@ -305,13 +306,11 @@ pub(super) fn totals(
     config: &Configuration,
 ) -> Result<CubeTensor> {
     let rows = config.actors as usize;
-    let hardware = &device.client.properties().hardware;
     let lanes = match (
         crate::simulation::parallel::ScanMode::new(device),
-        hardware.plane_size_min,
-        hardware.plane_size_max,
+        device.capabilities.plane_width(),
     ) {
-        (crate::simulation::parallel::ScanMode::Plane, 32, 32)
+        (crate::simulation::parallel::ScanMode::Plane, PlaneWidth::Fixed(32))
             if device.workgroup.is_multiple_of(32) =>
         {
             32u32

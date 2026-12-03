@@ -1,4 +1,5 @@
 use crate::domain::Market;
+use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::{
     Device,
     economy::configuration::Configuration,
@@ -7,7 +8,7 @@ use crate::simulation::{
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::{client::ProfileWindow, profile::ProfileDuration};
-use std::{cell::RefCell, fmt::Debug, time::Instant};
+use std::{cell::RefCell, fmt::Debug};
 
 pub(in crate::simulation) enum MarketProfile {
     Disabled,
@@ -71,8 +72,8 @@ impl FreightProfile {
 
 impl MarketProfile {
     pub(in crate::simulation) fn new(device: &Device, day: u64, market: Market) -> Self {
-        match profiling_day(day) {
-            true if std::env::var_os("BAD_ECON_PROFILE_FREIGHT").is_some() => {
+        match market {
+            _ if ProfileChannel::Freight.on_day(day) => {
                 Self::Freight(RefCell::new(FreightProfile {
                     device: device.clone(),
                     window: None,
@@ -80,19 +81,11 @@ impl MarketProfile {
                     completed: Vec::new(),
                 }))
             }
-            true if matches!(market, Market::Input(_))
-                && std::env::var_os("BAD_ECON_PROFILE_FROZEN").is_some() =>
-            {
-                Self::Frozen
-            }
-            true if matches!(market, Market::Input(_))
-                && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some() =>
-            {
+            Market::Input(_) if ProfileChannel::Frozen.on_day(day) => Self::Frozen,
+            Market::Input(_) if ProfileChannel::Commercial.on_day(day) => {
                 Self::Commercial(RefCell::default())
             }
-            true if std::env::var_os("BAD_ECON_PROFILE_DEVICE").is_some() => {
-                Self::Enabled(RefCell::default())
-            }
+            _ if ProfileChannel::Device.on_day(day) => Self::Enabled(RefCell::default()),
             _ => Self::Disabled,
         }
     }
@@ -219,13 +212,12 @@ pub(in crate::simulation) fn commercial_stage(
 ) {
     let device = &simulation.device;
     let day = simulation.day + 1;
-    let window = (profiling_day(day) && std::env::var_os("BAD_ECON_PROFILE_COMMERCIAL").is_some())
-        .then(|| {
-            device
-                .client
-                .profile_start()
-                .expect("commercial profile start")
-        });
+    let window = ProfileChannel::Commercial.on_day(day).then(|| {
+        device
+            .client
+            .profile_start()
+            .expect("commercial profile start")
+    });
     launch();
     if let Some(window) = window {
         let duration = device
@@ -247,41 +239,27 @@ pub(in crate::simulation) fn audit_checkpoints(
     device: &Device,
     day: u64,
 ) -> impl FnMut(&str) + use<> {
-    let mut profile = (profiling_day(day) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some())
-        .then(|| (device.clone(), Instant::now()));
+    let mut timer = StageTimer::on_day(ProfileChannel::Stages, day);
+    let device = timer.is_running().then(|| device.clone());
     move |label| {
-        if let Some((device, previous)) = &mut profile {
+        if let Some(device) = &device {
             device.sync().expect("audit profile synchronization");
-            let now = Instant::now();
-            eprintln!(
-                "AUDIT {day} {label} {:.3}",
-                now.duration_since(*previous).as_secs_f64() * 1000.0
-            );
-            *previous = now;
         }
+        timer.lap(format_args!("AUDIT {day} {label}"));
     }
 }
 
-pub(in crate::simulation) fn profiling_day(day: u64) -> bool {
-    static DAYS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
-    DAYS.get_or_init(|| {
-        std::env::var("BAD_ECON_PROFILE_DAY")
-            .unwrap_or_else(|_| "30".into())
-            .split(',')
-            .map(|day| {
-                day.trim()
-                    .parse::<std::num::NonZeroU64>()
-                    .expect("BAD_ECON_PROFILE_DAY requires positive day numbers")
-                    .get()
-            })
-            .collect()
-    })
-    .contains(&day)
-}
-
 impl crate::simulation::Simulation {
+    pub(in crate::simulation) fn profiling(&self, channel: ProfileChannel) -> bool {
+        channel.on_day(self.day + 1)
+    }
+
+    pub(in crate::simulation) fn stage_timer(&self, channel: ProfileChannel) -> StageTimer {
+        StageTimer::on_day(channel, self.day + 1)
+    }
+
     pub fn benchmark_day(&mut self) -> Result<()> {
-        let timed = self.market_profiling("BAD_ECON_PROFILE_DAY_SPAN");
+        let timed = self.profiling(ProfileChannel::DaySpan);
         let previous = self.snapshot.produced;
         let window = timed
             .then(|| self.device.client.profile_start())

@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub(super) mod device;
 pub(super) mod lanes;
 pub(super) mod memory;

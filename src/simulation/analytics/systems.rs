@@ -4,8 +4,7 @@ use super::kernels::{
 };
 use crate::simulation::{
     Device,
-    pass::GpuPass,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -19,7 +18,6 @@ pub(super) struct RescaleInput<N: Size> {
 }
 
 pub(super) struct VectorRescaling<N: Size = Const<1>>(PhantomData<N>);
-pub(super) struct RescaleVector;
 
 impl VectorRescaling {
     pub(super) fn launch_vectorized(
@@ -58,14 +56,9 @@ impl VectorRescaling {
     }
 }
 
-impl<N: Size> System for VectorRescaling<N> {
-    type Input = RescaleInput<N>;
-    type Passes = gpu_passes![RescaleVector];
-}
-
 #[cube]
-impl<N: Size> GpuPass<RescaleInput<N>> for RescaleVector {
-    type Output = ();
+impl<N: Size> Kernel for VectorRescaling<N> {
+    type Input = RescaleInput<N>;
 
     fn execute(mut input: RescaleInput<N>) {
         let index = ABSOLUTE_POS;
@@ -89,7 +82,6 @@ pub(super) struct AdditionInput<N: Size> {
 }
 
 pub(super) struct VectorAddition<N: Size = Const<1>>(PhantomData<N>);
-pub(super) struct AddVectors;
 
 pub(super) struct Addition<'a> {
     pub left: &'a CubeTensor,
@@ -134,14 +126,9 @@ impl Addition<'_> {
     }
 }
 
-impl<N: Size> System for VectorAddition<N> {
-    type Input = AdditionInput<N>;
-    type Passes = gpu_passes![AddVectors];
-}
-
 #[cube]
-impl<N: Size> GpuPass<AdditionInput<N>> for AddVectors {
-    type Output = ();
+impl<N: Size> Kernel for VectorAddition<N> {
+    type Input = AdditionInput<N>;
 
     fn execute(mut input: AdditionInput<N>) {
         if ABSOLUTE_POS < input.count as usize {
@@ -163,16 +150,10 @@ pub(super) struct VectorNormalizationInput {
 }
 
 pub(super) struct VectorNormalization;
-pub(super) struct NormalizeVector;
-
-impl System for VectorNormalization {
-    type Input = VectorNormalizationInput;
-    type Passes = gpu_passes![NormalizeVector];
-}
 
 #[cube]
-impl GpuPass<VectorNormalizationInput> for NormalizeVector {
-    type Output = ();
+impl Kernel for VectorNormalization {
+    type Input = VectorNormalizationInput;
 
     fn execute(mut input: VectorNormalizationInput) {
         let index = ABSOLUTE_POS;
@@ -224,16 +205,10 @@ pub(super) struct CertificateRowsInput {
 }
 
 pub(super) struct CertificateRows;
-pub(super) struct CheckCertificateRows;
-
-impl System for CertificateRows {
-    type Input = CertificateRowsInput;
-    type Passes = gpu_passes![CheckCertificateRows];
-}
 
 #[cube]
-impl GpuPass<CertificateRowsInput> for CheckCertificateRows {
-    type Output = ();
+impl Kernel for CertificateRows {
+    type Input = CertificateRowsInput;
 
     fn execute(mut input: CertificateRowsInput) {
         let row = ABSOLUTE_POS;
@@ -256,16 +231,10 @@ pub(super) struct CertificateStatusInput {
 }
 
 pub(super) struct CertificateStatus;
-pub(super) struct ResolveCertificate;
-
-impl System for CertificateStatus {
-    type Input = CertificateStatusInput;
-    type Passes = gpu_passes![ResolveCertificate];
-}
 
 #[cube]
-impl GpuPass<CertificateStatusInput> for ResolveCertificate {
-    type Output = ();
+impl Kernel for CertificateStatus {
+    type Input = CertificateStatusInput;
 
     fn execute(input: CertificateStatusInput) {
         if ABSOLUTE_POS == 0 {
@@ -288,16 +257,10 @@ pub(super) struct SolutionResidualInput {
 }
 
 pub(super) struct SolutionResidual;
-pub(super) struct MeasureResidual;
-
-impl System for SolutionResidual {
-    type Input = SolutionResidualInput;
-    type Passes = gpu_passes![MeasureResidual];
-}
 
 #[cube]
-impl GpuPass<SolutionResidualInput> for MeasureResidual {
-    type Output = ();
+impl Kernel for SolutionResidual {
+    type Input = SolutionResidualInput;
 
     fn execute(mut input: SolutionResidualInput) {
         let row = ABSOLUTE_POS;
@@ -323,16 +286,10 @@ pub(super) struct SolutionErrorInput {
 }
 
 pub(super) struct SolutionError;
-pub(super) struct BoundError;
-
-impl System for SolutionError {
-    type Input = SolutionErrorInput;
-    type Passes = gpu_passes![BoundError];
-}
 
 #[cube]
-impl GpuPass<SolutionErrorInput> for BoundError {
-    type Output = ();
+impl Kernel for SolutionError {
+    type Input = SolutionErrorInput;
 
     fn execute(mut input: SolutionErrorInput) {
         if ABSOLUTE_POS == 0 {
@@ -360,16 +317,10 @@ pub(super) struct SolutionBoundsInput {
 }
 
 pub(super) struct SolutionBounds;
-pub(super) struct EncloseSolution;
-
-impl System for SolutionBounds {
-    type Input = SolutionBoundsInput;
-    type Passes = gpu_passes![EncloseSolution];
-}
 
 #[cube]
-impl GpuPass<SolutionBoundsInput> for EncloseSolution {
-    type Output = ();
+impl Kernel for SolutionBounds {
+    type Input = SolutionBoundsInput;
 
     fn execute(mut input: SolutionBoundsInput) {
         let row = ABSOLUTE_POS;
@@ -396,16 +347,10 @@ pub(super) struct ValueComparisonInput {
 }
 
 pub(super) struct ValueComparison;
-pub(super) struct CompareValues;
-
-impl System for ValueComparison {
-    type Input = ValueComparisonInput;
-    type Passes = gpu_passes![CompareValues];
-}
 
 #[cube]
-impl GpuPass<ValueComparisonInput> for CompareValues {
-    type Output = ();
+impl Kernel for ValueComparison {
+    type Input = ValueComparisonInput;
 
     fn execute(mut input: ValueComparisonInput) {
         if ABSOLUTE_POS == 0 {
@@ -448,16 +393,10 @@ pub(super) struct MatrixUnitsInput {
 }
 
 pub(super) struct MatrixUnits;
-pub(super) struct ScaleMatrixUnits;
-
-impl System for MatrixUnits {
-    type Input = MatrixUnitsInput;
-    type Passes = gpu_passes![ScaleMatrixUnits];
-}
 
 #[cube]
-impl GpuPass<MatrixUnitsInput> for ScaleMatrixUnits {
-    type Output = ();
+impl Kernel for MatrixUnits {
+    type Input = MatrixUnitsInput;
 
     fn execute(mut input: MatrixUnitsInput) {
         let index = ABSOLUTE_POS;
@@ -487,16 +426,10 @@ pub(super) struct MatrixColumnInput {
 }
 
 pub(super) struct MatrixColumn;
-pub(super) struct StoreMatrixColumn;
-
-impl System for MatrixColumn {
-    type Input = MatrixColumnInput;
-    type Passes = gpu_passes![StoreMatrixColumn];
-}
 
 #[cube]
-impl GpuPass<MatrixColumnInput> for StoreMatrixColumn {
-    type Output = ();
+impl Kernel for MatrixColumn {
+    type Input = MatrixColumnInput;
 
     fn execute(mut input: MatrixColumnInput) {
         let row = ABSOLUTE_POS;
@@ -519,16 +452,10 @@ pub(super) struct SignedVectorReadInput {
 }
 
 pub(super) struct SignedVectorRead;
-pub(super) struct EncodeSignedVector;
-
-impl System for SignedVectorRead {
-    type Input = SignedVectorReadInput;
-    type Passes = gpu_passes![EncodeSignedVector];
-}
 
 #[cube]
-impl GpuPass<SignedVectorReadInput> for EncodeSignedVector {
-    type Output = ();
+impl Kernel for SignedVectorRead {
+    type Input = SignedVectorReadInput;
 
     fn execute(mut input: SignedVectorReadInput) {
         let index = ABSOLUTE_POS;

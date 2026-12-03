@@ -5,12 +5,11 @@ use crate::simulation::economy::configuration::EconomyConfig;
 use crate::simulation::storage::{flags::FaultFlags, layout::ActorLayout};
 use crate::simulation::{
     Device,
-    pass::GpuPass,
     storage::{
         state::{ActorTable, ReadLedger, ReadLedgerExpand, TickLedger},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -191,22 +190,10 @@ struct DistributionInput {
 
 struct OwnershipPayments;
 struct OwnershipDistribution;
-struct CalculatePayments;
-struct DistributePayments;
-
-impl System for OwnershipPayments {
-    type Input = PaymentInput;
-    type Passes = gpu_passes![CalculatePayments];
-}
-
-impl System for OwnershipDistribution {
-    type Input = DistributionInput;
-    type Passes = gpu_passes![DistributePayments];
-}
 
 #[cube]
-impl GpuPass<PaymentInput> for CalculatePayments {
-    type Output = ();
+impl Kernel for OwnershipPayments {
+    type Input = PaymentInput;
 
     fn execute(mut input: PaymentInput) {
         payments(
@@ -221,8 +208,8 @@ impl GpuPass<PaymentInput> for CalculatePayments {
 }
 
 #[cube]
-impl GpuPass<DistributionInput> for DistributePayments {
-    type Output = ();
+impl Kernel for OwnershipDistribution {
+    type Input = DistributionInput;
 
     fn execute(mut input: DistributionInput) {
         distribute(

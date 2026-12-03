@@ -9,6 +9,7 @@ use super::{
     },
     system::{AsBufferArg, System},
 };
+use crate::simulation::system::LaunchShape;
 pub(super) use crate::tests::support::device;
 use crate::{domain::*, ledger::Decision};
 use anyhow::{Context, Result};
@@ -1496,8 +1497,10 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
         parameters.day = day;
         economy::EconomySystem::launch(
             &simulation.device,
-            simulation.device.count(count),
-            cubecl::CubeDim::new_1d(workgroup),
+            LaunchShape::new(
+                simulation.device.count(count),
+                cubecl::CubeDim::new_1d(workgroup),
+            ),
             economy::EconomyInputLaunch {
                 state: expected.buffer_arg(),
                 actors: simulation.actors.buffer_arg(),

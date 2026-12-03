@@ -29,7 +29,7 @@ pub use economy::settlement::ledger::{LedgerResult, ledger};
 use economy::{market::orders, settlement::scheduler, transport::railway::settlement};
 use enterprise::{management, ownership};
 use gpu::tensor;
-pub use gpu::{device::Device, memory::MemoryBudget, pass, system};
+pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
 use market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning};
 use parallel::reduction;
 use registry::RegistryAudit;
@@ -40,7 +40,6 @@ use reporting::observation::AuditExecution;
 use runtime::checkpoint::CopyDirection;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
-use runtime::profiling::profiling_day;
 use storage::buffers::{self, DeviceEconomy};
 use storage::layout::{decode, encode};
 

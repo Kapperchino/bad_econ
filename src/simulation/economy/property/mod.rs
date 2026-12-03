@@ -7,6 +7,7 @@ use crate::domain::{
 };
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 use burn_wgpu::CubeTensor;
 
 #[cfg(test)]
@@ -41,16 +42,10 @@ struct PropertyInput {
 }
 
 struct PropertySystem;
-struct AllocateProperty;
-
-impl System for PropertySystem {
-    type Input = PropertyInput;
-    type Passes = gpu_passes![AllocateProperty];
-}
 
 #[cube]
-impl GpuPass<PropertyInput> for AllocateProperty {
-    type Output = ();
+impl Kernel for PropertySystem {
+    type Input = PropertyInput;
 
     fn execute(mut input: PropertyInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -109,8 +104,7 @@ pub(in crate::simulation) fn launch(
         };
         PropertySystem::launch(
             device,
-            device.count(count),
-            CubeDim::new_1d(workgroup),
+            LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
             PropertyInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
@@ -137,8 +131,7 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> u32 {
     ) && config.home.harvest_days < 365
     {
         output * 365 * config.home.cultivation_minutes
-            > labor
-                * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
+            > labor * farming::CropCalendar::new(config).paid_days(comptime!(Good::Grain as u32))
     } else {
         output * config.home.cultivation_minutes > labor
     };

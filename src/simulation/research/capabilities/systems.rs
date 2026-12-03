@@ -1,8 +1,5 @@
 use super::{ClosureDirection, initialize, propagate};
-use crate::simulation::{
-    pass::GpuPass,
-    system::{System, gpu_passes},
-};
+use crate::simulation::system::Kernel;
 use cubecl::prelude::*;
 
 #[derive(CubeType, CubeLaunch)]
@@ -16,16 +13,10 @@ pub(super) struct ClosureInitializationInput {
 }
 
 pub(super) struct ClosureInitialization;
-pub(super) struct InitializeClosure;
-
-impl System for ClosureInitialization {
-    type Input = ClosureInitializationInput;
-    type Passes = gpu_passes![InitializeClosure];
-}
 
 #[cube]
-impl GpuPass<ClosureInitializationInput> for InitializeClosure {
-    type Output = ();
+impl Kernel for ClosureInitialization {
+    type Input = ClosureInitializationInput;
 
     fn execute(mut input: ClosureInitializationInput) {
         initialize(
@@ -53,16 +44,10 @@ pub(super) struct ClosurePropagationInput {
 }
 
 pub(super) struct ClosurePropagation;
-pub(super) struct PropagateClosure;
-
-impl System for ClosurePropagation {
-    type Input = ClosurePropagationInput;
-    type Passes = gpu_passes![PropagateClosure];
-}
 
 #[cube]
-impl GpuPass<ClosurePropagationInput> for PropagateClosure {
-    type Output = ();
+impl Kernel for ClosurePropagation {
+    type Input = ClosurePropagationInput;
 
     fn execute(mut input: ClosurePropagationInput) {
         propagate(

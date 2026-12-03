@@ -1,14 +1,15 @@
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
         market::staple_feedback,
-        phases::production_profile::{PRODUCTION_PROFILE, ProducerPlanRecord},
+        phases::production_profile::ProducerPlanRecord,
         policy::{self, MATCHING_ROUNDS},
     },
     finance,
     market::FreightExecution,
-    profiling_day,
     registry::RegistryAudit,
     settlement,
     storage::{
@@ -148,16 +149,9 @@ impl Simulation {
             .reclaim_memory(0)
             .and_then(|_| self.execute_phase(phase, trace, checks))
             .and_then(|evidence| {
-                let memory = self.device.reclaim_memory(0)?;
-                match memory.bytes_reserved <= self.device.memory_budget.bytes() {
-                    true => Ok(evidence),
-                    false => Err(anyhow!(
-                        "simulation memory exceeded the device memory budget of {} bytes during {phase:?}: {} active, {} reserved",
-                        self.device.memory_budget.bytes(),
-                        memory.bytes_in_use,
-                        memory.bytes_reserved
-                    )),
-                }
+                self.device
+                    .admit(format_args!("simulation memory during {phase:?}"), 0)?;
+                Ok(evidence)
             });
         match result {
             Ok(evidence) => {
@@ -309,7 +303,7 @@ impl Simulation {
     }
 
     fn audit_day(&mut self) -> Result<()> {
-        let started = Instant::now();
+        let timer = self.stage_timer(ProfileChannel::Stages);
         self.railways(economy::transport::railway::RailStage::Close);
         if let Some(research) = &self.research {
             research.enqueue_phase(
@@ -323,14 +317,8 @@ impl Simulation {
         let previous_output = self.snapshot.produced;
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        if profiling_day(self.day + 1) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
-            eprintln!(
-                "AUDIT {} InitialObservation {:.3}",
-                self.day + 1,
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        if self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") {
+        timer.report(format_args!("AUDIT {} InitialObservation", self.day + 1));
+        if self.profiling(ProfileChannel::Commercial) {
             for good in crate::domain::Good::ALL {
                 let i = good as usize - 1;
                 let produced = self.snapshot.produced[i]
@@ -359,9 +347,8 @@ impl Simulation {
         if matches!(phase, Phase::Proposal | Phase::AccountsDecisions) {
             let quotes = (self.config.actors - self.config.first_firm) as usize
                 * economy::REPLACEMENT_QUOTES;
-            let hardware = &self.device.client.properties().hardware;
-            let (stage, threads) = match (hardware.plane_size_min, hardware.plane_size_max) {
-                (32, 32) => (
+            let (stage, threads) = match self.device.capabilities.plane_width() {
+                PlaneWidth::Fixed(32) => (
                     EconomyStage::InputQuotePlanes,
                     quotes * economy::SEARCH_PLANE as usize,
                 ),
@@ -393,8 +380,8 @@ impl Simulation {
         let firms = (self.config.actors - self.config.first_firm) as usize;
         let loss = (phase == Phase::Proposal
             && firms > 0
-            && (self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL")
-                || self.market_profiling(PRODUCTION_PROFILE)))
+            && (self.profiling(ProfileChannel::Commercial)
+                || self.profiling(ProfileChannel::StapleProduction)))
         .then(|| self.device.empty(ProducerPlanRecord::WORDS * firms));
         if loss.is_some() {
             local.commercial_metrics = economy::configuration::Feature::Enabled;
@@ -434,17 +421,12 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
-        let started = Instant::now();
+        let timer = self.stage_timer(ProfileChannel::Stages);
         economy::transport::railway::launch(self.gpu(), &self.control, stage);
-        if profiling_day(self.day + 1) && std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
-            self.device
-                .sync()
-                .expect("railway profiling synchronization");
-            eprintln!(
-                "RAILWAY {stage:?} {:.3}",
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        timer
+            .synced(&self.device)
+            .expect("railway profiling synchronization")
+            .report(format_args!("RAILWAY {stage:?}"));
     }
 
     pub fn advance(&mut self) -> Result<()> {
@@ -458,9 +440,9 @@ impl Simulation {
             )),
         }?;
         let previous_execution = self.freight_execution;
-        self.freight_execution = match self.device.cube {
-            cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_) => FreightExecution::Buffered,
-            _ => FreightExecution::Synchronous,
+        self.freight_execution = match self.device.capabilities.backend {
+            Backend::Wgpu | Backend::Metal => FreightExecution::Buffered,
+            Backend::Other => FreightExecution::Synchronous,
         };
         let result = self.advance_with_replay();
         self.freight_execution = previous_execution;
@@ -497,23 +479,16 @@ impl Simulation {
             .checked_add(current - fixed)
             .filter(|&words| words <= u32::MAX as usize)
             .context("seller demand observation address space exhausted")?;
-        let bytes = (words * WORD_BYTES) as u64;
-        let reserved = self.device.reclaim_memory(bytes)?.bytes_reserved;
-        match reserved.saturating_add(bytes) <= self.device.memory_budget.bytes() {
-            true => {
-                self.work.feedback = self.device.empty(words);
-                Ok(())
-            }
-            false => Err(anyhow!(
-                "seller demand observations exceed the device memory budget"
-            )),
-        }
+        self.device
+            .admit("seller demand observations", (words * WORD_BYTES) as u64)?;
+        self.work.feedback = self.device.empty(words);
+        Ok(())
     }
 
     fn run_day(&mut self) -> Result<()> {
         self.timings.clear();
         let day = self.day + 1;
-        let profile_hashes = self.market_profiling("BAD_ECON_PROFILE_PHASE_HASHES");
+        let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
         let mut phase_hashes = Vec::new();
         let checks = match (&self.finance, self.freight_execution, self.market_execution) {
             (

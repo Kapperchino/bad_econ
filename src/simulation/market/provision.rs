@@ -2,11 +2,12 @@ use super::{
     FreightActivity, FreightExecution, MarketReplay, MatchingState, ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
+use crate::runtime::ProfileChannel;
 use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::staple_households::{HouseholdMarketOpen, STAPLE_HOUSEHOLDS_PROFILE},
+        market::staple_households::HouseholdMarketOpen,
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
@@ -82,14 +83,14 @@ impl ProvisionMarket {
     ) -> Result<()> {
         let market = self.market;
         if market == Market::Input(Good::Flour)
-            && simulation.market_profiling("BAD_ECON_PROFILE_STAPLE_PROCUREMENT")
+            && simulation.profiling(ProfileChannel::StapleProcurement)
         {
             simulation.report_bakery_flour_demand()?;
         }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
         use economy::market::search::diagnostics::Procurement;
         simulation.procurement_profile = match market {
-            Market::Input(_) if simulation.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") => {
+            Market::Input(_) if simulation.profiling(ProfileChannel::Commercial) => {
                 Some(Procurement::new(simulation))
             }
             _ => None,
@@ -122,7 +123,7 @@ impl ProvisionMarket {
                 rounds,
             );
             let measure = recovery == economy::market::search::exchange::SellerRecovery::Collect
-                && simulation.market_profiling("BAD_ECON_PROFILE_RECOVERY");
+                && simulation.profiling(ProfileChannel::Recovery);
             let buyers = recovery.prepare(simulation)?;
             let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
@@ -185,7 +186,7 @@ impl Simulation {
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         self.matching_round = 0;
         let profile = self
-            .market_profiling(STAPLE_HOUSEHOLDS_PROFILE)
+            .profiling(ProfileChannel::StapleHouseholds)
             .then(|| HouseholdMarketOpen::capture(self))
             .transpose()?;
         let mut matching = MatchingState::Searching;
@@ -276,7 +277,7 @@ impl Simulation {
             FreightActivity::Unconditional => FreightActivity::Unconditional,
             _ => self.measure_freight_activity()?,
         };
-        if std::env::var_os("BAD_ECON_PROFILE_GRAPHS").is_some() {
+        if ProfileChannel::Graphs.enabled() {
             eprintln!(
                 "FREIGHT_ACTIVITY {} {:?}",
                 self.day + 1,
@@ -302,11 +303,13 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(|request| match batches.action(request.market, request.provisioning) {
-                super::batch::BatchAction::Clear(batch) => batches.clear(batch, self, trace),
-                super::batch::BatchAction::Skip => Ok(()),
-                super::batch::BatchAction::Market => request.clear(self, trace, evidence),
-            });
+            .try_for_each(
+                |request| match batches.action(request.market, request.provisioning) {
+                    super::batch::BatchAction::Clear(batch) => batches.clear(batch, self, trace),
+                    super::batch::BatchAction::Skip => Ok(()),
+                    super::batch::BatchAction::Market => request.clear(self, trace, evidence),
+                },
+            );
         self.provisioning = Provisioning::Standard;
         if let (FreightExecution::Buffered, Trace::Discard) = (self.freight_execution, trace) {
             self.railways(RailStage::DormantDemand);
@@ -930,7 +933,10 @@ mod seller_feedback_canary {
     #[test]
     fn observed_partial_bread_orders() -> Result<()> {
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
@@ -1032,7 +1038,10 @@ mod seller_feedback_canary {
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         for trace in [Trace::Discard, Trace::Record] {
             let mut simulation = fixture(&device, Case::AlternateStore)?;
             let mut initial = simulation.download()?;
@@ -1087,7 +1096,10 @@ mod seller_feedback_canary {
     fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
         use crate::simulation::economy::market::staple_feedback::{RECORD_WORDS, fixed_words};
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;

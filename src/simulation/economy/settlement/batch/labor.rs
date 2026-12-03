@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType)]
 struct UniformBalance {
@@ -172,16 +173,10 @@ pub(in crate::simulation) struct LaborInput {
 }
 
 pub(in crate::simulation) struct LaborSettlement;
-pub(in crate::simulation) struct SettleLabor;
-
-impl System for LaborSettlement {
-    type Input = LaborInput;
-    type Passes = gpu_passes![SettleLabor];
-}
 
 #[cube]
-impl GpuPass<LaborInput> for SettleLabor {
-    type Output = ();
+impl Kernel for LaborSettlement {
+    type Input = LaborInput;
 
     fn execute(mut input: LaborInput) {
         input.parameters.refresh(&mut input.config);
@@ -279,6 +274,7 @@ fn settle_labor(
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
+    use crate::simulation::system::LaunchShape;
     use crate::simulation::{MarketExecution, Simulation, encode};
     use anyhow::Result;
 
@@ -431,8 +427,7 @@ mod tests {
                 original.sort_count = case.length as u32;
                 EconomySystem::launch(
                     &device,
-                    device.count(case.length),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
                         state: expected.state.buffer_arg(),
                         actors: expected.actors.buffer_arg(),
@@ -450,8 +445,7 @@ mod tests {
                 parameters.scan = mode;
                 LaborSettlement::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     LaborInputLaunch {
                         proposals: actual.work.proposals.buffer_arg(),
                         state: actual.state.buffer_arg(),

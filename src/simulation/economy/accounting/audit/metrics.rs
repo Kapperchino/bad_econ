@@ -1,7 +1,9 @@
 use super::*;
 use crate::domain::ActorRows;
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use crate::simulation::parallel::workgroup::WorkgroupTree;
+use crate::simulation::system::{Kernel, LaunchShape};
 use bytemuck::{Pod, Zeroable};
 
 const METRIC_PLANE_WIDTH: u32 = 32;
@@ -180,20 +182,17 @@ impl MetricSet {
             MetricPopulation::Actors => actors.len(),
             MetricPopulation::Firms => actors.firms(),
         };
-        let hardware = &device.client.properties().hardware;
         let reduction = match (
             population,
             parallel::ScanMode::new(device),
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.plane_width(),
             device.workgroup.is_multiple_of(METRIC_PLANE_WIDTH),
             ids.iter().all(|&id| metrics[id as usize].operation == 0),
         ) {
             (
                 MetricPopulation::Actors,
                 parallel::ScanMode::Plane,
-                METRIC_PLANE_WIDTH,
-                METRIC_PLANE_WIDTH,
+                PlaneWidth::Fixed(METRIC_PLANE_WIDTH),
                 true,
                 true,
             ) if !cfg!(all(target_os = "macos", target_arch = "x86_64")) => {
@@ -269,8 +268,10 @@ impl AuditBuffers {
         for set in &self.sets {
             MetricSummary::launch(
                 device,
-                dispatch(device, set.groups, set.ids.meta.num_elements()),
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::dispatched(
+                    device,
+                    dispatch(device, set.groups, set.ids.meta.num_elements()),
+                ),
                 SummaryInputLaunch {
                     state: state.buffer_arg(),
                     actors: actors.buffer_arg(),
@@ -314,16 +315,10 @@ struct SummaryInput {
 }
 
 struct MetricSummary;
-struct SummarizeMetrics;
-
-impl System for MetricSummary {
-    type Input = SummaryInput;
-    type Passes = gpu_passes![SummarizeMetrics];
-}
 
 #[cube]
-impl GpuPass<SummaryInput> for SummarizeMetrics {
-    type Output = ();
+impl Kernel for MetricSummary {
+    type Input = SummaryInput;
 
     fn execute(mut input: SummaryInput) {
         let group = CUBE_POS_X + CUBE_POS_Z * CUBE_COUNT_X;

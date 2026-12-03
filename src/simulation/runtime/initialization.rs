@@ -13,19 +13,14 @@ use crate::simulation::{
     storage::{buffers::PhaseBuffers, layout::*},
 };
 use crate::{domain::*, runtime::RuntimeState};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bytemuck::Zeroable;
 
 impl Simulation {
     pub fn new(scenario: Scenario, device: Device) -> Result<Self> {
-        match scenario.memory_estimate() <= device.memory_budget.bytes() {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "scenario needs an estimated {} bytes, exceeding the device memory budget of {} bytes",
-                scenario.memory_estimate(),
-                device.memory_budget.bytes()
-            )),
-        }?;
+        device
+            .memory_budget
+            .admit_estimate("scenario", scenario.memory_estimate())?;
         let initial = scenario.initial()?;
         Self::from_state(scenario, initial, device)
     }
@@ -41,19 +36,13 @@ impl Simulation {
         unsafe {
             device.client.set_stream(burn::tensor::StreamId::current());
         }
+        device.readbacks = crate::simulation::gpu::device::ReadbackMeter::default();
         let required = scenario.memory_estimate().max(
             initial.values.len() as u64 * 24
                 + initial.people.len() as u64 * 144
                 + initial.actors.len() as u64 * 160,
         );
-        match required <= device.memory_budget.bytes() {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "scenario needs an estimated {} bytes, exceeding the device memory budget of {} bytes",
-                required,
-                device.memory_budget.bytes()
-            )),
-        }?;
+        device.memory_budget.admit_estimate("scenario", required)?;
         device.reclaim_memory(required)?;
         let _ = AuditedState::new(&scenario, &initial)?;
         let snapshot = ObservationSnapshot::default();
@@ -194,15 +183,8 @@ impl Simulation {
         simulation.snapshot = simulation.observe()?;
         simulation.copy_audited(CopyDirection::Save)?;
         simulation.device.client.memory_cleanup()?;
-        match simulation.device.reclaim_memory(0)?.bytes_reserved
-            <= simulation.device.memory_budget.bytes()
-        {
-            true => Ok(simulation),
-            false => Err(anyhow!(
-                "simulation memory exceeded the device memory budget of {} bytes",
-                simulation.device.memory_budget.bytes()
-            )),
-        }
+        simulation.device.admit("simulation memory", 0)?;
+        Ok(simulation)
     }
 
     pub(in crate::simulation) fn replace(

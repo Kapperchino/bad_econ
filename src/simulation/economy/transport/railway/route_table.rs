@@ -255,11 +255,10 @@ impl RailNetwork {
                                 && (nearest != origin || owner == carrier);
                             let destination = (row + target * ROUTE_WORDS as u32) as usize;
                             let distance = shortest + self.segments[base + 3];
-                            let foreign_owner = self.companies
-                                [owner as usize * COMPANY_WORDS + 3]
+                            let foreign_owner = self.companies[owner as usize * COMPANY_WORDS + 3]
                                 != self.companies[carrier as usize * COMPANY_WORDS + 3];
-                            let foreign = least_foreign
-                                + select(foreign_owner, self.segments[base + 3], 0);
+                            let foreign =
+                                least_foreign + select(foreign_owner, self.segments[base + 3], 0);
                             let improve = connected
                                 && (foreign < self.routes[destination + 5]
                                     || foreign == self.routes[destination + 5]

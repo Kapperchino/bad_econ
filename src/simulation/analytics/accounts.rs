@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::LaunchShape;
 
 pub struct AccountModel {
     goods: SparseMatrix,
@@ -314,8 +315,7 @@ pub fn comparator(
             let control = device.tensor(&[0; CONTROL_WORDS]);
             ValueComparison::launch(
                 device,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::groups(device, 1),
                 ValueComparisonInputLaunch {
                     requirement: requirement.data.buffer_arg(),
                     output: output.buffer_arg(),

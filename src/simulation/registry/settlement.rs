@@ -1,6 +1,7 @@
 use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
 use super::{MigrationRegistry, records::PendingRecord};
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
+use crate::runtime::ProfileChannel;
 use crate::simulation::enterprise::acquisitions::PURCHASE;
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
 use anyhow::{Context, Result, anyhow};
@@ -196,9 +197,7 @@ impl SettlementBatch {
         }
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        if crate::simulation::profiling_day(day)
-            && std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some()
-        {
+        if ProfileChannel::Registry.on_day(day) {
             let tiles = selected
                 .iter()
                 .map(|actor| actor / crate::simulation::economy::accounting::audit::TILE_ACTORS)

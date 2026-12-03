@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BankInput {
@@ -15,16 +16,10 @@ pub(super) struct BankInput {
 }
 
 pub(super) struct BankAccounting;
-pub(super) struct UpdateBanks;
-
-impl System for BankAccounting {
-    type Input = BankInput;
-    type Passes = gpu_passes![UpdateBanks];
-}
 
 #[cube]
-impl GpuPass<BankInput> for UpdateBanks {
-    type Output = ();
+impl Kernel for BankAccounting {
+    type Input = BankInput;
 
     fn execute(mut input: BankInput) {
         let stage = comptime!(input.stage);
@@ -41,16 +36,10 @@ pub(super) struct SupportNeedsInput {
 }
 
 pub(super) struct SupportNeeds;
-pub(super) struct CalculateSupportNeeds;
-
-impl System for SupportNeeds {
-    type Input = SupportNeedsInput;
-    type Passes = gpu_passes![CalculateSupportNeeds];
-}
 
 #[cube]
-impl GpuPass<SupportNeedsInput> for CalculateSupportNeeds {
-    type Output = ();
+impl Kernel for SupportNeeds {
+    type Input = SupportNeedsInput;
 
     fn execute(mut input: SupportNeedsInput) {
         support::needs(&mut input);
@@ -69,16 +58,10 @@ pub(super) struct SupportPlanInput {
 }
 
 pub(super) struct SupportPlanning;
-pub(super) struct PlanSupport;
-
-impl System for SupportPlanning {
-    type Input = SupportPlanInput;
-    type Passes = gpu_passes![PlanSupport];
-}
 
 #[cube]
-impl GpuPass<SupportPlanInput> for PlanSupport {
-    type Output = ();
+impl Kernel for SupportPlanning {
+    type Input = SupportPlanInput;
 
     fn execute(mut input: SupportPlanInput) {
         support::plan(&mut input);
@@ -95,16 +78,10 @@ pub(super) struct SupportPostInput {
 }
 
 pub(super) struct SupportPosting;
-pub(super) struct PostSupport;
-
-impl System for SupportPosting {
-    type Input = SupportPostInput;
-    type Passes = gpu_passes![PostSupport];
-}
 
 #[cube]
-impl GpuPass<SupportPostInput> for PostSupport {
-    type Output = ();
+impl Kernel for SupportPosting {
+    type Input = SupportPostInput;
 
     fn execute(mut input: SupportPostInput) {
         support::post(&mut input);

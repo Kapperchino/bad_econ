@@ -1,6 +1,8 @@
 use crate::domain::railway::{RAIL_ROUTE_WORDS as ROUTE_WORDS, RailCapacityField, RouteStorage};
 use crate::simulation::DeviceEconomy;
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
 
@@ -66,15 +68,10 @@ struct RailInput {
 }
 
 struct RailSystem;
-struct AdvanceRailways;
-impl System for RailSystem {
-    type Input = RailInput;
-    type Passes = gpu_passes![AdvanceRailways];
-}
-
 #[cube]
-impl GpuPass<RailInput> for AdvanceRailways {
-    type Output = ();
+impl Kernel for RailSystem {
+    type Input = RailInput;
+
     fn execute(mut input: RailInput) {
         let levels = LedgerColumn::new(&input.state, &input.config, Field::RailOperating);
         match comptime!(input.stage) {
@@ -118,13 +115,11 @@ pub fn launch(
     stage: RailStage,
 ) {
     if config.railway.company_count > 0 {
-        let hardware = &device.client.properties().hardware;
         let routes = match (
-            &device.cube,
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.backend,
+            device.capabilities.plane_width(),
         ) {
-            (cubecl::Device::Metal(_), ROUTE_PLANE, ROUTE_PLANE) => RailPass::RoutesPlane,
+            (Backend::Metal, PlaneWidth::Fixed(ROUTE_PLANE)) => RailPass::RoutesPlane,
             _ => RailPass::Routes,
         };
         let planned = [RailPass::DirtyCarriers, RailPass::PrepareRoutes, routes];

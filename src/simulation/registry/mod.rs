@@ -18,7 +18,7 @@ use super::{
         state::{EconomyView, ReadLedger, ReadLedgerExpand},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, LaunchShape, System},
 };
 use crate::domain::{ActorRows, Field, Position, Scenario, State};
 use anyhow::{Context, Result};
@@ -316,8 +316,7 @@ pub(super) fn apply(
     for stage in [Stage::Clear, Stage::Count, Stage::Apply] {
         RegistryTransitions::launch(
             device,
-            cube_count.clone(),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count.clone()),
             TransitionInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),

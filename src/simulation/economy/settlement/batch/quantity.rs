@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 use workgroup::{TreeStorage, TreeStorageExpand};
 
 #[cfg(test)]
@@ -157,16 +158,10 @@ pub(in crate::simulation) struct QuantityInput {
 }
 
 pub(in crate::simulation) struct QuantitySettlement;
-pub(in crate::simulation) struct SettleQuantities;
-
-impl System for QuantitySettlement {
-    type Input = QuantityInput;
-    type Passes = gpu_passes![SettleQuantities];
-}
 
 #[cube]
-impl GpuPass<QuantityInput> for SettleQuantities {
-    type Output = ();
+impl Kernel for QuantitySettlement {
+    type Input = QuantityInput;
 
     fn execute(mut input: QuantityInput) {
         input.parameters.refresh(&mut input.config);

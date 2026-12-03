@@ -23,16 +23,10 @@ struct ConsolidationInput {
 }
 
 struct ConsolidationCheck;
-struct SelectPlots;
-
-impl System for ConsolidationCheck {
-    type Input = ConsolidationInput;
-    type Passes = gpu_passes![SelectPlots];
-}
 
 #[cube]
-impl GpuPass<ConsolidationInput> for SelectPlots {
-    type Output = ();
+impl Kernel for ConsolidationCheck {
+    type Input = ConsolidationInput;
 
     fn execute(mut input: ConsolidationInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -106,8 +100,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
             for &farm in &farms {
                 ConsolidationCheck::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     ConsolidationInputLaunch {
                         state: state.buffer_arg(),
                         actors: actors.buffer_arg(),

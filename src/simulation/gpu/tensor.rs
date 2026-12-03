@@ -1,7 +1,7 @@
+use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
-    pass::GpuPass,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, LaunchShape, System},
 };
 use anyhow::{Result, anyhow};
 use burn::tensor::{DType, Shape};
@@ -80,16 +80,10 @@ struct RingMaskInput {
 }
 
 struct RingMaskReset;
-struct ResetRingMask;
-
-impl System for RingMaskReset {
-    type Input = RingMaskInput;
-    type Passes = gpu_passes![ResetRingMask];
-}
 
 #[cube]
-impl GpuPass<RingMaskInput> for ResetRingMask {
-    type Output = ();
+impl Kernel for RingMaskReset {
+    type Input = RingMaskInput;
 
     fn execute(input: RingMaskInput) {
         if ABSOLUTE_POS < input.mask.len() {
@@ -391,14 +385,10 @@ pub(in crate::simulation) enum SnapshotCopy {
 
 impl SnapshotCopy {
     pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
-        let properties = device.client.properties();
         match words >= 1024
             && words.is_multiple_of(4)
-            && properties
-                .features
-                .plane
-                .contains(cubecl::features::Plane::Ops)
-            && properties.hardware.plane_size_min >= 32
+            && device.capabilities.plane_ops == PlaneOps::Supported
+            && device.capabilities.planes.min >= 32
         {
             true => Self::Sparse {
                 nonzero: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
@@ -467,9 +457,7 @@ impl SnapshotCopy {
         match self {
             Self::Full => copy_contiguous(device, source, target),
             Self::Sparse { nonzero, current }
-                if matches!(device.cube, cubecl::Device::Metal(_))
-                    && hardware.plane_size_min == 32
-                    && hardware.plane_size_max == 32
+                if device.capabilities.metal_planes(32)
                     && ring_start.div_ceil(SNAPSHOT_BLOCK_WORDS)
                         < ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS =>
             {
@@ -504,12 +492,14 @@ impl SnapshotCopy {
             }
             Self::Sparse { nonzero, current } => SparseCopy::launch(
                 device,
-                cubecl::calculate_cube_count_elemwise(
-                    &device.client,
-                    source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 4),
+                LaunchShape::new(
+                    cubecl::calculate_cube_count_elemwise(
+                        &device.client,
+                        source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 4),
+                        CubeDim::new_1d(workgroup),
+                    ),
                     CubeDim::new_1d(workgroup),
                 ),
-                CubeDim::new_1d(workgroup),
                 SnapshotInputLaunch {
                     source: source.buffer_arg(),
                     target: target.buffer_arg(),
@@ -553,16 +543,10 @@ struct SnapshotInput {
 }
 
 struct SparseCopy;
-struct SparseWords;
-
-impl System for SparseCopy {
-    type Input = SnapshotInput;
-    type Passes = gpu_passes![SparseWords];
-}
 
 #[cube]
-impl GpuPass<SnapshotInput> for SparseWords {
-    type Output = ();
+impl Kernel for SparseCopy {
+    type Input = SnapshotInput;
 
     fn execute(mut input: SnapshotInput) {
         let group = CUBE_POS * (CUBE_DIM as usize / 32) + UNIT_POS as usize / 32;
@@ -658,16 +642,10 @@ struct CopyInput {
 }
 
 struct ContiguousCopy;
-struct CopyWords;
-
-impl System for ContiguousCopy {
-    type Input = CopyInput;
-    type Passes = gpu_passes![CopyWords];
-}
 
 #[cube]
-impl GpuPass<CopyInput> for CopyWords {
-    type Output = ();
+impl Kernel for ContiguousCopy {
+    type Input = CopyInput;
 
     fn execute(mut input: CopyInput) {
         let first = ABSOLUTE_POS as u32 / CUBE_DIM * CUBE_DIM * comptime!(input.copies) + UNIT_POS;
@@ -780,8 +758,7 @@ mod tests {
         let current = device.tensor(&[1]);
         SparseCopy::launch(
             &device,
-            CubeCount::Static(2, 1, 1),
-            CubeDim::new_1d(32),
+            LaunchShape::new(CubeCount::Static(2, 1, 1), CubeDim::new_1d(32)),
             SnapshotInputLaunch {
                 source: source.into_buffer_arg(),
                 target: target.buffer_arg(),

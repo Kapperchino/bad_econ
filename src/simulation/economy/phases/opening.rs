@@ -1,4 +1,5 @@
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
 
@@ -50,16 +51,10 @@ struct OpeningInput {
 }
 
 struct OpeningSystem;
-struct OpenDay;
-
-impl System for OpeningSystem {
-    type Input = OpeningInput;
-    type Passes = gpu_passes![OpenDay];
-}
 
 #[cube]
-impl GpuPass<OpeningInput> for OpenDay {
-    type Output = ();
+impl Kernel for OpeningSystem {
+    type Input = OpeningInput;
 
     fn execute(mut input: OpeningInput) {
         opening(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct EconomyInput {
@@ -15,16 +16,10 @@ pub(in crate::simulation) struct EconomyInput {
 }
 
 pub(in crate::simulation) struct EconomySystem;
-pub(in crate::simulation) struct AdvanceEconomy;
-
-impl System for EconomySystem {
-    type Input = EconomyInput;
-    type Passes = gpu_passes![AdvanceEconomy];
-}
 
 #[cube]
-impl GpuPass<EconomyInput> for AdvanceEconomy {
-    type Output = ();
+impl Kernel for EconomySystem {
+    type Input = EconomyInput;
 
     fn execute(mut input: EconomyInput) {
         input.parameters.refresh(&mut input.config);

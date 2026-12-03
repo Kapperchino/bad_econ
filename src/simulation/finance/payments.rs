@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 use crate::{
     ledger::{Decision, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS, TickLayout},
     simulation::{
@@ -69,16 +70,10 @@ struct PaymentInput {
 }
 
 struct BankPaymentConstruction;
-struct ConstructPayments;
-
-impl System for BankPaymentConstruction {
-    type Input = PaymentInput;
-    type Passes = gpu_passes![ConstructPayments];
-}
 
 #[cube]
-impl GpuPass<PaymentInput> for ConstructPayments {
-    type Output = ();
+impl Kernel for BankPaymentConstruction {
+    type Input = PaymentInput;
 
     fn execute(mut input: PaymentInput) {
         let id = ABSOLUTE_POS as u32;

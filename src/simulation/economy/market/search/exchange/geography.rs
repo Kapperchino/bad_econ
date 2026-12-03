@@ -220,6 +220,7 @@ mod tests {
         assert_eq!(client.name(), "wgpu<wgsl-metal>");
         let wgsl = crate::simulation::Device {
             name: client.name().into(),
+            capabilities: crate::simulation::capabilities::Capabilities::new(&adapter, &client),
             cube: adapter,
             client,
             ..native.clone()

@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
+use crate::simulation::system::LaunchShape;
 use crate::simulation::{MarketExecution, Simulation, encode};
 use anyhow::Result;
 
@@ -208,8 +209,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             original.sort_count = case.length as u32;
             EconomySystem::launch(
                 &device,
-                device.count(case.length),
-                CubeDim::new_1d(workgroup),
+                LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                 EconomyInputLaunch {
                     state: expected.state.buffer_arg(),
                     actors: expected.actors.buffer_arg(),
@@ -225,8 +225,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             let parameters = actual.parameters(Phase::ProvisionPurchase, market, 0, count)?;
             QuantitySettlement::launch(
                 &device,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(workgroup),
+                LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                 QuantityInputLaunch {
                     state: actual.state.buffer_arg(),
                     actors: actual.actors.buffer_arg(),
@@ -239,8 +238,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             );
             EconomySystem::launch(
                 &device,
-                device.count(case.length),
-                CubeDim::new_1d(workgroup),
+                LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                 EconomyInputLaunch {
                     state: actual.state.buffer_arg(),
                     actors: actual.actors.buffer_arg(),

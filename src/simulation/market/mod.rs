@@ -9,6 +9,8 @@ pub(super) mod scope;
 mod settlement;
 mod submission;
 
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
 use crate::{
     domain::{Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
@@ -21,13 +23,12 @@ use crate::{
             policy::MATCHING_ROUNDS,
             transport::railway::RouteAvailability,
         },
-        profiling_day,
         runtime::profiling::MarketProfile,
         storage::{
             flags::{self, CONTROL_WORDS, ControlLayout, EventStatus},
             layout::WORD_BYTES,
         },
-        system::System,
+        system::{LaunchShape, System},
     },
 };
 use anyhow::Result;
@@ -275,7 +276,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
         buyers: submission::MarketBuyers,
     ) -> Result<MatchingState> {
-        let started = Instant::now();
+        let timer = self.stage_timer(ProfileChannel::Submission);
         let profile = MarketProfile::new(&self.device, self.day + 1, market);
         let mut round = MarketRound::new(self, market, phase, trace, &profile)?;
         round.initialize(self);
@@ -294,13 +295,7 @@ impl Simulation {
             self.fault_check()?;
             self.record_market_decisions(round.count, evidence)?;
         }
-        if self.market_profiling("BAD_ECON_PROFILE_SUBMISSION") {
-            eprintln!(
-                "SUBMISSION {market:?} {} {:.3}",
-                round.index,
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        timer.report(format_args!("SUBMISSION {market:?} {}", round.index));
         self.readback_bytes +=
             profile.resolve(market, self.matching_round, &self.config, &self.control)?;
         Ok(matching)
@@ -371,10 +366,6 @@ impl Simulation {
         !self.scenario.config().railway.companies.is_empty()
             && market != Market::Input(Good::Construction)
             && matches!(market, Market::Input(_))
-    }
-
-    pub(in crate::simulation) fn market_profiling(&self, setting: &str) -> bool {
-        profiling_day(self.day + 1) && std::env::var_os(setting).is_some()
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
@@ -456,7 +447,7 @@ impl<'a> MarketRound<'a> {
             count,
             index: simulation.matching_round,
             resources: crate::simulation::settlement::ResourceSelection::MarketSuppliers,
-            timing: match simulation.market_profiling("BAD_ECON_PROFILE_STAGES") {
+            timing: match simulation.profiling(ProfileChannel::Stages) {
                 true => StageTiming::Synchronized,
                 false => StageTiming::Disabled,
             },
@@ -533,7 +524,7 @@ impl<'a> MarketRound<'a> {
             ),
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
             | GroupRanges
-                if matches!(device.cube, cubecl::Device::Metal(_)) && groups > 256 =>
+                if device.capabilities.metal() && groups > 256 =>
             {
                 let offset = match stage {
                     GroupExecute => orders::RANGE_DISPATCH,
@@ -554,8 +545,7 @@ impl<'a> MarketRound<'a> {
             }
             _ => EconomySystem::launch(
                 device,
-                dispatch,
-                cubecl::CubeDim::new_1d(device.workgroup),
+                LaunchShape::dispatched(device, dispatch),
                 simulation
                     .market_buffers()
                     .launch_input(stage, &self.parameters),
@@ -624,14 +614,14 @@ impl<'a> MarketRound<'a> {
                     (_, true) => MatchingState::BreadOrders {
                         queue: match (
                             simulation.config.spatial_side,
-                            &simulation.device.cube,
+                            simulation.device.capabilities.backend,
                             words[crate::simulation::economy::market::search::BREAD_INDEX_WORD
                                 - first_word],
                             words[0] as usize,
                         ) {
                             (
                                 1,
-                                cubecl::Device::Metal(_),
+                                Backend::Metal,
                                 1,
                                 1..=crate::simulation::economy::market::search::MAX_CHECKOUT_ORDERS,
                             ) => CheckoutQueue::Tile,

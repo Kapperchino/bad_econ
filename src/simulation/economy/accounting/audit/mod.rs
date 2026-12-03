@@ -1,4 +1,6 @@
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{Device, DeviceEconomy};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
@@ -79,15 +81,13 @@ impl AuditInput<'_> {
             Some(_) => RingTracking::Observed,
             None => RingTracking::Untracked,
         };
-        let hardware = &device.client.properties().hardware;
         let actor_ring_tracking = match (
             config.ring_occupancy_mode(),
             &self.rings,
             ring_tracking,
             parallel::ScanMode::new(device),
             config.state_stride % 32,
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.plane_width(),
         ) {
             (
                 Feature::Enabled,
@@ -95,8 +95,7 @@ impl AuditInput<'_> {
                 RingTracking::Observed,
                 parallel::ScanMode::Plane,
                 0,
-                32,
-                32,
+                PlaneWidth::Fixed(32),
             ) => RingTracking::ObservedOccupiedPlane,
             (
                 _,
@@ -104,8 +103,7 @@ impl AuditInput<'_> {
                 RingTracking::Observed,
                 parallel::ScanMode::Plane,
                 0,
-                32,
-                32,
+                PlaneWidth::Fixed(32),
             ) => RingTracking::ObservedPlane,
             _ => ring_tracking,
         };
@@ -122,17 +120,19 @@ impl AuditInput<'_> {
         let validation_workgroup = 128;
         ActorValidation::launch(
             device,
-            dispatch(
-                device,
-                count.div_ceil(validation_workgroup as usize),
-                match self.rings {
-                    RingValidation::All | RingValidation::Occupied => Good::COUNT + 1,
-                    RingValidation::Unchanged
-                    | RingValidation::Selected(_)
-                    | RingValidation::Changed { .. } => 1,
-                },
+            LaunchShape::new(
+                dispatch(
+                    device,
+                    count.div_ceil(validation_workgroup as usize),
+                    match self.rings {
+                        RingValidation::All | RingValidation::Occupied => Good::COUNT + 1,
+                        RingValidation::Unchanged
+                        | RingValidation::Selected(_)
+                        | RingValidation::Changed { .. } => 1,
+                    },
+                ),
+                CubeDim::new_1d(validation_workgroup),
             ),
-            CubeDim::new_1d(validation_workgroup),
             ValidationInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
@@ -145,15 +145,17 @@ impl AuditInput<'_> {
         let selected = |indices: &CubeTensor| {
             SelectedValidation::launch(
                 device,
-                dispatch(
+                LaunchShape::dispatched(
                     device,
-                    indices
-                        .meta
-                        .num_elements()
-                        .div_ceil(device.workgroup as usize),
-                    Good::COUNT,
+                    dispatch(
+                        device,
+                        indices
+                            .meta
+                            .num_elements()
+                            .div_ceil(device.workgroup as usize),
+                        Good::COUNT,
+                    ),
                 ),
-                CubeDim::new_1d(device.workgroup),
                 SelectedValidationInputLaunch {
                     state: state.buffer_arg(),
                     indices: indices.buffer_arg(),
@@ -204,7 +206,6 @@ impl RingTracking {
 }
 
 struct ActorValidation;
-struct ValidateActors;
 
 #[derive(CubeType, CubeLaunch)]
 struct SelectedValidationInput {
@@ -218,16 +219,10 @@ struct SelectedValidationInput {
 }
 
 struct SelectedValidation;
-struct ValidateSelected;
-
-impl System for SelectedValidation {
-    type Input = SelectedValidationInput;
-    type Passes = gpu_passes![ValidateSelected];
-}
 
 #[cube]
-impl GpuPass<SelectedValidationInput> for ValidateSelected {
-    type Output = ();
+impl Kernel for SelectedValidation {
+    type Input = SelectedValidationInput;
 
     fn execute(input: SelectedValidationInput) {
         let index = (CUBE_POS_X + CUBE_POS_Z * CUBE_COUNT_X) * CUBE_DIM + UNIT_POS;
@@ -244,14 +239,9 @@ impl GpuPass<SelectedValidationInput> for ValidateSelected {
     }
 }
 
-impl System for ActorValidation {
-    type Input = ValidationInput;
-    type Passes = gpu_passes![ValidateActors];
-}
-
 #[cube]
-impl GpuPass<ValidationInput> for ValidateActors {
-    type Output = ();
+impl Kernel for ActorValidation {
+    type Input = ValidationInput;
 
     fn execute(input: ValidationInput) {
         let actors = ActorTable::new(&input.actors);

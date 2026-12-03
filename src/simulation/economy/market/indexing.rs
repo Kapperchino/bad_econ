@@ -1,4 +1,5 @@
 use crate::simulation::economy::*;
+use crate::simulation::system::Pipeline;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct IndexInput {
@@ -9,14 +10,11 @@ pub(in crate::simulation) struct IndexInput {
     pub parameters: EconomyParameters,
 }
 
-pub(in crate::simulation) struct MarketIndex;
 pub(in crate::simulation) struct StoreOffsets;
 pub(in crate::simulation) struct StoreMembers;
 
-impl System for MarketIndex {
-    type Input = IndexInput;
-    type Passes = gpu_passes![StoreOffsets, StoreMembers];
-}
+pub(in crate::simulation) type MarketIndex =
+    Pipeline<IndexInput, gpu_passes![StoreOffsets, StoreMembers]>;
 
 #[cube]
 impl GpuPass<IndexInput> for StoreOffsets {

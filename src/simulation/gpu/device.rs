@@ -1,4 +1,7 @@
-use super::memory::MemoryBudget;
+use super::{
+    capabilities::{Backend, Capabilities},
+    memory::MemoryBudget,
+};
 use crate::simulation::storage::layout::WORD_BYTES;
 use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
@@ -31,6 +34,22 @@ enum TensorAllocation {
 #[cfg(test)]
 pub const TEST_WORKGROUP: u32 = 64;
 
+#[derive(Clone, Debug, Default)]
+pub struct ReadbackMeter {
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ReadbackMeter {
+    fn record(&self, bytes: usize) {
+        self.bytes
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone)]
 pub struct Device {
     pub client: Client,
@@ -38,6 +57,8 @@ pub struct Device {
     pub name: String,
     pub workgroup: u32,
     pub memory_budget: MemoryBudget,
+    pub capabilities: Capabilities,
+    pub readbacks: ReadbackMeter,
 }
 thread_local! {
     static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -173,11 +194,13 @@ impl Device {
         let client = cube.client();
         let name = format!("{name} / {}", client.name());
         Self {
+            capabilities: Capabilities::new(&cube, &client),
             client,
             cube,
             name,
             workgroup: workgroup.0,
             memory_budget,
+            readbacks: ReadbackMeter::default(),
         }
     }
     pub fn tensor(&self, words: &[u32]) -> CubeTensor {
@@ -323,6 +346,8 @@ impl Device {
             .collect::<Result<Vec<_>>>()?;
         READS.set(READS.get() + 1);
         let data = self.client.read(handles)?;
+        self.readbacks
+            .record(data.iter().map(|bytes| bytes.len()).sum::<usize>());
         let results: [_; N] = data
             .try_into()
             .map_err(|_| anyhow!("incomplete GPU readback"))?;
@@ -376,15 +401,16 @@ impl Device {
         }?;
         let maximum = MAX_READBACK_WORDS / (BYTES / WORD_BYTES);
         let direct = DIRECT_READBACK_WORDS / (BYTES / WORD_BYTES);
-        let chunk = match (&self.cube, length) {
-            (cubecl::Device::Metal(_), _) => length.clamp(1, maximum),
+        let chunk = match (self.capabilities.backend, length) {
+            (Backend::Metal, _) => length.clamp(1, maximum),
             (_, length) if length <= direct => length.max(1),
             _ => (1usize << length.ilog2()).min(maximum),
         };
         output.reserve(length);
+        self.readbacks.record(length * BYTES);
         for offset in (0..length).step_by(chunk) {
-            let (base, span) = match self.cube {
-                cubecl::Device::Metal(_) => (offset, chunk.min(length - offset)),
+            let (base, span) = match self.capabilities.backend {
+                Backend::Metal => (offset, chunk.min(length - offset)),
                 _ => (offset.min(length - chunk), chunk),
             };
             let handle = handle
@@ -443,6 +469,28 @@ impl Device {
             }
         }
     }
+    pub(in crate::simulation) fn admit(
+        &self,
+        purpose: impl std::fmt::Display,
+        bytes: u64,
+    ) -> Result<cubecl::MemoryUsage> {
+        let usage = self.reclaim_memory(bytes)?;
+        self.memory_budget.admit_usage(purpose, &usage, bytes)?;
+        Ok(usage)
+    }
+
+    pub(in crate::simulation) fn headroom(&self, bytes: u64) -> Result<u64> {
+        let reserved = self.reclaim_memory(bytes)?.bytes_reserved;
+        Ok(self
+            .memory_budget
+            .bytes()
+            .saturating_sub(reserved.saturating_add(bytes)))
+    }
+
+    pub(in crate::simulation) fn has_room(&self, bytes: u64) -> bool {
+        self.memory_usage().bytes_reserved.saturating_add(bytes) <= self.memory_budget.bytes()
+    }
+
     pub(in crate::simulation) fn count(&self, count: usize) -> CubeCount {
         cubecl::calculate_cube_count_elemwise(
             &self.client,
@@ -453,12 +501,15 @@ impl Device {
     pub fn cpu(workgroup: u32) -> Result<Self> {
         let workgroup = WorkgroupSize::new(workgroup)?;
         let cube = cubecl::Device::cpu()?;
+        let client = cube.client();
         Ok(Self {
-            client: cube.client(),
+            capabilities: Capabilities::new(&cube, &client),
+            client,
             cube,
             name: "CubeCL CPU / LLVM".into(),
             workgroup: workgroup.0,
             memory_budget: MemoryBudget::Unreported,
+            readbacks: ReadbackMeter::default(),
         })
     }
 }

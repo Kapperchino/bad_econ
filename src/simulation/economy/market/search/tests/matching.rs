@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::LaunchShape;
 
 #[cube(launch)]
 fn select_supplier_stride(lengths: &[u32], strides: &mut [u32]) {
@@ -450,8 +451,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
         device.clear(&simulation.searches.successes);
         MarketSearch::launch(
             device,
-            CubeCount::Static(groups, 1, 1),
-            CubeDim::new_1d(32),
+            LaunchShape::new(CubeCount::Static(groups, 1, 1), CubeDim::new_1d(32)),
             SearchInputLaunch {
                 state: simulation.state.buffer_arg(),
                 actors: simulation.actors.buffer_arg(),

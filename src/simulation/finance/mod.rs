@@ -9,13 +9,12 @@ mod systems;
 use super::storage::rows::{RowIndex, row_layout};
 use super::{
     Device,
-    pass::GpuPass,
     storage::{
         flags::{CONTROL_WORDS, FaultFlags},
         layout::{TICK_WORDS, WORD_BYTES},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, System},
 };
 use crate::{domain::finance::*, ledger::Coordinate};
 use anyhow::{Context, Result, anyhow};

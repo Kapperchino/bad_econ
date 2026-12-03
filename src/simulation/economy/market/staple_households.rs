@@ -1,5 +1,6 @@
-use crate::simulation::gpu::lanes::{grid_position};
 use super::{demand::PurchaseRequest, pricing::QuoteSource};
+use crate::runtime::ProfileChannel;
+use crate::simulation::gpu::lanes::grid_position;
 use crate::{
     domain::{Field, Market, Phase},
     simulation::{
@@ -20,9 +21,6 @@ use burn_wgpu::CubeTensor;
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 use std::mem::offset_of;
-
-pub(in crate::simulation) const STAPLE_HOUSEHOLDS_PROFILE: &str =
-    "BAD_ECON_PROFILE_STAPLE_HOUSEHOLDS";
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -180,7 +178,7 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn profile_staple_household_nutrition(&mut self) -> Result<()> {
-        if self.market_profiling(STAPLE_HOUSEHOLDS_PROFILE) {
+        if self.profiling(ProfileChannel::StapleHouseholds) {
             let [minimum, desired, shortage, living] = self.device.read_ranges(
                 [
                     Field::NutritionNeed,

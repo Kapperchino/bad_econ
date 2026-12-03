@@ -1,6 +1,8 @@
 use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
 use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
     simulation::{
@@ -65,17 +67,15 @@ impl MarketRound<'_> {
             self.count,
             self.profile,
             self.timing,
-            &simulation.device.cube,
+            simulation.device.capabilities.backend,
         ) {
             (
                 Trace::Discard,
                 4096..,
                 MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
-                cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),
-            ) if !self.has_unallocated_freight(simulation)
-                && std::env::var_os("BAD_ECON_PROFILE_SUPPLY").is_none() =>
-            {
+                Backend::Wgpu | Backend::Metal,
+            ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
                 replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
@@ -87,14 +87,14 @@ impl MarketRound<'_> {
             self.market,
             self.trace,
             simulation.freight_execution,
-            &simulation.device.cube,
+            simulation.device.capabilities.backend,
             self.count,
         ) {
             (
                 Market::Input(_),
                 Trace::Discard,
                 FreightExecution::Buffered,
-                cubecl::Device::Metal(_),
+                Backend::Metal,
                 4096..,
             ) => match (
                 simulation.matching_rounds(self.market),

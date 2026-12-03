@@ -49,7 +49,11 @@ pub fn grid_position() -> usize {
 }
 
 #[cube]
-pub fn lane_window<E: CubePrimitive>(buffer: &[E], lanes: &[u32], #[comptime] slot: u32) -> Box<[E]> {
+pub fn lane_window<E: CubePrimitive>(
+    buffer: &[E],
+    lanes: &[u32],
+    #[comptime] slot: u32,
+) -> Box<[E]> {
     let lane = lanes[comptime!(2 * LaneSlot::COUNT) + CUBE_POS_Z as usize] as usize;
     let start = lane * lanes[comptime!(2 * slot as usize)] as usize;
     let words = lanes[comptime!(2 * slot as usize + 1)] as usize;

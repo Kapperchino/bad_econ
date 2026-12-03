@@ -1,6 +1,7 @@
 use super::*;
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::parameters::{Discovery, MarketClock};
+use crate::simulation::system::Kernel;
 
 use crate::domain::railway::{
     FREIGHT_ACCOUNT_WORDS as ACCOUNT_WORDS, FREIGHT_BOOKING_WORDS, FREIGHT_CLAIM_WORDS,
@@ -194,8 +195,8 @@ struct FreightSettlementInput {
 }
 
 #[cube]
-impl GpuPass<FreightSettlementInput> for SettleFreight {
-    type Output = ();
+impl Kernel for SettleFreight {
+    type Input = FreightSettlementInput;
 
     fn execute(mut input: FreightSettlementInput) {
         input.parameters.refresh(&input.config);

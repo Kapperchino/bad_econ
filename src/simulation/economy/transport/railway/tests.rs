@@ -562,16 +562,10 @@ struct QuoteCheckInput {
 }
 
 struct QuoteCheck;
-struct CompareQuotes;
-
-impl System for QuoteCheck {
-    type Input = QuoteCheckInput;
-    type Passes = gpu_passes![CompareQuotes];
-}
 
 #[cube]
-impl GpuPass<QuoteCheckInput> for CompareQuotes {
-    type Output = ();
+impl Kernel for QuoteCheck {
+    type Input = QuoteCheckInput;
 
     fn execute(input: QuoteCheckInput) {
         let actors = ActorTable::new(&input.actors);

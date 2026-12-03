@@ -17,12 +17,10 @@ pub(super) struct GatheredTiles {
 
 impl GatheredTiles {
     pub fn supported(device: &Device, elements: usize) -> bool {
-        let properties = device.client.properties();
         elements >= 131_072
             && super::super::super::parallel::ScanMode::new(device)
                 == super::super::super::parallel::ScanMode::Plane
-            && properties.hardware.plane_size_min == WIDTH as u32
-            && properties.hardware.plane_size_max == WIDTH as u32
+            && device.capabilities.fixed_planes(WIDTH as u32)
     }
 
     pub fn read(

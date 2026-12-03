@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::scheduler::settle;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct PayrollInput {
@@ -13,16 +14,10 @@ pub(in crate::simulation) struct PayrollInput {
 }
 
 pub(in crate::simulation) struct PayrollSettlement;
-pub(in crate::simulation) struct SettlePayroll;
-
-impl System for PayrollSettlement {
-    type Input = PayrollInput;
-    type Passes = gpu_passes![SettlePayroll];
-}
 
 #[cube]
-impl GpuPass<PayrollInput> for SettlePayroll {
-    type Output = ();
+impl Kernel for PayrollSettlement {
+    type Input = PayrollInput;
 
     fn execute(mut input: PayrollInput) {
         input.parameters.refresh(&mut input.config);
@@ -132,6 +127,7 @@ impl GpuPass<PayrollInput> for SettlePayroll {
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
+    use crate::simulation::system::LaunchShape;
     use crate::simulation::{Simulation, encode};
     use anyhow::Result;
 
@@ -226,8 +222,7 @@ mod tests {
                     actual.parameters(Phase::WorkPayment, Market::Payroll, 0, count)?;
                 EconomySystem::launch(
                     &device,
-                    device.count(1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(1), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
                         state: expected.state.buffer_arg(),
                         actors: expected.actors.buffer_arg(),
@@ -242,8 +237,7 @@ mod tests {
                 );
                 PayrollSettlement::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     PayrollInputLaunch {
                         state: actual.state.buffer_arg(),
                         actors: actual.actors.buffer_arg(),

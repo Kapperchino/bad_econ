@@ -7,6 +7,8 @@ use crate::domain::{
     commerce::{PORTFOLIO_SLOTS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{Simulation, storage::flags::FAULT_WORD};
 
 const REGIONS: usize = crate::domain::wholesale::REGIONS;
@@ -1121,8 +1123,11 @@ pub(super) fn list_plane(input: &mut SearchInput) {
                 values[8usize] = freight_epoch;
                 values[9usize] = config.shipment_speed;
                 if lane < 10 {
-                    let modified =
-                        changed(config, book.at(deps + 1 + lane as usize), values[lane as usize]);
+                    let modified = changed(
+                        config,
+                        book.at(deps + 1 + lane as usize),
+                        values[lane as usize],
+                    );
                     dirty |= modified;
                 }
                 let mask = topology(config, broker, good);
@@ -1147,7 +1152,12 @@ pub(super) fn list_plane(input: &mut SearchInput) {
                         eligible = supply.offered
                             && (comptime!(
                                 config.commercial_networks == CommercialNetworks::Information
-                            ) || labor.prefers_service(own.available, margin, offered, revenue));
+                            ) || labor.prefers_service(
+                                own.available,
+                                margin,
+                                offered,
+                                revenue,
+                            ));
                     }
                 }
                 let rank = plane_exclusive_sum(u32::cast_from(eligible));
@@ -1231,7 +1241,11 @@ pub(super) fn list_plane(input: &mut SearchInput) {
         let members = min(partners.count_ones(), 4);
         dirty |= partners.count_ones() > 4;
         if lane >= members && lane < 4 {
-            let removed = changed(config, book.at(comptime!(PARTNER_DEPS) + lane as usize * 3), 0);
+            let removed = changed(
+                config,
+                book.at(comptime!(PARTNER_DEPS) + lane as usize * 3),
+                0,
+            );
             dirty |= removed;
         }
         let rebuilt = plane_any(dirty);
@@ -1552,9 +1566,18 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
 }
 
 #[cube]
-fn merge_zone(config: &EconomyConfig, searches: &[u32], broker: u32, good: u32, day: u32, zone: u32) {
+fn merge_zone(
+    config: &EconomyConfig,
+    searches: &[u32],
+    broker: u32,
+    good: u32,
+    day: u32,
+    zone: u32,
+) {
     let customers = &config.commercial().brokers;
-    let at = broker_row(config, broker) + comptime!(BROKER_HEADER) + zone as usize * comptime!(ZONE_WORDS);
+    let at = broker_row(config, broker)
+        + comptime!(BROKER_HEADER)
+        + zone as usize * comptime!(ZONE_WORDS);
     let salt = geography::zone_salt(broker, good, config.checkout_seed, day);
     let mut total = 0u64;
     let mut best = geography::Sample::empty();
@@ -1600,7 +1623,14 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
             && available > 0
         {
             if lane < comptime!(CUSTOMER_ZONES as u32) {
-                merge_zone(config, &input.searches, broker, good, input.parameters.day, lane);
+                merge_zone(
+                    config,
+                    &input.searches,
+                    broker,
+                    good,
+                    input.parameters.day,
+                    lane,
+                );
                 let from = broker_row(config, broker)
                     + comptime!(BROKER_HEADER)
                     + lane as usize * comptime!(ZONE_WORDS);
@@ -1638,8 +1668,9 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
             Propagation::Third => BrokerField::SecondDirty,
         });
         if lane < 4 {
-            let member =
-                config.commercial().brokers[book.at(comptime!(PARTNER_DEPS) + 3 * lane as usize)].load();
+            let member = config.commercial().brokers
+                [book.at(comptime!(PARTNER_DEPS) + 3 * lane as usize)]
+            .load();
             if member > config.first_firm
                 && member <= config.actors
                 && broker_slot(config, member - 1) < config.brokers
@@ -1774,7 +1805,12 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
                             if !duplicate
                                 && (comptime!(
                                     config.commercial_networks == CommercialNetworks::Information
-                                ) || labor.prefers_service(own.available, margin, volume, income))
+                                ) || labor.prefers_service(
+                                    own.available,
+                                    margin,
+                                    volume,
+                                    income,
+                                ))
                             {
                                 listing.referral.third = listing.referral.second;
                                 listing.referral.second = listing.referral.first;
@@ -1803,10 +1839,8 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
                             stock: zero(),
                             proven: plane_shuffle(listing.proven, source),
                         };
-                        let cost = (u64::cast_from(plane_shuffle(
-                            (rank >> 32) as u32,
-                            source,
-                        )) << 32)
+                        let cost = (u64::cast_from(plane_shuffle((rank >> 32) as u32, source))
+                            << 32)
                             | u64::cast_from(plane_shuffle(rank as u32, source));
                         let mut worst = 0u32;
                         let mut same = u32::new(comptime!(DIRECT_LISTINGS as i64));
@@ -1836,7 +1870,11 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
                                 stock: zero(),
                                 proven: 0,
                             };
-                            if weakest.precedes(ranks[worst as usize], &previous, ranks[prior as usize]) {
+                            if weakest.precedes(
+                                ranks[worst as usize],
+                                &previous,
+                                ranks[prior as usize],
+                            ) {
                                 worst = prior;
                             }
                         }
@@ -2426,8 +2464,7 @@ pub(super) fn request(input: &mut SearchInput) {
                 }
             }
             if comptime!(
-                plane
-                    && input.program.commercial_metrics == configuration::Feature::Disabled
+                plane && input.program.commercial_metrics == configuration::Feature::Disabled
             ) {
                 let chosen = plane_choice(&best);
                 best.venue = chosen.venue;
@@ -3486,7 +3523,7 @@ pub(in crate::simulation) fn pending_seller_retries(
         + wholesale::fare_words(config.search_radius)
         + wholesale::quote_words(firms);
     let start = simulation
-        .market_profiling("BAD_ECON_PROFILE_RECOVERY")
+        .profiling(ProfileChannel::Recovery)
         .then(std::time::Instant::now);
     let retry = simulation
         .device
@@ -3587,13 +3624,8 @@ pub(in crate::simulation) fn finish(
     let device = &simulation.device;
     let dim = CubeDim::new_1d(device.workgroup);
     let brokers = simulation.config.broker_directory.actors.len();
-    let hardware = &device.client.properties().hardware;
-    let (lanes, groups) = match (
-        hardware.plane_size_min,
-        hardware.plane_size_max,
-        parameters.market,
-    ) {
-        (32, 32, MarketFlag::Input(InputMarket::Other)) => (
+    let (lanes, groups) = match (device.capabilities.plane_width(), parameters.market) {
+        (PlaneWidth::Fixed(32), MarketFlag::Input(InputMarket::Other)) => (
             pricing::SearchLanes::Plane,
             parameters.count.div_ceil(device.workgroup).clamp(1, 1024),
         ),
