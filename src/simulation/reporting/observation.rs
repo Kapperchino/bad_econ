@@ -4,8 +4,27 @@ use crate::simulation::{
 };
 #[cfg(test)]
 use crate::simulation::{economy::EconomyStage, gpu::tensor, reduction};
-use crate::{arithmetic::add, domain::*};
+use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
+
+fn quote_distribution(
+    count: TickLayout,
+    minimum: TickLayout,
+    maximum: TickLayout,
+    total: TickLayout,
+    squares: TickLayout,
+) -> QuoteDistribution {
+    match u64::from(count) {
+        0 => QuoteDistribution::default(),
+        count => QuoteDistribution {
+            count,
+            minimum: minimum.into(),
+            maximum: maximum.into(),
+            total: total.into(),
+            squares: squares.into(),
+        },
+    }
+}
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -161,30 +180,21 @@ impl Simulation {
             maximum_wage: totals.maximum_wage.into(),
             minimum_price: totals.minimum_price.into(),
             maximum_price: totals.maximum_price.into(),
-            markets: std::array::from_fn(|good| {
-                let count = u64::from(totals.firms_by_good[good]);
-                let wages = match count {
-                    0 => QuoteDistribution::default(),
-                    _ => QuoteDistribution {
-                        count,
-                        minimum: totals.wage_minima[good].into(),
-                        maximum: totals.wage_maxima[good].into(),
-                        total: totals.wage_totals[good].into(),
-                        squares: totals.wage_squares[good].into(),
-                    },
-                };
-                let count = u64::from(totals.price_counts[good]);
-                let prices = match count {
-                    0 => QuoteDistribution::default(),
-                    _ => QuoteDistribution {
-                        count,
-                        minimum: totals.price_minima[good].into(),
-                        maximum: totals.price_maxima[good].into(),
-                        total: totals.price_totals[good].into(),
-                        squares: totals.price_squares[good].into(),
-                    },
-                };
-                MarketObservation { wages, prices }
+            markets: std::array::from_fn(|good| MarketObservation {
+                wages: quote_distribution(
+                    totals.firms_by_good[good],
+                    totals.wage_minima[good],
+                    totals.wage_maxima[good],
+                    totals.wage_totals[good],
+                    totals.wage_squares[good],
+                ),
+                prices: quote_distribution(
+                    totals.price_counts[good],
+                    totals.price_minima[good],
+                    totals.price_maxima[good],
+                    totals.price_totals[good],
+                    totals.price_squares[good],
+                ),
             }),
             wealth_bins: control.wealth_bins.iter().map(|&n| u64::from(n)).collect(),
             regions: control.regions.iter().map(|&n| u64::from(n)).collect(),

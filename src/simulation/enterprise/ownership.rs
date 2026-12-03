@@ -1,4 +1,7 @@
-use crate::domain::{Field, Good, State, enterprise::EstateStatus};
+use super::firm_reserve;
+#[cfg(test)]
+use crate::domain::Good;
+use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::configuration::EconomyConfig;
 #[cfg(test)]
@@ -6,6 +9,7 @@ use crate::simulation::storage::{flags::FaultFlags, layout::ActorLayout};
 use crate::simulation::{
     Device,
     storage::{
+        codes::code_word,
         state::{ActorTable, ReadLedger, ReadLedgerExpand, TickLedger},
         words::*,
     },
@@ -240,15 +244,8 @@ fn payments(
         let units = share.extract(1usize);
         let config = ledger.config;
         let cash = ledger.value(Field::Cash, firm);
-        let kind = actors.kind(firm).bits();
-        let reserve = maximum(
-            ledger.value(Field::OperatingReserve, firm),
-            select(
-                kind == comptime!(Good::Housing as u32),
-                zero(),
-                ticks(config.reserve_low, config.reserve_high),
-            ),
-        );
+        let kind = actors.kind(firm);
+        let reserve = firm_reserve(config, kind, ledger.value(Field::OperatingReserve, firm));
         let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
         amount.faults.record(control);
         let payment = ratio(amount.value, units, 1_000_000);
@@ -256,7 +253,7 @@ fn payments(
         let beneficiary = beneficiaries[index];
         let estate = ledger.value(Field::EstateSettled, beneficiary);
         payments[index] = select(
-            estate.extract(0usize) == comptime!(EstateStatus::Unclaimed as u32),
+            estate.extract(0usize) == code_word::<EstateStatus>(EstateStatus::Unclaimed),
             zero(),
             payment.value,
         );

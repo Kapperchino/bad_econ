@@ -1,6 +1,10 @@
-use crate::domain::{Field, Good, enterprise::EnterpriseState};
+use crate::domain::{
+    Field, Good,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
+use crate::simulation::storage::codes::good_word;
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
@@ -198,13 +202,12 @@ pub(super) fn purchase(
     let start = buyer + draw + (day / 30) * 17;
     for sample in 0..min(32u32, firms(spatial, config)) {
         let site = firm_at(spatial, config, start + sample);
-        let status = economy.ledger.number(Field::EnterpriseStatus, site);
+        let status = economy.ledger.code::<EnterpriseState>(site);
         let cash = economy.ledger.value(Field::Cash, site);
         if related == 0
             && site < RequestWord::PAYLOAD_MASK
             && economy.actors.owner(site) != owner
-            && (status == comptime!(EnterpriseState::Operating as u32)
-                || status == comptime!(EnterpriseState::Dormant as u32))
+            && (status.is(EnterpriseState::Operating) || status.is(EnterpriseState::Dormant))
             && !lt(available, maximum(ticks(1, 0), divide(cash, 2)))
         {
             let request = KernelRequest::targeting(RequestKind::Purchase, site).bits();
@@ -237,9 +240,14 @@ fn input_price(
             let kind = economy.actors.kind(supplier).bits();
             let stock = economy.ledger.value_at(good, supplier);
             if kind == good
-                && economy.ledger.number(Field::EnterpriseModel, supplier) == 0
-                && economy.ledger.number(Field::EnterpriseStatus, supplier)
-                    == comptime!(EnterpriseState::Operating as u32)
+                && economy
+                    .ledger
+                    .code::<EnterpriseModel>(supplier)
+                    .is(EnterpriseModel::Producer)
+                && economy
+                    .ledger
+                    .code::<EnterpriseState>(supplier)
+                    .is(EnterpriseState::Operating)
                 && !lt(stock, ticks(quantity, 0))
                 && economy.actors.distance(site, supplier) <= config.search_radius
             {
@@ -301,17 +309,22 @@ pub(in crate::simulation) fn discover(
     for sample in 0..min(32u32, firms(spatial, config)) {
         let source = firm_at(spatial, config, owner + day * 17 + sample);
         let kind = economy.actors.kind(source).bits();
-        let active = economy.ledger.number(Field::EnterpriseStatus, source)
-            == comptime!(EnterpriseState::Operating as u32);
-        let producer = economy.ledger.number(Field::EnterpriseModel, source) == 0;
+        let active = economy
+            .ledger
+            .code::<EnterpriseState>(source)
+            .is(EnterpriseState::Operating);
+        let producer = economy
+            .ledger
+            .code::<EnterpriseModel>(source)
+            .is(EnterpriseModel::Producer);
         if kind > 0
             && active
             && (producer
                 || (comptime!(config.separate_stores == Feature::Enabled)
-                    && economy.ledger.number(Field::EnterpriseModel, source)
-                        == comptime!(
-                            crate::domain::enterprise::EnterpriseModel::Distributor as u32
-                        )))
+                    && economy
+                        .ledger
+                        .code::<EnterpriseModel>(source)
+                        .is(EnterpriseModel::Distributor)))
             && economy.actors.distance(owner, source) <= config.search_radius
         {
             let price = economy.ledger.number(Field::Price, source);
@@ -327,10 +340,10 @@ pub(in crate::simulation) fn discover(
                     let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
                     let seasonal = config.home.harvest_days < 365
-                        && (kind == comptime!(Good::Grain as u32)
-                            || kind == comptime!(Good::Flax as u32)
-                            || kind == comptime!(Good::Cotton as u32)
-                            || kind == comptime!(Good::Dye as u32));
+                        && (kind == good_word(Good::Grain)
+                            || kind == good_word(Good::Flax)
+                            || kind == good_word(Good::Cotton)
+                            || kind == good_word(Good::Dye));
                     let work_days = select(
                         seasonal,
                         crate::simulation::economy::production::farming::CropCalendar::new(config)
@@ -359,21 +372,21 @@ pub(in crate::simulation) fn discover(
                     }
                 }
             }
-            let staple_store = !producer && kind == comptime!(Good::Grain as u32);
-            let merchandise = select(staple_store, comptime!(Good::Bread as u32), kind);
+            let staple_store = !producer && kind == good_word(Good::Grain);
+            let merchandise = select(staple_store, good_word(Good::Bread), kind);
             let bread_quote = config.fields
                 - comptime!(crate::domain::RetailAccount::FIELDS as u32)
-                + comptime!(Good::Bread as u32 - 1);
+                + comptime!(Good::Bread.index() as u32);
             let price = select(
                 staple_store,
                 economy.ledger.number_at(bread_quote, source),
                 price,
             );
             let stock = economy.ledger.value_at(merchandise, source);
-            let traded = kind == comptime!(Good::Grain as u32)
-                || kind == comptime!(Good::Bread as u32)
-                || kind == comptime!(Good::Wood as u32)
-                || kind == comptime!(Good::Coal as u32)
+            let traded = kind == good_word(Good::Grain)
+                || kind == good_word(Good::Bread)
+                || kind == good_word(Good::Wood)
+                || kind == good_word(Good::Coal)
                 || (comptime!(config.economy == crate::domain::Economy::Industrial)
                     && config.market_table[kind as usize - 1] > 1);
             if traded && !lt(stock, ticks(24, 0)) {

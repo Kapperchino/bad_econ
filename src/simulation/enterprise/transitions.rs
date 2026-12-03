@@ -1,10 +1,29 @@
-use super::{acquisitions, formation::form_households, settlement::Settlement};
+use super::{
+    acquisitions, assets::forfeit_land, formation::form_households, settlement::Settlement,
+};
 use crate::{
     arithmetic::add,
     domain::{Economy, Field, Position, Scenario, State, demography::LivingState},
     simulation::registry::request::{RequestKind, RequestWord},
 };
 use anyhow::{Context, Result, anyhow};
+
+#[derive(Clone, Copy)]
+enum LandTenure {
+    Portable,
+    Forfeited,
+}
+
+impl LandTenure {
+    fn of(scenario: &Scenario) -> Self {
+        match scenario.config().property.is_some()
+            || scenario.config().economy == Economy::Industrial
+        {
+            true => Self::Forfeited,
+            false => Self::Portable,
+        }
+    }
+}
 
 pub(in crate::simulation) fn transitions(
     state: &mut State,
@@ -77,17 +96,14 @@ pub(in crate::simulation) fn transitions_in_rows(
                 state.actors.set(actor, household);
                 state.set(Field::MoveDue, actor, 0);
                 state.set(Field::MoveTarget, actor, 0);
-                if scenario.config().property.is_some()
-                    || scenario.config().economy == Economy::Industrial
-                {
-                    state.set(Field::LandPlots, actor, 0);
-                    state.set(Field::CropWork, actor, 0);
+                match LandTenure::of(scenario) {
+                    LandTenure::Forfeited => forfeit_land(state, actor),
+                    LandTenure::Portable => (),
                 }
             }
             Some(RequestKind::WageDependency) => {
                 state.set(Field::MoveTarget, actor, 0);
-                state.set(Field::LandPlots, actor, 0);
-                state.set(Field::CropWork, actor, 0);
+                forfeit_land(state, actor);
             }
             Some(RequestKind::Expand) => {
                 let mut firm = state.actors.at(actor);
