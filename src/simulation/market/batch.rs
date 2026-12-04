@@ -1,6 +1,5 @@
 use super::{
-    BidRequest, BidTiming, FeedbackTiming, InputOrders, MarketRound, MatchingState, Provisioning,
-    RoundContext,
+    BidRequest, BidTiming, FeedbackTiming, MarketRound, MatchingState, Provisioning, RoundContext,
     preparation::{GrainSearch, Reservation},
     settlement::SettlementOrders,
     submission::{self, MarketSubmission},
@@ -8,7 +7,7 @@ use super::{
 use crate::simulation::capabilities::Backend;
 use crate::simulation::storage::flags::{ConsumerMarket, MarketFlag};
 use crate::{
-    domain::{Good, Market, Phase, food::FoodIncome},
+    domain::{Good, Market, Phase, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{
         Device, Simulation, Trace,
         economy::configuration::LaneTable,
@@ -97,7 +96,6 @@ enum BatchRole {
 enumerated! {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum BatchPlan {
-        Input,
         Rounds,
         Consumer,
         Fuel,
@@ -107,7 +105,7 @@ enumerated! {
 impl BatchPlan {
     fn market(self, good: Good) -> Market {
         match self {
-            Self::Input | Self::Rounds => Market::Input(good),
+            Self::Rounds => Market::Input(good),
             Self::Consumer | Self::Fuel => Market::Consumer(good),
         }
     }
@@ -115,21 +113,6 @@ impl BatchPlan {
     fn goods(self, simulation: &Simulation) -> Vec<Good> {
         let markets = simulation.scenario.goods_markets();
         match self {
-            Self::Input => markets
-                .into_iter()
-                .filter_map(|market| match market {
-                    Market::Input(good)
-                        if exchange::SellerRecovery::for_market(
-                            simulation.economy.config.commercial_networks,
-                            market,
-                            simulation.matching_rounds(market),
-                        ) == exchange::SellerRecovery::Collect =>
-                    {
-                        Some(good)
-                    }
-                    _ => None,
-                })
-                .collect(),
             Self::Rounds => markets
                 .into_iter()
                 .filter_map(|market| match market {
@@ -167,17 +150,25 @@ impl BatchPlan {
         match (
             self,
             simulation.modes.freight_execution,
+            simulation.economy.config.commercial_networks,
             simulation.scenario.config().food.map(|food| food.income),
         ) {
-            (Self::Input | Self::Rounds, FreightExecution::Buffered, _)
-            | (Self::Consumer | Self::Fuel, _, Some(FoodIncome::PurchasingPower)) => Some(()),
+            (
+                Self::Rounds,
+                FreightExecution::Buffered,
+                CommercialNetworks::Disabled
+                | CommercialNetworks::Relationships
+                | CommercialNetworks::Information,
+                _,
+            )
+            | (Self::Consumer | Self::Fuel, _, _, Some(FoodIncome::PurchasingPower)) => Some(()),
             _ => None,
         }
     }
 
     fn provisioning(self, requested: Provisioning) -> Provisioning {
         match self {
-            Self::Input | Self::Rounds => Provisioning::Standard,
+            Self::Rounds => Provisioning::Standard,
             Self::Consumer => Provisioning::Nonfuel {
                 reserves: ConsumerReserves::Capture,
             },
@@ -355,84 +346,18 @@ impl LaneBatch {
     ) -> Result<()> {
         let mut group = LaneGroup::fitted(simulation, self.plan, &self.goods)?;
         let provisioning = self.plan.provisioning(requested);
-        let profiles = match self.plan {
-            BatchPlan::Input => self.clear_input(simulation, &mut group, trace)?,
-            BatchPlan::Rounds => {
-                self.clear_rounds(simulation, &mut group, trace)?;
-                Vec::new()
-            }
+        match self.plan {
+            BatchPlan::Rounds => self.clear_rounds(simulation, &mut group, trace),
             BatchPlan::Consumer | BatchPlan::Fuel => {
-                self.clear_staged(simulation, &mut group, trace, provisioning)?;
-                Vec::new()
+                self.clear_staged(simulation, &mut group, trace, provisioning)
             }
-        };
+        }?;
         group.release(simulation, self.plan);
         if let BatchPlan::Consumer = self.plan {
             simulation.modes.provisioning = Provisioning::Standard;
         }
         simulation.clock.matching_round = MATCHING_ROUNDS - 1;
-        let markets = self.markets(&self.everyone());
-        resolve_profiles(
-            simulation,
-            markets.iter().chain(&markets).copied(),
-            profiles,
-        )
-    }
-
-    fn clear_input(
-        &self,
-        simulation: &mut Simulation,
-        group: &mut LaneGroup,
-        trace: Trace,
-    ) -> Result<Vec<MarketProfile>> {
-        let everyone = self.everyone();
-        let profiles = self.profiles(simulation, &everyone);
-        group.wave(
-            simulation,
-            self.plan,
-            &LaneTurn::aligned(&everyone, &profiles),
-            CollectionOrder::Appearance,
-            |simulation, turn| open_input(simulation, turn.good, turn.profile, trace),
-        )?;
-        let retries = group
-            .lanes
-            .iter_mut()
-            .map(|lane| {
-                lane.buffers.within(
-                    simulation,
-                    SwapScope::Market,
-                    exchange::pending_seller_retries,
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let recovery_profiles = self.profiles(simulation, &everyone);
-        let recovering = everyone
-            .iter()
-            .copied()
-            .filter(|&lane| retries[lane] > 0)
-            .collect::<Vec<_>>();
-        group.wave(
-            simulation,
-            self.plan,
-            &recovering
-                .iter()
-                .map(|&lane| LaneTurn {
-                    lane,
-                    profile: &recovery_profiles[lane],
-                })
-                .collect::<Vec<_>>(),
-            CollectionOrder::Staged,
-            |simulation, turn| {
-                recover_input(
-                    simulation,
-                    turn.good,
-                    turn.profile,
-                    trace,
-                    retries[turn.lane],
-                )
-            },
-        )?;
-        Ok(profiles.into_iter().chain(recovery_profiles).collect())
+        Ok(())
     }
 
     fn clear_rounds(
@@ -585,14 +510,7 @@ fn resolve_profiles(
 
 #[derive(Clone, Copy)]
 enum Settlement {
-    Queue {
-        routing: RouteAvailability,
-    },
     Observed,
-    Recovery {
-        capacity: usize,
-        routing: RouteAvailability,
-    },
     Continuation {
         capacity: usize,
         routing: RouteAvailability,
@@ -605,11 +523,8 @@ enum Settlement {
 impl Settlement {
     fn collection(self) -> OrderCollection {
         match self {
-            Self::Queue { .. } => OrderCollection::InputQueue,
             Self::Observed => OrderCollection::InputTile,
-            Self::Recovery { capacity, .. } | Self::Continuation { capacity, .. } => {
-                submission::bounded_collection(capacity)
-            }
+            Self::Continuation { capacity, .. } => submission::bounded_collection(capacity),
             Self::Full { collection } => collection,
         }
     }
@@ -668,7 +583,6 @@ pub(in crate::simulation) struct LaneStore {
 #[derive(Clone, Copy)]
 enum SwapScope {
     Search,
-    Market,
     Settlement,
 }
 
@@ -950,7 +864,6 @@ impl LaneBuffers {
     fn enter(&mut self, simulation: &mut Simulation, scope: SwapScope) {
         match scope {
             SwapScope::Search => self.swap_search(simulation),
-            SwapScope::Market => self.swap_market(simulation),
             SwapScope::Settlement => {
                 self.swap_market(simulation);
                 install(simulation, &simulation.economy.control, &self.control);
@@ -961,7 +874,6 @@ impl LaneBuffers {
     fn leave(&mut self, simulation: &mut Simulation, scope: SwapScope) {
         match scope {
             SwapScope::Search => self.swap_search(simulation),
-            SwapScope::Market => self.swap_market(simulation),
             SwapScope::Settlement => {
                 install(simulation, &self.control, &simulation.economy.control);
                 self.swap_market(simulation);
@@ -1224,70 +1136,12 @@ impl LaneGroup {
     }
 
     fn release(self, simulation: &mut Simulation, plan: BatchPlan) {
-        if let BatchPlan::Input | BatchPlan::Rounds = plan {
+        if let BatchPlan::Rounds = plan {
             self.lanes.iter().for_each(|lane| lane.merge(simulation));
             exchange::invalidate_topology_everywhere(simulation);
         }
         simulation.market.lanes.tables[plan as usize] = Some(self.tables);
     }
-}
-
-fn open_input<'p>(
-    simulation: &mut Simulation,
-    good: Good,
-    profile: &'p MarketProfile,
-    trace: Trace,
-) -> Result<LaneSearch<'p>> {
-    let market = Market::Input(good);
-    RoundContext {
-        provisioning: Provisioning::Standard,
-        round: 0,
-    }
-    .enter(simulation);
-    simulation.collect_producer_bids(
-        market,
-        BidRequest::Open(Phase::ProvisionPurchase),
-        BidTiming::Untimed,
-    )?;
-    let round = MarketRound::open(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
-    let routing = simulation.economy.config.railway.route_availability();
-    let (round, settlement) = match (round.parameters.clock, routing) {
-        (MarketClock::Device, RouteAvailability::Dormant) => {
-            (round.routed(), Settlement::Queue { routing })
-        }
-        _ => (round, Settlement::Observed),
-    };
-    LaneSearch::prepared(simulation, round, settlement)
-}
-
-fn recover_input<'p>(
-    simulation: &mut Simulation,
-    good: Good,
-    profile: &'p MarketProfile,
-    trace: Trace,
-    retries: usize,
-) -> Result<LaneSearch<'p>> {
-    exchange::schedule_seller_retries(simulation, retries);
-    simulation.clock.matching_round = 1;
-    let round = MarketRound::open(
-        simulation,
-        Market::Input(good),
-        Phase::ProvisionPurchase,
-        trace,
-        profile,
-    )?;
-    let routing = simulation.economy.config.railway.route_availability();
-    let (round, settlement) = match round.parameters.clock {
-        MarketClock::Device => (
-            round.routed(),
-            Settlement::Recovery {
-                capacity: submission::input_capacity(retries, round.count),
-                routing,
-            },
-        ),
-        MarketClock::Scalars => (round, Settlement::Observed),
-    };
-    LaneSearch::prepared(simulation, round, settlement)
 }
 
 fn open_round<'p>(
@@ -1341,16 +1195,8 @@ fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<Matchin
     round.finish_collection(simulation, collection)?;
     round.reserve_broker_capacity(simulation, collection);
     let submission = match search.settlement {
-        Settlement::Queue { routing } => MarketSubmission::settled(round.settle_orders(
-            simulation,
-            SettlementOrders::InputQueue(InputOrders {
-                count: round.count,
-                routing,
-            }),
-        )?),
         Settlement::Observed => round.settle_observed_input(simulation)?,
-        Settlement::Recovery { capacity, routing }
-        | Settlement::Continuation { capacity, routing } => {
+        Settlement::Continuation { capacity, routing } => {
             MarketSubmission::settled(round.settle_bounded_input(simulation, capacity, routing)?)
         }
         Settlement::Full { .. } => MarketSubmission::settled(
@@ -1372,49 +1218,46 @@ fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<Matchin
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Scenario};
-    use crate::simulation::market::FreightActivity;
+
+    fn batched_markets(networks: CommercialNetworks) -> Result<Vec<Market>> {
+        let mut config = Scenario::industrial(4097, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = networks;
+        let scenario = Scenario::new(config)?;
+        let markets = scenario.goods_markets();
+        let mut simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
+        simulation.modes.freight_execution = FreightExecution::Buffered;
+        let batches = Batches::plan(&simulation, Trace::Discard);
+        Ok(markets
+            .into_iter()
+            .filter(|&market| !matches!(batches.action(market), BatchAction::Market))
+            .collect())
+    }
 
     #[test]
-    fn lanes_with_launch_parameters_reset_their_own_good_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
-        let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
-        let mut simulation = Simulation::new(scenario, device)?;
-        simulation.modes.freight_execution = FreightExecution::Buffered;
-        simulation.modes.freight_activity = FreightActivity::Unconditional;
-        [
-            Phase::Opening,
-            Phase::Observation,
-            Phase::Proposal,
-            Phase::Commitment,
-            Phase::WorkPayment,
-            Phase::ProvisionPurchase,
-        ]
-        .into_iter()
-        .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
-        let goods = LaneBatch::plan(BatchPlan::Input, &simulation, Trace::Discard)
-            .map(|batch| batch.goods)
-            .ok_or_else(|| anyhow!("industrial input markets clear as one batch"))?;
-        let tables = simulation.market.lanes.tables[BatchPlan::Input as usize]
-            .as_ref()
-            .ok_or_else(|| anyhow!("the input batch keeps its lane tables"))?;
-        let word = exchange::market_good_word(&simulation.economy.config);
-        let sources = sources(&simulation);
-        let recorded = (0..goods.len())
-            .map(|lane| {
-                simulation
-                    .device
-                    .read_range(
-                        &tables.views(&sources, lane)[LaneSlot::Prices as usize],
-                        word,
-                        1,
-                    )
-                    .map(|words| words[0])
-            })
-            .collect::<Result<Vec<_>>>()?;
-        assert_eq!(
-            recorded,
-            goods.iter().map(|&good| good as u32).collect::<Vec<_>>()
+    fn paid_brokerage_clears_input_markets_one_at_a_time_on_gpu() -> Result<()> {
+        let batched = batched_markets(CommercialNetworks::Enabled)?;
+        assert!(
+            batched
+                .iter()
+                .all(|market| !matches!(market, Market::Input(_))),
+            "brokers commit labor shared across goods, so input lanes cannot allocate it concurrently: {batched:?}"
         );
+        assert!(
+            batched
+                .iter()
+                .any(|market| matches!(market, Market::Consumer(_))),
+            "consumer lanes still batch: {batched:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn relationship_networks_batch_coal_and_wood_input_rounds_on_gpu() -> Result<()> {
+        let batched = batched_markets(CommercialNetworks::Relationships)?;
+        assert!(batched.contains(&Market::Input(Good::Coal)), "{batched:?}");
+        assert!(batched.contains(&Market::Input(Good::Wood)), "{batched:?}");
         Ok(())
     }
 }

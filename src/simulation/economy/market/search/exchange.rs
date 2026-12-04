@@ -38,13 +38,6 @@ pub(in crate::simulation) fn words(
     }
 }
 
-#[cfg(test)]
-pub(in crate::simulation) fn market_good_word(
-    config: &crate::simulation::economy::configuration::Configuration,
-) -> usize {
-    PriceTable::of(config).counter(Counter::MarketGood)
-}
-
 pub(in crate::simulation) fn applies(
     networks: CommercialNetworks,
     market: crate::domain::Market,
