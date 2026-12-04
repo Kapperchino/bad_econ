@@ -65,6 +65,22 @@ pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
 
+#[cfg(test)]
+pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
+
+#[cfg(test)]
+pub(in crate::simulation::economy) fn search_control<const N: usize>(
+    words: [(usize, u32); N],
+) -> Vec<u32> {
+    words.into_iter().fold(
+        vec![0; SEARCH_CONTROL_WORDS],
+        |mut control, (word, value)| {
+            control[word] = value;
+            control
+        },
+    )
+}
+
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
     pub(in crate::simulation) enum FeedbackSource {

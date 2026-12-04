@@ -8,6 +8,7 @@ use crate::{
     simulation::{
         Simulation,
         economy::*,
+        gpu::control::{ControlBuffer, ControlWords},
         system::{Kernel, LaunchShape},
     },
 };
@@ -41,7 +42,7 @@ impl Simulation {
                 self.config.actors as usize,
             )?;
             let output = self.device.empty(2 * METRICS * firms);
-            let faults = self.device.tensor(&[0; CONTROL_WORDS]);
+            let faults = ControlBuffer::new(&self.device);
             BakeryFlourDemand::launch(
                 &self.device,
                 LaunchShape::elements(&self.device, firms),
@@ -50,15 +51,16 @@ impl Simulation {
                     actors: self.actors.buffer_arg(),
                     config: self.config.launch(),
                     spatial: self.spatial.buffer_arg(),
-                    control: faults.buffer_arg(),
+                    control: faults.tensor().buffer_arg(),
                     parameters: parameters.launch(),
                     output: output.buffer_arg(),
                 },
             );
-            let [words, faults] = self
-                .device
-                .read_prefixes([(&output, 2 * METRICS * firms), (&faults, CONTROL_WORDS)])?;
-            FaultFlags::read(&faults)?.into_result()?;
+            let [words, faults] = self.device.read_prefixes([
+                (&output, 2 * METRICS * firms),
+                (faults.tensor(), CONTROL_WORDS),
+            ])?;
+            ControlWords::from(faults).faults()?;
             let totals = words.chunks_exact(TICK_WORDS).enumerate().fold(
                 [0u128; METRICS],
                 |mut totals, (word, pair)| {

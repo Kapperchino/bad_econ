@@ -6,9 +6,10 @@ use crate::{
     simulation::{
         Simulation,
         economy::{configuration::EconomyConfig, parameters::EconomyParameters},
+        gpu::control::{ControlBuffer, ControlWords},
         market::Provisioning,
         storage::{
-            flags::{CONTROL_WORDS, FaultFlags},
+            flags::CONTROL_WORDS,
             layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
             rows::{RecordViewMut, word_layout},
             state::{EconomyView, ReadLedger, ReadLedgerExpand},
@@ -34,7 +35,7 @@ word_layout!(
 
 pub(in crate::simulation) struct HouseholdMarketOpen {
     orders: CubeTensor,
-    faults: CubeTensor,
+    faults: ControlBuffer,
 }
 
 #[derive(Default)]
@@ -58,7 +59,7 @@ impl HouseholdMarketOpen {
         let count = sim.actors().len();
         let parameters = sim.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
         let orders = sim.device.tensor(&vec![0; OpeningOrder::WORDS * count]);
-        let faults = sim.device.tensor(&[0; CONTROL_WORDS]);
+        let faults = ControlBuffer::new(&sim.device);
         CaptureOrders::launch(
             &sim.device,
             LaunchShape::elements(&sim.device, count),
@@ -66,7 +67,7 @@ impl HouseholdMarketOpen {
                 state: sim.state.buffer_arg(),
                 actors: sim.actors.buffer_arg(),
                 spatial: sim.spatial.buffer_arg(),
-                faults: faults.buffer_arg(),
+                faults: faults.tensor().buffer_arg(),
                 output: orders.buffer_arg(),
                 config: sim.config.launch(),
                 parameters: parameters.launch(),
@@ -81,9 +82,9 @@ impl HouseholdMarketOpen {
         let [words, closed_purchases, faults] = sim.device.read_ranges([
             (&self.orders, 0, OpeningOrder::WORDS * count),
             purchased,
-            (&self.faults, 0, CONTROL_WORDS),
+            (self.faults.tensor(), 0, CONTROL_WORDS),
         ])?;
-        FaultFlags::read(&faults)?.into_result()?;
+        ControlWords::from(faults).faults()?;
         let orders: &[OpeningOrder] = bytemuck::cast_slice(&words);
         let totals = orders
             .iter()
