@@ -212,7 +212,7 @@ impl RouteCursor {
 
     pub(super) fn record(&self, network: &RailNetwork, entry: u32) -> u32 {
         let offset = select(self.reverse, self.length - entry - 1, entry);
-        network.segment_regions[(self.start + offset) as usize]
+        network.segment_region(self.start + offset)
     }
 }
 
@@ -420,7 +420,6 @@ impl RailNetwork {
     pub(super) fn refresh_inbound(&mut self, ring: u32) {
         let destination = ABSOLUTE_POS as u32;
         let nodes = self.nodes;
-        let table = nodes * nodes * ring;
         if destination < nodes && self.quotes_stale() {
             let mut origin = 0u32;
             let mut connected = false;
@@ -429,7 +428,8 @@ impl RailNetwork {
                 connected = self.quotes[last as usize] < self.company_count;
                 origin += 1;
             }
-            self.quotes[(table + destination) as usize] = u32::cast_from(connected);
+            self.quotes[QuoteTable::new(nodes, ring).inbound(destination)] =
+                u32::cast_from(connected);
         }
     }
 
@@ -440,8 +440,7 @@ impl RailNetwork {
             match comptime!(self.indexing) {
                 RouteIndexing::Indexed => {
                     let node = self.station_access(buyer, StationAccess::STATION);
-                    let table = self.nodes * self.nodes * ring;
-                    available = self.quotes[(table + node) as usize] != 0;
+                    available = self.quotes[QuoteTable::new(self.nodes, ring).inbound(node)] != 0;
                 }
                 RouteIndexing::Dense => (),
             }

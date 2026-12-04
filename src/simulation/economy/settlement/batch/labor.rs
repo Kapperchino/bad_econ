@@ -1,4 +1,6 @@
 use super::*;
+use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::state::good_column;
 use crate::simulation::system::Kernel;
 
 #[derive(CubeType)]
@@ -71,30 +73,25 @@ impl LaborBalances {
         let second_input = select(second > 0, input, zero());
         let total_input = plus(first_input, second_input);
         LaborBalances {
-            cash: UniformBalance::new(ledger, comptime!(Field::Cash as u32), peer, wage),
-            escrow: UniformBalance::new(ledger, comptime!(Field::Escrow as u32), peer, wage),
-            slots: UniformBalance::new(ledger, comptime!(Field::Slots as u32), peer, ticks(1, 0)),
-            pipeline: UniformBalance::new(ledger, comptime!(Field::Pipeline as u32), peer, output),
+            cash: UniformBalance::new(ledger, field_word(Field::Cash), peer, wage),
+            escrow: UniformBalance::new(ledger, field_word(Field::Escrow), peer, wage),
+            slots: UniformBalance::new(ledger, field_word(Field::Slots), peer, ticks(1, 0)),
+            pipeline: UniformBalance::new(ledger, field_word(Field::Pipeline), peer, output),
             stock: UniformBalance::new(ledger, first, peer, first_input),
             second_stock: UniformBalance::new(ledger, second, peer, second_input),
             first_used: UniformBalance::new(
                 ledger,
-                USED_FIELDS as u32 + max(first, 1) - 1,
+                good_column(GoodAccount::Used, max(first, 1)),
                 peer,
                 first_input,
             ),
             second_used: UniformBalance::new(
                 ledger,
-                USED_FIELDS as u32 + max(second, 1) - 1,
+                good_column(GoodAccount::Used, max(second, 1)),
                 peer,
                 second_input,
             ),
-            used: UniformBalance::new(
-                ledger,
-                comptime!(Field::Used as u32),
-                peer,
-                total_input.value,
-            ),
+            used: UniformBalance::new(ledger, field_word(Field::Used), peer, total_input.value),
             first,
             second,
             faults: total_input.faults,
@@ -137,16 +134,18 @@ impl LaborBalances {
         ledger.set(Field::Used, peer, self.used.credited(accepted));
         if self.first > 0 {
             ledger.set_at(self.first, peer, self.stock.debited(accepted));
-            ledger.set_at(
-                USED_FIELDS as u32 + self.first - 1,
+            ledger.set_good(
+                GoodAccount::Used,
+                self.first,
                 peer,
                 self.first_used.credited(accepted),
             );
         }
         if self.second > 0 {
             ledger.set_at(self.second, peer, self.second_stock.debited(accepted));
-            ledger.set_at(
-                USED_FIELDS as u32 + self.second - 1,
+            ledger.set_good(
+                GoodAccount::Used,
+                self.second,
                 peer,
                 self.second_used.credited(accepted),
             );
@@ -229,7 +228,7 @@ fn settle_labor(
             let mut actor = 0u32;
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
             if index < end {
-                actor = scratch[(parameters.sort_source + count + index) as usize];
+                actor = scratch[SortedOrders::of(parameters).buyer(index)];
                 prior.replace(KernelEventStatus::load(
                     scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),

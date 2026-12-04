@@ -1,7 +1,9 @@
 use super::super::layout::StationAccess;
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::*;
-use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
+use crate::simulation::economy::settlement::{
+    INPUT_SLOTS, SortedOrders, input_cost_field, input_good_field,
+};
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> usize {
@@ -55,17 +57,21 @@ impl FreightSettlementInput {
         self.progress[comptime!(self.execution.wave().progress())].load()
     }
 
-    fn booking_priority(&self, slot: u32) -> u32 {
-        let offset = match comptime!(self.execution.wave()) {
+    fn queue_word(&self, #[comptime] wave: Wave, slot: u32) -> usize {
+        let offset = match comptime!(wave) {
             Wave::Initial => 0u32,
             Wave::Retry => self.config.actors,
         };
-        self.queue[(offset + slot) as usize]
+        (offset + slot) as usize
+    }
+
+    fn booking_priority(&self, slot: u32) -> u32 {
+        self.queue[self.queue_word(comptime!(self.execution.wave()), slot)]
     }
 
     fn booking_buyer(&self, priority: u32) -> u32 {
-        self.scratch[(self.parameters.sort_source + self.parameters.count + priority) as usize]
-            + self.parameters.offset
+        let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
+        self.scratch[sorted.buyer(priority)] + self.parameters.offset
     }
 
     pub(super) fn process_booking(&mut self, invocation: u32) {
@@ -241,7 +247,6 @@ impl FreightSettlementInput {
             code_word::<BookingState>(BookingState::Retrying);
         if allowed {
             let good = self.parameters.good;
-            let base = BASE_FIELDS as u32 + (good - 1) * self.config.ring;
             let old_field = cartage::waiting_field(&self.config, good, booking.road_days);
             let actors = ActorTable::new(&self.actors);
             let economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
@@ -281,7 +286,10 @@ impl FreightSettlementInput {
             );
             let waiting = ledger.value(Field::RoadFreight, buyer);
             ledger.set(Field::RoadFreight, buyer, minus(waiting, amount));
-            let new_field = base + (self.parameters.day + path.days) % self.config.ring;
+            let new_field = self.config.delivery_column(
+                good - 1,
+                (self.parameters.day + path.days) % self.config.ring,
+            );
             let old = ledger.value_at(old_field, buyer);
             let new = plus(ledger.value_at(new_field, buyer), amount).record(&self.control);
             ledger.set_at(old_field, buyer, minus(old, amount));
@@ -339,7 +347,8 @@ impl FreightSettlementInput {
             match comptime!(self.execution.wave()) {
                 Wave::Initial => {
                     let next = self.progress[comptime!(Wave::Retry.progress())].fetch_add(1);
-                    self.queue[(self.config.actors + next) as usize] = booking.priority;
+                    let word = self.queue_word(Wave::Retry, next);
+                    self.queue[word] = booking.priority;
                 }
                 _ => {
                     self.bookings[booking_word(buyer, BookingWords::STATE)] =
@@ -366,7 +375,8 @@ impl FreightSettlementInput {
             );
             if shipment {
                 let slot = self.progress[comptime!(Wave::Initial.progress())].fetch_add(1);
-                self.queue[slot as usize] = invocation;
+                let word = self.queue_word(Wave::Initial, slot);
+                self.queue[word] = invocation;
             }
         }
     }

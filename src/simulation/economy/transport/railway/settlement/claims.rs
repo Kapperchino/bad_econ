@@ -8,6 +8,7 @@ use crate::simulation::parallel::{
         branching_partition_point,
     },
 };
+use crate::simulation::storage::rows::{RecordView, RecordViewMut};
 use crate::simulation::system::{Kernel, LaunchShape};
 
 #[cfg(test)]
@@ -50,25 +51,49 @@ struct Claim {
     amount: Ticks,
 }
 
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+struct ClaimTable {
+    start: u32,
+}
+
+#[cube]
+impl ClaimTable {
+    fn at(start: u32) -> ClaimTable {
+        ClaimTable { start }
+    }
+
+    fn emitted(capacity: u32) -> ClaimTable {
+        ClaimTable::at(capacity * FREIGHT_CLAIM_WORDS as u32)
+    }
+
+    fn merged(capacity: u32, source: u32) -> ClaimTable {
+        ClaimTable::at(capacity * (2 * FREIGHT_CLAIM_WORDS as u32 + 1) - source)
+    }
+
+    fn word(&self, position: u32) -> usize {
+        (self.start + position) as usize
+    }
+}
+
 #[cube]
 impl Claim {
     fn load(words: &[u32], index: u32) -> Self {
-        let base = index as usize * FREIGHT_CLAIM_WORDS;
+        let record = RecordView::at(words, index as usize * ClaimWords::WORDS);
         Claim {
-            resource: words[base],
-            priority: words[base + 1],
-            buyer: words[base + 2],
-            amount: ticks(words[base + 3], words[base + 4]),
+            resource: record.number(ClaimWords::RESOURCE),
+            priority: record.number(ClaimWords::PRIORITY),
+            buyer: record.number(ClaimWords::BUYER),
+            amount: record.amount(ClaimWords::AMOUNT),
         }
     }
 
     fn store(&self, words: &mut [u32], index: u32) {
-        let base = index as usize * FREIGHT_CLAIM_WORDS;
-        words[base] = self.resource;
-        words[base + 1] = self.priority;
-        words[base + 2] = self.buyer;
-        words[base + 3] = self.amount.extract(LOW_WORD);
-        words[base + 4] = self.amount.extract(HIGH_WORD);
+        let mut record = RecordViewMut::at(words, index as usize * ClaimWords::WORDS);
+        record.set_number(ClaimWords::RESOURCE, self.resource);
+        record.set_number(ClaimWords::PRIORITY, self.priority);
+        record.set_number(ClaimWords::BUYER, self.buyer);
+        record.set_amount(ClaimWords::AMOUNT, self.amount);
     }
 
     fn before(&self, other: &Self) -> bool {
@@ -134,7 +159,7 @@ impl BitonicStep for ClaimTile {
 #[derive(CubeType)]
 struct ClaimOrder<'a> {
     claims: &'a [u32],
-    source: u32,
+    source: ClaimTable,
     claim: Claim,
     left: bool,
 }
@@ -142,7 +167,7 @@ struct ClaimOrder<'a> {
 #[cube]
 impl<'a> SortedProbe for ClaimOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let other = Claim::load(self.claims, self.claims[(self.source + index) as usize]);
+        let other = Claim::load(self.claims, self.claims[self.source.word(index)]);
         select(
             self.left,
             other.before(&self.claim),
@@ -152,7 +177,7 @@ impl<'a> SortedProbe for ClaimOrder<'a> {
 }
 
 #[cube]
-fn claim_rank<'a>(claims: &'a [u32], source: u32, claim: Claim, run: &MergeRun) -> u32 {
+fn claim_rank<'a>(claims: &'a [u32], source: ClaimTable, claim: Claim, run: &MergeRun) -> u32 {
     let order = ClaimOrder::<'a> {
         claims,
         source,
@@ -165,20 +190,20 @@ fn claim_rank<'a>(claims: &'a [u32], source: u32, claim: Claim, run: &MergeRun) 
 #[derive(CubeType)]
 struct ClaimsBefore<'a> {
     claims: &'a [u32],
-    source: u32,
+    source: ClaimTable,
     resource: u32,
 }
 
 #[cube]
 impl<'a> SortedProbe for ClaimsBefore<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let claim = Claim::load(self.claims, self.claims[(self.source + index) as usize]);
+        let claim = Claim::load(self.claims, self.claims[self.source.word(index)]);
         claim.resource < self.resource
     }
 }
 
 #[cube]
-fn first_claim_at<'a>(claims: &'a [u32], source: u32, resource: u32, count: u32) -> u32 {
+fn first_claim_at<'a>(claims: &'a [u32], source: ClaimTable, resource: u32, count: u32) -> u32 {
     let probe = ClaimsBefore::<'a> {
         claims,
         source,
@@ -343,7 +368,7 @@ impl Kernel for ClaimBlocks {
             while extent < min(count - start, comptime!(input.tile as u32)) {
                 extent *= 2;
             }
-            let source = input.capacity * FREIGHT_CLAIM_WORDS as u32;
+            let source = ClaimTable::emitted(input.capacity);
             let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
             let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
             let mut slot = UNIT_POS;
@@ -352,7 +377,7 @@ impl Kernel for ClaimBlocks {
                 let mut key = u64::new(-1);
                 let mut index = u32::new(comptime!(i64::from(u32::MAX)));
                 if position < count {
-                    index = input.claims[(source + position) as usize];
+                    index = input.claims[source.word(position)];
                     let claim = Claim::load(&input.claims, index);
                     key = pack_pair(claim.resource, claim.priority);
                 }
@@ -369,7 +394,7 @@ impl Kernel for ClaimBlocks {
             bitonic_network::<ClaimTile>(&mut tile, extent);
             let mut slot = UNIT_POS;
             while slot < min(count - start, comptime!(input.tile as u32)) {
-                input.claims[(source + start + slot) as usize] = tile.indices[slot as usize];
+                input.claims[source.word(start + slot)] = tile.indices[slot as usize];
                 slot += CUBE_DIM;
             }
         }
@@ -386,12 +411,13 @@ impl Kernel for ClaimSort {
         if invocation < count
             && execution_enabled(&input.progress, &input.control, comptime!(input.execution))
         {
-            let index = input.claims[(input.source + invocation) as usize];
+            let source = ClaimTable::at(input.source);
+            let index = input.claims[source.word(invocation)];
             let claim = Claim::load(&input.claims, index);
             let run = MergeRun::new(invocation, input.width, count);
-            let low = claim_rank(&input.claims, input.source, claim, &run);
-            input.claims[(input.capacity * (2 * FREIGHT_CLAIM_WORDS as u32 + 1) - input.source
-                + run.target(low)) as usize] = index;
+            let low = claim_rank(&input.claims, source, claim, &run);
+            input.claims[ClaimTable::merged(input.capacity, input.source).word(run.target(low))] =
+                index;
         }
     }
 }
@@ -419,7 +445,7 @@ impl FreightSettlementInput {
             let capacity = self.claim_offsets
                 / (FREIGHT_CLAIM_WORDS as u32
                     + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS as u32);
-            self.claims[(capacity * FREIGHT_CLAIM_WORDS as u32 + index) as usize] = index;
+            self.claims[ClaimTable::emitted(capacity).word(index)] = index;
         }
     }
 
@@ -447,7 +473,7 @@ impl FreightSettlementInput {
     fn first_claim(&self, resource: u32) -> u32 {
         first_claim_at(
             &self.claims,
-            self.claim_source,
+            ClaimTable::at(self.claim_source),
             resource,
             self.progress[CLAIM_COUNT].load(),
         )
@@ -455,7 +481,8 @@ impl FreightSettlementInput {
 
     pub(super) fn store_claim_offset(&mut self, resource: u32) {
         if resource <= self.config.actors + self.config.railway.region_count {
-            self.claims[(self.claim_offsets + resource) as usize] = self.first_claim(resource);
+            self.claims[ClaimTable::at(self.claim_offsets).word(resource)] =
+                self.first_claim(resource);
         }
     }
 
@@ -466,7 +493,7 @@ impl FreightSettlementInput {
             let mut remaining = self.budget(resource);
             let mut state = code_word::<PrefixState>(PrefixState::Available);
             for position in start..end {
-                let index = self.claims[(self.claim_source + position) as usize];
+                let index = self.claims[ClaimTable::at(self.claim_source).word(position)];
                 let claim = Claim::load(&self.claims, index);
                 state = select(
                     lt(remaining, claim.amount),

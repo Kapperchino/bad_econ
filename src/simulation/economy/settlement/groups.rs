@@ -1,4 +1,5 @@
 use super::super::*;
+use super::SortedOrders;
 use crate::simulation::parallel::{
     search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
     sort::{BitonicStep, BitonicStepExpand, MergeRun, bitonic_network},
@@ -67,8 +68,9 @@ struct RotatedOrder<'a> {
 #[cube]
 impl<'a> SortedProbe for RotatedOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let other_key = self.scratch[(self.source + index) as usize];
-        let other_item = self.scratch[(self.source + self.count + index) as usize];
+        let sorted = SortedOrders::new(self.source, self.count);
+        let other_key = self.scratch[sorted.peer(index)];
+        let other_item = self.scratch[sorted.buyer(index)];
         let rotation = self.rotation % max(self.count, 1);
         rotated_precedes(
             other_key, other_item, self.key, self.item, self.count, rotation,
@@ -159,8 +161,8 @@ impl<'a> GroupedOrders<'a> {
         sync_cube();
         if peer != NO_ACTOR {
             let slot = *first + prefix.inclusive - 1;
-            self.scratch[slot as usize] = peer;
-            self.scratch[(count + slot) as usize] = id;
+            self.scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
+            self.scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] = id;
         }
     }
 
@@ -175,8 +177,8 @@ impl<'a> GroupedOrders<'a> {
         let mut key = no_actor();
         let mut item = 0u32;
         if id < active {
-            key = self.scratch[id as usize];
-            item = self.scratch[(count + id) as usize];
+            key = self.scratch[scratch_slot(ScratchRegion::Peers, count, id) as usize];
+            item = self.scratch[scratch_slot(ScratchRegion::Buyers, count, id) as usize];
         }
         keys[lane] = key;
         items[lane] = item;
@@ -192,8 +194,8 @@ impl<'a> GroupedOrders<'a> {
         };
         bitonic_network::<RotatedLanes>(&mut lanes, CUBE_DIM);
         if id < active {
-            self.scratch[id as usize] = lanes.key;
-            self.scratch[(count + id) as usize] = lanes.item;
+            self.scratch[scratch_slot(ScratchRegion::Peers, count, id) as usize] = lanes.key;
+            self.scratch[scratch_slot(ScratchRegion::Buyers, count, id) as usize] = lanes.item;
         }
     }
 
@@ -206,8 +208,9 @@ impl<'a> GroupedOrders<'a> {
             let source = parameters.sort_source;
             let destination = alternate_source(source, count);
             let run = MergeRun::new(id, parameters.sort_width, active);
-            let key = self.scratch[(source + id) as usize];
-            let item = self.scratch[(source + count + id) as usize];
+            let sorted = SortedOrders::new(source, count);
+            let key = self.scratch[sorted.peer(id)];
+            let item = self.scratch[sorted.buyer(id)];
             let low = rotated_rank(
                 &*self.scratch,
                 source,
@@ -217,9 +220,10 @@ impl<'a> GroupedOrders<'a> {
                 item,
                 &run,
             );
-            let target = destination + run.target(low);
-            self.scratch[target as usize] = key;
-            self.scratch[(target + count) as usize] = item;
+            let merged = SortedOrders::new(destination, count);
+            let target = run.target(low);
+            self.scratch[merged.peer(target)] = key;
+            self.scratch[merged.buyer(target)] = item;
         }
     }
 
@@ -239,11 +243,11 @@ impl<'a> GroupedOrders<'a> {
         }
         let id = invocation;
         if id < active_count {
-            let source = parameters.sort_source;
-            let key = self.scratch[(source + id) as usize];
+            let sorted = SortedOrders::of(parameters);
+            let key = self.scratch[sorted.peer(id)];
             let mut first = id == 0;
             if id > 0 {
-                first = self.scratch[(source + id - 1) as usize] != key;
+                first = self.scratch[sorted.peer(id - 1)] != key;
             }
             if first {
                 let low = id;
@@ -268,9 +272,9 @@ impl<'a> GroupedOrders<'a> {
                     active = !equal(opening_stock, zero());
                 }
                 while cursor < active_count && active {
-                    active = self.scratch[(source + cursor) as usize] == key;
+                    active = self.scratch[sorted.peer(cursor)] == key;
                     if active {
-                        let actor = self.scratch[(source + count + cursor) as usize];
+                        let actor = self.scratch[sorted.buyer(cursor)];
                         if comptime!(
                             parameters.market == MarketFlag::Payroll
                                 || parameters.market == MarketFlag::Distribution
@@ -339,9 +343,10 @@ impl<'a> GroupedOrders<'a> {
         let parameters = self.parameters;
         let count = parameters.count;
         if id < orders::active(control, parameters) {
-            let key = self.scratch[(parameters.sort_source + id) as usize];
+            let sorted = SortedOrders::of(parameters);
+            let key = self.scratch[sorted.peer(id)];
             if id >= self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, key) as usize] {
-                let actor = self.scratch[(parameters.sort_source + count + id) as usize];
+                let actor = self.scratch[sorted.buyer(id)];
                 let prior = KernelEventStatus::load(
                     self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),

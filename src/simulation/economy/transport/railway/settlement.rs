@@ -32,6 +32,13 @@ word_layout!(pub(super) struct AccountWords {
     denied: u32 => DENIED,
 });
 
+word_layout!(pub(super) struct ClaimWords {
+    resource: u32 => RESOURCE,
+    priority: u32 => PRIORITY,
+    buyer: u32 => BUYER,
+    amount: TickLayout => AMOUNT,
+});
+
 word_layout!(pub(super) struct BookingWords {
     state: u32 => STATE,
     carrier: u32 => CARRIER,
@@ -52,6 +59,7 @@ const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
 const _: () = assert!(
     ResourceWords::WORDS == FREIGHT_RESOURCE_WORDS
         && AccountWords::WORDS == FREIGHT_ACCOUNT_WORDS
+        && ClaimWords::WORDS == FREIGHT_CLAIM_WORDS
         && BookingWords::WORDS == FREIGHT_BOOKING_WORDS
         && ProgressWords::WORDS == FREIGHT_PROGRESS_WORDS
         && DispatchSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_DISPATCH_WORDS

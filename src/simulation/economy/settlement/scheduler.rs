@@ -59,6 +59,41 @@ impl Kernel for EventScheduling {
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct LegScratch {
+    total: u32,
+}
+
+#[cube]
+impl LegScratch {
+    fn merged(&self, source: u32, position: u32) -> usize {
+        (self.total - source + position) as usize
+    }
+
+    fn predecessor(&self, leg: u32) -> usize {
+        (self.total * ScratchLayout::PREDECESSORS as u32 + leg) as usize
+    }
+
+    fn status(&self, event: u32) -> u32 {
+        self.total * ScratchLayout::STATUSES as u32 + event
+    }
+}
+
+#[cube]
+fn sorted_leg(source: u32, position: u32) -> usize {
+    (source + position) as usize
+}
+
+#[cube]
+fn link(#[comptime] word: usize, count: u32, event: u32) -> usize {
+    word * count as usize + event as usize
+}
+
+#[cube]
+fn leg_word(id: u32, slot: u32) -> u32 {
+    (id * MAX_LEGS as u32 + slot) * LEG_WORDS as u32
+}
+
 #[cube]
 fn coordinate(events: &[u32], incidence: u32) -> u32 {
     events[incidence as usize * LEG_WORDS + LegLayout::COORDINATE]
@@ -83,7 +118,7 @@ impl<'a> SortedProbe for EventOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
         before(
             self.events,
-            self.order[(self.source + index) as usize],
+            self.order[sorted_leg(self.source, index)],
             self.item,
         )
     }
@@ -123,23 +158,22 @@ pub fn schedule(
     let id = ABSOLUTE_POS as u32;
     let count = params.count;
     let total = count * MAX_LEGS as u32;
+    let legs = LegScratch { total };
     match stage {
         SchedulerStage::Initialize => {
             if id < total {
                 scratch[id as usize] = id;
-                scratch[(total * ScratchLayout::PREDECESSORS as u32 + id) as usize] =
-                    NO_PREDECESSOR;
+                scratch[legs.predecessor(id)] = NO_PREDECESSOR;
             }
             if id < count {
                 let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
                 if events[id as usize * EVENT_WORDS + LegLayout::COORDINATE] != EMPTY {
                     status.set(comptime!(EventStatus::Pending));
                 }
-                status.store(scratch, total * ScratchLayout::STATUSES as u32 + id);
-                links[LinkLayout::FIRST_PREDECESSOR * count as usize + id as usize]
-                    .store(NO_PREDECESSOR);
-                links[LinkLayout::LAST_PREDECESSOR * count as usize + id as usize].store(0);
-                links[LinkLayout::SUCCESSOR * count as usize + id as usize].store(NO_SUCCESSOR);
+                status.store(scratch, legs.status(id));
+                links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].store(NO_PREDECESSOR);
+                links[link(LinkLayout::LAST_PREDECESSOR, count, id)].store(0);
+                links[link(LinkLayout::SUCCESSOR, count, id)].store(NO_SUCCESSOR);
             }
             if id < CONTROL_WORDS as u32 {
                 control[id as usize].store(0);
@@ -149,28 +183,24 @@ pub fn schedule(
             if id < total {
                 let source = params.source;
                 let run = MergeRun::new(id, params.width, total);
-                let item = scratch[(source + id) as usize];
+                let item = scratch[sorted_leg(source, id)];
                 let low = merged_rank(events, &*scratch, source, item, &run);
-                scratch[(total - source + run.target(low)) as usize] = item;
+                scratch[legs.merged(source, run.target(low))] = item;
             }
         }
         SchedulerStage::Dependencies => {
             if id > 0 && id < total {
-                let previous = scratch[(params.source + id - 1) as usize];
-                let current = scratch[(params.source + id) as usize];
+                let previous = scratch[sorted_leg(params.source, id - 1)];
+                let current = scratch[sorted_leg(params.source, id)];
                 if coordinate(events, current) != EMPTY
                     && coordinate(events, previous) == coordinate(events, current)
                 {
-                    scratch[(total * ScratchLayout::PREDECESSORS as u32 + current) as usize] =
-                        previous / MAX_LEGS as u32;
+                    scratch[legs.predecessor(current)] = previous / MAX_LEGS as u32;
                     let prior = previous / MAX_LEGS as u32;
                     let event = current / MAX_LEGS as u32;
-                    links[LinkLayout::FIRST_PREDECESSOR * count as usize + event as usize]
-                        .fetch_min(prior);
-                    links[LinkLayout::LAST_PREDECESSOR * count as usize + event as usize]
-                        .fetch_max(prior);
-                    let old = links[LinkLayout::SUCCESSOR * count as usize + prior as usize]
-                        .exchange(event);
+                    links[link(LinkLayout::FIRST_PREDECESSOR, count, event)].fetch_min(prior);
+                    links[link(LinkLayout::LAST_PREDECESSOR, count, event)].fetch_max(prior);
+                    let old = links[link(LinkLayout::SUCCESSOR, count, prior)].exchange(event);
                     if old != NO_SUCCESSOR && old != event {
                         record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
                     }
@@ -179,10 +209,8 @@ pub fn schedule(
         }
         SchedulerStage::CheckChains => {
             if id < count {
-                let low =
-                    links[LinkLayout::FIRST_PREDECESSOR * count as usize + id as usize].load();
-                let high =
-                    links[LinkLayout::LAST_PREDECESSOR * count as usize + id as usize].load();
+                let low = links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].load();
+                let high = links[link(LinkLayout::LAST_PREDECESSOR, count, id)].load();
                 if low != NO_PREDECESSOR && low != high {
                     record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
                 }
@@ -190,19 +218,15 @@ pub fn schedule(
         }
         SchedulerStage::Chains => {
             if id < count {
-                let status =
-                    KernelEventStatus::load(scratch, total * ScratchLayout::STATUSES as u32 + id);
-                if links[LinkLayout::FIRST_PREDECESSOR * count as usize + id as usize].load()
-                    == NO_PREDECESSOR
+                let status = KernelEventStatus::load(scratch, legs.status(id));
+                if links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].load() == NO_PREDECESSOR
                     && status.contains(comptime!(EventStatus::Pending))
                 {
                     let mut event = id;
                     let mut depth = 0u32;
                     while event != NO_SUCCESSOR {
-                        post(balances, events, control, event)
-                            .store(scratch, total * ScratchLayout::STATUSES as u32 + event);
-                        event =
-                            links[LinkLayout::SUCCESSOR * count as usize + event as usize].load();
+                        post(balances, events, control, event).store(scratch, legs.status(event));
+                        event = links[link(LinkLayout::SUCCESSOR, count, event)].load();
                         depth += 1;
                     }
                     control[PROGRESS_WORD].fetch_max(depth);
@@ -216,15 +240,13 @@ pub fn schedule(
         }
         SchedulerStage::Frontier => {
             if id < count {
-                let old = total * ScratchLayout::STATUSES as u32 + params.status_offset;
-                let next = total * ScratchLayout::STATUSES as u32 + count - params.status_offset;
+                let old = legs.status(params.status_offset);
+                let next = legs.status(count - params.status_offset);
                 let mut status = KernelEventStatus::load(scratch, old + id);
                 if status.contains(comptime!(EventStatus::Pending)) {
                     let mut ready = true;
                     for slot in 0..MAX_LEGS as u32 {
-                        let predecessor = scratch[(total * ScratchLayout::PREDECESSORS as u32
-                            + id * MAX_LEGS as u32
-                            + slot) as usize];
+                        let predecessor = scratch[legs.predecessor(id * MAX_LEGS as u32 + slot)];
                         if predecessor != NO_PREDECESSOR {
                             let prior = KernelEventStatus::load(scratch, old + predecessor);
                             ready = ready && !prior.contains(comptime!(EventStatus::Pending));
@@ -286,7 +308,7 @@ pub(in crate::simulation) fn settle(
     let mut faults = KernelFaults::none();
     let mut after = Array::<u32>::new(MAX_LEGS * TICK_WORDS);
     for slot in 0..MAX_LEGS as u32 {
-        let base = (id * MAX_LEGS as u32 + slot) * LEG_WORDS as u32;
+        let base = leg_word(id, slot);
         let cell = events[base as usize + LegLayout::COORDINATE];
         let relevant = comptime!(posting == Posting::All || posting == Posting::CheckAll)
             || cell % actors == actor;
@@ -327,7 +349,7 @@ pub(in crate::simulation) fn settle(
         && status.contains(comptime!(EventStatus::Accepted))
     {
         for slot in 0..MAX_LEGS as u32 {
-            let cell = events[((id * MAX_LEGS as u32 + slot) * LEG_WORDS as u32) as usize];
+            let cell = events[leg_word(id, slot) as usize + LegLayout::COORDINATE];
             let relevant = comptime!(posting == Posting::All || posting == Posting::CheckAll)
                 || cell % actors == actor;
             if cell != EMPTY && relevant {

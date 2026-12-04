@@ -11,23 +11,53 @@ fn material(index: u32) -> u32 {
     good
 }
 
+const MATERIALS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum MaterialPlan {
+    Construction,
+    Maintenance,
+}
+
+impl MaterialPlan {
+    const fn offset(self) -> u32 {
+        match self {
+            Self::Construction => 0,
+            Self::Maintenance => MATERIALS,
+        }
+    }
+}
+
 #[cube]
-fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, offset: u32) -> bool {
+impl RailNetwork {
+    fn material_units(&self, #[comptime] plan: MaterialPlan, index: u32) -> u32 {
+        self.materials[(comptime!(plan.offset()) + index) as usize]
+    }
+}
+
+#[cube]
+fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, #[comptime] plan: MaterialPlan) -> bool {
     let config = ledger.config;
     let mut funded = true;
-    for index in 0..3u32 {
-        let required = times32(units, config.railway.materials[(offset + index) as usize]);
+    for index in 0..MATERIALS {
+        let required = times32(units, config.railway.material_units(plan, index));
         funded = funded && !lt(ledger.value_at(material(index), firm), required);
     }
     funded
 }
 
 #[cube]
-fn consume(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u32, units: u32, offset: u32) {
+fn consume(
+    ledger: &mut Ledger<'_>,
+    control: &[Atomic<u32>],
+    firm: u32,
+    units: u32,
+    #[comptime] plan: MaterialPlan,
+) {
     let config = ledger.config;
-    for index in 0..3u32 {
+    for index in 0..MATERIALS {
         let good = material(index);
-        let required = times32(units, config.railway.materials[(offset + index) as usize]);
+        let required = times32(units, config.railway.material_units(plan, index));
         let remaining = minus(ledger.value_at(good, firm), required);
         ledger.set_at(good, firm, remaining);
         ledger.increase_good(control, GoodAccount::Used, good, firm, required);
@@ -111,17 +141,30 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
             let crew = economy.ledger.number(Field::Plan, firm)
                 - economy.ledger.number(Field::Slots, firm);
             let upkeep_crew = ceildiv(built, comptime!(crate::domain::railway::SEGMENTS_PER_CREW));
-            let maintained =
-                active && crew >= max(upkeep_crew, 1) && supplied(&economy.ledger, firm, units, 3);
+            let maintained = active
+                && crew >= max(upkeep_crew, 1)
+                && supplied(&economy.ledger, firm, units, MaterialPlan::Maintenance);
             if maintained {
-                consume(&mut economy.ledger, control, firm, units, 3);
+                consume(
+                    &mut economy.ledger,
+                    control,
+                    firm,
+                    units,
+                    MaterialPlan::Maintenance,
+                );
             }
             let build = maintained
                 && crew > upkeep_crew
                 && next > 0
-                && supplied(&economy.ledger, firm, next, 0);
+                && supplied(&economy.ledger, firm, next, MaterialPlan::Construction);
             if build {
-                consume(&mut economy.ledger, control, firm, next, 0);
+                consume(
+                    &mut economy.ledger,
+                    control,
+                    firm,
+                    next,
+                    MaterialPlan::Construction,
+                );
             }
             let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
             let shift = economy.ledger.number(Field::LaborMinutes, firm);
@@ -131,12 +174,14 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
             *built_count = built + u32::cast_from(build);
             *service = u32::cast_from(maintained);
             let mut affordable = ticks(config.railway.region_count, 0);
-            for index in 0..3u32 {
+            for index in 0..MATERIALS {
                 affordable = minimum(
                     affordable,
                     divide(
                         economy.ledger.value_at(material(index), firm),
-                        config.railway.materials[index as usize],
+                        config
+                            .railway
+                            .material_units(MaterialPlan::Construction, index),
                     ),
                 );
             }
@@ -210,7 +255,13 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
         }
         let total = parallel::sum_wide(capacity);
         if UNIT_POS == 0 {
-            consume(&mut economy.ledger, control, firm, upgrades, 0);
+            consume(
+                &mut economy.ledger,
+                control,
+                firm,
+                upgrades,
+                MaterialPlan::Construction,
+            );
             let capacity = ticks(
                 u32::cast_from(total.value),
                 u32::cast_from(total.value >> 32),
@@ -272,11 +323,21 @@ pub(in crate::simulation::economy) fn demand(
                         && lt(times32(level, config.railway.units_per_level), demand);
                     next += u32::cast_from(upgrade);
                 }
-                for index in 0..3u32 {
+                for index in 0..MATERIALS {
                     if good == material(index) {
-                        let construction = times32(next, config.railway.materials[index as usize]);
+                        let construction = times32(
+                            next,
+                            config
+                                .railway
+                                .material_units(MaterialPlan::Construction, index),
+                        );
                         let upkeep = times(
-                            times32(units + next, config.railway.materials[index as usize + 3]),
+                            times32(
+                                units + next,
+                                config
+                                    .railway
+                                    .material_units(MaterialPlan::Maintenance, index),
+                            ),
                             config.coverage + config.ring,
                         )
                         .value;

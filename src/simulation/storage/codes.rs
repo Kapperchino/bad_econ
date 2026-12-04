@@ -1,6 +1,6 @@
 use super::layout::NO_ACTOR;
 use crate::domain::codes::{OrderedCode, WordCode, word_codes};
-use crate::domain::{ActorKind, Good};
+use crate::domain::{ActorKind, Field, Good};
 use crate::domain::{finance::Consent, research::ResearchConsent};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
@@ -123,4 +123,9 @@ impl From<ResearchConsent> for ConsentCode {
             ResearchConsent::Withheld => Self::Withheld,
         }
     }
+}
+
+#[cube]
+pub fn field_word(#[comptime] field: Field) -> u32 {
+    comptime!(field as u32)
 }
