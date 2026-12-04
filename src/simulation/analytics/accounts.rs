@@ -144,11 +144,11 @@ impl DeviceAccounts {
             None => Ok(Diagnostic::Inapplicable),
             Some(coupled) => {
                 let scale = Scale::try_from(scale)?;
-                let rhs = (0..coupled.rows)
-                    .map(|row| match row < self.goods.rows {
-                        true => 0,
-                        false => u64::from(scale.get()),
-                    })
+                let rhs = std::iter::repeat_n(0, self.goods.rows)
+                    .chain(std::iter::repeat_n(
+                        u64::from(scale.get()),
+                        coupled.rows - self.goods.rows,
+                    ))
                     .collect::<Vec<_>>();
                 let solution = coupled.solve(
                     device,

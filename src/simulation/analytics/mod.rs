@@ -388,6 +388,13 @@ impl DeviceVector {
         }
     }
 
+    fn basis(device: &Device, length: usize, index: usize, ticks: u64) -> Result<Self> {
+        let values = (0..length)
+            .map(|position| (position == index).then_some(ticks).unwrap_or(0))
+            .collect::<Vec<_>>();
+        Self::from_ticks(device, &values)
+    }
+
     fn zeros(device: &Device, length: usize) -> Self {
         Self {
             data: tensor::floats(device, [2, length], &vec![0.0; length * 2]),

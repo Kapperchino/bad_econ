@@ -22,7 +22,7 @@ pub struct FiniteLaborChange<'a> {
     pub old_direct_labor: &'a DeviceMatrix,
     pub new_direct_labor: &'a DeviceMatrix,
     pub old_labor: &'a DeviceMatrix,
-    pub new_inverse: &'a DeviceMatrix,
+    pub new_inverse: &'a Square<DeviceMatrix>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,30 +36,24 @@ pub struct Sensitivity;
 impl Sensitivity {
     pub fn inverse(
         device: &Device,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         goods_change: &DeviceSignedMatrix,
     ) -> Result<DeviceSignedMatrix> {
-        match inverse.rows == inverse.columns {
-            true => goods_change
-                .left_product(device, inverse)?
-                .right_product(device, inverse),
-            false => Err(anyhow!("inverse derivative requires a square inverse")),
-        }
+        goods_change
+            .left_product(device, inverse)?
+            .right_product(device, inverse)
     }
 
     pub fn labor(
         device: &Device,
         labor: &DeviceMatrix,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         direction: LaborDirection<'_>,
     ) -> Result<DeviceSignedMatrix> {
-        match inverse.rows == inverse.columns {
-            true => direction
-                .direct_labor
-                .add(device, &direction.goods.left_product(device, labor)?)?
-                .right_product(device, inverse),
-            false => Err(anyhow!("labor derivative requires a square inverse")),
-        }
+        direction
+            .direct_labor
+            .add(device, &direction.goods.left_product(device, labor)?)?
+            .right_product(device, inverse)
     }
 
     pub fn finite_labor_change(
@@ -86,27 +80,22 @@ impl Sensitivity {
     pub fn coefficient(
         device: &Device,
         labor: &DeviceMatrix,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         direction: CoefficientDirection,
     ) -> Result<DeviceMatrix> {
-        match inverse.rows == inverse.columns {
-            true => {
-                let matrix = SparseMatrix::new(
-                    inverse.rows,
-                    inverse.columns,
-                    vec![Coefficient {
-                        row: direction.input,
-                        column: direction.output,
-                        numerator: 1,
-                        denominator: 1,
-                    }],
-                )?;
-                labor
-                    .product(device, &DeviceMatrix::scaled(device, &matrix, labor.scale)?)?
-                    .product(device, inverse)
-            }
-            false => Err(anyhow!("coefficient sensitivity requires a square inverse")),
-        }
+        let matrix = SparseMatrix::new(
+            inverse.rows,
+            inverse.columns,
+            vec![Coefficient {
+                row: direction.input,
+                column: direction.output,
+                numerator: 1,
+                denominator: 1,
+            }],
+        )?;
+        labor
+            .product(device, &DeviceMatrix::scaled(device, &matrix, labor.scale)?)?
+            .product(device, inverse)
     }
 
     pub fn reproduction(
@@ -130,19 +119,17 @@ impl Sensitivity {
 
     pub fn conversion(
         device: &Device,
-        transpose_inverse: &DeviceMatrix,
+        transpose_inverse: &Square<DeviceMatrix>,
         beta: &DeviceVector,
         reproduction_change: &DeviceSignedMatrix,
     ) -> Result<DeviceSignedVector> {
-        match transpose_inverse.rows == transpose_inverse.columns
-            && beta.length == transpose_inverse.rows
-        {
+        match beta.length == transpose_inverse.rows {
             true => reproduction_change
                 .transpose(device)?
                 .apply(device, beta)?
                 .apply(device, transpose_inverse),
             false => Err(anyhow!(
-                "conversion derivative requires matching beta and square inverse"
+                "conversion derivative requires beta matching the inverse"
             )),
         }
     }
@@ -199,13 +186,10 @@ impl Sensitivity {
 
     pub fn residual_error(
         device: &Device,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         residual: &DeviceSignedVector,
     ) -> Result<DeviceVector> {
-        match inverse.rows == inverse.columns {
-            true => inverse.apply(device, &residual.absolute(device)?),
-            false => Err(anyhow!("residual bound requires a square inverse")),
-        }
+        inverse.apply(device, &residual.absolute(device)?)
     }
 }
 

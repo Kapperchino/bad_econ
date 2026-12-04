@@ -239,10 +239,10 @@ impl BoundaryDemandAccount {
 }
 
 pub struct AugmentedBlocks<'a> {
-    pub goods_inverse: &'a DeviceMatrix,
+    pub goods_inverse: &'a Square<DeviceMatrix>,
     pub reproduction: &'a DeviceMatrix,
     pub direct_labor: &'a DeviceMatrix,
-    pub reproduction_inverse: &'a DeviceMatrix,
+    pub reproduction_inverse: &'a Square<DeviceMatrix>,
 }
 
 pub struct AugmentedInverse {
@@ -259,26 +259,19 @@ pub struct AugmentedRequirements {
 
 impl AugmentedInverse {
     pub fn new(device: &Device, blocks: AugmentedBlocks<'_>) -> Result<Self> {
-        let admitted = blocks.goods_inverse.rows == blocks.goods_inverse.columns
-            && blocks.reproduction_inverse.rows == blocks.reproduction_inverse.columns;
-        match admitted {
-            false => Err(anyhow!("augmented inverse requires square inverse blocks")),
-            true => {
-                let labor = blocks.direct_labor.product(device, blocks.goods_inverse)?;
-                let goods_from_labor = blocks
-                    .goods_inverse
-                    .product(device, blocks.reproduction)?
-                    .product(device, blocks.reproduction_inverse)?;
-                Ok(Self {
-                    goods_from_goods: blocks
-                        .goods_inverse
-                        .add(device, &goods_from_labor.product(device, &labor)?)?,
-                    goods_from_labor,
-                    labor_from_goods: blocks.reproduction_inverse.product(device, &labor)?,
-                    labor_from_labor: blocks.reproduction_inverse.clone(),
-                })
-            }
-        }
+        let labor = blocks.direct_labor.product(device, blocks.goods_inverse)?;
+        let goods_from_labor = blocks
+            .goods_inverse
+            .product(device, blocks.reproduction)?
+            .product(device, blocks.reproduction_inverse)?;
+        Ok(Self {
+            goods_from_goods: blocks
+                .goods_inverse
+                .add(device, &goods_from_labor.product(device, &labor)?)?,
+            goods_from_labor,
+            labor_from_goods: blocks.reproduction_inverse.product(device, &labor)?,
+            labor_from_labor: blocks.reproduction_inverse.clone().into_inner(),
+        })
     }
 
     pub fn apply(
