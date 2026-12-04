@@ -1,4 +1,6 @@
+use crate::simulation::capabilities::PlaneProfile;
 use crate::simulation::economy::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{Device, DeviceEconomy};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
@@ -54,9 +56,16 @@ impl RegistryObservation {
         match (
             audit,
             settlement,
-            records
-                .iter()
-                .all(|record| matches!(record.request >> 24, 0 | 5 | 6)),
+            records.iter().all(|record| {
+                matches!(
+                    record.request.kind(),
+                    Some(
+                        crate::simulation::registry::request::RequestKind::Produce
+                            | crate::simulation::registry::request::RequestKind::Estate
+                            | crate::simulation::registry::request::RequestKind::Expand
+                    )
+                )
+            }),
         ) {
             #[cfg(test)]
             (crate::simulation::RegistryAudit::Full, _, _) => Self::Updated,
@@ -79,33 +88,23 @@ impl AuditInput<'_> {
             Some(_) => RingTracking::Observed,
             None => RingTracking::Untracked,
         };
-        let hardware = &device.client.properties().hardware;
         let actor_ring_tracking = match (
             config.ring_occupancy_mode(),
             &self.rings,
             ring_tracking,
-            parallel::ScanMode::new(device),
-            config.state_stride % 32,
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.plane_profile(config.state_stride),
         ) {
             (
                 Feature::Enabled,
                 RingValidation::Occupied,
                 RingTracking::Observed,
-                parallel::ScanMode::Plane,
-                0,
-                32,
-                32,
+                PlaneProfile::Wide,
             ) => RingTracking::ObservedOccupiedPlane,
             (
                 _,
                 RingValidation::All | RingValidation::Occupied,
                 RingTracking::Observed,
-                parallel::ScanMode::Plane,
-                0,
-                32,
-                32,
+                PlaneProfile::Wide,
             ) => RingTracking::ObservedPlane,
             _ => ring_tracking,
         };
@@ -122,17 +121,19 @@ impl AuditInput<'_> {
         let validation_workgroup = 128;
         ActorValidation::launch(
             device,
-            dispatch(
-                device,
-                count.div_ceil(validation_workgroup as usize),
-                match self.rings {
-                    RingValidation::All | RingValidation::Occupied => Good::COUNT + 1,
-                    RingValidation::Unchanged
-                    | RingValidation::Selected(_)
-                    | RingValidation::Changed { .. } => 1,
-                },
+            LaunchShape::new(
+                dispatch(
+                    device,
+                    count.div_ceil(validation_workgroup as usize),
+                    match self.rings {
+                        RingValidation::All | RingValidation::Occupied => Good::COUNT + 1,
+                        RingValidation::Unchanged
+                        | RingValidation::Selected(_)
+                        | RingValidation::Changed { .. } => 1,
+                    },
+                ),
+                CubeDim::new_1d(validation_workgroup),
             ),
-            CubeDim::new_1d(validation_workgroup),
             ValidationInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
@@ -145,15 +146,17 @@ impl AuditInput<'_> {
         let selected = |indices: &CubeTensor| {
             SelectedValidation::launch(
                 device,
-                dispatch(
+                LaunchShape::dispatched(
                     device,
-                    indices
-                        .meta
-                        .num_elements()
-                        .div_ceil(device.workgroup as usize),
-                    Good::COUNT,
+                    dispatch(
+                        device,
+                        indices
+                            .meta
+                            .num_elements()
+                            .div_ceil(device.workgroup as usize),
+                        Good::COUNT,
+                    ),
                 ),
-                CubeDim::new_1d(device.workgroup),
                 SelectedValidationInputLaunch {
                     state: state.buffer_arg(),
                     indices: indices.buffer_arg(),
@@ -204,7 +207,6 @@ impl RingTracking {
 }
 
 struct ActorValidation;
-struct ValidateActors;
 
 #[derive(CubeType, CubeLaunch)]
 struct SelectedValidationInput {
@@ -218,16 +220,10 @@ struct SelectedValidationInput {
 }
 
 struct SelectedValidation;
-struct ValidateSelected;
-
-impl System for SelectedValidation {
-    type Input = SelectedValidationInput;
-    type Passes = gpu_passes![ValidateSelected];
-}
 
 #[cube]
-impl GpuPass<SelectedValidationInput> for ValidateSelected {
-    type Output = ();
+impl Kernel for SelectedValidation {
+    type Input = SelectedValidationInput;
 
     fn execute(input: SelectedValidationInput) {
         let index = (CUBE_POS_X + CUBE_POS_Z * CUBE_COUNT_X) * CUBE_DIM + UNIT_POS;
@@ -244,14 +240,9 @@ impl GpuPass<SelectedValidationInput> for ValidateSelected {
     }
 }
 
-impl System for ActorValidation {
-    type Input = ValidationInput;
-    type Passes = gpu_passes![ValidateActors];
-}
-
 #[cube]
-impl GpuPass<ValidationInput> for ValidateActors {
-    type Output = ();
+impl Kernel for ActorValidation {
+    type Input = ValidationInput;
 
     fn execute(input: ValidationInput) {
         let actors = ActorTable::new(&input.actors);
@@ -354,7 +345,9 @@ impl<'a> LedgerAudit<'a> {
         let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
         let mut held = zero();
         if valid {
-            held = self.ledger.value_at(TRANSIT_FIELDS as u32 + good, actor);
+            held = self
+                .ledger
+                .value_at(indexed_good_column(GoodAccount::Transit, good), actor);
         }
         let scan = match comptime!(self.tracking) {
             RingTracking::ObservedOccupiedPlane => {
@@ -374,20 +367,18 @@ impl<'a> LedgerAudit<'a> {
             );
             let mut populated = false;
             for slot in 0u32..config.ring {
-                let field = BASE_FIELDS as u32 + good * config.ring + slot;
+                let field = config.delivery_column(good, slot);
                 let mut waiting = zero();
                 let mut amount = zero();
                 if valid {
                     amount = self.ledger.value_at(field, actor);
-                    waiting = self
-                        .ledger
-                        .value_at(field + Good::COUNT as u32 * config.ring, actor);
+                    waiting = self.ledger.value_at(config.waiting_column(field), actor);
                 }
                 if seed {
                     populated |= !equal(amount, zero()) || !equal(waiting, zero());
                 }
                 self.mark_transit(actor, field, amount);
-                self.mark_transit(actor, field + Good::COUNT as u32 * config.ring, waiting);
+                self.mark_transit(actor, config.waiting_column(field), waiting);
                 total.add(amount);
                 total.add(waiting);
             }
@@ -447,7 +438,10 @@ impl<'a> LedgerAudit<'a> {
             }
             let mut transit = TransitTotal::new();
             for good in 0u32..Good::COUNT as u32 {
-                transit.add(self.ledger.value_at(TRANSIT_FIELDS as u32 + good, actor));
+                transit.add(
+                    self.ledger
+                        .value_at(indexed_good_column(GoodAccount::Transit, good), actor),
+                );
             }
             transit.check(self.ledger.value(Field::Transit, actor), self.control);
         }
@@ -464,7 +458,7 @@ impl<'a> LedgerAudit<'a> {
             index += CUBE_DIM;
         }
         sync_cube();
-        if actor < config.actors && actors.kind(actor).is(comptime!(ActorKind::Household)) {
+        if actor < config.actors && actors.kind(actor).is_household() {
             let members = select(
                 comptime!(config.cohorts == Feature::Enabled),
                 self.ledger.number(Field::LivingMembers, actor),

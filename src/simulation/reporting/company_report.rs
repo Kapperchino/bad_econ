@@ -3,10 +3,7 @@ use crate::domain::{
     company::{BusinessLine, CompanySize},
     enterprise::EnterpriseState,
 };
-use crate::simulation::{
-    Simulation, decode,
-    storage::layout::{TICK_BYTES, TICK_WORDS},
-};
+use crate::simulation::{Simulation, decode, enterprise::acquisitions::CompanyFounders};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
@@ -27,28 +24,20 @@ impl Simulation {
     pub(crate) fn company_report(&mut self) -> Result<CompanyReport> {
         let actors = &self.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
-        let length = actors.len() - start;
         let read = |field: Field| -> Result<Vec<u64>> {
-            Ok(decode(&self.device.read_range(
-                &self.state,
-                (field as usize * self.config.state_stride as usize + start) * TICK_WORDS,
-                length * TICK_WORDS,
-            )?))
+            let (tensor, offset, words) = self.column_words(field, start..actors.len());
+            Ok(decode(&self.device.read_range(tensor, offset, words)?))
         };
         let statuses = read(Field::EnterpriseStatus)?;
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        self.readback_bytes += (length * TICK_BYTES * 4) as u64;
-        let founders = self.metadata.company_founders();
+        let founders = CompanyFounders::from(self.metadata.company_founders());
         let mut companies = BTreeMap::new();
         let mut firms = Vec::new();
         for index in actors.firm_indices() {
             let actor = actors.at(index);
-            let id = founders
-                .get(&actor.identity)
-                .copied()
-                .unwrap_or(actor.identity);
+            let id = founders.company(actor.identity);
             let row = index - start;
             let business = companies.entry(id).or_insert(Business {
                 identity: id,
@@ -58,7 +47,7 @@ impl Simulation {
                 profit: 0,
             });
             business.profit += i128::from(closing[row]) - i128::from(opening[row]);
-            if statuses[row] != EnterpriseState::Closed as u64 {
+            if statuses[row] != u64::from(EnterpriseState::Closed) {
                 let line = BusinessLine::from_site(actor.kind, models[row])?;
                 business.line = match business.size.sites {
                     0 => Some(line),

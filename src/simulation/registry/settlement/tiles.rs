@@ -2,6 +2,8 @@ use super::super::{AsBufferArg, Device, Ticks, zero};
 #[cfg(test)]
 use crate::simulation::decode;
 use crate::simulation::encode;
+use crate::simulation::storage::rows::SelectedRows;
+use crate::simulation::system::{Kernel, LaunchShape, System};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -12,17 +14,14 @@ const RECORD: usize = WIDTH + 1;
 pub(super) struct GatheredTiles {
     records: Vec<u64>,
     slots: Vec<u32>,
-    readback_bytes: u64,
 }
 
 impl GatheredTiles {
     pub fn supported(device: &Device, elements: usize) -> bool {
-        let properties = device.client.properties();
         elements >= 131_072
             && super::super::super::parallel::ScanMode::new(device)
                 == super::super::super::parallel::ScanMode::Plane
-            && properties.hardware.plane_size_min == WIDTH as u32
-            && properties.hardware.plane_size_max == WIDTH as u32
+            && device.capabilities.fixed_planes(WIDTH as u32)
     }
 
     pub fn read(
@@ -36,16 +35,20 @@ impl GatheredTiles {
         let written = device.tensor(&[0]);
         let packed = device.empty(tiles * RECORD * 2);
         let dim = CubeDim::new_1d(WIDTH as u32);
-        gather_tiles::launch(
-            &device.client,
-            cubecl::calculate_cube_count_elemwise(&device.client, elements, dim),
-            dim,
-            state.buffer_arg(),
-            indices.buffer_arg(),
-            packed.buffer_arg(),
-            written.buffer_arg(),
-            stride as u32,
-            elements as u32,
+        TileGather::launch(
+            device,
+            LaunchShape::new(
+                cubecl::calculate_cube_count_elemwise(&device.client, elements, dim),
+                dim,
+            ),
+            GatherInputLaunch {
+                state: state.buffer_arg(),
+                indices: indices.buffer_arg(),
+                packed: packed.buffer_arg(),
+                written: written.buffer_arg(),
+                stride: stride as u32,
+                elements: elements as u32,
+            },
         );
         let count = device.read(&written)?[0] as usize;
         let words = device.read_range(&packed, 0, count * RECORD)?;
@@ -65,15 +68,7 @@ impl GatheredTiles {
                 *value |= u64::from(word) << shift;
             }
         }
-        Ok(Self {
-            records,
-            slots,
-            readback_bytes: (1 + words.len()) as u64 * size_of::<u32>() as u64,
-        })
-    }
-
-    pub fn readback_bytes(&self) -> u64 {
-        self.readback_bytes
+        Ok(Self { records, slots })
     }
 
     pub fn unpack(&self, elements: usize) -> Vec<u64> {
@@ -121,65 +116,86 @@ impl TileChanges {
     pub fn apply(&self, device: &Device, state: &CubeTensor, indices: &CubeTensor, stride: usize) {
         if let Some(records) = &self.records {
             let dim = CubeDim::new_1d(WIDTH as u32);
-            scatter_tiles::launch(
-                &device.client,
-                cubecl::calculate_cube_count_elemwise(&device.client, self.tiles * WIDTH, dim),
-                dim,
-                records.buffer_arg(),
-                state.buffer_arg(),
-                indices.buffer_arg(),
-                stride as u32,
-                self.elements as u32,
+            TileScatter::launch(
+                device,
+                LaunchShape::new(
+                    cubecl::calculate_cube_count_elemwise(&device.client, self.tiles * WIDTH, dim),
+                    dim,
+                ),
+                ScatterInputLaunch {
+                    packed: records.buffer_arg(),
+                    state: state.buffer_arg(),
+                    indices: indices.buffer_arg(),
+                    stride: stride as u32,
+                    elements: self.elements as u32,
+                },
             );
         }
     }
 }
 
-#[cube(launch)]
-fn gather_tiles(
-    state: &[Ticks],
-    indices: &[u32],
-    packed: &mut [u32],
-    written: &[Atomic<u32>],
+#[derive(CubeType, CubeLaunch)]
+struct GatherInput {
+    state: Box<[Ticks]>,
+    indices: Box<[u32]>,
+    packed: Box<[u32]>,
+    written: Box<[Atomic<u32>]>,
     stride: u32,
     elements: u32,
-) {
-    let id = ABSOLUTE_POS as u32;
-    let mut value = zero();
-    if id < elements {
-        let rows = indices.len() as u32;
-        value = state[(id / rows * stride + indices[(id % rows) as usize]) as usize];
-    }
-    #[unroll]
-    for half in 0..2usize {
-        let word = value.extract(half);
-        if plane_any(word != 0) {
-            let mut slot = 0u32;
-            if UNIT_POS == 0 {
-                slot = written[0usize].fetch_add(1);
-                packed[slot as usize * RECORD] = 2 * CUBE_POS as u32 + half as u32;
+}
+
+struct TileGather;
+
+#[cube]
+impl Kernel for TileGather {
+    type Input = GatherInput;
+
+    fn execute(mut input: GatherInput) {
+        let id = ABSOLUTE_POS as u32;
+        let mut value = zero();
+        if id < input.elements {
+            value = input.state
+                [SelectedRows::new(&input.indices, input.stride).coordinate(id) as usize];
+        }
+        #[unroll]
+        for half in 0..2usize {
+            let word = value.extract(half);
+            if plane_any(word != 0) {
+                let mut slot = 0u32;
+                if UNIT_POS == 0 {
+                    slot = input.written[0usize].fetch_add(1);
+                    input.packed[slot as usize * RECORD] = 2 * CUBE_POS as u32 + half as u32;
+                }
+                let offset = plane_broadcast(slot, 0u32) as usize * RECORD;
+                input.packed[offset + 1 + UNIT_POS as usize] = word;
             }
-            let offset = plane_broadcast(slot, 0u32) as usize * RECORD;
-            packed[offset + 1 + UNIT_POS as usize] = word;
         }
     }
 }
 
-#[cube(launch)]
-fn scatter_tiles(
-    packed: &[Ticks],
-    state: &mut [Ticks],
-    indices: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct ScatterInput {
+    packed: Box<[Ticks]>,
+    state: Box<[Ticks]>,
+    indices: Box<[u32]>,
     stride: u32,
     elements: u32,
-) {
-    let offset = CUBE_POS * RECORD;
-    if offset < packed.len() {
-        let id = packed[offset].extract(0usize) * WIDTH as u32 + UNIT_POS;
-        if id < elements {
-            let rows = indices.len() as u32;
-            state[(id / rows * stride + indices[(id % rows) as usize]) as usize] =
-                packed[offset + 1 + UNIT_POS as usize];
+}
+
+struct TileScatter;
+
+#[cube]
+impl Kernel for TileScatter {
+    type Input = ScatterInput;
+
+    fn execute(mut input: ScatterInput) {
+        let offset = CUBE_POS * RECORD;
+        if offset < input.packed.len() {
+            let id = input.packed[offset].extract(0usize) * WIDTH as u32 + UNIT_POS;
+            if id < input.elements {
+                let coordinate = SelectedRows::new(&input.indices, input.stride).coordinate(id);
+                input.state[coordinate as usize] = input.packed[offset + 1 + UNIT_POS as usize];
+            }
         }
     }
 }
@@ -190,7 +206,7 @@ mod tests {
 
     #[test]
     fn sparse_settlement_tiles_preserve_field_boundaries_and_zeroed_rows_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::simulation::tests::device(64)?.metered();
         let stride = 80;
         let fields = 3;
         let rows = (1..stride).step_by(2).collect::<Vec<_>>();
@@ -205,13 +221,14 @@ mod tests {
         expected[positions[33]] = (1u64 << 40) + 11;
         expected[*positions.last().unwrap()] = 9;
         let state = device.tensor(bytemuck::cast_slice(&encode(&expected)));
+        let before = device.readbacks.bytes();
         let tiles = GatheredTiles::read(&device, &state, &indices, stride, positions.len())?;
         let mut selected = tiles.unpack(positions.len());
         assert_eq!(
             selected,
             positions.iter().map(|&i| expected[i]).collect::<Vec<_>>()
         );
-        assert_eq!(tiles.readback_bytes(), 4 + 3 * RECORD as u64 * 4);
+        assert_eq!(device.readbacks.bytes() - before, 4 + 3 * RECORD as u64 * 4);
         selected[33] = 0;
         selected[5] = u64::MAX;
         let changes = tiles.changes(&device, &selected);

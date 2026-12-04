@@ -1,11 +1,18 @@
 use crate::domain::{
-    enterprise::EnterpriseState,
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
+use crate::simulation::storage::rows::{RecordView, word_layout};
+use crate::simulation::system::Kernel;
 use burn_wgpu::CubeTensor;
+
+word_layout!(RentalAccountRecord {
+    firm: u32 => FIRM,
+    start: u32 => START,
+    end: u32 => END,
+});
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum RentalStage {
@@ -28,16 +35,10 @@ struct RentalInput {
 }
 
 struct RentalBusinesses;
-struct AdvanceRentals;
-
-impl System for RentalBusinesses {
-    type Input = RentalInput;
-    type Passes = gpu_passes![AdvanceRentals];
-}
 
 #[cube]
-impl GpuPass<RentalInput> for AdvanceRentals {
-    type Output = ();
+impl Kernel for RentalBusinesses {
+    type Input = RentalInput;
 
     fn execute(mut input: RentalInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -150,8 +151,9 @@ pub(in crate::simulation::economy) fn maintenance_due(ledger: &Ledger<'_>, firm:
 #[cube]
 fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
     ledger.number(Field::MaintenanceDays, firm) == 0
-        && ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32)
+        && ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating)
 }
 
 #[cube]
@@ -162,7 +164,7 @@ pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u
         property::PropertySite::new(firm).consume(
             ledger,
             control,
-            comptime!(Good::Construction as u32),
+            good_word(Good::Construction),
             work,
         );
         ledger.increase(control, Field::MaintenanceWork, firm, work);
@@ -175,10 +177,7 @@ pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u
 
 #[cube]
 fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
-    let renter = economy
-        .actors
-        .kind(tenant)
-        .is(comptime!(ActorKind::Household))
+    let renter = economy.actors.kind(tenant).is_household()
         && economy.ledger.number(Field::LandPlots, tenant) == 0
         && economy.ledger.number(Field::LivingMembers, tenant) > 0;
     select(renter, consumption::consumers(&economy.ledger, tenant), 0)
@@ -202,11 +201,14 @@ struct RentalGroup<'a> {
 #[cube]
 impl<'a> RentalGroup<'a> {
     fn new(config: &EconomyConfig, control: &'a [Atomic<u32>], group: u32) -> Self {
-        let base = (group * 3) as usize;
+        let account = RecordView::at(
+            &config.rental_accounts,
+            (group * comptime!(RentalAccountRecord::WORDS as u32)) as usize,
+        );
         RentalGroup::<'a> {
-            firm: config.rental_accounts[base],
-            start: config.rental_accounts[base + 1],
-            end: config.rental_accounts[base + 2],
+            firm: account.number(RentalAccountRecord::FIRM),
+            start: account.number(RentalAccountRecord::START),
+            end: account.number(RentalAccountRecord::END),
             control,
         }
     }
@@ -218,12 +220,13 @@ impl<'a> RentalGroup<'a> {
         property::PropertySite::new(firm).consume(
             ledger,
             control,
-            comptime!(Good::Housing as u32),
+            good_word(Good::Housing),
             expired,
         );
         let days = ledger.number(Field::MaintenanceDays, firm);
-        let operating = ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32);
+        let operating = ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
         let capacity = times32(
             ledger.number(Field::OccupiedPlots, firm),
             ledger.number(Field::OutputTicks, firm),
@@ -279,7 +282,7 @@ impl<'a> RentalGroup<'a> {
             property::PropertySite::new(firm).consume(
                 &mut economy.ledger,
                 control,
-                comptime!(Good::Housing as u32),
+                good_word(Good::Housing),
                 occupied,
             );
         }
@@ -414,8 +417,10 @@ impl<'a> RentalGroup<'a> {
         let available = positive(economy.ledger.value(Field::Cash, firm), upkeep);
         let owner = economy.actors.owner(firm);
         let interested = enterprises::expands(&*economy, firm);
-        let operating = economy.ledger.number(Field::EnterpriseStatus, firm)
-            == comptime!(EnterpriseState::Operating as u32);
+        let operating = economy
+            .ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
         if ready
             && operating
             && interested
@@ -439,7 +444,7 @@ mod tests {
         Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{decode, encode, tests::device};
+    use crate::simulation::{decode, encode, gpu::control::ControlBuffer, tests::device};
     use anyhow::Result;
 
     #[test]
@@ -448,8 +453,8 @@ mod tests {
             .config()
             .clone();
         policy.expansion = ExpansionPolicy {
-            small_business_per_mille: 0,
-            industrial_per_mille: 0,
+            small_business_per_mille: crate::domain::PerMille::ZERO,
+            industrial_per_mille: crate::domain::PerMille::ZERO,
         };
         let scenario = Scenario::new(policy)?;
         let mut initial = scenario.initial()?;
@@ -461,7 +466,7 @@ mod tests {
             .tenants
             .iter()
             .copied()
-            .filter(|&tenant| initial.actors.at(tenant).kind == 0)
+            .filter(|&tenant| initial.actors.kind(tenant).is_household())
             .collect::<Vec<_>>();
         for &tenant in &tenants {
             initial.set(Field::LandPlots, tenant, u64::from(tenant % 3 == 0));
@@ -494,7 +499,7 @@ mod tests {
         for capacity in [0, 65, 257, u32::MAX] {
             initial.set(Field::OutputTicks, firm, u64::from(capacity));
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let control = device.tensor(&[0; CONTROL_WORDS]);
+            let control = ControlBuffer::new(&device);
             let mut actual = initial.clone();
             launch(
                 DeviceEconomy {
@@ -503,7 +508,7 @@ mod tests {
                     actors: &actors,
                     config: &config,
                 },
-                &control,
+                control.tensor(),
                 Phase::Observation,
             );
             actual.values = decode(&device.read(&state)?);
@@ -517,11 +522,11 @@ mod tests {
                     actors: &actors,
                     config: &config,
                 },
-                &control,
+                control.tensor(),
                 Phase::AccountsDecisions,
             );
             actual.values = decode(&device.read(&state)?);
-            FaultFlags::read(&device.read(&control)?)?.into_result()?;
+            control.check(&device)?;
             let housed = eligible
                 .iter()
                 .copied()
@@ -561,7 +566,7 @@ mod tests {
         let mut overflow = initial.clone();
         overflow.set(Field::RentPending, account.tenants[0], u64::MAX);
         let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let control = ControlBuffer::new(&device);
         launch(
             DeviceEconomy {
                 device: &device,
@@ -569,11 +574,14 @@ mod tests {
                 actors: &actors,
                 config: &config,
             },
-            &control,
+            control.tensor(),
             Phase::AccountsDecisions,
         );
         assert!(
-            FaultFlags::read(&device.read(&control)?)?.contains(FaultFlags::ARITHMETIC_OVERFLOW)
+            control
+                .read(&device)?
+                .fault_flags()?
+                .contains(FaultFlags::ARITHMETIC_OVERFLOW)
         );
         Ok(())
     }

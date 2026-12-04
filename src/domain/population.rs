@@ -1,4 +1,5 @@
-use super::{Actor, Field, Good, Position, Scenario, ScenarioConfig, State};
+use super::policy::policy_document;
+use super::{Actor, ActorKind, Field, Good, PerMille, Position, Scenario, ScenarioConfig, State};
 use crate::arithmetic::add;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -74,13 +75,13 @@ impl Technique {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "u32", into = "u32")]
-pub struct ShopDiscovery(u32);
+pub struct ShopDiscovery(PerMille);
 
 impl ShopDiscovery {
-    pub const COMPLETE: Self = Self(1000);
+    pub const COMPLETE: Self = Self(PerMille::WHOLE);
 
     pub fn per_mille(self) -> u32 {
-        self.0
+        self.0.get()
     }
 
     pub fn is_complete(&self) -> bool {
@@ -98,54 +99,53 @@ impl TryFrom<u32> for ShopDiscovery {
     type Error = anyhow::Error;
 
     fn try_from(per_mille: u32) -> Result<Self> {
-        match per_mille {
-            0..=1000 => Ok(Self(per_mille)),
-            _ => Err(anyhow!(
-                "shop discovery must be between 0 and 1000 per mille"
-            )),
-        }
+        PerMille::try_from(per_mille)
+            .map(Self)
+            .map_err(|_| anyhow!("shop discovery must be between 0 and 1000 per mille"))
     }
 }
 
 impl From<ShopDiscovery> for u32 {
     fn from(discovery: ShopDiscovery) -> Self {
-        discovery.0
+        discovery.per_mille()
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct BehaviorPolicy {
-    pub work_fatigue: u32,
-    pub rest_recovery: u32,
-    pub wage_increment: u32,
-    pub price_response: u32,
-    #[serde(default, skip_serializing_if = "ShopDiscovery::is_complete")]
-    pub shop_discovery: ShopDiscovery,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "BehaviorDocument")]
+    pub struct BehaviorPolicy from #[serde(deny_unknown_fields)] BehaviorDocument {
+        pub work_fatigue: PerMille,
+        pub rest_recovery: PerMille,
+        pub wage_increment: u32,
+        pub price_response: PerMille,
+        #[serde(default, skip_serializing_if = "ShopDiscovery::is_complete")]
+        pub shop_discovery: ShopDiscovery,
+    }
 }
 impl Default for BehaviorPolicy {
     fn default() -> Self {
         Self {
-            work_fatigue: 10,
-            rest_recovery: 20,
+            work_fatigue: PerMille::literal(10),
+            rest_recovery: PerMille::literal(20),
             wage_increment: 1,
-            price_response: 1000,
+            price_response: PerMille::WHOLE,
             shop_discovery: ShopDiscovery::COMPLETE,
         }
     }
 }
-impl BehaviorPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
-        let scaled = [
-            policy.work_fatigue,
-            policy.rest_recovery,
-            policy.price_response,
-        ];
-        match scaled.into_iter().all(|value| value <= 1000) && policy.wage_increment <= 10_000 {
+impl TryFrom<BehaviorDocument> for BehaviorPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: BehaviorDocument) -> Result<Self> {
+        let policy = document.policy();
+        match policy.wage_increment <= 10_000 {
             true => Ok(policy),
             false => Err(anyhow!("behavior policy exceeds fixed-point bounds")),
         }
     }
+}
+impl BehaviorPolicy {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -246,14 +246,14 @@ impl Population {
                     .map(|index| self.households.len() + index)
             })
     }
-    pub fn identity(&self, index: usize) -> Option<u64> {
-        match index < self.households.len() {
-            true => self.households.get(index).map(|actor| actor.identity),
-            false => self
-                .firms
-                .get(index - self.households.len())
-                .map(|actor| actor.identity),
+    fn seed(&self, index: usize) -> Option<Seed<'_>> {
+        match index.checked_sub(self.households.len()) {
+            None => self.households.get(index).map(Seed::Household),
+            Some(firm) => self.firms.get(firm).map(Seed::Firm),
         }
+    }
+    pub fn identity(&self, index: usize) -> Option<u64> {
+        self.seed(index).map(Seed::identity)
     }
     pub fn next_identity(&self) -> u64 {
         self.households
@@ -264,33 +264,27 @@ impl Population {
             + 1
     }
     pub fn actor(&self, index: usize) -> Actor {
-        match index < self.households.len() {
-            true => {
-                let seed = &self.households[index];
-                Actor {
-                    identity: seed.identity,
-                    position: seed.position,
-                    kind: 0,
-                    owner: index as u32,
-                    capacity: 1,
-                }
-            }
-            false => {
-                let seed = &self.firms[index - self.households.len()];
-                Actor {
-                    identity: seed.identity,
-                    position: seed.position,
-                    kind: seed.good as u32,
-                    owner: self
-                        .households
-                        .binary_search_by_key(&seed.owner, |actor| actor.identity)
-                        .expect("validated household owner") as u32,
-                    capacity: match (seed.good, seed.capacity) {
-                        (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
-                        _ => seed.capacity,
-                    },
-                }
-            }
+        match self.seed(index).expect("population row") {
+            Seed::Household(seed) => Actor {
+                identity: seed.identity,
+                position: seed.position,
+                kind: ActorKind::Household,
+                owner: index as u32,
+                capacity: 1,
+            },
+            Seed::Firm(seed) => Actor {
+                identity: seed.identity,
+                position: seed.position,
+                kind: ActorKind::Firm(seed.good),
+                owner: self
+                    .households
+                    .binary_search_by_key(&seed.owner, |actor| actor.identity)
+                    .expect("validated household owner") as u32,
+                capacity: match (seed.good, seed.capacity) {
+                    (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
+                    _ => seed.capacity,
+                },
+            },
         }
     }
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
@@ -362,6 +356,21 @@ impl Population {
                     })?;
                 Ok(InitialTotals { cash, goods })
             })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Seed<'a> {
+    Household(&'a HouseholdSeed),
+    Firm(&'a FirmSeed),
+}
+
+impl Seed<'_> {
+    fn identity(self) -> u64 {
+        match self {
+            Self::Household(seed) => seed.identity,
+            Self::Firm(seed) => seed.identity,
+        }
     }
 }
 

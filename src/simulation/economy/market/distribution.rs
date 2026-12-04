@@ -1,6 +1,8 @@
-use super::staple_feedback::StapleJournal;
+use super::staple_feedback::{FeedbackRecord, StapleJournal};
+use crate::domain::codes::word_codes;
 use crate::domain::{RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::field_word;
 
 #[cube]
 pub(in crate::simulation::economy) fn profitable_resale(
@@ -16,10 +18,12 @@ pub(in crate::simulation::economy) fn profitable_resale(
     let cost = cartage::TransportQuote::new(economy, &request).buyer_price(quote);
     buyer != seller
         && quote > 0
-        && ledger.number(Field::EnterpriseStatus, buyer)
-            < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
-        && ledger.number(Field::EnterpriseStatus, seller)
-            == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32)
+        && ledger
+            .code::<EnterpriseState>(buyer)
+            .before(EnterpriseState::Liquidating)
+        && ledger
+            .code::<EnterpriseState>(seller)
+            .is(EnterpriseState::Operating)
         && cost < resale_ceiling(economy, buyer, good)
 }
 
@@ -62,13 +66,14 @@ impl FlourClearance {
             config.economy == crate::domain::Economy::Industrial
                 && config.home_mode == Feature::Enabled
                 && config.separate_stores == Feature::Enabled
-        ) && good == comptime!(Good::Flour as u32)
+        ) && good == good_word(Good::Flour)
             && output != good
             && config.price_response > 0
             && ask > 0
             && pricing::merchant(ledger, firm)
-            && ledger.number(Field::EnterpriseStatus, firm)
-                == comptime!(EnterpriseState::Operating as u32)
+            && ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
         {
             let demand = ledger.value_at(
                 pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
@@ -111,7 +116,7 @@ pub(in crate::simulation::economy) fn flour_reserve(
 ) -> Ticks {
     let ledger = &economy.ledger;
     let mut reserve = zero();
-    if good == comptime!(Good::Flour as u32) {
+    if good == good_word(Good::Flour) {
         let output = economy.actors.kind(firm).output();
         let field = pricing::retail_field(ledger.config, good, comptime!(RetailAccount::Quote));
         let ask = ledger.number_at(field, firm);
@@ -121,11 +126,13 @@ pub(in crate::simulation::economy) fn flour_reserve(
     reserve
 }
 
-#[repr(u32)]
-enum RetailQuoteRule {
-    Carry,
-    Discount,
-    CoverCost,
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RetailQuoteRule {
+        Carry = 0,
+        Discount = 1 => DISCOUNT_WORD,
+        CoverCost = 2 => COVER_COST_WORD,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -196,11 +203,11 @@ impl RetailTerms {
         good: u32,
     ) {
         let config = ledger.config;
-        let incoming = ledger.value_at(comptime!(TRANSIT_FIELDS as u32) + good - 1, self.firm);
+        let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
             let field = select(
                 good == self.output,
-                comptime!(Field::Price as u32),
+                field_word(Field::Price),
                 pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
             );
             let posted = ledger.number_at(field, self.firm);
@@ -230,17 +237,17 @@ impl RetailTerms {
                 lt(target, stock) && lt(demand, ledger.value(Field::BasicOutputTicks, firm));
             let clearance = FlourClearance::new(&*ledger, firm, self.output, good, price);
             let carry_clearance = clearance.preserves_closing_quote();
-            let rule = select(
+            let rule = Code::<RetailQuoteRule>::select(
                 !equal(orders, zero()) && !carry_clearance,
-                comptime!(RetailQuoteRule::CoverCost as u32),
-                select(
+                Code::<RetailQuoteRule>::of(RetailQuoteRule::CoverCost),
+                Code::<RetailQuoteRule>::select(
                     equal(orders, zero()) && stale,
-                    comptime!(RetailQuoteRule::Discount as u32),
-                    comptime!(RetailQuoteRule::Carry as u32),
+                    Code::<RetailQuoteRule>::of(RetailQuoteRule::Discount),
+                    Code::<RetailQuoteRule>::of(RetailQuoteRule::Carry),
                 ),
             );
-            let next = match rule {
-                1 => {
+            let next = match rule.bits() {
+                RetailQuoteRule::DISCOUNT_WORD => {
                     let step = ceildiv(price * config.price_response, 20 * POLICY_SCALE);
                     let handling =
                         minimum(self.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD);
@@ -251,7 +258,7 @@ impl RetailTerms {
                     );
                     max(price, min_price + step) - step
                 }
-                2 => {
+                RetailQuoteRule::COVER_COST_WORD => {
                     let goal =
                         self.quote(&*ledger, control, good, comptime!(QuoteBasis::TargetMargin));
                     let movement = ceildiv(
@@ -285,8 +292,9 @@ pub(in crate::simulation::economy) fn index_stores(
         for offset in 0..min(WORD_BITS, config.actors - begin) {
             let firm = begin + offset;
             let open = pricing::shop(ledger, firm)
-                && ledger.number(Field::EnterpriseStatus, firm)
-                    == comptime!(crate::domain::enterprise::EnterpriseState::Operating as u32);
+                && ledger
+                    .code::<EnterpriseState>(firm)
+                    .is(EnterpriseState::Operating);
             mask |= u32::cast_from(open) << offset;
         }
         stores[block as usize] = mask;
@@ -358,7 +366,7 @@ pub(in crate::simulation::economy) fn open(
         let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
         let quote_field = select(
             wholesale && good == terms.output,
-            comptime!(Field::Price as u32),
+            field_word(Field::Price),
             field,
         );
         let posted = ledger.number_at(quote_field, firm);
@@ -396,11 +404,8 @@ pub(in crate::simulation::economy) fn record(
         let prior_sales = config.fields - comptime!(RetailAccount::PRIOR_SALES as u32);
         let units = minus(sales, ledger.value_at(prior_sales, firm));
         ledger.set_at(prior_sales, firm, sales);
-        let base = CONTROL_WORDS as u32 + firm * TICK_WORDS as u32;
-        let unfilled = ticks(
-            feedback[base as usize].load(),
-            feedback[(base + 1) as usize].load(),
-        );
+        let unfilled =
+            FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(feedback);
         let prior_unfilled = config.fields - comptime!(RetailAccount::PRIOR_UNFILLED as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
         let rejected = if comptime!(config.separate_stores == Feature::Enabled) {
@@ -504,7 +509,7 @@ pub(in crate::simulation::economy) fn handling_demand(
     let primary = economy.actors.kind(firm).output();
     let stock = ledger.value_at(primary, firm);
     let mut demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
-    if primary == comptime!(Good::Grain as u32) {
+    if primary == good_word(Good::Grain) {
         let days = max(
             min(
                 ledger.number(Field::StockCoverage, firm),

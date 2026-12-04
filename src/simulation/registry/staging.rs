@@ -1,6 +1,13 @@
 use super::*;
-use crate::simulation::{decode, storage::layout::TICK_WORDS};
-use anyhow::anyhow;
+use crate::simulation::capabilities::Backend;
+use crate::simulation::system::Kernel;
+use crate::simulation::{
+    decode,
+    storage::{
+        layout::TICK_WORDS,
+        rows::{RecordViewMut, SelectedRows, word_layout},
+    },
+};
 
 #[derive(Default)]
 pub(super) struct LivingRows {
@@ -17,14 +24,15 @@ impl LivingRows {
         let stride = state.meta.num_elements() / (fields * TICK_WORDS);
         let words = actors.div_ceil(u32::BITS as usize);
         let packed = device.empty(words);
-        pack_living_rows::launch(
-            &device.client,
-            device.count(words),
-            CubeDim::new_1d(device.workgroup),
-            state.buffer_arg(),
-            packed.buffer_arg(),
-            (Field::LivingMembers as usize * stride) as u32,
-            actors as u32,
+        LivingRowPacking::launch_elements(
+            device,
+            words,
+            LivingRowsInputLaunch {
+                state: state.buffer_arg(),
+                packed: packed.buffer_arg(),
+                offset: (Field::LivingMembers as usize * stride) as u32,
+                actors: actors as u32,
+            },
         );
         Ok(Self {
             words: device.read(&packed)?,
@@ -34,23 +42,33 @@ impl LivingRows {
     pub(super) fn contains(&self, row: usize) -> bool {
         self.words[row / u32::BITS as usize] & (1 << (row % u32::BITS as usize)) != 0
     }
-
-    pub(super) fn readback_bytes(&self) -> u64 {
-        size_of_val(self.words.as_slice()) as u64
-    }
 }
 
-#[cube(launch)]
-fn pack_living_rows(state: &[Ticks], packed: &mut [u32], offset: u32, actors: u32) {
-    let word = ABSOLUTE_POS;
-    if word < packed.len() {
-        let first = word as u32 * comptime!(u32::BITS);
-        let mut mask = 0u32;
-        for bit in 0..min(actors - first, comptime!(u32::BITS)) {
-            let living = state[(offset + first + bit) as usize];
-            mask |= u32::cast_from(!equal(living, zero())) << bit;
+#[derive(CubeType, CubeLaunch)]
+struct LivingRowsInput {
+    state: Box<[Ticks]>,
+    packed: Box<[u32]>,
+    offset: u32,
+    actors: u32,
+}
+
+struct LivingRowPacking;
+
+#[cube]
+impl Kernel for LivingRowPacking {
+    type Input = LivingRowsInput;
+
+    fn execute(mut input: LivingRowsInput) {
+        let word = ABSOLUTE_POS;
+        if word < input.packed.len() {
+            let first = word as u32 * comptime!(u32::BITS);
+            let mut mask = 0u32;
+            for bit in 0..min(input.actors - first, comptime!(u32::BITS)) {
+                let living = input.state[(input.offset + first + bit) as usize];
+                mask |= u32::cast_from(!equal(living, zero())) << bit;
+            }
+            input.packed[word] = mask;
         }
-        packed[word] = mask;
     }
 }
 
@@ -63,11 +81,6 @@ pub(super) struct StagedRows {
     pub(super) indices: CubeTensor,
     pub(super) stride: usize,
     pub(super) elements: usize,
-}
-
-pub(super) struct EntryValues {
-    pub values: Vec<u64>,
-    pub readback_bytes: u64,
 }
 
 impl StagedRows {
@@ -83,63 +96,53 @@ impl StagedRows {
             Staging::Settlement { fields } => fields,
         };
         let elements = selected.len() * fields;
-        let required = elements as u64 * 16;
-        let reserved = device.reclaim_memory(required)?.bytes_reserved;
-        match reserved.saturating_add(required) <= device.memory_budget.bytes() {
-            true => Ok(Self {
-                indices: device.tensor(
-                    &selected
-                        .iter()
-                        .map(|&actor| actor as u32)
-                        .collect::<Vec<_>>(),
-                ),
-                stride: state.meta.num_elements() / (source_fields * TICK_WORDS),
-                elements,
-            }),
-            false => Err(match staging {
-                Staging::Entry => anyhow!("entry staging exceeds the device memory budget"),
-                Staging::Settlement { .. } => {
-                    anyhow!("settlement staging exceeds the device memory budget")
-                }
-            }),
+        device.admit(
+            match staging {
+                Staging::Entry => "entry staging",
+                Staging::Settlement { .. } => "settlement staging",
+            },
+            elements as u64 * 16,
+        )?;
+        Ok(Self {
+            indices: device.tensor(
+                &selected
+                    .iter()
+                    .map(|&actor| actor as u32)
+                    .collect::<Vec<_>>(),
+            ),
+            stride: state.meta.num_elements() / (source_fields * TICK_WORDS),
+            elements,
+        })
+    }
+
+    pub(super) fn read_entry(&self, device: &Device, state: &CubeTensor) -> Result<Vec<u64>> {
+        match (device.capabilities.backend, self.elements) {
+            (Backend::Metal, 16_384..=4_194_304) => self.read_packed(device, state),
+            _ => self.read(device, state),
         }
     }
 
-    pub(super) fn readback_bytes(&self) -> u64 {
-        self.elements as u64 * size_of::<u64>() as u64
-    }
-
-    pub(super) fn read_entry(&self, device: &Device, state: &CubeTensor) -> Result<EntryValues> {
-        match (&device.cube, self.elements) {
-            (cubecl::Device::Metal(_), 16_384..=4_194_304) => self.read_packed(device, state),
-            _ => Ok(EntryValues {
-                values: self.read(device, state)?,
-                readback_bytes: self.readback_bytes(),
-            }),
-        }
-    }
-
-    fn read_packed(&self, device: &Device, state: &CubeTensor) -> Result<EntryValues> {
+    fn read_packed(&self, device: &Device, state: &CubeTensor) -> Result<Vec<u64>> {
         let pairs = self.elements.div_ceil(2);
         let wide_capacity = self.elements.div_ceil(32);
-        let packed = device.empty(pairs + wide_capacity * 3);
+        let packed = device.empty(pairs + wide_capacity * WideEntry::WORDS);
         let written = device.empty(1);
         device.clear(&written);
         device.clear(&packed);
-        gather_entry_pairs::launch(
-            &device.client,
-            device.count(pairs),
-            CubeDim::new_1d(device.workgroup),
-            state.buffer_arg(),
-            self.indices.buffer_arg(),
-            packed.buffer_arg(),
-            written.buffer_arg(),
-            self.stride as u32,
-            self.elements as u32,
+        EntryPairGather::launch_elements(
+            device,
+            pairs,
+            EntryPairInputLaunch {
+                state: state.buffer_arg(),
+                indices: self.indices.buffer_arg(),
+                packed: packed.buffer_arg(),
+                written: written.buffer_arg(),
+                stride: self.stride as u32,
+                elements: self.elements as u32,
+            },
         );
         let [count, words] =
             device.read_prefixes([(&written, 1), (&packed, packed.meta.num_elements())])?;
-        let bytes = ((1 + words.len()) * size_of::<u32>()) as u64;
         match count[0] as usize {
             count if count <= wide_capacity => {
                 let mut values = words[..pairs]
@@ -147,18 +150,16 @@ impl StagedRows {
                     .flat_map(|&word| [u64::from(word & 0xffff), u64::from(word >> 16)])
                     .take(self.elements)
                     .collect::<Vec<_>>();
-                for entry in words[pairs..pairs + count * 3].chunks_exact(3) {
-                    values[entry[0] as usize] = u64::from(entry[1]) | (u64::from(entry[2]) << 32);
-                }
-                Ok(EntryValues {
-                    values,
-                    readback_bytes: bytes,
-                })
+                bytemuck::cast_slice::<u32, WideEntry>(
+                    &words[pairs..pairs + count * WideEntry::WORDS],
+                )
+                .iter()
+                .for_each(|entry| {
+                    values[entry.id as usize] = u64::from(entry.low) | (u64::from(entry.high) << 32)
+                });
+                Ok(values)
             }
-            _ => Ok(EntryValues {
-                values: self.read(device, state)?,
-                readback_bytes: bytes + self.readback_bytes(),
-            }),
+            _ => self.read(device, state),
         }
     }
 
@@ -176,42 +177,61 @@ impl StagedRows {
     }
 }
 
-#[cube(launch)]
-fn gather_entry_pairs(
-    state: &[Ticks],
-    indices: &[u32],
-    packed: &mut [u32],
-    written: &[Atomic<u32>],
+#[derive(CubeType, CubeLaunch)]
+struct EntryPairInput {
+    state: Box<[Ticks]>,
+    indices: Box<[u32]>,
+    packed: Box<[u32]>,
+    written: Box<[Atomic<u32>]>,
     stride: u32,
     elements: u32,
-) {
-    let pair = ABSOLUTE_POS as u32;
-    let pairs = ceildiv(elements, 2);
-    if pair < pairs {
-        let rows = indices.len() as u32;
-        let mut narrow = 0u32;
-        #[unroll]
-        for part in 0..2u32 {
-            let id = 2 * pair + part;
-            if id < elements {
-                let value = state[(id / rows * stride + indices[(id % rows) as usize]) as usize];
-                let low = value.extract(0usize);
-                let high = value.extract(1usize);
-                narrow |= (low & 0xffff) << (part * 16);
-                if low > 0xffff || high != 0 {
-                    let slot = written[0usize].fetch_add(1);
-                    let offset = pairs + slot * 3;
-                    if slot < ceildiv(elements, 32) {
-                        packed[offset as usize] = id;
-                        packed[(offset + 1) as usize] = low;
-                        packed[(offset + 2) as usize] = high;
+}
+
+struct EntryPairGather;
+
+#[cube]
+impl Kernel for EntryPairGather {
+    type Input = EntryPairInput;
+
+    fn execute(mut input: EntryPairInput) {
+        let pair = ABSOLUTE_POS as u32;
+        let elements = input.elements;
+        let pairs = ceildiv(elements, 2);
+        if pair < pairs {
+            let selected = SelectedRows::new(&input.indices, input.stride);
+            let mut narrow = 0u32;
+            #[unroll]
+            for part in 0..2u32 {
+                let id = 2 * pair + part;
+                if id < elements {
+                    let value = input.state[selected.coordinate(id) as usize];
+                    let low = value.extract(0usize);
+                    let high = value.extract(1usize);
+                    narrow |= (low & 0xffff) << (part * 16);
+                    if low > 0xffff || high != 0 {
+                        let slot = input.written[0usize].fetch_add(1);
+                        let offset = pairs + slot * comptime!(WideEntry::WORDS as u32);
+                        if slot < ceildiv(elements, 32) {
+                            let mut entry = RecordViewMut::at(&mut input.packed, offset as usize);
+                            entry.set_number(WideEntry::ID, id);
+                            entry.set_number(WideEntry::LOW, low);
+                            entry.set_number(WideEntry::HIGH, high);
+                        }
                     }
                 }
             }
+            input.packed[pair as usize] = narrow;
         }
-        packed[pair as usize] = narrow;
     }
 }
+
+word_layout!(
+    struct WideEntry {
+        id: u32 => ID,
+        low: u32 => LOW,
+        high: u32 => HIGH,
+    }
+);
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum Transfer {
@@ -230,16 +250,10 @@ struct TransferInput {
 }
 
 struct RegistryTransfers;
-struct TransferRows;
-
-impl System for RegistryTransfers {
-    type Input = TransferInput;
-    type Passes = gpu_passes![TransferRows];
-}
 
 #[cube]
-impl GpuPass<TransferInput> for TransferRows {
-    type Output = ();
+impl Kernel for RegistryTransfers {
+    type Input = TransferInput;
 
     fn execute(mut input: TransferInput) {
         transfer_rows(
@@ -310,7 +324,7 @@ mod tests {
 
     #[test]
     fn packed_entry_read_preserves_sparse_and_dense_wide_values_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::simulation::tests::device(64)?.metered();
         let selected = [5u32, 2, 0];
         let rows = StagedRows {
             indices: device.tensor(&selected),
@@ -326,13 +340,14 @@ mod tests {
                 .chunks_exact(7)
                 .flat_map(|row| selected.map(|id| row[id as usize]))
                 .collect::<Vec<_>>();
+            let before = device.readbacks.bytes();
             let packed = rows.read_packed(&device, &state)?;
-            assert_eq!(packed.values, expected);
+            assert_eq!(packed, expected);
             let first_read = (1 + 17 + 2 * 3) * size_of::<u32>() as u64;
             let dense = expected.iter().filter(|&&v| v > u16::MAX as u64).count() > 2;
             assert_eq!(
-                packed.readback_bytes,
-                first_read + u64::from(dense) * rows.readback_bytes()
+                device.readbacks.bytes() - before,
+                first_read + u64::from(dense) * (rows.elements * size_of::<u64>()) as u64
             );
         }
         Ok(())

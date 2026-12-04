@@ -1,21 +1,24 @@
 use super::{
     Device,
-    storage::{flags::FaultFlags, layout::WORD_BYTES},
+    gpu::batch::GpuBatch,
+    storage::rows::word_layout,
     system::{AsBufferArg, System},
 };
 use crate::ledger::TickLayout;
 use anyhow::{Result, anyhow};
-use bytemuck::{Pod, Zeroable};
-use std::mem::offset_of;
 
 mod kernels;
 pub mod negotiation;
 pub use kernels::{
-    HouseholdQuote, KernelBargainingFactors, KernelHousehold, KernelWageBounds, bargaining_weight,
-    employer_ceiling, household_quote, inverse_bracket, second_offer, wage_bounds,
+    HouseholdQuote, KernelBargainingFactors, KernelHousehold, KernelWageBounds, employer_ceiling,
+    inverse_bracket, refusal_rate,
 };
 
 pub const BARGAINING_SCALE: u32 = 1000;
+pub const REFUSAL_SCALE: u32 = 35_000;
+pub const UNFUNDED_REFUSAL: u32 = 42_000;
+pub const BASE_REFUSAL: u32 = 21_000;
+pub const MAXIMUM_COVER_MILLIDAYS: u32 = 10_500;
 
 #[derive(Clone, Debug)]
 pub struct NetIncomeBracket {
@@ -73,90 +76,83 @@ pub struct BargainingRequest {
     pub desired_offer: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct RequestLayout {
-    threshold: TickLayout,
-    net_at_threshold: TickLayout,
-    target: TickLayout,
-    prior: TickLayout,
-    legal: TickLayout,
-    funded: TickLayout,
-    receipts: TickLayout,
-    nonlabor: TickLayout,
-    contingency: TickLayout,
-    budget: TickLayout,
-    cash_cost: TickLayout,
-    funded_other: TickLayout,
-    work_cost: TickLayout,
-    first: TickLayout,
-    desired: TickLayout,
-    slope: u32,
-    hours: u32,
-    employer_charge: u32,
-    quantum: u32,
-    adults: u32,
-    normal_day: u32,
-    cover_millidays: u32,
-    mandate: u32,
-    withdrawal: u32,
-    alternatives: u32,
-    concentration: u32,
-    replacements: u32,
+word_layout!(pub(super) struct RequestLayout {
+    threshold: TickLayout => THRESHOLD,
+    net_at_threshold: TickLayout => NET_THRESHOLD,
+    target: TickLayout => TARGET,
+    prior: TickLayout => PRIOR,
+    legal: TickLayout => LEGAL,
+    funded: TickLayout => FUNDED,
+    receipts: TickLayout => RECEIPTS,
+    nonlabor: TickLayout => NONLABOR,
+    contingency: TickLayout => CONTINGENCY,
+    budget: TickLayout => BUDGET,
+    cash_cost: TickLayout => CASH_COST,
+    funded_other: TickLayout => FUNDED_OTHER,
+    work_cost: TickLayout => WORK_COST,
+    first: TickLayout => FIRST,
+    desired: TickLayout => DESIRED,
+    slope: u32 => SLOPE,
+    hours: u32 => HOURS,
+    employer_charge: u32 => EMPLOYER_CHARGE,
+    quantum: u32 => QUANTUM,
+    adults: u32 => ADULTS,
+    normal_day: u32 => NORMAL_DAY,
+    cover_millidays: u32 => COVER,
+    mandate: u32 => MANDATE,
+    withdrawal: u32 => WITHDRAWAL,
+    alternatives: u32 => ALTERNATIVES,
+    concentration: u32 => CONCENTRATION,
+    replacements: u32 => REPLACEMENTS,
+});
+
+impl BargainingFactors {
+    fn within_scale(&self) -> bool {
+        [
+            self.mandate,
+            self.withdrawal,
+            self.alternatives,
+            self.concentration,
+            self.replacements,
+        ]
+        .into_iter()
+        .all(|factor| factor <= BARGAINING_SCALE)
+    }
 }
 
-impl RequestLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const THRESHOLD: usize = offset_of!(Self, threshold) / WORD_BYTES;
-    const NET_THRESHOLD: usize = offset_of!(Self, net_at_threshold) / WORD_BYTES;
-    const TARGET: usize = offset_of!(Self, target) / WORD_BYTES;
-    const PRIOR: usize = offset_of!(Self, prior) / WORD_BYTES;
-    const LEGAL: usize = offset_of!(Self, legal) / WORD_BYTES;
-    const FUNDED: usize = offset_of!(Self, funded) / WORD_BYTES;
-    const RECEIPTS: usize = offset_of!(Self, receipts) / WORD_BYTES;
-    const NONLABOR: usize = offset_of!(Self, nonlabor) / WORD_BYTES;
-    const CONTINGENCY: usize = offset_of!(Self, contingency) / WORD_BYTES;
-    const BUDGET: usize = offset_of!(Self, budget) / WORD_BYTES;
-    const CASH_COST: usize = offset_of!(Self, cash_cost) / WORD_BYTES;
-    const FUNDED_OTHER: usize = offset_of!(Self, funded_other) / WORD_BYTES;
-    const WORK_COST: usize = offset_of!(Self, work_cost) / WORD_BYTES;
-    const FIRST: usize = offset_of!(Self, first) / WORD_BYTES;
-    const DESIRED: usize = offset_of!(Self, desired) / WORD_BYTES;
-    const SLOPE: usize = offset_of!(Self, slope) / WORD_BYTES;
-    const HOURS: usize = offset_of!(Self, hours) / WORD_BYTES;
-    const EMPLOYER_CHARGE: usize = offset_of!(Self, employer_charge) / WORD_BYTES;
-    const QUANTUM: usize = offset_of!(Self, quantum) / WORD_BYTES;
-    const ADULTS: usize = offset_of!(Self, adults) / WORD_BYTES;
-    const NORMAL_DAY: usize = offset_of!(Self, normal_day) / WORD_BYTES;
-    const COVER: usize = offset_of!(Self, cover_millidays) / WORD_BYTES;
-    const MANDATE: usize = offset_of!(Self, mandate) / WORD_BYTES;
-    const WITHDRAWAL: usize = offset_of!(Self, withdrawal) / WORD_BYTES;
-    const ALTERNATIVES: usize = offset_of!(Self, alternatives) / WORD_BYTES;
-    const CONCENTRATION: usize = offset_of!(Self, concentration) / WORD_BYTES;
-    const REPLACEMENTS: usize = offset_of!(Self, replacements) / WORD_BYTES;
+impl NetIncomeBracket {
+    fn invertible(&self) -> bool {
+        (1..=BARGAINING_SCALE).contains(&self.net_slope) && self.target_net >= self.net_at_threshold
+    }
+}
 
-    fn new(request: &BargainingRequest) -> Result<Self> {
-        let factors = [
-            request.factors.mandate,
-            request.factors.withdrawal,
-            request.factors.alternatives,
-            request.factors.concentration,
-            request.factors.replacements,
-        ];
-        let hours = request
-            .household
-            .participating_adults
-            .checked_mul(request.household.normal_day)
-            .and_then(|hours| hours.checked_mul(35_000));
-        let payable = BARGAINING_SCALE
-            .checked_add(request.wage.employer_charge)
-            .and_then(|charge| charge.checked_mul(request.wage.payable_hours));
-        let admitted = (1..=BARGAINING_SCALE).contains(&request.income.net_slope)
-            && request.income.target_net >= request.income.net_at_threshold
+impl WageTerms {
+    fn payable(&self) -> Option<u32> {
+        BARGAINING_SCALE
+            .checked_add(self.employer_charge)
+            .and_then(|charge| charge.checked_mul(self.payable_hours))
+            .filter(|&payable| payable > 0)
+    }
+}
+
+impl HouseholdPosition {
+    fn refusal_denominator(&self) -> Option<u32> {
+        self.participating_adults
+            .checked_mul(self.normal_day)
+            .and_then(|hours| hours.checked_mul(REFUSAL_SCALE))
+            .filter(|&hours| hours > 0)
+    }
+}
+
+impl TryFrom<&BargainingRequest> for RequestLayout {
+    type Error = anyhow::Error;
+
+    fn try_from(request: &BargainingRequest) -> Result<Self> {
+        let admitted = request.income.invertible()
             && request.wage.quantum > 0
-            && hours.is_some_and(|hours| hours > 0)
-            && payable.is_some_and(|payable| payable > 0)
-            && factors.into_iter().all(|factor| factor <= BARGAINING_SCALE);
+            && request.household.refusal_denominator().is_some()
+            && request.wage.payable().is_some()
+            && request.factors.within_scale();
         match admitted {
             false => Err(anyhow!(
                 "invalid bargaining domain, selected income bracket, or fixed-width denominator"
@@ -194,33 +190,18 @@ impl RequestLayout {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ResultLayout {
-    gross: TickLayout,
-    required_gross: TickLayout,
-    minimum_wage: TickLayout,
-    maximum_wage: TickLayout,
-    payroll_ceiling: TickLayout,
-    anchor: TickLayout,
-    required_net: TickLayout,
-    second: TickLayout,
-    weight: u32,
-    quote_available: u32,
-}
-impl ResultLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const GROSS: usize = offset_of!(Self, gross) / WORD_BYTES;
-    const REQUIRED_GROSS: usize = offset_of!(Self, required_gross) / WORD_BYTES;
-    const MINIMUM_WAGE: usize = offset_of!(Self, minimum_wage) / WORD_BYTES;
-    const MAXIMUM_WAGE: usize = offset_of!(Self, maximum_wage) / WORD_BYTES;
-    const PAYROLL_CEILING: usize = offset_of!(Self, payroll_ceiling) / WORD_BYTES;
-    const ANCHOR: usize = offset_of!(Self, anchor) / WORD_BYTES;
-    const REQUIRED_NET: usize = offset_of!(Self, required_net) / WORD_BYTES;
-    const SECOND: usize = offset_of!(Self, second) / WORD_BYTES;
-    const WEIGHT: usize = offset_of!(Self, weight) / WORD_BYTES;
-    const AVAILABLE: usize = offset_of!(Self, quote_available) / WORD_BYTES;
-}
+word_layout!(pub(super) struct ResultLayout {
+    gross: TickLayout => GROSS,
+    required_gross: TickLayout => REQUIRED_GROSS,
+    minimum_wage: TickLayout => MINIMUM_WAGE,
+    maximum_wage: TickLayout => MAXIMUM_WAGE,
+    payroll_ceiling: TickLayout => PAYROLL_CEILING,
+    anchor: TickLayout => ANCHOR,
+    required_net: TickLayout => REQUIRED_NET,
+    second: TickLayout => SECOND,
+    weight: u32 => WEIGHT,
+    quote_available: u32 => AVAILABLE,
+});
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BargainingResult {
@@ -235,29 +216,9 @@ pub struct BargainingResult {
     pub second_offer: Option<u64>,
 }
 
-pub fn evaluate(device: &Device, requests: &[BargainingRequest]) -> Result<Vec<BargainingResult>> {
-    let encoded = requests
-        .iter()
-        .map(RequestLayout::new)
-        .collect::<Result<Vec<_>>>()?;
-    let input = device.record_tensor(&encoded);
-    let output = device.empty(requests.len().max(1) * ResultLayout::WORDS);
-    let control = device.tensor(&[0; 4]);
-    kernels::BargainingEvaluation::launch_elements(
-        device,
-        requests.len(),
-        kernels::BargainingInputLaunch {
-            requests: input.buffer_arg(),
-            output: output.buffer_arg(),
-            control: control.buffer_arg(),
-            count: requests.len() as u32,
-        },
-    );
-    FaultFlags::read(&device.read(&control)?)?.into_result()?;
-    let words = device.read_range(&output, 0, requests.len() * ResultLayout::WORDS)?;
-    Ok(bytemuck::cast_slice::<u32, ResultLayout>(&words)
-        .iter()
-        .map(|result| BargainingResult {
+impl From<ResultLayout> for BargainingResult {
+    fn from(result: ResultLayout) -> Self {
+        Self {
             gross: result.gross.into(),
             required_gross: result.required_gross.into(),
             minimum_wage: result.minimum_wage.into(),
@@ -267,6 +228,30 @@ pub fn evaluate(device: &Device, requests: &[BargainingRequest]) -> Result<Vec<B
             required_net_rate: result.required_net.into(),
             weight: result.weight,
             second_offer: (result.quote_available != 0).then(|| result.second.into()),
-        })
+        }
+    }
+}
+
+pub fn evaluate(device: &Device, requests: &[BargainingRequest]) -> Result<Vec<BargainingResult>> {
+    let encoded = requests
+        .iter()
+        .map(RequestLayout::try_from)
+        .collect::<Result<Vec<_>>>()?;
+    let input = device.record_tensor(&encoded);
+    let batch = GpuBatch::<ResultLayout>::new(device, requests.len());
+    kernels::BargainingEvaluation::launch_elements(
+        device,
+        requests.len(),
+        kernels::BargainingInputLaunch {
+            requests: input.buffer_arg(),
+            output: batch.output().buffer_arg(),
+            control: batch.control().buffer_arg(),
+            count: batch.count(),
+        },
+    );
+    Ok(batch
+        .results(device)?
+        .into_iter()
+        .map(BargainingResult::from)
         .collect())
 }

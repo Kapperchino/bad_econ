@@ -1,109 +1,7 @@
-use super::kernels::{Bounds, UNRESOLVED, checked, scaled, sum};
+use super::kernels::{AnalyticStatus, Bounds, checked, report_status, scaled, sum};
 use super::*;
-use crate::simulation::{pass::GpuPass, system::gpu_passes};
+use crate::simulation::system::Kernel;
 use cubecl::prelude::*;
-
-pub struct DeviceSignedMatrix {
-    positive: DeviceMatrix,
-    negative: DeviceMatrix,
-}
-
-impl DeviceSignedMatrix {
-    pub fn difference(positive: DeviceMatrix, negative: DeviceMatrix) -> Result<Self> {
-        match positive.rows == negative.rows
-            && positive.columns == negative.columns
-            && positive.scale == negative.scale
-        {
-            true => Ok(Self { positive, negative }),
-            false => Err(anyhow!("signed matrix dimensions or scales disagree")),
-        }
-    }
-
-    pub fn rows(&self) -> usize {
-        self.positive.rows
-    }
-
-    pub fn columns(&self) -> usize {
-        self.positive.columns
-    }
-
-    pub fn scale(&self) -> u32 {
-        self.positive.scale
-    }
-
-    pub fn read(&self, device: &Device) -> Result<Vec<SignedInterval>> {
-        DeviceSignedVector::difference(
-            DeviceVector {
-                data: self.positive.data.clone(),
-                length: self.rows() * self.columns(),
-            },
-            DeviceVector {
-                data: self.negative.data.clone(),
-                length: self.rows() * self.columns(),
-            },
-        )?
-        .read(device)
-    }
-
-    pub fn add(&self, device: &Device, right: &Self) -> Result<Self> {
-        Self::difference(
-            self.positive.add(device, &right.positive)?,
-            self.negative.add(device, &right.negative)?,
-        )
-    }
-
-    pub fn left_product(&self, device: &Device, left: &DeviceMatrix) -> Result<Self> {
-        Self::difference(
-            left.product(device, &self.positive)?,
-            left.product(device, &self.negative)?,
-        )
-    }
-
-    pub fn right_product(&self, device: &Device, right: &DeviceMatrix) -> Result<Self> {
-        Self::difference(
-            self.positive.product(device, right)?,
-            self.negative.product(device, right)?,
-        )
-    }
-
-    pub fn transpose(&self, device: &Device) -> Result<Self> {
-        Self::difference(
-            self.positive.transpose(device)?,
-            self.negative.transpose(device)?,
-        )
-    }
-
-    pub fn apply(&self, device: &Device, vector: &DeviceVector) -> Result<DeviceSignedVector> {
-        DeviceSignedVector::difference(
-            self.positive.apply(device, vector)?,
-            self.negative.apply(device, vector)?,
-        )
-    }
-}
-
-impl DeviceSignedVector {
-    pub fn add(&self, device: &Device, right: &Self) -> Result<Self> {
-        Self::difference(
-            self.positive.add(device, &right.positive)?,
-            self.negative.add(device, &right.negative)?,
-        )
-    }
-
-    pub fn absolute(&self, device: &Device) -> Result<DeviceVector> {
-        let output = DeviceVector::empty(device, self.positive.length);
-        AbsoluteValue::launch_elements(
-            device,
-            self.positive.length,
-            AbsoluteValueInputLaunch {
-                positive_input: self.positive.data.buffer_arg(),
-                negative_input: self.negative.data.buffer_arg(),
-                output: output.data.buffer_arg(),
-                length: self.positive.length as u32,
-            },
-        );
-        Ok(output)
-    }
-}
 
 pub struct LaborDirection<'a> {
     pub goods: &'a DeviceSignedMatrix,
@@ -124,7 +22,7 @@ pub struct FiniteLaborChange<'a> {
     pub old_direct_labor: &'a DeviceMatrix,
     pub new_direct_labor: &'a DeviceMatrix,
     pub old_labor: &'a DeviceMatrix,
-    pub new_inverse: &'a DeviceMatrix,
+    pub new_inverse: &'a Square<DeviceMatrix>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,30 +36,24 @@ pub struct Sensitivity;
 impl Sensitivity {
     pub fn inverse(
         device: &Device,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         goods_change: &DeviceSignedMatrix,
     ) -> Result<DeviceSignedMatrix> {
-        match inverse.rows == inverse.columns {
-            true => goods_change
-                .left_product(device, inverse)?
-                .right_product(device, inverse),
-            false => Err(anyhow!("inverse derivative requires a square inverse")),
-        }
+        goods_change
+            .left_product(device, inverse)?
+            .right_product(device, inverse)
     }
 
     pub fn labor(
         device: &Device,
         labor: &DeviceMatrix,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         direction: LaborDirection<'_>,
     ) -> Result<DeviceSignedMatrix> {
-        match inverse.rows == inverse.columns {
-            true => direction
-                .direct_labor
-                .add(device, &direction.goods.left_product(device, labor)?)?
-                .right_product(device, inverse),
-            false => Err(anyhow!("labor derivative requires a square inverse")),
-        }
+        direction
+            .direct_labor
+            .add(device, &direction.goods.left_product(device, labor)?)?
+            .right_product(device, inverse)
     }
 
     pub fn finite_labor_change(
@@ -188,27 +80,22 @@ impl Sensitivity {
     pub fn coefficient(
         device: &Device,
         labor: &DeviceMatrix,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         direction: CoefficientDirection,
     ) -> Result<DeviceMatrix> {
-        match inverse.rows == inverse.columns {
-            true => {
-                let matrix = SparseMatrix::new(
-                    inverse.rows,
-                    inverse.columns,
-                    vec![Coefficient {
-                        row: direction.input,
-                        column: direction.output,
-                        numerator: 1,
-                        denominator: 1,
-                    }],
-                )?;
-                labor
-                    .product(device, &DeviceMatrix::new(device, &matrix, labor.scale)?)?
-                    .product(device, inverse)
-            }
-            false => Err(anyhow!("coefficient sensitivity requires a square inverse")),
-        }
+        let matrix = SparseMatrix::new(
+            inverse.rows,
+            inverse.columns,
+            vec![Coefficient {
+                row: direction.input,
+                column: direction.output,
+                numerator: 1,
+                denominator: 1,
+            }],
+        )?;
+        labor
+            .product(device, &DeviceMatrix::scaled(device, &matrix, labor.scale)?)?
+            .product(device, inverse)
     }
 
     pub fn reproduction(
@@ -232,19 +119,17 @@ impl Sensitivity {
 
     pub fn conversion(
         device: &Device,
-        transpose_inverse: &DeviceMatrix,
+        transpose_inverse: &Square<DeviceMatrix>,
         beta: &DeviceVector,
         reproduction_change: &DeviceSignedMatrix,
     ) -> Result<DeviceSignedVector> {
-        match transpose_inverse.rows == transpose_inverse.columns
-            && beta.length == transpose_inverse.rows
-        {
+        match beta.length == transpose_inverse.rows {
             true => reproduction_change
                 .transpose(device)?
                 .apply(device, beta)?
                 .apply(device, transpose_inverse),
             false => Err(anyhow!(
-                "conversion derivative requires matching beta and square inverse"
+                "conversion derivative requires beta matching the inverse"
             )),
         }
     }
@@ -256,14 +141,15 @@ impl Sensitivity {
         reference: usize,
         scale: u32,
     ) -> Result<Diagnostic<DeviceSignedVector>> {
-        match reference < beta.length && beta.length == beta_change.positive.length && scale > 0 {
+        let scale = Scale::try_from(scale)?;
+        match reference < beta.length && beta.length == beta_change.positive.length {
             false => Err(anyhow!(
-                "normalized derivative dimensions, reference, or scale disagree"
+                "normalized derivative dimensions or reference disagree"
             )),
             true => {
                 let positive = DeviceVector::empty(device, beta.length);
                 let negative = DeviceVector::empty(device, beta.length);
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 NormalizedDerivative::launch_elements(
                     device,
                     beta.length,
@@ -273,17 +159,14 @@ impl Sensitivity {
                         change_negative: beta_change.negative.data.buffer_arg(),
                         positive_output: positive.data.buffer_arg(),
                         negative_output: negative.data.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         length: beta.length as u32,
                         reference: reference as u32,
-                        scale,
+                        scale: scale.get(),
                     },
                 );
-                let status = faults(device, &control)?;
-                Ok(match status[0] {
-                    0 => Diagnostic::Available(DeviceSignedVector::difference(positive, negative)?),
-                    _ => Diagnostic::UnresolvedAccuracy,
-                })
+                let status = AnalyticStatus::reported(status(device, &control)?);
+                Ok(status.flagged(DeviceSignedVector::difference(positive, negative)?))
             }
         }
     }
@@ -303,13 +186,32 @@ impl Sensitivity {
 
     pub fn residual_error(
         device: &Device,
-        inverse: &DeviceMatrix,
+        inverse: &Square<DeviceMatrix>,
         residual: &DeviceSignedVector,
     ) -> Result<DeviceVector> {
-        match inverse.rows == inverse.columns {
-            true => inverse.apply(device, &residual.absolute(device)?),
-            false => Err(anyhow!("residual bound requires a square inverse")),
-        }
+        inverse.apply(device, &residual.absolute(device)?)
+    }
+}
+
+struct NeumannSeries {
+    partial: DeviceMatrix,
+    term: DeviceMatrix,
+}
+
+impl NeumannSeries {
+    fn extended(
+        self,
+        device: &Device,
+        goods: &DeviceMatrix,
+        retained: u32,
+        terms: NeumannTerms,
+    ) -> Result<Self> {
+        let partial = self.partial.add(device, &self.term)?;
+        let term = match retained + 1 < terms.0 {
+            true => self.term.product(device, goods)?,
+            false => self.term,
+        };
+        Ok(Self { partial, term })
     }
 }
 
@@ -435,25 +337,25 @@ impl LaborTruncation {
             false => Err(anyhow!("labor truncation dimensions or witness disagree")),
             true => {
                 let sparse = DeviceOperator::new(device, goods);
-                let weights = device.tensor(&padded(contraction.weights.clone()));
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let weights = device.tensor(&minimum_buffer(contraction.weights.clone()));
+                let control = ControlBuffer::new(device);
                 sparse.certificate(device, contraction, &control)?;
-                let status = faults(device, &control)?;
-                match status[0] {
-                    kernels::AVAILABLE => {
-                        let goods = DeviceMatrix::new(device, goods, labor.scale)?;
-                        let mut partial = DeviceMatrix::new(
+                match AnalyticStatus::reported(status(device, &control)?) {
+                    AnalyticStatus::Available => {
+                        let goods = DeviceMatrix::scaled(device, goods, labor.scale)?;
+                        let partial = DeviceMatrix::scaled(
                             device,
                             &SparseMatrix::new(labor.rows, labor.columns, Vec::new())?,
                             labor.scale,
                         )?;
-                        let mut term = labor.clone();
-                        for retained in 0..terms.0 {
-                            partial = partial.add(device, &term)?;
-                            if retained + 1 < terms.0 {
-                                term = term.product(device, &goods)?;
-                            }
-                        }
+                        let series = (0..terms.0).try_fold(
+                            NeumannSeries {
+                                partial,
+                                term: labor.clone(),
+                            },
+                            |series, retained| series.extended(device, &goods, retained, terms),
+                        )?;
+                        let partial = series.partial;
                         let weighted = tensor::empty(device, [2, labor.rows, labor.columns]);
                         let weighted_tail = DeviceVector::empty(device, 1);
                         WeightedValues::launch_elements(
@@ -496,7 +398,7 @@ impl LaborTruncation {
                             TailBoundInputLaunch {
                                 norms: norm.into_arg().into_buffer_arg(),
                                 output: weighted_tail.data.buffer_arg(),
-                                control: control.buffer_arg(),
+                                control: control.tensor().buffer_arg(),
                                 numerator: contraction.numerator,
                                 denominator: contraction.denominator,
                                 terms: terms.0,
@@ -512,12 +414,12 @@ impl LaborTruncation {
                                 tail: weighted_tail.data.buffer_arg(),
                                 weights: weights.buffer_arg(),
                                 output: enclosure.data.buffer_arg(),
-                                control: control.buffer_arg(),
+                                control: control.tensor().buffer_arg(),
                                 rows: labor.rows as u32,
                                 columns: labor.columns as u32,
                             },
                         );
-                        faults(device, &control)?;
+                        control.check(device)?;
                         Ok(Diagnostic::Available(Self {
                             partial,
                             enclosure,
@@ -525,7 +427,7 @@ impl LaborTruncation {
                             terms,
                         }))
                     }
-                    kernels::INADMISSIBLE => Ok(Diagnostic::Inadmissible),
+                    AnalyticStatus::Inadmissible => Ok(Diagnostic::Inadmissible),
                     _ => Ok(Diagnostic::UnresolvedAccuracy),
                 }
             }
@@ -544,7 +446,7 @@ impl LaborTruncation {
         Ok(TruncationReport {
             rows: self.partial.rows,
             columns: self.partial.columns,
-            scale: self.partial.scale,
+            scale: self.partial.scale(),
             partial: self.partial.read(device)?,
             enclosure: self.enclosure.read(device)?,
             weighted_tail: self.weighted_tail.read(device)?[0].upper,
@@ -564,16 +466,9 @@ pub(super) struct AbsoluteValueInput {
 
 pub(super) struct AbsoluteValue;
 
-pub(super) struct BoundAbsoluteValue;
-
-impl System for AbsoluteValue {
-    type Input = AbsoluteValueInput;
-    type Passes = gpu_passes![BoundAbsoluteValue];
-}
-
 #[cube]
-impl GpuPass<AbsoluteValueInput> for BoundAbsoluteValue {
-    type Output = ();
+impl Kernel for AbsoluteValue {
+    type Input = AbsoluteValueInput;
 
     fn execute(mut input: AbsoluteValueInput) {
         let index = ABSOLUTE_POS;
@@ -600,23 +495,16 @@ pub(super) struct NormalizedDerivativeInput {
 
 pub(super) struct NormalizedDerivative;
 
-pub(super) struct NormalizeDerivative;
-
-impl System for NormalizedDerivative {
-    type Input = NormalizedDerivativeInput;
-    type Passes = gpu_passes![NormalizeDerivative];
-}
-
 #[cube]
-impl GpuPass<NormalizedDerivativeInput> for NormalizeDerivative {
-    type Output = ();
+impl Kernel for NormalizedDerivative {
+    type Input = NormalizedDerivativeInput;
 
     fn execute(mut input: NormalizedDerivativeInput) {
         let index = ABSOLUTE_POS;
         if index < input.length as usize {
             let divisor = Bounds::read(&input.beta, input.reference as usize);
             if divisor.lower == 0.0 {
-                input.control[0].store(UNRESOLVED);
+                report_status(&input.control, AnalyticStatus::Unresolved);
             }
             if index == input.reference as usize {
                 Bounds {
@@ -682,16 +570,9 @@ pub(super) struct WeightedValuesInput {
 
 pub(super) struct WeightedValues;
 
-pub(super) struct WeightValues;
-
-impl System for WeightedValues {
-    type Input = WeightedValuesInput;
-    type Passes = gpu_passes![WeightValues];
-}
-
 #[cube]
-impl GpuPass<WeightedValuesInput> for WeightValues {
-    type Output = ();
+impl Kernel for WeightedValues {
+    type Input = WeightedValuesInput;
 
     fn execute(mut input: WeightedValuesInput) {
         let index = ABSOLUTE_POS;
@@ -719,16 +600,9 @@ pub(super) struct TailBoundInput {
 
 pub(super) struct TailBound;
 
-pub(super) struct BoundTail;
-
-impl System for TailBound {
-    type Input = TailBoundInput;
-    type Passes = gpu_passes![BoundTail];
-}
-
 #[cube]
-impl GpuPass<TailBoundInput> for BoundTail {
-    type Output = ();
+impl Kernel for TailBound {
+    type Input = TailBoundInput;
 
     fn execute(mut input: TailBoundInput) {
         if ABSOLUTE_POS == 0 {
@@ -765,16 +639,9 @@ pub(super) struct TailEnclosureInput {
 
 pub(super) struct TailEnclosure;
 
-pub(super) struct EncloseTail;
-
-impl System for TailEnclosure {
-    type Input = TailEnclosureInput;
-    type Passes = gpu_passes![EncloseTail];
-}
-
 #[cube]
-impl GpuPass<TailEnclosureInput> for EncloseTail {
-    type Output = ();
+impl Kernel for TailEnclosure {
+    type Input = TailEnclosureInput;
 
     fn execute(mut input: TailEnclosureInput) {
         let index = ABSOLUTE_POS;

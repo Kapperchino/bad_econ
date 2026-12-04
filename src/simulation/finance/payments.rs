@@ -1,12 +1,14 @@
 use super::*;
+use crate::simulation::system::Kernel;
 use crate::{
     ledger::{Decision, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS, TickLayout},
     simulation::{
         Trace,
+        gpu::control::ControlBuffer,
         storage::{
             buffers::SchedulerBuffers,
-            flags::ControlLayout,
             layout::{EVENT_WORDS, LinkLayout, MIN_BUFFER_WORDS, ScratchLayout},
+            rows::{RecordView, word_layout},
         },
     },
 };
@@ -25,22 +27,24 @@ pub struct BankPayment {
     pub amount: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PaymentRecord {
-    payer: u32,
-    payee: u32,
-    payer_reserve: u32,
-    payee_reserve: u32,
-    amount: TickLayout,
-}
-impl PaymentRecord {
-    const PAYER: usize = offset_of!(Self, payer) / WORD_BYTES;
-    const PAYEE: usize = offset_of!(Self, payee) / WORD_BYTES;
-    const PAYER_RESERVE: usize = offset_of!(Self, payer_reserve) / WORD_BYTES;
-    const PAYEE_RESERVE: usize = offset_of!(Self, payee_reserve) / WORD_BYTES;
-    const AMOUNT: usize = offset_of!(Self, amount) / WORD_BYTES;
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
+word_layout!(pub(super) struct PaymentRecord {
+    payer: u32 => PAYER,
+    payee: u32 => PAYEE,
+    payer_reserve: u32 => PAYER_RESERVE,
+    payee_reserve: u32 => PAYEE_RESERVE,
+    amount: TickLayout => AMOUNT,
+});
+
+impl From<&BankPayment> for PaymentRecord {
+    fn from(payment: &BankPayment) -> Self {
+        Self {
+            payer: payment.payer.deposit.0,
+            payee: payment.payee.deposit.0,
+            payer_reserve: payment.payer.reserve.0,
+            payee_reserve: payment.payee.reserve.0,
+            amount: payment.amount.into(),
+        }
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -69,21 +73,15 @@ struct PaymentInput {
 }
 
 struct BankPaymentConstruction;
-struct ConstructPayments;
-
-impl System for BankPaymentConstruction {
-    type Input = PaymentInput;
-    type Passes = gpu_passes![ConstructPayments];
-}
 
 #[cube]
-impl GpuPass<PaymentInput> for ConstructPayments {
-    type Output = ();
+impl Kernel for BankPaymentConstruction {
+    type Input = PaymentInput;
 
     fn execute(mut input: PaymentInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let base = id as usize * PaymentRecord::WORDS;
+            let record = RecordView::at(&input.input, id as usize * PaymentRecord::WORDS);
             let event = id as usize * EVENT_WORDS;
             for leg in 0..MAX_LEGS {
                 for word in 0..LEG_WORDS {
@@ -91,11 +89,11 @@ impl GpuPass<PaymentInput> for ConstructPayments {
                         select(word == LegLayout::COORDINATE, EMPTY, 0);
                 }
             }
-            let payer = input.input[base + PaymentRecord::PAYER];
-            let payee = input.input[base + PaymentRecord::PAYEE];
-            let sender = input.input[base + PaymentRecord::PAYER_RESERVE];
-            let receiver = input.input[base + PaymentRecord::PAYEE_RESERVE];
-            let amount = read_tick_words(&input.input, base + PaymentRecord::AMOUNT);
+            let payer = record.number(PaymentRecord::PAYER);
+            let payee = record.number(PaymentRecord::PAYEE);
+            let sender = record.number(PaymentRecord::PAYER_RESERVE);
+            let receiver = record.number(PaymentRecord::PAYEE_RESERVE);
+            let amount = record.amount(PaymentRecord::AMOUNT);
             PaymentLeg {
                 coordinate: payer,
                 debit: amount,
@@ -145,7 +143,6 @@ pub fn bank_payments(
 pub struct BankPaymentResult {
     pub decisions: Vec<Decision>,
     pub frontier_depth: usize,
-    pub readback_bytes: u64,
 }
 
 pub fn post_bank_payments(
@@ -153,18 +150,17 @@ pub fn post_bank_payments(
     state: &CubeTensor,
     payments: &[BankPayment],
 ) -> Result<BankPaymentResult> {
-    let mut accounts = BTreeMap::new();
-    for account in payments
+    let accounts = payments
         .iter()
         .flat_map(|payment| [payment.payer, payment.payee])
-    {
-        match accounts.insert(account.deposit, account.reserve) {
-            Some(prior) if prior != account.reserve => {
-                Err(anyhow!("deposit account belongs to conflicting banks"))?
+        .try_fold(BTreeMap::new(), |mut accounts, account| {
+            match accounts.insert(account.deposit, account.reserve) {
+                Some(prior) if prior != account.reserve => {
+                    Err(anyhow!("deposit account belongs to conflicting banks"))
+                }
+                _ => Ok(accounts),
             }
-            _ => (),
-        }
-    }
+        })?;
     let distinct_instruments = accounts
         .values()
         .all(|reserve| !accounts.contains_key(reserve));
@@ -183,22 +179,13 @@ pub fn post_bank_payments(
             "bank payments require disjoint deposit/reserve instruments and canonical unique identities"
         )),
     }?;
-    let records = payments
-        .iter()
-        .map(|payment| PaymentRecord {
-            payer: payment.payer.deposit.0,
-            payee: payment.payee.deposit.0,
-            payer_reserve: payment.payer.reserve.0,
-            payee_reserve: payment.payee.reserve.0,
-            amount: payment.amount.into(),
-        })
-        .collect::<Vec<_>>();
+    let records = payments.iter().map(PaymentRecord::from).collect::<Vec<_>>();
     let input = device.record_tensor(&records);
     let events = device.empty((payments.len() * EVENT_WORDS).max(MIN_BUFFER_WORDS));
     let scratch =
         device.empty((payments.len() * ScratchLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
     let links = device.empty((payments.len() * LinkLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
-    let control = device.tensor(bytemuck::cast_slice(&[ControlLayout::zeroed()]));
+    let control = ControlBuffer::new(device);
     BankPaymentConstruction::launch_elements(
         device,
         payments.len(),
@@ -214,7 +201,7 @@ pub fn post_bank_payments(
             state,
             events: &events,
             scratch: &scratch,
-            control: &control,
+            control: control.tensor(),
             links: &links,
         },
         payments.len(),
@@ -223,6 +210,5 @@ pub fn post_bank_payments(
     Ok(BankPaymentResult {
         decisions: result.decisions,
         frontier_depth: result.depth,
-        readback_bytes: result.readback_bytes,
     })
 }

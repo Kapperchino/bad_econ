@@ -2,14 +2,8 @@ use super::{ranking::MatchSelection, *};
 
 #[cube]
 impl SearchInput {
-    pub(super) fn match_suppliers(&mut self) {
-        let source = comptime!(match self.program.stage {
-            SearchStage::SearchStapleFirms => index::SupplySource::Listed,
-            SearchStage::SearchInputOffers => self.program.input_offers,
-            SearchStage::SearchIndexed => index::SupplySource::Index,
-            SearchStage::SearchGrain => index::SupplySource::Grain,
-            _ => index::SupplySource::State,
-        });
+    pub(super) fn match_suppliers(&mut self, #[comptime] plan: MatchPlan) {
+        let source = comptime!(plan.source);
         let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
@@ -26,25 +20,14 @@ impl SearchInput {
         let jobs = if retry {
             exchange::retries(config)
         } else {
-            orders::job_count(
-                control,
-                comptime!(match self.program.stage {
-                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => UNMATCHED_WORD,
-                    _ => SEARCHES_WORD,
-                }),
-            )
+            orders::job_count(control, comptime!(plan.queue.count_word()))
         };
         let mut job = grid_cube() as u32;
         while job < jobs {
             let id = if retry {
                 exchange::queued(config, job)
             } else {
-                match comptime!(self.program.stage) {
-                    SearchStage::SearchUnmatched | SearchStage::SearchStapleFirms => {
-                        searches[(comptime!(UNMATCHED_FIELD) * config.actors + job) as usize]
-                    }
-                    _ => searches[job as usize],
-                }
+                queued_buyer(&*searches, config.actors, job, comptime!(plan.queue))
             };
             let demand = BuyerDemand::load(&*searches, config.actors, id);
             let wanted = demand.wanted;
@@ -56,13 +39,11 @@ impl SearchInput {
             let location = BuyerLocation::new(&economy.actors, config, id);
             let buyer_access = location.access;
             let radius = config.search_radius;
-            let maximum_delivery_cost = times32(
-                max(ceildiv(radius, config.shipment_speed), 1),
-                config.delivery_penalty,
-            );
+            let maximum_delivery_cost = times32(road_days(config, radius), config.delivery_penalty);
             let columns = SearchAxis::for_suppliers(location.x, config, suppliers);
             let rows = SearchAxis::for_suppliers(location.y, config, suppliers);
             let side = config.spatial_side;
+            let sellers = SpatialView::new(&*spatial, config);
             let buyer = MatchingBuyer {
                 id,
                 demand,
@@ -95,7 +76,7 @@ impl SearchInput {
                     if equal(selection.score, ticks(u32::MAX, u32::MAX)) {
                         selection.proposal.peer = NO_ACTOR;
                     }
-                } else if economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                } else if economy.actors.kind(id).is_household()
                     || pricing::distributor(&economy.ledger, id)
                 {
                     selection.score = selection
@@ -125,7 +106,7 @@ impl SearchInput {
                     y = select(complete, side, y);
                 }
             }
-            let mut broker = u32::new(comptime!(i64::from(u32::MAX)));
+            let mut broker = no_actor();
             let mut broker_score = zero();
             let mut compare_market = false;
             if comptime!(
@@ -187,7 +168,7 @@ impl SearchInput {
             if comptime!(
                 source == index::SupplySource::Index
                     && matches!(parameters.market, MarketFlag::Input(_))
-            ) && parameters.traded_good() == Good::Bread as u32
+            ) && parameters.traded_good() == good_word(Good::Bread)
                 && lt(
                     purchasing_power,
                     ticks(control[MINIMUM_QUOTE_WORD].load(), 0),
@@ -200,10 +181,17 @@ impl SearchInput {
                 while x <= columns.last && selection.considered < selection.limit {
                     let cell = y * side + x;
                     let begin = supplier_start(&*economy, &*spatial, parameters, cell);
-                    let end = spatial[(cell + 1) as usize];
+                    let end = sellers.cell_end(cell);
                     let length = end - begin;
                     let limit = begin + supplier_samples(config, parameters, length);
                     let stride = supplier_stride(&economy.actors, parameters, id, length);
+                    let scan = CellScan {
+                        begin,
+                        end,
+                        limit,
+                        length,
+                        stride,
+                    };
                     let mut cursor = (parameters.settlement_rotation + id) % max(length, 1);
                     let mut j = begin;
                     if columns.distance_to(x) + rows.distance_to(y) > radius {
@@ -219,7 +207,7 @@ impl SearchInput {
                             ) || source == index::SupplySource::Index
                         ) && stride == 1
                         {
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let unavailable = index::SupplierBlock::new(scratch, config, block)
                                 .skip(
@@ -236,7 +224,7 @@ impl SearchInput {
                                 );
                             skipped = select(
                                 unavailable,
-                                min(min((block + 1) * index::BLOCK, end) - rotated, end - j),
+                                scan.block_tail(rotated, block, j, index::BLOCK, SkipBound::End),
                                 0,
                             );
                         }
@@ -244,11 +232,11 @@ impl SearchInput {
                             source == index::SupplySource::Index
                                 && matches!(parameters.market, MarketFlag::Input(_))
                         ) && stride == 1
-                            && !economy.actors.kind(id).is(comptime!(ActorKind::Household))
+                            && !economy.actors.kind(id).is_household()
                             && selection.proposal.peer != NO_ACTOR
                             && input_target.extract(HIGH_WORD) == 0
                         {
-                            let rotated = begin + cursor;
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let supplier_block = index::SupplierBlock::new(scratch, config, block);
                             let upper = ticks(supplier_block.maximum_available(), 0);
@@ -263,19 +251,24 @@ impl SearchInput {
                                 skipped,
                                 select(
                                     inferior,
-                                    min(min((block + 1) * index::BLOCK, end) - rotated, limit - j),
+                                    scan.block_tail(
+                                        rotated,
+                                        block,
+                                        j,
+                                        index::BLOCK,
+                                        SkipBound::Limit,
+                                    ),
                                     0,
                                 ),
                             );
                         }
-                        if parameters.traded_good() == Good::Bread as u32 && stride == 1 {
-                            let rotated = begin + cursor;
+                        if parameters.traded_good() == good_word(Good::Bread) && stride == 1 {
+                            let rotated = scan.rotated(cursor);
                             let block = rotated / DISCOVERY_BLOCK;
-                            let quote =
-                                spatial[(3 * (side * side + 1 + config.actors) + block) as usize];
+                            let quote = sellers.discovery_quote(block);
                             let unaffordable = select(
                                 lt(purchasing_power, ticks(quote, 0)),
-                                min(min((block + 1) * DISCOVERY_BLOCK, end) - rotated, end - j),
+                                scan.block_tail(rotated, block, j, DISCOVERY_BLOCK, SkipBound::End),
                                 0,
                             );
                             let visibility = select(unaffordable > skipped, unaffordable, 0);
@@ -284,8 +277,7 @@ impl SearchInput {
                             while offset < visibility && !selection.seen_supply {
                                 let mut offered = 0u32;
                                 if offset + UNIT_POS < visibility {
-                                    let seller = spatial
-                                        [(side * side + 1 + rotated + offset + UNIT_POS) as usize];
+                                    let seller = sellers.seller(rotated + offset + UNIT_POS);
                                     let supply = index::Supply::for_search(
                                         &*economy,
                                         scratch,
@@ -309,7 +301,7 @@ impl SearchInput {
                         if skipped == 0 {
                             let initial_width = select(
                                 comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-                                    && parameters.traded_good() == Good::Grain as u32,
+                                    && parameters.traded_good() == good_word(Good::Grain),
                                 32u32,
                                 8u32,
                             );
@@ -322,10 +314,10 @@ impl SearchInput {
                                 limit,
                             };
                             let mut offer = Candidate::empty();
-                            let mut firm = u32::new(comptime!(i64::from(NO_ACTOR)));
+                            let mut firm = no_actor();
                             if window.includes_lane() {
-                                let rotated = begin + (cursor + UNIT_POS * stride) % max(length, 1);
-                                firm = spatial[(side * side + 1 + rotated) as usize];
+                                let rotated = scan.strided(cursor, UNIT_POS);
+                                firm = sellers.seller(rotated);
                                 let supply = index::Supply::for_search(
                                     &*economy, scratch, parameters, rotated, firm, source,
                                 );
@@ -381,7 +373,7 @@ impl SearchInput {
                             j += width;
                         }
                         j += skipped;
-                        cursor = (cursor + (j - previous) * stride) % max(length, 1);
+                        scan.advance(&mut cursor, j - previous, comptime!(CursorWrap::Modulo));
                     }
                     x += 1;
                 }
@@ -390,9 +382,7 @@ impl SearchInput {
             if UNIT_POS == 0 {
                 let mut missing_supply = false;
                 if selection.proposal.peer == NO_ACTOR && selection.fallback.peer != NO_ACTOR {
-                    selection.proposal.peer = selection.fallback.peer;
-                    selection.proposal.quantity = selection.fallback.quantity;
-                    selection.proposal.trip = selection.fallback.trip;
+                    selection.proposal.assign(&selection.fallback);
                     missing_supply = true;
                 }
                 if comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
@@ -434,9 +424,7 @@ impl SearchInput {
                 ) && deferred
                 {
                     let introduced = exchange::introduction(config, &economy.actors, id, broker);
-                    selection.proposal.peer = introduced.peer;
-                    selection.proposal.trip = introduced.trip;
-                    selection.proposal.quantity = introduced.quantity;
+                    selection.proposal.assign(&introduced);
                 }
                 if paid || retry {
                     exchange::save_fallback(
@@ -505,7 +493,7 @@ pub(super) fn record_purchase(
         parameters.market,
         MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
     )) && config.railway.has_routes()
-        && !actors.kind(id).is(comptime!(ActorKind::Household))
+        && !actors.kind(id).is_household()
         && control[INPUT_RAIL_WORD].load() == 0
         && delivery.may_book(config)
     {
@@ -519,7 +507,11 @@ pub(super) fn record_purchase(
         if comptime!(collection == OrderCollection::InputQueue)
             || slot < comptime!(sorting::INPUT_TILE as u32)
         {
-            searches[(comptime!(INPUT_BUYERS_FIELD) * config.actors + slot) as usize] = id;
+            ColumnsMut::<InputColumn>::new(searches, config.actors).set(
+                InputColumn::InputBuyers,
+                slot,
+                id,
+            );
         }
     }
     if comptime!(collection != OrderCollection::InputQueue) {

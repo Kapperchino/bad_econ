@@ -1,5 +1,9 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
+use bad_econ::domain::ScenarioVersion;
 use bad_econ::{
     domain::{
         enterprise::{HouseholdProduction, LandAccess},
@@ -17,7 +21,7 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let scenario = Scenario::industrial(100, 42, Experiment::Baseline)?;
     let state = Simulation::new(scenario.clone(), support::device(64)?)?.download()?;
     let farm = 100;
-    assert_eq!(state.actors.at(farm).kind, Good::Grain as u32);
+    assert_eq!(state.actors.kind(farm), ActorKind::Firm(Good::Grain));
     assert_eq!(state.get(Field::LaborMinutes, farm), 240);
     assert_eq!(state.get(Field::OutputTicks, farm), 20);
     let annual = u64::from(state.actors.at(farm).capacity) * 20 * 365;
@@ -36,13 +40,13 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
     let grain_sites = state
         .actors
         .iter()
-        .filter(|site| site.kind == Good::Grain as u32)
+        .filter(|site| site.kind == ActorKind::Firm(Good::Grain))
         .map(|site| site.position)
         .collect::<Vec<_>>();
     for mill in state
         .actors
         .iter()
-        .filter(|site| site.kind == Good::Flour as u32)
+        .filter(|site| site.kind == ActorKind::Firm(Good::Flour))
     {
         assert!(grain_sites.contains(&mill.position));
         assert!(scenario.has_resource(Good::Grain, mill.position));
@@ -56,7 +60,7 @@ fn generated_grain_markets_preserve_legacy_sites_and_reject_invalid_dealers_on_g
     let device = support::device(64)?;
     let opening = Simulation::new(scenario.clone(), device.clone())?.download()?;
     let mut config = scenario.config().clone();
-    config.version = 4;
+    config.version = ScenarioVersion::try_from(4)?;
     let legacy = Scenario::new(config)?;
     let mut simulation = Simulation::new(legacy, device.clone())?;
     let prior = simulation.download()?;
@@ -128,7 +132,7 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
         let workshop = state
             .actors
             .firm_indices()
-            .find(|&firm| state.actors.at(firm).kind == Good::Furniture as u32)
+            .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
             .unwrap();
         assert_eq!(state.get(Field::BasicOutputTicks, workshop), units);
         assert_eq!(state.get(Field::BasicInputTicks, workshop), units);
@@ -138,18 +142,15 @@ fn industrial_workshop_batches_preserve_unit_inputs_and_saved_scenarios_on_gpu()
 }
 
 fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
-    let mut config = Scenario::baseline(12, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(12, 42, Experiment::Concentrated)?
+        .stable_population()
+        .retained_profits()
+        .fixed_forecasts()
+        .without_entrepreneurs()
+        .fixed_prices()
+        .config();
     config.firms = 5;
     config.household_production = home;
-    config.entrepreneurship.interested_per_mille = 0;
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
-    config.behavior.price_response = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     config.resources = ResourceMap::Explicit {
         regions: CROPS
             .into_iter()
@@ -206,11 +207,10 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
 
 #[test]
 fn a_farm_servant_can_work_elsewhere_until_planting_resumes_on_gpu() -> Result<()> {
-    let mut config = farming_scenario(HouseholdProduction::Unavailable)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::of(&farming_scenario(HouseholdProduction::Unavailable)?)
+        .fixed_wages()
+        .config();
     config.search_radius = 50;
-    config.behavior.wage_increment = 0;
     let population = config.population.as_mut().unwrap();
     for household in &mut population.households[1..] {
         household.position.x = 100;
@@ -326,11 +326,10 @@ fn wrapped_household_harvest_runs_once_across_new_year_on_gpu() -> Result<()> {
 
 #[test]
 fn wheat_farms_keep_enough_payroll_to_reap_what_they_plant_on_gpu() -> Result<()> {
-    let mut config = farming_scenario(HouseholdProduction::Unavailable)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::of(&farming_scenario(HouseholdProduction::Unavailable)?)
+        .fixed_wages()
+        .config();
     config.food = Some(FoodPolicy::industrial());
-    config.behavior.wage_increment = 0;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].cash = 60;
     firms[1].good = Good::Grain;
@@ -535,7 +534,7 @@ fn grain_dealer_scenario(grain: u64, bread: u64) -> Result<Scenario> {
         handling_minutes: 5,
         units_per_shift: 24,
         reserve_days: 3,
-        margin_per_mille: 250,
+        margin_per_mille: PerMille::literal(250),
     });
     Scenario::new(config)
 }
@@ -598,7 +597,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
         handling_minutes: 5,
         units_per_shift: 1,
         reserve_days: 365,
-        margin_per_mille: 250,
+        margin_per_mille: PerMille::literal(250),
     });
     for good in [Good::Cotton, Good::Dye, Good::Flax, Good::Wood] {
         warehouse.inventories[good as usize - 1] = 150;
@@ -792,7 +791,7 @@ fn grain_distributor_buys_household_surplus_and_resells_it_to_a_mill_on_gpu() ->
 fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu() -> Result<()> {
     let mut config = grain_dealer_scenario(0, 100_000)?.config().clone();
     config.economy = Economy::Industrial;
-    config.behavior.price_response = 0;
+    config.behavior.price_response = PerMille::ZERO;
     config.population.as_mut().unwrap().firms[1].inventories[Good::Grain as usize - 1] = 100;
     let coverage = u64::from(config.coverage);
     let scenario = Scenario::new(config)?;
@@ -1127,10 +1126,11 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
 }
 
 fn grain_review_market(wage: u32) -> Result<Scenario> {
-    let mut config = household_wheat_market(1000, 0, wage)?.config().clone();
+    let mut config = ScenarioFixture::of(&household_wheat_market(1000, 0, wage)?)
+        .fixed_wages()
+        .config();
     config.wage = 100;
-    config.behavior.price_response = 1000;
-    config.behavior.wage_increment = 0;
+    config.behavior.price_response = PerMille::WHOLE;
     config.population.as_mut().unwrap().households[0].cash = 0;
     Scenario::new(config)
 }

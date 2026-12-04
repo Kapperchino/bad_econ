@@ -1,9 +1,9 @@
 use super::{
-    Dashboard, Display, cabinet,
+    Dashboard, Display, Revision, Watch, cabinet,
     theme::{Theme, Tone},
     ui::{self, MapMarkers, UiAction},
 };
-use crate::domain::Good;
+use crate::domain::{ActorKind, Good};
 use bevy::{
     asset::uuid_handle,
     picking::Pickable,
@@ -26,12 +26,12 @@ pub(super) enum Symbol {
 }
 
 impl Symbol {
-    pub fn for_site(kind: u32) -> Self {
-        match Good::from_index(kind) {
-            Ok(Good::Grain | Good::Flax | Good::Wood | Good::Cotton | Good::Dye) => Self::Land,
-            Ok(Good::Iron | Good::Coal) => Self::Mine,
-            Ok(Good::Construction | Good::Housing) => Self::Property,
-            Ok(Good::Railway) => Self::Rail,
+    pub fn for_site(kind: ActorKind) -> Self {
+        match kind.good() {
+            Some(Good::Grain | Good::Flax | Good::Wood | Good::Cotton | Good::Dye) => Self::Land,
+            Some(Good::Iron | Good::Coal) => Self::Mine,
+            Some(Good::Construction | Good::Housing) => Self::Property,
+            Some(Good::Railway) => Self::Rail,
             _ => Self::Works,
         }
     }
@@ -57,11 +57,13 @@ impl Symbol {
         ));
     }
 }
-#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Layer {
-    #[default]
-    Sites,
-    Shortage,
+enumerated! {
+    #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Layer {
+        #[default]
+        Sites,
+        Shortage,
+    }
 }
 
 impl Layer {
@@ -112,7 +114,7 @@ pub(super) struct Swatch(usize);
 pub(super) struct Edition {
     layer: Layer,
     theme: Theme,
-    revision: u64,
+    revision: Revision,
 }
 
 pub(super) fn select(mut actions: MessageReader<UiAction>, mut layer: ResMut<Layer>) {
@@ -349,24 +351,24 @@ pub(super) fn draw(
     dashboard: Res<Dashboard>,
     layer: Res<Layer>,
     theme: Res<Theme>,
-    mut previous: Local<Option<Edition>>,
+    mut previous: Local<Watch<Option<Edition>>>,
     mut images: ResMut<Assets<Image>>,
     mut swatches: Query<(&Swatch, &mut BackgroundColor)>,
 ) {
     let field = {
-        let display = dashboard.data.lock().expect("dashboard lock");
+        let display = dashboard.data.lock();
         let revision = match *layer {
-            Layer::Sites => display.map_revision,
-            Layer::Shortage => display.observation_revision,
+            Layer::Sites => display.revisions.map,
+            Layer::Shortage => display.revisions.observation,
         };
         let edition = Edition {
             layer: *layer,
             theme: *theme,
             revision,
         };
-        let changed = Some(edition) != *previous;
-        *previous = Some(edition);
-        changed.then(|| Field::from_display(&display, *layer))
+        previous
+            .changed(Some(edition))
+            .then(|| Field::from_display(&display, *layer))
     };
     if let Some(field) = field {
         let inks = std::array::from_fn(|band| layer.pigment(*theme, band));

@@ -1,35 +1,25 @@
+use super::request::RequestWord;
 use super::*;
-use crate::simulation::parallel;
-use bytemuck::{Pod, Zeroable};
+use crate::simulation::capabilities::Backend;
+use crate::simulation::system::Kernel;
+use crate::simulation::{
+    parallel,
+    storage::rows::{RecordView, RecordViewMut, word_layout},
+};
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
-pub(in crate::simulation) struct PendingRecord {
-    pub actor: u32,
-    pub request: u32,
-    pub birth: u32,
-}
-
-impl PendingRecord {
-    const WORDS: usize = size_of::<Self>() / size_of::<u32>();
-    const PAYLOAD: u32 = 0x00ff_ffff;
-
-    pub(super) fn payload(self) -> u32 {
-        self.request & Self::PAYLOAD
+word_layout!(
+    #[derive(Debug, PartialEq, Eq)]
+    pub(in crate::simulation) struct PendingRecord {
+        actor: u32 => ACTOR,
+        request: RequestWord => REQUEST,
+        birth: u32 => BIRTH,
     }
+);
 
-    pub(super) fn target(self) -> usize {
-        self.payload() as usize - 1
-    }
-
-    pub(super) fn remap_target(self, target: usize) -> u32 {
-        (self.request & !Self::PAYLOAD) + target as u32 + 1
-    }
-}
+const COUNT_WORDS: usize = 1;
 
 pub(in crate::simulation) struct PendingRecords {
     pub records: Vec<PendingRecord>,
-    pub readback_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -41,21 +31,20 @@ pub(in crate::simulation) struct RecordBuffers<'a> {
 
 impl PendingRecords {
     #[cfg(test)]
-    pub fn from_dense(requests: &[u32], births: &[u32]) -> Result<Self> {
+    pub fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Self> {
         match requests.len() == births.len() {
             true => Ok(Self {
                 records: requests
                     .iter()
                     .zip(births)
                     .enumerate()
-                    .filter(|(_, (request, birth))| **request != 0 || **birth != 0)
+                    .filter(|(_, (request, birth))| request.is_some() || **birth != 0)
                     .map(|(actor, (&request, &birth))| PendingRecord {
                         actor: actor as u32,
                         request,
                         birth,
                     })
                     .collect(),
-                readback_bytes: 0,
             }),
             false => Err(anyhow::anyhow!("registry request and birth counts differ")),
         }
@@ -84,30 +73,25 @@ impl PendingRecords {
                 output: output.buffer_arg(),
             },
         );
-        let prefix = match (&device.cube, actors) {
-            (cubecl::Device::Metal(_), 4096..) => (actors / 64).min(16_384),
+        let prefix = match (device.capabilities.backend, actors) {
+            (Backend::Metal, 4096..) => (actors / 64).min(16_384),
             _ => 0,
         };
-        let initial = device.read_range(output, 0, 1 + prefix * PendingRecord::WORDS)?;
+        let initial = device.read_range(output, 0, COUNT_WORDS + prefix * PendingRecord::WORDS)?;
         let count = initial[0] as usize;
         let mut records = bytemuck::cast_slice::<u32, PendingRecord>(
-            &initial[1..1 + count.min(prefix) * PendingRecord::WORDS],
+            &initial[COUNT_WORDS..COUNT_WORDS + count.min(prefix) * PendingRecord::WORDS],
         )
         .to_vec();
-        let mut read_words = initial.len();
         if count > prefix {
             let remainder = device.read_range(
                 output,
                 initial.len(),
                 (count - prefix) * PendingRecord::WORDS,
             )?;
-            read_words += remainder.len();
             records.extend_from_slice(bytemuck::cast_slice(&remainder));
         }
-        Ok(Self {
-            records,
-            readback_bytes: (read_words * size_of::<u32>()) as u64,
-        })
+        Ok(Self { records })
     }
 }
 
@@ -151,16 +135,10 @@ struct RequestInput {
 }
 
 struct RequestExpansion;
-struct ExpandRequests;
-
-impl System for RequestExpansion {
-    type Input = RequestInput;
-    type Passes = gpu_passes![ExpandRequests];
-}
 
 #[cube]
-impl GpuPass<RequestInput> for ExpandRequests {
-    type Output = ();
+impl Kernel for RequestExpansion {
+    type Input = RequestInput;
 
     fn execute(mut input: RequestInput) {
         let id = ABSOLUTE_POS;
@@ -171,9 +149,10 @@ impl GpuPass<RequestInput> for ExpandRequests {
                 }
             }
             RequestStage::Scatter => {
-                if id < input.records.len() / 3 {
-                    let actor = input.records[id * 3] as usize;
-                    input.requests[actor] = input.records[id * 3 + 1];
+                if id < input.records.len() / PendingRecord::WORDS {
+                    let record = RecordView::at(&input.records, id * PendingRecord::WORDS);
+                    let actor = record.number(PendingRecord::ACTOR) as usize;
+                    input.requests[actor] = record.number(PendingRecord::REQUEST);
                 }
             }
         }
@@ -204,12 +183,6 @@ struct RecordCompactionInput {
 
 struct RecordCompaction;
 pub(in crate::simulation) struct CountRecords;
-struct WriteRecords;
-
-impl System for RecordCompaction {
-    type Input = RecordCompactionInput;
-    type Passes = gpu_passes![WriteRecords];
-}
 
 #[cube]
 impl GpuPass<ProposedRecord> for CountRecords {
@@ -233,8 +206,8 @@ impl GpuPass<ProposedRecord> for CountRecords {
 }
 
 #[cube]
-impl GpuPass<RecordCompactionInput> for WriteRecords {
-    type Output = ();
+impl Kernel for RecordCompaction {
+    type Input = RecordCompactionInput;
 
     fn execute(mut input: RecordCompactionInput) {
         write_records(
@@ -258,16 +231,18 @@ fn write_records(requests: &[u32], births: &[u32], scratch: &mut [u32], output: 
         if CUBE_POS > 0 {
             slot += scratch[count + CUBE_POS - 1];
         }
-        let base = slot as usize * 3 + 1;
-        output[base] = actor as u32;
-        output[base + 1] = requests[actor];
-        output[base + 2] = births[actor];
+        let mut record =
+            RecordViewMut::at(output, slot as usize * PendingRecord::WORDS + COUNT_WORDS);
+        record.set_number(PendingRecord::ACTOR, actor as u32);
+        record.set_number(PendingRecord::REQUEST, requests[actor]);
+        record.set_number(PendingRecord::BIRTH, births[actor]);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::system::{Pipeline, gpu_passes};
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
@@ -275,13 +250,9 @@ mod tests {
         records: RecordCountBuffers,
     }
 
-    struct PendingCounting;
     struct LoadRequest;
 
-    impl System for PendingCounting {
-        type Input = RequestsInput;
-        type Passes = gpu_passes![LoadRequest, CountRecords];
-    }
+    type PendingCounting = Pipeline<RequestsInput, gpu_passes![LoadRequest, CountRecords]>;
 
     #[cube]
     impl GpuPass<RequestsInput> for LoadRequest {
@@ -302,7 +273,7 @@ mod tests {
     #[test]
     fn pending_records_preserve_sparse_actor_order_and_partial_workgroups_on_gpu() -> Result<()> {
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::simulation::tests::device(workgroup)?.metered();
         for scan in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for (count, period) in [
                 (1, 7),
@@ -330,7 +301,7 @@ mod tests {
                     .filter(|&actor| requests[actor] > 0 || births[actor] > 0)
                     .map(|actor| PendingRecord {
                         actor: actor as u32,
-                        request: requests[actor],
+                        request: RequestWord::from_bits(requests[actor]),
                         birth: births[actor],
                     })
                     .collect::<Vec<_>>();
@@ -342,8 +313,7 @@ mod tests {
                 let output = device.tensor(&vec![u32::MAX; count * 3 + 1]);
                 PendingCounting::launch(
                     &device,
-                    device.count(count),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
                     RequestsInputLaunch {
                         requests: requests.buffer_arg(),
                         records: RecordCountBuffersLaunch {
@@ -353,6 +323,7 @@ mod tests {
                         },
                     },
                 );
+                let before = device.readbacks.bytes();
                 let actual = PendingRecords::read(
                     &device,
                     RecordBuffers {
@@ -363,12 +334,12 @@ mod tests {
                     &output,
                 )?;
                 assert_eq!(actual.records, expected, "{workgroup} {scan:?} {count}");
-                let minimum = match (&device.cube, count) {
-                    (cubecl::Device::Metal(_), 4096..) => count / 64,
+                let minimum = match (device.capabilities.backend, count) {
+                    (Backend::Metal, 4096..) => count / 64,
                     _ => 0,
                 };
                 assert_eq!(
-                    actual.readback_bytes,
+                    device.readbacks.bytes() - before,
                     (1 + expected.len().max(minimum) * 3) as u64 * 4
                 );
                 let expanded = upload_requests(&device, &actual.records, count + 3);

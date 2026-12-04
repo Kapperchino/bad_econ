@@ -1,6 +1,5 @@
 use super::*;
 
-const LOCAL_SHOPS: u32 = orders::SEARCH_REQUEST_FIELDS as u32 - 4;
 pub(in crate::simulation) const LOCAL_SIDE: u32 = 128;
 
 #[cube]
@@ -13,7 +12,7 @@ fn tile(config: &EconomyConfig, actors: &ActorTable<'_>, buyer: u32) -> u32 {
 pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &[u32], buyer: u32) -> u32 {
     let config = economy.ledger.config;
     let cell = tile(config, &economy.actors, buyer);
-    searches[(comptime!(LOCAL_SHOPS) * config.actors + cell) as usize]
+    Columns::<InputColumn>::new(searches, config.actors).get(InputColumn::LocalShops, cell)
 }
 
 #[cube]
@@ -23,16 +22,20 @@ pub(super) fn index_pickups(input: &mut SearchInput) {
     let width = ceildiv(config.map_size, comptime!(LOCAL_SIDE));
     let side = ceildiv(config.map_size, width);
     if cell < side * side {
-        let base = config.query_members();
-        let first = input.spatial[(base + config.actors + cell) as usize];
-        let end = input.spatial[(base + config.actors + cell + 1) as usize];
+        let tiles = QueryTiles::new(&input.spatial, config);
+        let first = tiles.start(cell);
+        let end = tiles.end(cell);
         let ledger = Ledger::new(&mut input.state, config);
         let mut mask = 0u32;
         for offset in 0..min(end - first, comptime!(GRAIN_MARKET_QUOTES)) {
-            let seller = input.spatial[(base + end - 1 - offset) as usize];
+            let seller = tiles.member(end - 1 - offset);
             mask |= u32::cast_from(pricing::shop(&ledger, seller)) << offset;
         }
-        input.searches[(comptime!(LOCAL_SHOPS) * config.actors + cell) as usize] = mask;
+        ColumnsMut::<InputColumn>::new(&mut input.searches, config.actors).set(
+            InputColumn::LocalShops,
+            cell,
+            mask,
+        );
     }
 }
 
@@ -50,36 +53,24 @@ pub(in crate::simulation::economy) fn staple(
     let config = economy.ledger.config;
     let actors = &economy.actors;
     let good = parameters.traded_good();
-    let mut proposal = MarketProposal {
-        peer: NO_ACTOR,
-        quantity: zero(),
-        trip: 0,
-    };
+    let mut proposal = MarketProposal::none();
     let dealer = pricing::distributor(&economy.ledger, buyer);
     if dealer
-        && (good == Good::Grain as u32
-            || (good == Good::Bread as u32 && comptime!(config.home_mode == Feature::Enabled))
+        && (good == good_word(Good::Grain)
+            || (good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Enabled))
             || (comptime!(matches!(
                 config.commercial_networks,
                 crate::domain::enterprise::CommercialNetworks::Enabled
-            )) && good != Good::Construction as u32
-                && good != Good::Housing as u32
-                && good != Good::Railway as u32))
+            )) && good != good_word(Good::Construction)
+                && good != good_word(Good::Housing)
+                && good != good_word(Good::Railway)))
     {
         let seller = market::farm_offers::sender(config, buyer, parameters.settlement_rotation);
         if seller < config.actors {
             let trip = actors.distance(buyer, seller);
-            let offer = OfferRequest {
-                buyer,
-                seller,
-                trip,
-                buyer_access: BuyerLocation::new(actors, config, buyer).access,
-                demand: BuyerDemand {
-                    wanted,
-                    purchasing_power: cash,
-                },
-            }
-            .evaluate(economy, control, parameters);
+            let offer =
+                OfferRequest::located(economy, buyer, seller, trip, BuyerDemand::new(wanted, cash))
+                    .evaluate(economy, control, parameters);
             if offer.eligible {
                 proposal.peer = seller;
                 proposal.quantity = offer.quantity;
@@ -93,32 +84,29 @@ pub(in crate::simulation::economy) fn staple(
                 && config.home_mode == Feature::Enabled
                 && config.economy == crate::domain::Economy::Industrial
         )
-        && (good == Good::Grain as u32 || good == Good::Flour as u32)
+        && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
     {
-        let base = config.query_members();
+        let tiles = QueryTiles::new(spatial, config);
         let tile = tile(config, actors, buyer);
-        let first = spatial[(base + config.actors + tile) as usize];
-        let end = spatial[(base + config.actors + tile + 1) as usize];
+        let first = tiles.start(tile);
+        let end = tiles.end(tile);
         let count = end - first;
         let mut remaining = candidates;
         while remaining.trailing_zeros() < min(count, GRAIN_MARKET_QUOTES)
             && proposal.peer == NO_ACTOR
         {
             let slot = end - 1 - remaining.trailing_zeros();
-            let seller = spatial[(base + slot) as usize];
+            let seller = tiles.member(slot);
             if actors.distance(buyer, seller) == 0
                 && super::super::indexing::discoverable(economy, parameters, seller)
             {
-                let offer = OfferRequest {
+                let offer = OfferRequest::located(
+                    economy,
                     buyer,
                     seller,
-                    trip: 0,
-                    buyer_access: BuyerLocation::new(actors, config, buyer).access,
-                    demand: BuyerDemand {
-                        wanted,
-                        purchasing_power: cash,
-                    },
-                }
+                    0u32,
+                    BuyerDemand::new(wanted, cash),
+                )
                 .evaluate(economy, control, parameters);
                 if offer.eligible {
                     proposal.peer = seller;
@@ -131,26 +119,23 @@ pub(in crate::simulation::economy) fn staple(
     proposal
 }
 
-const SHOP_MASKS: u32 = 7;
-
 #[cube]
 pub(super) fn index_staple_shops(input: &mut SearchInput) {
     let member = grid_position() as u32;
     let config = &input.config;
-    let cells = config.spatial_side * config.spatial_side;
-    let count = input.spatial[cells as usize];
+    let sellers = SpatialView::new(&input.spatial, config);
+    let count = sellers.seller_count();
     let mut listed = false;
     let mut stocked = false;
     if member < count {
-        let seller = input.spatial[(cells + 1 + member) as usize];
+        let seller = sellers.seller(member);
         let economy = EconomyView::new(&mut input.state, &input.actors, config);
         let supply = index::Supply::new(&economy, seller, input.parameters.traded_good());
         supply.store(&mut input.scratch, member);
         if pricing::shop(&economy.ledger, seller) {
-            input.searches[(index::HOUSEHOLD_X_FIELD * config.actors + member) as usize] =
-                economy.actors.x(seller);
-            input.searches[(index::HOUSEHOLD_Y_FIELD * config.actors + member) as usize] =
-                economy.actors.y(seller);
+            let mut shops = ColumnsMut::<ShopColumn>::new(&mut input.searches, config.actors);
+            shops.set(ShopColumn::X, member, economy.actors.x(seller));
+            shops.set(ShopColumn::Y, member, economy.actors.y(seller));
             stocked = supply.quote > 0 && supply.offered;
             listed = stocked || (supply.quote > 0 && supply.producer);
         }
@@ -158,7 +143,8 @@ pub(super) fn index_staple_shops(input: &mut SearchInput) {
     let listed_mask = plane_ballot(listed).extract(0usize);
     let stocked_mask = plane_ballot(stocked).extract(0usize);
     if UNIT_POS_PLANE == 0 && member < count {
-        let slot = (SHOP_MASKS * config.actors + 2 * (member / 32)) as usize;
+        let slot =
+            column_word::<ShopColumn>(ShopColumn::Masks, config.actors, 2 * (member / 32)) as usize;
         input.searches[slot] = listed_mask;
         input.searches[slot + 1] = stocked_mask;
     }
@@ -171,13 +157,14 @@ impl SearchInput {
         let economy = EconomyView::new(&mut self.state, &self.actors, config);
         let demand = BuyerDemand::load(&self.searches, config.actors, buyer);
         let location = BuyerLocation::new(&economy.actors, config, buyer);
+        let stores = SpatialView::single_cell(&self.spatial, config);
         let first = supplier_start(&economy, &self.spatial, &self.parameters, 0);
-        let end = self.spatial[1usize];
+        let end = stores.seller_count();
         let count = end - first;
         let limit = supplier_samples(config, &self.parameters, count);
         let base = buyer as usize * ProposalLayout::WORDS;
         let existing = self.proposals[base + ProposalLayout::ACTOR];
-        let mut best = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut best = max_word();
         if existing != NO_ACTOR {
             let terms = household_production::TradeFields::new(
                 &economy.actors,
@@ -190,26 +177,28 @@ impl SearchInput {
         let mut member = first + (self.parameters.settlement_rotation + buyer) % max(count, 1);
         let mut quotes = 0u32;
         let mut inspected = 0u32;
-        let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
-        let mut empty = u32::new(comptime!(i64::from(NO_ACTOR)));
-        let mut empty_price = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut chosen = no_actor();
+        let mut empty = no_actor();
+        let mut empty_price = max_word();
         while inspected < limit && quotes < self.parameters.supplier_limit() {
             let width = min(min(32 - member % 32, end - member), limit - inspected);
-            let mask = SHOP_MASKS * config.actors
-                + 2 * (member / 32)
-                + u32::cast_from(existing != NO_ACTOR || chosen != NO_ACTOR);
+            let mask = column_word::<ShopColumn>(
+                ShopColumn::Masks,
+                config.actors,
+                2 * (member / 32) + u32::cast_from(existing != NO_ACTOR || chosen != NO_ACTOR),
+            );
             let mut candidates =
                 (self.searches[mask as usize] >> (member % 32)) & (u32::MAX >> (32 - width));
             while candidates != 0 && quotes < self.parameters.supplier_limit() {
                 let next = member + candidates.trailing_zeros();
-                let x = self.searches[(index::HOUSEHOLD_X_FIELD * config.actors + next) as usize];
-                let y = self.searches[(index::HOUSEHOLD_Y_FIELD * config.actors + next) as usize];
-                let trip = max(location.x, x) - min(location.x, x) + max(location.y, y)
-                    - min(location.y, y);
+                let shops = Columns::<ShopColumn>::new(&self.searches, config.actors);
+                let x = shops.get(ShopColumn::X, next);
+                let y = shops.get(ShopColumn::Y, next);
+                let trip = location.distance_to(x, y);
                 let supply = index::Supply::load(&self.scratch, next);
                 if trip <= config.search_radius
                     && !lt(demand.purchasing_power, ticks(supply.quote, 0))
-                    && self.spatial[(2 + next) as usize] != buyer
+                    && stores.seller(next) != buyer
                 {
                     if supply.offered {
                         quotes += 1;
@@ -229,7 +218,7 @@ impl SearchInput {
         }
         let selected = select(chosen == NO_ACTOR && existing == NO_ACTOR, empty, chosen);
         if selected != NO_ACTOR {
-            let peer = self.spatial[(2 + selected) as usize];
+            let peer = stores.seller(selected);
             let supply = index::Supply::load(&self.scratch, selected);
             let affordable = minimum(demand.wanted, divide(demand.purchasing_power, supply.quote));
             MarketProposal {
@@ -248,7 +237,7 @@ impl SearchInput {
 
 #[cube]
 impl SearchInput {
-    pub(super) fn collect_local(&mut self) {
+    pub(super) fn collect_local(&mut self, #[comptime] collection: LocalCollection) {
         let count = self.control[SEARCHES_WORD].load();
         let mut group = grid_cube() as u32;
         while group < ceildiv(count, CUBE_DIM) {
@@ -257,15 +246,13 @@ impl SearchInput {
             let mut matched = 0u32;
             let mut unmatched = 0u32;
             if job < count {
-                buyer = self.searches[job as usize];
-                let household = ActorTable::new(&self.actors)
-                    .kind(buyer)
-                    .is(comptime!(ActorKind::Household));
+                buyer = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
+                    .get(SearchColumn::Jobs, job);
+                let household = ActorTable::new(&self.actors).kind(buyer).is_household();
                 let dealer =
                     pricing::distributor(&Ledger::new(&mut self.state, &self.config), buyer);
-                let pickup = comptime!(self.program.stage == SearchStage::CollectStaple)
-                    && household
-                    && !dealer;
+                let pickup =
+                    comptime!(collection == LocalCollection::Staple) && household && !dealer;
                 if pickup {
                     self.household_staple(buyer);
                 }
@@ -282,7 +269,7 @@ impl SearchInput {
                             buyer,
                             seller,
                             trip,
-                            buyer_access: self.config.railway.access[buyer as usize * 2 + 1],
+                            buyer_access: rail_access(&self.config, buyer),
                         };
                         if delivery.may_book(&self.config) {
                             self.control[INPUT_RAIL_WORD].store(1);
@@ -315,8 +302,11 @@ impl SearchInput {
             sync_cube();
             if unmatched != 0 {
                 let slot = *missing + (prefix.inclusive & 0xffff) - 1;
-                self.searches[(comptime!(UNMATCHED_FIELD) * self.config.actors + slot) as usize] =
-                    buyer;
+                ColumnsMut::<InputColumn>::new(&mut self.searches, self.config.actors).set(
+                    InputColumn::Unmatched,
+                    slot,
+                    buyer,
+                );
             }
             if comptime!(matches!(
                 self.program.collection,
@@ -327,9 +317,11 @@ impl SearchInput {
                 if comptime!(self.program.collection == OrderCollection::InputQueue)
                     || slot < comptime!(sorting::INPUT_TILE as u32)
                 {
-                    self.searches
-                        [(comptime!(INPUT_BUYERS_FIELD) * self.config.actors + slot) as usize] =
-                        buyer;
+                    ColumnsMut::<InputColumn>::new(&mut self.searches, self.config.actors).set(
+                        InputColumn::InputBuyers,
+                        slot,
+                        buyer,
+                    );
                 }
             }
             sync_cube();

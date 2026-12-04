@@ -1,4 +1,6 @@
-use super::{Good, State};
+use super::codes::{WordCode, word_codes};
+use super::policy::policy_document;
+use super::{Field, Good, PerMille, State};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -7,13 +9,25 @@ pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
 pub const EXPOSURE_SCALE: u32 = 1000;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DeathCause {
     Background = 1,
     Occupational = 2,
     Famine = 3,
     Cold = 4,
+}
+}
+
+impl DeathCause {
+    pub const fn field(self) -> Field {
+        match self {
+            Self::Background => Field::BackgroundDeaths,
+            Self::Occupational => Field::OccupationalDeaths,
+            Self::Famine => Field::FamineDeaths,
+            Self::Cold => Field::ColdDeaths,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,11 +36,12 @@ pub enum LivingState {
     Deceased { day: u64, cause: DeathCause },
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Sex {
-    Female,
-    Male,
+    Female = 0,
+    Male = 1,
+}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,23 +70,25 @@ pub struct Person {
     pub birth_cooldown: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct MortalityProfile {
-    pub version: u32,
-    pub name: String,
-    pub sources: Vec<String>,
-    pub background_annual_ppm: [u32; 5],
-    #[serde(deserialize_with = "super::industry::goods_array")]
-    pub occupational_annual_ppm: [u32; Good::COUNT],
-    pub reference_work_minutes_per_year: u32,
-    pub famine_daily_ppm_at_thirty_days: u32,
-    pub famine_vulnerability_per_mille: [u32; 5],
-    pub exposure_recovery_per_day: u32,
-    #[serde(default = "default_cold_daily_ppm")]
-    pub cold_daily_ppm_at_seven_days: u32,
-    #[serde(default = "default_cold_vulnerability")]
-    pub cold_vulnerability_per_mille: [u32; 5],
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "MortalityDocument")]
+    pub struct MortalityProfile from #[serde(deny_unknown_fields)] MortalityDocument {
+        pub version: u32,
+        pub name: String,
+        pub sources: Vec<String>,
+        pub background_annual_ppm: [u32; 5],
+        #[serde(deserialize_with = "super::industry::goods_array")]
+        pub occupational_annual_ppm: [u32; Good::COUNT],
+        pub reference_work_minutes_per_year: u32,
+        pub famine_daily_ppm_at_thirty_days: u32,
+        pub famine_vulnerability_per_mille: [u32; 5],
+        pub exposure_recovery_per_day: u32,
+        #[serde(default = "default_cold_daily_ppm")]
+        pub cold_daily_ppm_at_seven_days: u32,
+        #[serde(default = "default_cold_vulnerability")]
+        pub cold_vulnerability_per_mille: [u32; 5],
+    }
 }
 
 fn default_cold_daily_ppm() -> u32 {
@@ -103,8 +120,11 @@ impl Default for MortalityProfile {
     }
 }
 
-impl MortalityProfile {
-    pub fn new(profile: Self) -> Result<Self> {
+impl TryFrom<MortalityDocument> for MortalityProfile {
+    type Error = anyhow::Error;
+
+    fn try_from(document: MortalityDocument) -> Result<Self> {
+        let profile = document.policy();
         let admitted = [
             profile.version == 1,
             !profile.name.is_empty(),
@@ -139,19 +159,21 @@ impl MortalityProfile {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DemographicPolicy {
-    pub initial_household_members: u32,
-    pub minimum_work_age_years: u32,
-    pub retirement_age_years: u32,
-    pub annual_births_per_million_fertile_women: u32,
-    pub birth_spacing_days: u32,
-    pub food_requirement_per_mille: [u32; 5],
-    pub work_food_per_mille: u32,
-    pub mortality: MortalityProfile,
-    #[serde(default)]
-    pub people: Vec<PersonSeed>,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "DemographicDocument")]
+    pub struct DemographicPolicy from #[serde(deny_unknown_fields)] DemographicDocument {
+        pub initial_household_members: u32,
+        pub minimum_work_age_years: u32,
+        pub retirement_age_years: u32,
+        pub annual_births_per_million_fertile_women: u32,
+        pub birth_spacing_days: u32,
+        pub food_requirement_per_mille: [u32; 5],
+        pub work_food_per_mille: PerMille,
+        pub mortality: MortalityProfile,
+        #[serde(default)]
+        pub people: Vec<PersonSeed>,
+    }
 }
 
 impl Default for DemographicPolicy {
@@ -163,16 +185,18 @@ impl Default for DemographicPolicy {
             annual_births_per_million_fertile_women: 120_000,
             birth_spacing_days: 365,
             food_requirement_per_mille: [400, 700, 1000, 1000, 900],
-            work_food_per_mille: 250,
+            work_food_per_mille: PerMille::literal(250),
             mortality: MortalityProfile::default(),
             people: Vec::new(),
         }
     }
 }
 
-impl DemographicPolicy {
-    pub fn new(mut policy: Self) -> Result<Self> {
-        policy.mortality = MortalityProfile::new(policy.mortality)?;
+impl TryFrom<DemographicDocument> for DemographicPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: DemographicDocument) -> Result<Self> {
+        let policy = document.policy();
         let valid = [
             (1..=8).contains(&policy.initial_household_members),
             (10..=30).contains(&policy.minimum_work_age_years),
@@ -183,7 +207,6 @@ impl DemographicPolicy {
                 .food_requirement_per_mille
                 .iter()
                 .all(|&need| (1..=2000).contains(&need)),
-            policy.work_food_per_mille <= 1000,
         ];
         match valid.into_iter().all(std::convert::identity) {
             true => Ok(policy),
@@ -192,6 +215,9 @@ impl DemographicPolicy {
             )),
         }
     }
+}
+
+impl DemographicPolicy {
     pub(super) fn cohort_band(&self, age_days: u32) -> usize {
         let years = age_days / DAYS_PER_YEAR;
         match years {
@@ -203,11 +229,11 @@ impl DemographicPolicy {
         }
     }
     pub fn initial(&self, state: &State) -> Result<Vec<Person>> {
-        let seeds = match self.people.is_empty() {
-            true => state
+        let seeds = match self.people.as_slice() {
+            [] => state
                 .actors
                 .iter()
-                .filter(|actor| actor.kind == 0)
+                .filter(|actor| actor.kind.is_household())
                 .map(|actor| actor.identity)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -229,7 +255,7 @@ impl DemographicPolicy {
                     })
                 })
                 .collect(),
-            false => self.people.clone(),
+            people => people.to_vec(),
         };
         self.from_seeds(state, seeds)
     }
@@ -238,7 +264,7 @@ impl DemographicPolicy {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| {
                 (
                     actor.identity,
@@ -285,25 +311,19 @@ impl DemographicPolicy {
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Occupation {
-    Farmer,
-    WageWorker,
-    Owner,
-    Unemployed,
-    Dependent,
-    OtherAdult,
+    Farmer = 0,
+    WageWorker = 1,
+    Owner = 2,
+    Unemployed = 3,
+    Dependent = 4,
+    OtherAdult = 5,
 }
+}
+
 impl Occupation {
-    pub const ALL: [Self; 6] = [
-        Self::Farmer,
-        Self::WageWorker,
-        Self::Owner,
-        Self::Unemployed,
-        Self::Dependent,
-        Self::OtherAdult,
-    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Farmer => "Farmers",
@@ -374,9 +394,9 @@ impl PopulationObservation {
         policy: &DemographicPolicy,
         is_cohort: impl Fn(usize) -> bool,
     ) -> Self {
-        match state.people.is_empty() {
-            true => CohortPopulation::observation(state),
-            false => Self::individual_observation(state, policy, is_cohort),
+        match state.people.as_slice() {
+            [] => CohortPopulation::observation(state),
+            _ => Self::individual_observation(state, policy, is_cohort),
         }
     }
 
@@ -404,11 +424,11 @@ impl PopulationObservation {
                         let selected = state.get(super::Field::Worker, household) == index as u64;
                         let participant = selected || is_cohort(household);
                         let owner = state
-                            .get(super::Field::InvestmentFirm, household)
-                            .checked_sub(1)
+                            .assigned(super::Field::InvestmentFirm, household)
+                            .row()
                             .filter(|&firm| {
-                                state.get(super::Field::EnterpriseStatus, firm as usize)
-                                    < super::enterprise::EnterpriseState::Closed as u64
+                                state.get(super::Field::EnterpriseStatus, firm)
+                                    < u64::from(super::enterprise::EnterpriseState::Closed)
                             })
                             .is_some();
                         let category = match () {
@@ -433,7 +453,7 @@ impl PopulationObservation {
                         observation.dependents += u64::from(category == Occupation::Dependent);
                     }
                     LivingState::Deceased { cause, .. } => {
-                        observation.deaths[cause as usize - 1] += 1
+                        observation.deaths[cause.word() as usize - 1] += 1
                     }
                 }
                 observation.work_minutes += u64::from(person.work_minutes);
@@ -467,7 +487,9 @@ impl<'a> PersonRegistry<'a> {
             identities.insert(person.identity)
                 && person.identity > 0
                 && person.identity < state.next_identity
-                && actors.get(&person.household) == Some(&0)
+                && actors
+                    .get(&person.household)
+                    .is_some_and(|kind| kind.is_household())
                 && person.age_days <= 150 * DAYS_PER_YEAR
                 && person.fatigue <= 1000
                 && person.work_minutes <= 1440
@@ -475,7 +497,7 @@ impl<'a> PersonRegistry<'a> {
                 && person.cold_exposure <= 365_000
                 && person
                     .employer
-                    .is_none_or(|identity| actors.get(&identity).is_some_and(|&kind| kind > 0))
+                    .is_none_or(|identity| actors.get(&identity).is_some_and(|kind| kind.is_firm()))
                 && living_state
         });
         match valid
@@ -569,12 +591,7 @@ impl CohortPopulation {
                     }
                 }
                 LivingState::Deceased { cause, .. } => {
-                    let field = [
-                        BackgroundDeaths,
-                        OccupationalDeaths,
-                        FamineDeaths,
-                        ColdDeaths,
-                    ][cause as usize - 1];
+                    let field = cause.field();
                     state.set(field, row, state.get(field, row) + 1);
                 }
             }
@@ -601,15 +618,10 @@ impl CohortPopulation {
                 .into_iter()
                 .map(|field| u128::from(state.get(field, row)))
                 .sum::<u128>();
-            let deaths = [
-                BackgroundDeaths,
-                OccupationalDeaths,
-                FamineDeaths,
-                ColdDeaths,
-            ]
-            .into_iter()
-            .map(|field| u128::from(state.get(field, row)))
-            .sum::<u128>();
+            let deaths = DeathCause::ALL
+                .into_iter()
+                .map(|cause| u128::from(state.get(cause.field(), row)))
+                .sum::<u128>();
             let born = u128::from(state.get(CohortBirths, row));
             let valid = state.people.is_empty()
                 && living == u128::from(state.get(LivingMembers, row))
@@ -618,7 +630,7 @@ impl CohortPopulation {
                     .zip(FEMALE_FIELDS)
                     .all(|(age, female)| state.get(female, row) <= state.get(age, row))
                 && state.get(RecoveringMothers, row) <= state.get(FemaleYoungAdults, row)
-                && (actor.kind == 0 || living + deaths + born == 0)
+                && (actor.kind.is_household() || living + deaths + born == 0)
                 && state.get(CohortColdExposure, row) <= 365_000
                 && state.get(CohortFamineExposure, row) <= 365_000;
             if !valid {
@@ -652,7 +664,7 @@ impl CohortPopulation {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
         {
             let value = |field| state.get(field, row);
             let living = value(LivingMembers);
@@ -660,15 +672,17 @@ impl CohortPopulation {
             let dependents = living - adults;
             let owner = u64::from(
                 adults > 0
-                    && value(InvestmentFirm).checked_sub(1).is_some_and(|firm| {
-                        state.get(EnterpriseStatus, firm as usize)
-                            < super::enterprise::EnterpriseState::Closed as u64
-                    }),
+                    && state
+                        .assigned(InvestmentFirm, row)
+                        .row()
+                        .is_some_and(|firm| {
+                            state.get(EnterpriseStatus, firm)
+                                < u64::from(super::enterprise::EnterpriseState::Closed)
+                        }),
             );
-            let farmers = if value(LandPlots) > 0 {
-                adults - owner
-            } else {
-                0
+            let farmers = match value(LandPlots) {
+                0 => 0,
+                _ => adults - owner,
             };
             let paid = value(Employed).min(adults - owner - farmers);
             let counts = [
@@ -685,13 +699,8 @@ impl CohortPopulation {
             total.living += living;
             total.dependents += dependents;
             total.births += value(CohortBirths);
-            for (sum, field) in total.deaths.iter_mut().zip([
-                BackgroundDeaths,
-                OccupationalDeaths,
-                FamineDeaths,
-                ColdDeaths,
-            ]) {
-                *sum += value(field);
+            for (sum, cause) in total.deaths.iter_mut().zip(DeathCause::ALL) {
+                *sum += value(cause.field());
             }
             total.work_minutes += value(Hours) + value(HomeMinutes) + value(CartageMinutes);
             total.famine_exposure += living * value(CohortFamineExposure);

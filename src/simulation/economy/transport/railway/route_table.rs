@@ -1,172 +1,241 @@
 use super::*;
 
 #[cube]
+fn row_cell(row: u32, node: u32) -> usize {
+    (row + node * RouteCell::WORDS as u32) as usize
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct RouteCandidate {
+    node: u32,
+    distance: u32,
+    foreign: u32,
+}
+
+#[cube]
+impl RouteCandidate {
+    fn none(nodes: u32) -> RouteCandidate {
+        RouteCandidate {
+            node: u32::cast_from(nodes),
+            distance: u32::new(comptime!(i64::from(UNREACHABLE))),
+            foreign: u32::new(comptime!(i64::from(UNREACHABLE))),
+        }
+    }
+
+    fn consider(&mut self, routes: &[u32], cell: usize, node: u32) {
+        let foreign = routes[cell + RouteCell::FOREIGN];
+        let distance = routes[cell + RouteCell::DISTANCE];
+        let improve = routes[cell + RouteCell::SETTLED] == 0
+            && (foreign < self.foreign || foreign == self.foreign && distance < self.distance);
+        self.node = select(improve, node, self.node);
+        self.distance = select(improve, distance, self.distance);
+        self.foreign = select(improve, foreign, self.foreign);
+    }
+
+    fn plane_nearest(&self) -> RouteCandidate {
+        let foreign = plane_min(self.foreign);
+        let distance = plane_min(select(self.foreign == foreign, self.distance, u32::MAX));
+        let node = plane_min(select(
+            self.foreign == foreign && self.distance == distance,
+            self.node,
+            u32::MAX,
+        ));
+        RouteCandidate {
+            node,
+            distance,
+            foreign,
+        }
+    }
+}
+
+#[cube]
 impl RailNetwork {
     pub(super) fn mark_dirty_carriers(&mut self, levels: &LedgerColumn<'_>) {
         let companies = self.company_count;
-        let base = companies as usize * COMPANY_WORDS;
+        let cache = RouteCacheWords::new(companies);
         let carrier = CUBE_POS as u32;
-        let mut affected = self.companies[base] == comptime!(RouteCacheState::Unknown as u32);
+        let mut affected = Code::<RouteCacheState>::load(self.companies[cache.routes()])
+            .is(RouteCacheState::Unknown);
         let mut owner = UNIT_POS;
         while owner < companies && !affected {
-            let firm = self.companies[owner as usize * COMPANY_WORDS];
+            let firm = self.company(owner, CompanyRecord::FIRM);
             let operating = levels.number(firm);
-            let cached = self.companies[base + 2 + owner as usize];
-            affected = cached != operating
-                && self.access_rights[(carrier * companies + owner) as usize] > 0;
+            let cached = self.companies[cache.operating(owner)];
+            affected = cached != operating && self.shares_track(carrier, owner);
             owner += CUBE_DIM;
         }
         let changed =
             parallel::reduce::<u32>(u32::cast_from(affected), comptime!(Reduction::Maximum));
         if UNIT_POS == 0 && carrier < companies {
-            self.companies[base + 2 + companies as usize + carrier as usize] = select(
+            self.companies[cache.carrier(carrier)] = select(
                 changed > 0,
-                comptime!(RouteCacheState::Dirty as u32),
-                comptime!(RouteCacheState::Clean as u32),
+                code_word::<RouteCacheState>(RouteCacheState::Dirty),
+                code_word::<RouteCacheState>(RouteCacheState::Clean),
             );
         }
     }
 
     pub(super) fn prepare_routes(&mut self, levels: &LedgerColumn<'_>) {
         let companies = self.company_count;
-        let base = companies as usize * COMPANY_WORDS;
+        let cache = RouteCacheWords::new(companies);
         let mut changed = 0u32;
         let mut owner = UNIT_POS;
         while owner < companies {
-            let firm = self.companies[owner as usize * COMPANY_WORDS];
-            self.companies[base + 2 + owner as usize] = levels.number(firm);
+            let firm = self.company(owner, CompanyRecord::FIRM);
+            self.companies[cache.operating(owner)] = levels.number(firm);
             changed |= u32::cast_from(
-                self.companies[base + 2 + companies as usize + owner as usize]
-                    == comptime!(RouteCacheState::Dirty as u32),
+                Code::<RouteCacheState>::load(self.companies[cache.carrier(owner)])
+                    .is(RouteCacheState::Dirty),
             );
             owner += CUBE_DIM;
         }
         let any = parallel::reduce::<u32>(changed, comptime!(Reduction::Maximum));
         if UNIT_POS == 0 {
-            self.companies[base] = select(
+            self.companies[cache.routes()] = select(
                 any > 0,
-                comptime!(RouteCacheState::Dirty as u32),
-                comptime!(RouteCacheState::Clean as u32),
+                code_word::<RouteCacheState>(RouteCacheState::Dirty),
+                code_word::<RouteCacheState>(RouteCacheState::Clean),
             );
             if any > 0 {
-                self.companies[base + 1] = comptime!(RouteCacheState::Dirty as u32);
+                self.companies[cache.quotes()] =
+                    code_word::<RouteCacheState>(RouteCacheState::Dirty);
             }
         }
     }
 
     pub(super) fn complete_quotes(&mut self) {
         if ABSOLUTE_POS == 0 {
-            let base = self.company_count as usize * COMPANY_WORDS;
-            self.companies[base + 1] = comptime!(RouteCacheState::Clean as u32);
+            let cache = RouteCacheWords::new(self.company_count);
+            self.companies[cache.quotes()] = code_word::<RouteCacheState>(RouteCacheState::Clean);
         }
     }
 
-    pub(super) fn route_cell(&self, carrier: u32, origin: u32, destination: u32) -> usize {
-        let nodes = self.nodes;
-        let mut row = carrier * nodes + origin;
-        if self.route_index != 0 {
-            row = self.station_companies[(self.route_index + row) as usize];
+    pub(super) fn quotes_stale(&self) -> bool {
+        let cache = RouteCacheWords::new(self.company_count);
+        self.companies[cache.quotes()] != code_word::<RouteCacheState>(RouteCacheState::Clean)
+    }
+
+    fn route_pair(&self, invocation: u32) -> u32 {
+        let mut pair = invocation;
+        match comptime!(self.indexing) {
+            RouteIndexing::Indexed => {
+                if invocation < self.route_rows {
+                    pair = self.indexed_pair(invocation);
+                }
+            }
+            RouteIndexing::Dense => (),
         }
-        (row * nodes + destination) as usize * ROUTE_WORDS
+        pair
+    }
+
+    fn carrier_dirty(&self, carrier: u32) -> bool {
+        let cache = RouteCacheWords::new(self.company_count);
+        let cached_carrier = min(carrier, self.company_count - 1);
+        Code::<RouteCacheState>::load(self.companies[cache.carrier(cached_carrier)])
+            .is(RouteCacheState::Dirty)
+    }
+
+    fn reset_route(&mut self, row: u32, node: u32, origin: u32) {
+        let cell = row_cell(row, node);
+        self.routes[cell + RouteCell::DISTANCE] = select(node == origin, 0, UNREACHABLE);
+        self.routes[cell + RouteCell::EDGE] = u32::MAX;
+        self.routes[cell + RouteCell::CARRIER] = ROAD;
+        self.routes[cell + RouteCell::FEE] = 0;
+        self.routes[cell + RouteCell::VISITS] = 0;
+        self.routes[cell + RouteCell::FOREIGN] = select(node == origin, 0, UNREACHABLE);
+    }
+
+    fn settle_route(&mut self, row: u32, node: u32) {
+        self.routes[row_cell(row, node) + RouteCell::SETTLED] = 1;
+    }
+
+    fn relax_route(
+        &mut self,
+        levels: &LedgerColumn<'_>,
+        row: u32,
+        carrier: u32,
+        origin: u32,
+        nearest: &RouteCandidate,
+        edge: u32,
+        from: u32,
+        to: u32,
+    ) {
+        let owner = self.segment(edge, SegmentRecord::OWNER);
+        let firm = self.company(owner, CompanyRecord::FIRM);
+        let operating = levels.number(firm);
+        let connected = self.shares_track(carrier, owner)
+            && (from == nearest.node || to == nearest.node)
+            && self.segment(edge, SegmentRecord::ORDINAL) < operating
+            && (nearest.node != origin || owner == carrier);
+        let target = select(from == nearest.node, to, from);
+        let destination = row_cell(row, target);
+        let distance = nearest.distance + self.segment(edge, SegmentRecord::LENGTH);
+        let foreign_owner = self.foreign_owner(owner, carrier);
+        let foreign =
+            nearest.foreign + select(foreign_owner, self.segment(edge, SegmentRecord::LENGTH), 0);
+        let improve = connected
+            && (foreign < self.routes[destination + RouteCell::FOREIGN]
+                || foreign == self.routes[destination + RouteCell::FOREIGN]
+                    && distance < self.routes[destination + RouteCell::DISTANCE]);
+        if improve {
+            self.routes[destination + RouteCell::DISTANCE] = distance;
+            self.routes[destination + RouteCell::EDGE] = edge;
+            self.routes[destination + RouteCell::CARRIER] = carrier;
+            self.routes[destination + RouteCell::FOREIGN] = foreign;
+        }
+    }
+
+    fn finish_route(&mut self, row: u32, node: u32, origin: u32, carrier: u32) {
+        let cell = row_cell(row, node);
+        if self.routes[cell + RouteCell::CARRIER] < self.company_count {
+            let traversal = FreightRoute {
+                days: 0,
+                fee: 0,
+                origin,
+                destination: node,
+                carrier,
+                foreign_distance: 0,
+            }
+            .traverse(&*self);
+            self.routes[cell + RouteCell::FEE] = traversal.fee;
+            self.routes[cell + RouteCell::VISITS] =
+                max(min(traversal.visits, max(traversal.segments, 1)), 1);
+        }
     }
 
     pub(super) fn rebuild_routes(&mut self, levels: &LedgerColumn<'_>) {
         let invocation = ABSOLUTE_POS as u32;
         let nodes = self.nodes;
-        let mut pair = invocation;
-        if self.route_index != 0 && invocation < self.route_rows {
-            pair = self.station_companies
-                [(self.route_index + nodes * self.company_count + invocation) as usize];
-        }
+        let pair = self.route_pair(invocation);
         let carrier = pair / max(nodes, 1);
-        let cache = self.company_count as usize * COMPANY_WORDS;
-        let cached_carrier = min(carrier, self.company_count - 1);
-        let dirty = self.companies
-            [cache + 2 + self.company_count as usize + cached_carrier as usize]
-            == comptime!(RouteCacheState::Dirty as u32);
+        let dirty = self.carrier_dirty(carrier);
         if invocation < self.route_rows && dirty {
             let origin = pair % nodes;
-            let row = invocation * nodes * ROUTE_WORDS as u32;
-            let incident_start = self.station_companies[nodes as usize];
+            let row = invocation * nodes * RouteCell::WORDS as u32;
+            let incidence = self.incidence();
             for node in 0..nodes {
-                let base = (row + node * ROUTE_WORDS as u32) as usize;
-                self.routes[base] = select(node == origin, 0, UNREACHABLE);
-                self.routes[base + 1] = u32::MAX;
-                self.routes[base + 2] = u32::MAX;
-                self.routes[base + 3] = 0;
-                self.routes[base + 4] = 0;
-                self.routes[base + 5] = select(node == origin, 0, UNREACHABLE);
+                self.reset_route(row, node, origin);
             }
             let mut remaining = u32::cast_from(nodes);
             while remaining > 0 {
-                let mut nearest = u32::cast_from(nodes);
-                let mut shortest = u32::new(comptime!(i64::from(UNREACHABLE)));
-                let mut least_foreign = u32::new(comptime!(i64::from(UNREACHABLE)));
+                let mut nearest = RouteCandidate::none(nodes);
                 for node in 0..nodes {
-                    let base = (row + node * ROUTE_WORDS as u32) as usize;
-                    let foreign = self.routes[base + 5];
-                    let distance = self.routes[base];
-                    let improve = self.routes[base + 4] == 0
-                        && (foreign < least_foreign
-                            || foreign == least_foreign && distance < shortest);
-                    nearest = select(improve, node, nearest);
-                    shortest = select(improve, distance, shortest);
-                    least_foreign = select(improve, foreign, least_foreign);
+                    nearest.consider(&self.routes, row_cell(row, node), node);
                 }
-                remaining = select(nearest < nodes, remaining - 1, 0);
-                if nearest < nodes {
-                    self.routes[(row + nearest * ROUTE_WORDS as u32 + 4) as usize] = 1;
-                    let start = self.station_companies[(incident_start + nearest) as usize];
-                    let end = self.station_companies[(incident_start + nearest + 1) as usize];
-                    for entry in start..end {
-                        let edge = self.station_companies[entry as usize];
-                        let base = edge as usize * SEGMENT_WORDS;
-                        let from = self.segments[base];
-                        let to = self.segments[base + 1];
-                        let owner = self.segments[base + 2];
-                        let firm = self.companies[owner as usize * COMPANY_WORDS];
-                        let operating = levels.number(firm);
-                        let connected =
-                            self.access_rights[(carrier * self.company_count + owner) as usize] > 0
-                                && (from == nearest || to == nearest)
-                                && self.segments[base + 4] < operating
-                                && (nearest != origin || owner == carrier);
-                        let target = select(from == nearest, to, from);
-                        let destination = (row + target * ROUTE_WORDS as u32) as usize;
-                        let distance = shortest + self.segments[base + 3];
-                        let foreign_owner = self.companies[owner as usize * COMPANY_WORDS + 3]
-                            != self.companies[carrier as usize * COMPANY_WORDS + 3];
-                        let foreign =
-                            least_foreign + select(foreign_owner, self.segments[base + 3], 0);
-                        let improve = connected
-                            && (foreign < self.routes[destination + 5]
-                                || foreign == self.routes[destination + 5]
-                                    && distance < self.routes[destination]);
-                        if improve {
-                            self.routes[destination] = distance;
-                            self.routes[destination + 1] = edge;
-                            self.routes[destination + 2] = carrier;
-                            self.routes[destination + 5] = foreign;
-                        }
+                remaining = select(nearest.node < nodes, remaining - 1, 0);
+                if nearest.node < nodes {
+                    self.settle_route(row, nearest.node);
+                    let incident = self.incident_segments(incidence, nearest.node);
+                    for entry in incident.start..incident.end {
+                        let edge = self.table_entry(entry);
+                        let from = self.segment(edge, SegmentRecord::FROM);
+                        let to = self.segment(edge, SegmentRecord::TO);
+                        self.relax_route(levels, row, carrier, origin, &nearest, edge, from, to);
                     }
                 }
             }
             for node in 0..nodes {
-                let base = (row + node * ROUTE_WORDS as u32) as usize;
-                if self.routes[base + 2] < self.company_count {
-                    let traversal = FreightRoute {
-                        days: 0,
-                        fee: 0,
-                        origin,
-                        destination: node,
-                        carrier,
-                        foreign_distance: 0,
-                    }
-                    .traverse(&*self);
-                    self.routes[base + 3] = traversal.fee;
-                    self.routes[base + 4] =
-                        max(min(traversal.visits, max(traversal.segments, 1)), 1);
-                }
+                self.finish_route(row, node, origin, carrier);
             }
         }
     }
@@ -175,101 +244,42 @@ impl RailNetwork {
         let invocation = ABSOLUTE_POS as u32 / comptime!(ROUTE_PLANE);
         let lane = UNIT_POS_PLANE;
         let nodes = self.nodes;
-        let mut pair = invocation;
-        if self.route_index != 0 && invocation < self.route_rows {
-            pair = self.station_companies
-                [(self.route_index + nodes * self.company_count + invocation) as usize];
-        }
+        let pair = self.route_pair(invocation);
         let carrier = pair / max(nodes, 1);
-        let cache = self.company_count as usize * COMPANY_WORDS;
-        let cached_carrier = min(carrier, self.company_count - 1);
-        let dirty = self.companies
-            [cache + 2 + self.company_count as usize + cached_carrier as usize]
-            == comptime!(RouteCacheState::Dirty as u32);
+        let dirty = self.carrier_dirty(carrier);
         if invocation < self.route_rows && dirty {
             let origin = pair % nodes;
-            let row = invocation * nodes * ROUTE_WORDS as u32;
-            let incident_start = self.station_companies[nodes as usize];
+            let row = invocation * nodes * RouteCell::WORDS as u32;
+            let incidence = self.incidence();
             let mut owned = lane;
             while owned < nodes {
-                let base = (row + owned * ROUTE_WORDS as u32) as usize;
-                self.routes[base] = select(owned == origin, 0, UNREACHABLE);
-                self.routes[base + 1] = u32::MAX;
-                self.routes[base + 2] = u32::MAX;
-                self.routes[base + 3] = 0;
-                self.routes[base + 4] = 0;
-                self.routes[base + 5] = select(owned == origin, 0, UNREACHABLE);
+                self.reset_route(row, owned, origin);
                 owned += comptime!(ROUTE_PLANE);
             }
             let mut remaining = u32::cast_from(nodes);
             while remaining > 0 {
-                let mut candidate = u32::cast_from(nodes);
-                let mut candidate_distance = u32::new(comptime!(i64::from(UNREACHABLE)));
-                let mut candidate_foreign = u32::new(comptime!(i64::from(UNREACHABLE)));
+                let mut candidate = RouteCandidate::none(nodes);
                 let mut node = lane;
                 while node < nodes {
-                    let base = (row + node * ROUTE_WORDS as u32) as usize;
-                    let foreign = self.routes[base + 5];
-                    let distance = self.routes[base];
-                    let improve = self.routes[base + 4] == 0
-                        && (foreign < candidate_foreign
-                            || foreign == candidate_foreign && distance < candidate_distance);
-                    candidate = select(improve, node, candidate);
-                    candidate_distance = select(improve, distance, candidate_distance);
-                    candidate_foreign = select(improve, foreign, candidate_foreign);
+                    candidate.consider(&self.routes, row_cell(row, node), node);
                     node += comptime!(ROUTE_PLANE);
                 }
-                let least_foreign = plane_min(candidate_foreign);
-                let shortest = plane_min(select(
-                    candidate_foreign == least_foreign,
-                    candidate_distance,
-                    u32::MAX,
-                ));
-                let nearest = plane_min(select(
-                    candidate_foreign == least_foreign && candidate_distance == shortest,
-                    candidate,
-                    u32::MAX,
-                ));
-                remaining = select(nearest < nodes, remaining - 1, 0);
-                if nearest < nodes {
-                    if nearest % comptime!(ROUTE_PLANE) == lane {
-                        self.routes[(row + nearest * ROUTE_WORDS as u32 + 4) as usize] = 1;
+                let nearest = candidate.plane_nearest();
+                remaining = select(nearest.node < nodes, remaining - 1, 0);
+                if nearest.node < nodes {
+                    if nearest.node % comptime!(ROUTE_PLANE) == lane {
+                        self.settle_route(row, nearest.node);
                     }
-                    let start = self.station_companies[(incident_start + nearest) as usize];
-                    let end = self.station_companies[(incident_start + nearest + 1) as usize];
-                    for entry in start..end {
-                        let edge = self.station_companies[entry as usize];
-                        let base = edge as usize * SEGMENT_WORDS;
-                        let from = self.segments[base];
-                        let to = self.segments[base + 1];
-                        let target = select(from == nearest, to, from);
+                    let incident = self.incident_segments(incidence, nearest.node);
+                    for entry in incident.start..incident.end {
+                        let edge = self.table_entry(entry);
+                        let from = self.segment(edge, SegmentRecord::FROM);
+                        let to = self.segment(edge, SegmentRecord::TO);
+                        let target = select(from == nearest.node, to, from);
                         if target % comptime!(ROUTE_PLANE) == lane {
-                            let owner = self.segments[base + 2];
-                            let firm = self.companies[owner as usize * COMPANY_WORDS];
-                            let operating = levels.number(firm);
-                            let connected = self.access_rights
-                                [(carrier * self.company_count + owner) as usize]
-                                > 0
-                                && (from == nearest || to == nearest)
-                                && self.segments[base + 4] < operating
-                                && (nearest != origin || owner == carrier);
-                            let destination = (row + target * ROUTE_WORDS as u32) as usize;
-                            let distance = shortest + self.segments[base + 3];
-                            let foreign_owner = self.companies
-                                [owner as usize * COMPANY_WORDS + 3]
-                                != self.companies[carrier as usize * COMPANY_WORDS + 3];
-                            let foreign = least_foreign
-                                + select(foreign_owner, self.segments[base + 3], 0);
-                            let improve = connected
-                                && (foreign < self.routes[destination + 5]
-                                    || foreign == self.routes[destination + 5]
-                                        && distance < self.routes[destination]);
-                            if improve {
-                                self.routes[destination] = distance;
-                                self.routes[destination + 1] = edge;
-                                self.routes[destination + 2] = carrier;
-                                self.routes[destination + 5] = foreign;
-                            }
+                            self.relax_route(
+                                levels, row, carrier, origin, &nearest, edge, from, to,
+                            );
                         }
                     }
                 }
@@ -277,21 +287,7 @@ impl RailNetwork {
             sync_plane_storage();
             let mut node = lane;
             while node < nodes {
-                let base = (row + node * ROUTE_WORDS as u32) as usize;
-                if self.routes[base + 2] < self.company_count {
-                    let traversal = FreightRoute {
-                        days: 0,
-                        fee: 0,
-                        origin,
-                        destination: node,
-                        carrier,
-                        foreign_distance: 0,
-                    }
-                    .traverse(&*self);
-                    self.routes[base + 3] = traversal.fee;
-                    self.routes[base + 4] =
-                        max(min(traversal.visits, max(traversal.segments, 1)), 1);
-                }
+                self.finish_route(row, node, origin, carrier);
                 node += comptime!(ROUTE_PLANE);
             }
         }

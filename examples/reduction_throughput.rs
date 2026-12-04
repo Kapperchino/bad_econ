@@ -1,5 +1,8 @@
 use anyhow::{Result, anyhow};
-use bad_econ::simulation::Device;
+use bad_econ::{
+    cli::{Trials, canonical, write_pretty},
+    simulation::Device,
+};
 use clap::Parser;
 use cubecl::{features::Plane, ir::UIntKind, prelude::*, std::tensor::TensorHandle};
 use cubek::reduce::{
@@ -8,7 +11,8 @@ use cubek::reduce::{
     launch::{RoutineStrategy, VectorizationStrategy},
     routines::{BlueprintStrategy, cube::CubeStrategy, plane::PlaneStrategy, unit::UnitStrategy},
 };
-use std::{num::NonZeroU32, path::PathBuf, time::Instant};
+use serde::Serialize;
+use std::{num::NonZeroU32, path::PathBuf};
 
 #[derive(Parser)]
 struct Arguments {
@@ -49,6 +53,19 @@ impl Kernel {
             autotune_level: Default::default(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct KernelReport<'a> {
+    case: &'static str,
+    shape: &'a [usize],
+    axis: usize,
+    dtype: String,
+    operation: String,
+    device: &'a str,
+    kernel: String,
+    repeats_per_trial: NonZeroU32,
+    milliseconds: Vec<f64>,
 }
 
 struct ReductionCase {
@@ -107,6 +124,78 @@ impl ReductionCase {
         TensorHandle::new_contiguous(self.shape.clone(), handle, self.dtypes.input)
     }
 
+    fn output(&self, device: &Device) -> TensorHandle {
+        let mut shape = self.shape.clone();
+        shape[self.axis] = 1;
+        let elements = shape.iter().product::<usize>();
+        TensorHandle::new_contiguous(
+            shape,
+            device.client.empty(elements * self.dtypes.output.size()),
+            self.dtypes.output,
+        )
+    }
+
+    fn kernels(&self, device: &Device) -> &'static [Kernel] {
+        let plane_support = device
+            .client
+            .properties()
+            .features
+            .plane
+            .contains(Plane::Ops)
+            && self.dtypes.accumulation.size() == 4;
+        match plane_support {
+            true => &[Kernel::Unit, Kernel::Plane, Kernel::Cube, Kernel::CubePlane],
+            false => &[Kernel::Unit, Kernel::Cube],
+        }
+    }
+
+    fn measure(
+        &self,
+        device: &Device,
+        kernel: Kernel,
+        input: &TensorHandle,
+        output: &TensorHandle,
+        trials: Trials,
+    ) -> Result<serde_json::Value> {
+        let launch = || {
+            cubek::reduce::reduce(
+                &device.client,
+                input.clone().binding(),
+                output.clone().binding(),
+                self.axis,
+                kernel.strategy(),
+                self.operation,
+                self.dtypes,
+            )
+        };
+        launch()?;
+        self.check(&device.client.read_one(output.handle.clone())?)?;
+        launch()?;
+        device.sync()?;
+        let milliseconds = trials
+            .milliseconds_per_repeat(|mut repeats| {
+                repeats.try_for_each(|_| -> Result<()> {
+                    launch()?;
+                    Ok(())
+                })?;
+                device.sync()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.check(&device.client.read_one(output.handle.clone())?)?;
+        eprintln!("{} {kernel:?}: {milliseconds:?} ms", self.name);
+        canonical(&KernelReport {
+            case: self.name,
+            shape: &self.shape,
+            axis: self.axis,
+            dtype: format!("{:?}", self.dtypes),
+            operation: format!("{:?}", self.operation),
+            device: &device.name,
+            kernel: format!("{kernel:?}"),
+            repeats_per_trial: trials.repeats,
+            milliseconds,
+        })
+    }
+
     fn check(&self, bytes: &[u8]) -> Result<()> {
         let expected = match self.operation {
             ReduceOperationConfig::Sum => self.shape[self.axis],
@@ -154,70 +243,22 @@ fn main() -> Result<()> {
         ReductionCase::float("rows-tail", vec![2, 257, 127], 2),
         ReductionCase::float("rows-thousand", vec![2, 1024, 1024], 2),
     ];
-    let mut reports = Vec::new();
-    for case in cases {
-        let input = case.input(&device);
-        let mut output_shape = case.shape.clone();
-        output_shape[case.axis] = 1;
-        let output = TensorHandle::new_contiguous(
-            output_shape.clone(),
-            device
-                .client
-                .empty(output_shape.iter().product::<usize>() * case.dtypes.output.size()),
-            case.dtypes.output,
-        );
-        let plane_support = device
-            .client
-            .properties()
-            .features
-            .plane
-            .contains(Plane::Ops)
-            && case.dtypes.accumulation.size() == 4;
-        let kernels: &[Kernel] = match plane_support {
-            true => &[Kernel::Unit, Kernel::Plane, Kernel::Cube, Kernel::CubePlane],
-            false => &[Kernel::Unit, Kernel::Cube],
-        };
-        for &kernel in kernels {
-            let launch = || {
-                cubek::reduce::reduce(
-                    &device.client,
-                    input.clone().binding(),
-                    output.clone().binding(),
-                    case.axis,
-                    kernel.strategy(),
-                    case.operation,
-                    case.dtypes,
-                )
-            };
-            launch()?;
-            case.check(&device.client.read_one(output.handle.clone())?)?;
-            launch()?;
-            device.sync()?;
-            let mut milliseconds = Vec::new();
-            for _ in 0..args.trials.get() {
-                let start = Instant::now();
-                for _ in 0..args.repeats.get() {
-                    launch()?;
-                }
-                device.sync()?;
-                milliseconds
-                    .push(start.elapsed().as_secs_f64() * 1000.0 / f64::from(args.repeats.get()));
-            }
-            case.check(&device.client.read_one(output.handle.clone())?)?;
-            eprintln!("{} {kernel:?}: {milliseconds:?} ms", case.name);
-            reports.push(serde_json::json!({
-                "case": case.name,
-                "shape": case.shape,
-                "axis": case.axis,
-                "dtype": format!("{:?}", case.dtypes),
-                "operation": format!("{:?}", case.operation),
-                "device": device.name,
-                "kernel": format!("{kernel:?}"),
-                "repeats_per_trial": args.repeats,
-                "milliseconds": milliseconds,
-            }));
-            std::fs::write(&args.output, serde_json::to_vec_pretty(&reports)?)?;
-        }
-    }
-    Ok(())
+    let trials = Trials {
+        trials: args.trials,
+        repeats: args.repeats,
+    };
+    cases
+        .iter()
+        .try_fold(Vec::new(), |reports, case| -> Result<_> {
+            let input = case.input(&device);
+            let output = case.output(&device);
+            case.kernels(&device)
+                .iter()
+                .try_fold(reports, |mut reports, &kernel| -> Result<_> {
+                    reports.push(case.measure(&device, kernel, &input, &output, trials)?);
+                    write_pretty(&args.output, &reports)?;
+                    Ok(reports)
+                })
+        })
+        .map(drop)
 }

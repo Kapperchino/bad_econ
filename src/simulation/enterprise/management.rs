@@ -2,16 +2,73 @@ use crate::domain::{Field, State, enterprise::EnterpriseState};
 use crate::simulation::economy::configuration::{Configuration, EconomyConfig, Feature};
 use crate::simulation::{
     Device,
-    pass::GpuPass,
     storage::{
+        codes::code_word,
+        rows::{WordWindow, word_layout},
+        segments::Segmented,
         state::{Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::BTreeMap;
+
+word_layout!(
+    struct OwnerGroup {
+        owner: u32 => OWNER,
+        start: u32 => START,
+        end: u32 => END,
+    }
+);
+
+struct OwnerGroups {
+    groups: Vec<OwnerGroup>,
+    firms: Vec<u32>,
+}
+
+impl OwnerGroups {
+    fn new(state: &State) -> Self {
+        let owners = state.actors.firm_indices().fold(
+            BTreeMap::<u32, Vec<u32>>::new(),
+            |mut owners, index| {
+                owners
+                    .entry(state.actors.at(index).owner)
+                    .or_default()
+                    .push(index as u32);
+                owners
+            },
+        );
+        let headers = (owners.len() * OwnerGroup::WORDS) as u32;
+        let firms = Segmented::new(owners.values(), |firms| firms.iter().copied());
+        Self {
+            groups: owners
+                .keys()
+                .zip(&firms.segments)
+                .map(|(&owner, segment)| OwnerGroup {
+                    owner,
+                    start: headers + segment.first,
+                    end: headers + segment.end(),
+                })
+                .collect(),
+            firms: firms.entries,
+        }
+    }
+
+    fn words(&self) -> Vec<u32> {
+        bytemuck::cast_slice(&self.groups)
+            .iter()
+            .chain(&self.firms)
+            .copied()
+            .collect()
+    }
+}
+
+#[cube]
+fn group_word(firms: &[u32], group: u32, #[comptime] field: usize) -> u32 {
+    firms[(group * comptime!(OwnerGroup::WORDS as u32) + comptime!(field as u32)) as usize]
+}
 
 pub(in crate::simulation) struct EnterpriseManagement {
     groups: u32,
@@ -27,16 +84,9 @@ pub(in crate::simulation) struct AssignmentInput {
     day: u32,
 }
 
-pub(in crate::simulation) struct AssignOwners;
-
-impl System for EnterpriseManagement {
-    type Input = AssignmentInput;
-    type Passes = gpu_passes![AssignOwners];
-}
-
 #[cube]
-impl GpuPass<AssignmentInput> for AssignOwners {
-    type Output = ();
+impl Kernel for EnterpriseManagement {
+    type Input = AssignmentInput;
 
     fn execute(mut input: AssignmentInput) {
         assign(
@@ -50,22 +100,10 @@ impl GpuPass<AssignmentInput> for AssignOwners {
 
 impl EnterpriseManagement {
     pub fn new(device: &Device, state: &State) -> Self {
-        let mut owners = BTreeMap::<u32, Vec<u32>>::new();
-        for index in state.actors.firm_indices() {
-            let actor = state.actors.at(index);
-            owners.entry(actor.owner).or_default().push(index as u32);
-        }
-        let groups = owners.len() as u32;
-        let mut words = vec![0; owners.len() * 3];
-        for (index, (owner, firms)) in owners.into_iter().enumerate() {
-            words[index * 3] = owner;
-            words[index * 3 + 1] = words.len() as u32;
-            words.extend(firms);
-            words[index * 3 + 2] = words.len() as u32;
-        }
+        let table = OwnerGroups::new(state);
         Self {
-            groups,
-            firms: device.tensor(&words),
+            groups: table.groups.len() as u32,
+            firms: device.tensor(&table.words()),
         }
     }
 
@@ -91,14 +129,15 @@ fn assign(ledger: &mut Ledger<'_>, firms: &[u32], groups: u32, day: u32) {
     let config = ledger.config;
     let group = ABSOLUTE_POS as u32;
     if group < groups && comptime!(config.home_mode == Feature::Enabled) {
-        let owner = firms[(group * 3) as usize];
-        let start = firms[(group * 3 + 1) as usize];
-        let end = firms[(group * 3 + 2) as usize];
+        let owner = group_word(firms, group, OwnerGroup::OWNER);
+        let start = group_word(firms, group, OwnerGroup::START);
+        let end = group_word(firms, group, OwnerGroup::END);
         let mut active = 0;
         for offset in 0..end - start {
-            let firm = firms[(start + (offset + day) % (end - start)) as usize];
-            let status = ledger.number(Field::EnterpriseStatus, firm);
-            if status != comptime!(EnterpriseState::Closed as u32) && active == 0 {
+            let firm = WordWindow::at(firms, start).get((offset + day) % (end - start));
+            let status = ledger.code::<EnterpriseState>(firm);
+            if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0
+            {
                 active = firm + 1;
             }
         }

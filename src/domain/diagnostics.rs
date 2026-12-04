@@ -1,4 +1,8 @@
-use super::{Economy, Field, Good, Scenario, State, enterprise::EnterpriseState};
+use super::codes::WordCode;
+use super::{
+    ActorKind, Economy, Field, Good, Scenario, State,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::arithmetic::add;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -10,6 +14,20 @@ pub struct BusinessAccount {
     pub revenue: u64,
 }
 impl BusinessAccount {
+    fn including(self, state: &State, index: usize) -> Result<Self> {
+        Ok(Self {
+            opening_cash: add(
+                self.opening_cash,
+                state.get(Field::BusinessOpeningCash, index),
+            )?,
+            closing_cash: add(
+                self.closing_cash,
+                state.get(Field::BusinessClosingCash, index),
+            )?,
+            revenue: add(self.revenue, state.get(Field::BusinessRevenue, index))?,
+        })
+    }
+
     pub fn profit(self) -> i128 {
         i128::from(self.closing_cash) - i128::from(self.opening_cash)
     }
@@ -66,88 +84,138 @@ impl EconomyObservation {
             .actors
             .iter()
             .enumerate()
-            .try_fold(Self::default(), |mut result, (index, actor)| {
-                result.cartage_minutes = add(
-                    result.cartage_minutes,
-                    state.get(Field::CartageMinutes, index),
-                )?;
-                result.cartage_receipts = add(
-                    result.cartage_receipts,
-                    state.get(Field::CartageIncome, index),
-                )?;
-                result.awaiting_pickup =
-                    add(result.awaiting_pickup, state.get(Field::RoadFreight, index))?;
-                let employer = state.get(Field::Employer, index);
-                if employer
-                    .checked_sub(1)
-                    .and_then(|row| state.actors.get(row as usize))
-                    .is_some_and(|firm| firm.kind == Good::Railway as u32)
-                {
-                    result.transport_workers =
-                        add(result.transport_workers, state.get(Field::Employed, index))?;
-                }
-                match actor.kind {
-                    0 => {
-                        result.household_cash =
-                            add(result.household_cash, state.get(Field::Cash, index))?;
-                        let working = state.get(Field::Worker, index) != u64::from(u32::MAX)
-                            && state.get(Field::LivingMembers, index) > 0;
-                        let subsistence = scenario.config().economy == Economy::Industrial
-                            && state.get(Field::LandPlots, index) > 0;
-                        result.rural_employed += match subsistence {
-                            true => state.get(Field::Employed, index),
-                            false => 0,
-                        };
-                        let participants = match scenario.config().people {
-                            Some(_) => state
-                                .get(Field::EligibleWorkers, index)
-                                .min(state.get(Field::LivingMembers, index)),
-                            None => u64::from(working),
-                        };
-                        let population = match scenario.config().people {
-                            Some(_) => state.get(Field::LivingMembers, index),
-                            None => 1,
-                        };
-                        result.inactive += population - participants;
-                        match (working, subsistence) {
-                            (true, false) => result.workforce += participants,
-                            (true, true) => result.subsistence += participants,
-                            (false, _) => (),
-                        }
-                    }
-                    kind => {
-                        let good = kind as usize - 1;
-                        let status = state.get(Field::EnterpriseStatus, index);
-                        let business = match (kind, state.get(Field::EnterpriseModel, index)) {
-                            (kind, _) if kind == Good::Housing as u32 => 3,
-                            (_, model @ (1 | 2)) => model as usize,
-                            _ => 0,
-                        };
-                        if status < EnterpriseState::Closed as u64 {
-                            result.active_by_good[good] += 1;
-                            result.business_types[business] += 1;
-                            result.business_states[status as usize] += 1;
-                        }
-                        result.firm_cash[good] =
-                            add(result.firm_cash[good], state.get(Field::Cash, index))?;
-                        let account = &mut result.accounts[good];
-                        account.opening_cash = add(
-                            account.opening_cash,
-                            state.get(Field::BusinessOpeningCash, index),
-                        )?;
-                        account.closing_cash = add(
-                            account.closing_cash,
-                            state.get(Field::BusinessClosingCash, index),
-                        )?;
-                        account.revenue =
-                            add(account.revenue, state.get(Field::BusinessRevenue, index))?;
-                    }
-                }
-                Ok(result)
+            .try_fold(Self::default(), |observation, (index, actor)| {
+                observation.with_actor(scenario, state, index, actor.kind)
             })
     }
 
     pub fn wage_employed(&self, employed: u64) -> u64 {
         employed.saturating_sub(self.rural_employed)
     }
+
+    fn with_actor(
+        self,
+        scenario: &Scenario,
+        state: &State,
+        index: usize,
+        kind: ActorKind,
+    ) -> Result<Self> {
+        let carried = self
+            .with_cartage(state, index)?
+            .with_transport_work(state, index)?;
+        match kind {
+            ActorKind::Household => carried.with_household(scenario, state, index),
+            ActorKind::Firm(output) => carried.with_firm(state, index, output),
+        }
+    }
+
+    fn with_cartage(self, state: &State, index: usize) -> Result<Self> {
+        Ok(Self {
+            cartage_minutes: add(
+                self.cartage_minutes,
+                state.get(Field::CartageMinutes, index),
+            )?,
+            cartage_receipts: add(
+                self.cartage_receipts,
+                state.get(Field::CartageIncome, index),
+            )?,
+            awaiting_pickup: add(self.awaiting_pickup, state.get(Field::RoadFreight, index))?,
+            ..self
+        })
+    }
+
+    fn with_transport_work(self, state: &State, index: usize) -> Result<Self> {
+        let employer = state
+            .assigned(Field::Employer, index)
+            .row()
+            .and_then(|row| state.actors.get(row))
+            .map(|firm| firm.kind);
+        match employer {
+            Some(ActorKind::Firm(Good::Railway)) => Ok(Self {
+                transport_workers: add(self.transport_workers, state.get(Field::Employed, index))?,
+                ..self
+            }),
+            _ => Ok(self),
+        }
+    }
+
+    fn with_household(self, scenario: &Scenario, state: &State, index: usize) -> Result<Self> {
+        let household_cash = add(self.household_cash, state.get(Field::Cash, index))?;
+        let working = state.get(Field::Worker, index) != u64::from(u32::MAX)
+            && state.get(Field::LivingMembers, index) > 0;
+        let livelihood = Livelihood::of(scenario, state, index);
+        let labor = match scenario.config().people {
+            Some(_) => HouseholdLabor {
+                population: state.get(Field::LivingMembers, index),
+                participants: state
+                    .get(Field::EligibleWorkers, index)
+                    .min(state.get(Field::LivingMembers, index)),
+            },
+            None => HouseholdLabor {
+                population: 1,
+                participants: u64::from(working),
+            },
+        };
+        let counted = Self {
+            household_cash,
+            rural_employed: self.rural_employed + livelihood.employed(state, index),
+            inactive: self.inactive + (labor.population - labor.participants),
+            ..self
+        };
+        Ok(match working.then_some(livelihood) {
+            Some(Livelihood::Wages) => Self {
+                workforce: counted.workforce + labor.participants,
+                ..counted
+            },
+            Some(Livelihood::Subsistence) => Self {
+                subsistence: counted.subsistence + labor.participants,
+                ..counted
+            },
+            None => counted,
+        })
+    }
+
+    fn with_firm(mut self, state: &State, index: usize, output: Good) -> Result<Self> {
+        let good = output.index();
+        let status = state.get(Field::EnterpriseStatus, index);
+        let business = match (output, EnterpriseModel::at(state, index)) {
+            (Good::Housing, _) => 3,
+            (_, model) => model.word() as usize,
+        };
+        if status < EnterpriseState::Closed as u64 {
+            self.active_by_good[good] += 1;
+            self.business_types[business] += 1;
+            self.business_states[status as usize] += 1;
+        }
+        self.firm_cash[good] = add(self.firm_cash[good], state.get(Field::Cash, index))?;
+        self.accounts[good] = self.accounts[good].including(state, index)?;
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Livelihood {
+    Wages,
+    Subsistence,
+}
+
+impl Livelihood {
+    fn of(scenario: &Scenario, state: &State, index: usize) -> Self {
+        match scenario.config().economy {
+            Economy::Industrial if state.get(Field::LandPlots, index) > 0 => Self::Subsistence,
+            _ => Self::Wages,
+        }
+    }
+
+    fn employed(self, state: &State, index: usize) -> u64 {
+        match self {
+            Self::Wages => 0,
+            Self::Subsistence => state.get(Field::Employed, index),
+        }
+    }
+}
+
+struct HouseholdLabor {
+    population: u64,
+    participants: u64,
 }

@@ -1,7 +1,7 @@
+use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
-    pass::GpuPass,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, LaunchShape, System},
 };
 use anyhow::{Result, anyhow};
 use burn::tensor::{DType, Shape};
@@ -23,37 +23,59 @@ pub(in crate::simulation) enum RingMaskState {
 
 impl Device {
     pub(in crate::simulation) fn clear_except_fault(&self, tensor: &CubeTensor) {
-        clear_phase_counters::launch(
-            &self.client,
-            self.count(tensor.meta.num_elements()),
-            CubeDim::new_1d(self.workgroup),
-            tensor.buffer_arg(),
-        );
+        self.clear_scope(tensor, ClearScope::ExceptFault);
     }
 
     pub(in crate::simulation) fn clear(&self, tensor: &CubeTensor) {
-        clear_words::launch(
-            &self.client,
-            self.count(tensor.meta.num_elements()),
-            CubeDim::new_1d(self.workgroup),
-            tensor.buffer_arg(),
+        self.clear_scope(tensor, ClearScope::Everything);
+    }
+
+    fn clear_scope(&self, tensor: &CubeTensor, scope: ClearScope) {
+        ClearWords::launch_elements(
+            self,
+            tensor.meta.num_elements(),
+            ClearInputLaunch {
+                output: tensor.buffer_arg(),
+                scope,
+            },
         );
     }
 }
 
-#[cube(launch)]
-fn clear_phase_counters(output: &mut [u32]) {
-    if ABSOLUTE_POS < output.len()
-        && ABSOLUTE_POS != comptime!(crate::simulation::storage::flags::FAULT_WORD)
-    {
-        output[ABSOLUTE_POS] = 0;
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ClearScope {
+    Everything,
+    ExceptFault,
 }
 
-#[cube(launch)]
-fn clear_words(output: &mut [u32]) {
-    if ABSOLUTE_POS < output.len() {
-        output[ABSOLUTE_POS] = 0;
+#[derive(CubeType, CubeLaunch)]
+struct ClearInput {
+    output: Box<[u32]>,
+    #[cube(comptime)]
+    scope: ClearScope,
+}
+
+struct ClearWords;
+
+#[cube]
+impl Kernel for ClearWords {
+    type Input = ClearInput;
+
+    fn execute(mut input: ClearInput) {
+        match comptime!(input.scope) {
+            ClearScope::Everything => {
+                if ABSOLUTE_POS < input.output.len() {
+                    input.output[ABSOLUTE_POS] = 0;
+                }
+            }
+            ClearScope::ExceptFault => {
+                if ABSOLUTE_POS < input.output.len()
+                    && ABSOLUTE_POS != comptime!(crate::simulation::storage::flags::FAULT_WORD)
+                {
+                    input.output[ABSOLUTE_POS] = 0;
+                }
+            }
+        }
     }
 }
 
@@ -80,16 +102,10 @@ struct RingMaskInput {
 }
 
 struct RingMaskReset;
-struct ResetRingMask;
-
-impl System for RingMaskReset {
-    type Input = RingMaskInput;
-    type Passes = gpu_passes![ResetRingMask];
-}
 
 #[cube]
-impl GpuPass<RingMaskInput> for ResetRingMask {
-    type Output = ();
+impl Kernel for RingMaskReset {
+    type Input = RingMaskInput;
 
     fn execute(input: RingMaskInput) {
         if ABSOLUTE_POS < input.mask.len() {
@@ -391,14 +407,10 @@ pub(in crate::simulation) enum SnapshotCopy {
 
 impl SnapshotCopy {
     pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
-        let properties = device.client.properties();
         match words >= 1024
             && words.is_multiple_of(4)
-            && properties
-                .features
-                .plane
-                .contains(cubecl::features::Plane::Ops)
-            && properties.hardware.plane_size_min >= 32
+            && device.capabilities.plane_ops == PlaneOps::Supported
+            && device.capabilities.planes.min >= 32
         {
             true => Self::Sparse {
                 nonzero: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
@@ -467,9 +479,7 @@ impl SnapshotCopy {
         match self {
             Self::Full => copy_contiguous(device, source, target),
             Self::Sparse { nonzero, current }
-                if matches!(device.cube, cubecl::Device::Metal(_))
-                    && hardware.plane_size_min == 32
-                    && hardware.plane_size_max == 32
+                if device.capabilities.metal_planes(32)
                     && ring_start.div_ceil(SNAPSHOT_BLOCK_WORDS)
                         < ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS =>
             {
@@ -490,26 +500,32 @@ impl SnapshotCopy {
                     }
                 }
                 let dim = CubeDim::new_1d(256);
-                copy_ring_blocks::launch(
-                    &device.client,
-                    cubecl::calculate_cube_count_elemwise(&device.client, groups, dim),
-                    dim,
-                    word_slice(source, first, past - first).buffer_arg(),
-                    word_slice(target, first, past - first).buffer_arg(),
-                    nonzero.buffer_arg(),
-                    current.buffer_arg(),
-                    (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
-                    groups as u32,
+                RingBlockCopy::launch(
+                    device,
+                    LaunchShape::new(
+                        cubecl::calculate_cube_count_elemwise(&device.client, groups, dim),
+                        dim,
+                    ),
+                    RingBlockInputLaunch {
+                        source: word_slice(source, first, past - first).buffer_arg(),
+                        target: word_slice(target, first, past - first).buffer_arg(),
+                        previous: nonzero.buffer_arg(),
+                        current: current.buffer_arg(),
+                        offset: (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
+                        groups: groups as u32,
+                    },
                 );
             }
             Self::Sparse { nonzero, current } => SparseCopy::launch(
                 device,
-                cubecl::calculate_cube_count_elemwise(
-                    &device.client,
-                    source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 4),
+                LaunchShape::new(
+                    cubecl::calculate_cube_count_elemwise(
+                        &device.client,
+                        source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 4),
+                        CubeDim::new_1d(workgroup),
+                    ),
                     CubeDim::new_1d(workgroup),
                 ),
-                CubeDim::new_1d(workgroup),
                 SnapshotInputLaunch {
                     source: source.buffer_arg(),
                     target: target.buffer_arg(),
@@ -553,16 +569,10 @@ struct SnapshotInput {
 }
 
 struct SparseCopy;
-struct SparseWords;
-
-impl System for SparseCopy {
-    type Input = SnapshotInput;
-    type Passes = gpu_passes![SparseWords];
-}
 
 #[cube]
-impl GpuPass<SnapshotInput> for SparseWords {
-    type Output = ();
+impl Kernel for SparseCopy {
+    type Input = SnapshotInput;
 
     fn execute(mut input: SnapshotInput) {
         let group = CUBE_POS * (CUBE_DIM as usize / 32) + UNIT_POS as usize / 32;
@@ -610,42 +620,51 @@ impl GpuPass<SnapshotInput> for SparseWords {
     }
 }
 
-#[cube(launch)]
-fn copy_ring_blocks(
-    source: &[Vector<u32, Const<4>>],
-    target: &mut [Vector<u32, Const<4>>],
-    previous: &mut [u32],
-    current: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct RingBlockInput {
+    source: Box<[Vector<u32, Const<4>>]>,
+    target: Box<[Vector<u32, Const<4>>]>,
+    previous: Box<[u32]>,
+    current: Box<[u32]>,
     offset: u32,
     groups: u32,
-) {
-    let group = ABSOLUTE_POS as u32;
-    let lane = UNIT_POS_PLANE;
-    let mut present = 0u32;
-    let mut changed = false;
-    if group < groups {
-        let mask = (offset + group) as usize;
-        present = current[mask];
-        changed = (present | previous[mask]) != 0;
-        previous[mask] = present;
-    }
-    let populated = plane_ballot(present != 0).extract(0usize);
-    let mut pending = plane_ballot(changed).extract(0usize);
-    let first = group - lane;
-    while pending != 0 {
-        let next = pending.trailing_zeros();
-        let copy = (populated & (1u32 << next)) != 0;
-        let base = (first + next) * comptime!(SNAPSHOT_PARTS as u32 * 32) + lane;
-        #[unroll]
-        for part in 0..SNAPSHOT_PARTS {
-            let index = (base + part as u32 * 32) as usize;
-            let mut value = Vector::<u32, Const<4>>::new(0);
-            if copy {
-                value = source[index];
-            }
-            target[index] = value;
+}
+
+struct RingBlockCopy;
+
+#[cube]
+impl Kernel for RingBlockCopy {
+    type Input = RingBlockInput;
+
+    fn execute(mut input: RingBlockInput) {
+        let group = ABSOLUTE_POS as u32;
+        let lane = UNIT_POS_PLANE;
+        let mut present = 0u32;
+        let mut changed = false;
+        if group < input.groups {
+            let mask = (input.offset + group) as usize;
+            present = input.current[mask];
+            changed = (present | input.previous[mask]) != 0;
+            input.previous[mask] = present;
         }
-        pending &= pending - 1;
+        let populated = plane_ballot(present != 0).extract(0usize);
+        let mut pending = plane_ballot(changed).extract(0usize);
+        let first = group - lane;
+        while pending != 0 {
+            let next = pending.trailing_zeros();
+            let copy = (populated & (1u32 << next)) != 0;
+            let base = (first + next) * comptime!(SNAPSHOT_PARTS as u32 * 32) + lane;
+            #[unroll]
+            for part in 0..SNAPSHOT_PARTS {
+                let index = (base + part as u32 * 32) as usize;
+                let mut value = Vector::<u32, Const<4>>::new(0);
+                if copy {
+                    value = input.source[index];
+                }
+                input.target[index] = value;
+            }
+            pending &= pending - 1;
+        }
     }
 }
 
@@ -658,16 +677,10 @@ struct CopyInput {
 }
 
 struct ContiguousCopy;
-struct CopyWords;
-
-impl System for ContiguousCopy {
-    type Input = CopyInput;
-    type Passes = gpu_passes![CopyWords];
-}
 
 #[cube]
-impl GpuPass<CopyInput> for CopyWords {
-    type Output = ();
+impl Kernel for ContiguousCopy {
+    type Input = CopyInput;
 
     fn execute(mut input: CopyInput) {
         let first = ABSOLUTE_POS as u32 / CUBE_DIM * CUBE_DIM * comptime!(input.copies) + UNIT_POS;
@@ -780,8 +793,7 @@ mod tests {
         let current = device.tensor(&[1]);
         SparseCopy::launch(
             &device,
-            CubeCount::Static(2, 1, 1),
-            CubeDim::new_1d(32),
+            LaunchShape::new(CubeCount::Static(2, 1, 1), CubeDim::new_1d(32)),
             SnapshotInputLaunch {
                 source: source.into_buffer_arg(),
                 target: target.buffer_arg(),

@@ -1,21 +1,21 @@
 use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
 use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
+use crate::runtime::ProfileChannel;
+use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
     simulation::{
         Simulation, Trace,
         economy::{
             EconomyStage,
-            market::{
-                search::{INPUT_RAIL_WORD, OrderCollection},
-                sorting::INPUT_TILE,
-            },
+            market::{search::OrderCollection, sorting::INPUT_TILE},
             parameters::MarketClock,
             transport::railway::RouteAvailability,
         },
+        gpu::control::ControlWords,
         runtime::profiling::MarketProfile,
-        storage::{flags, layout::WORD_BYTES},
+        storage::flags,
     },
 };
 use anyhow::Result;
@@ -27,11 +27,15 @@ pub(super) enum MarketBuyers {
     SellerRetries(usize),
 }
 
+pub(super) fn rounded_capacity(orders: usize, actors: usize) -> usize {
+    orders.next_power_of_two().min(actors)
+}
+
 pub(super) fn input_capacity(orders: usize, actors: usize) -> usize {
     match orders {
         1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
         1..=INPUT_TILE => INPUT_TILE,
-        _ => orders.next_power_of_two().min(actors),
+        _ => rounded_capacity(orders, actors),
     }
 }
 
@@ -65,17 +69,15 @@ impl MarketRound<'_> {
             self.count,
             self.profile,
             self.timing,
-            &simulation.device.cube,
+            simulation.device.capabilities.backend,
         ) {
             (
                 Trace::Discard,
                 4096..,
                 MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
                 StageTiming::Disabled,
-                cubecl::Device::Wgpu(_) | cubecl::Device::Metal(_),
-            ) if !self.has_unallocated_freight(simulation)
-                && std::env::var_os("BAD_ECON_PROFILE_SUPPLY").is_none() =>
-            {
+                Backend::Wgpu | Backend::Metal,
+            ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
                 replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
@@ -86,15 +88,15 @@ impl MarketRound<'_> {
         match (
             self.market,
             self.trace,
-            simulation.freight_execution,
-            &simulation.device.cube,
+            simulation.modes.freight_execution,
+            simulation.device.capabilities.backend,
             self.count,
         ) {
             (
                 Market::Input(_),
                 Trace::Discard,
                 FreightExecution::Buffered,
-                cubecl::Device::Metal(_),
+                Backend::Metal,
                 4096..,
             ) => match (
                 simulation.matching_rounds(self.market),
@@ -112,7 +114,7 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
-        let routing = simulation.config.railway.route_availability();
+        let routing = simulation.economy.config.railway.route_availability();
         let scope = match (self.scope(simulation), buyers, routing) {
             (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
                 SubmissionScope::SellerRecovery {
@@ -126,10 +128,7 @@ impl MarketRound<'_> {
         };
         match scope {
             SubmissionScope::SingleInput => {
-                let round = Self {
-                    resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
-                    ..self
-                };
+                let round = self.routed();
                 match round.count {
                     4096..=262_144 => {
                         round.prepare_orders(simulation, OrderCollection::InputQueue)?;
@@ -145,12 +144,10 @@ impl MarketRound<'_> {
                 }
                 .map(MarketSubmission::settled)
             }
-            SubmissionScope::SellerRecovery { capacity } => Self {
-                resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
-                ..self
-            }
-            .prepare_bounded_input(simulation, capacity, routing)
-            .map(MarketSubmission::settled),
+            SubmissionScope::SellerRecovery { capacity } => self
+                .routed()
+                .prepare_bounded_input(simulation, capacity, routing)
+                .map(MarketSubmission::settled),
             SubmissionScope::PrepareOrders => self.submit_sparse_input(simulation),
             SubmissionScope::FullMarket => self
                 .prepare_and_settle(simulation)
@@ -192,27 +189,15 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         capacity: usize,
     ) -> Result<u32> {
-        if let Some(sellers) = super::SellerDirectory::for_market(
-            simulation.config.commercial_networks,
+        simulation.collect_producer_bids(
             self.market,
-            simulation.config.home_mode,
-        ) {
-            let window = self.profile.start(&simulation.device);
-            simulation.config.producer_orders.collect(
-                simulation.gpu(),
-                &simulation.spatial,
-                &simulation.control,
-                &self.parameters,
-                super::BidRound::Continue,
-                sellers,
-            );
-            self.profile
-                .end(&simulation.device, window, "COMMERCIAL", "ProducerOrders");
-        }
+            super::BidRequest::Continue(self.parameters),
+            super::BidTiming::Round(self.profile),
+        )?;
         self.prepare_bounded_input(
             simulation,
             capacity,
-            simulation.config.railway.route_availability(),
+            simulation.economy.config.railway.route_availability(),
         )
     }
 
@@ -287,10 +272,10 @@ impl MarketRound<'_> {
     ) -> Result<u32> {
         match (orders.count, orders.routing) {
             (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                let window = self.profile.start(&simulation.device);
-                self.sort_input_tile(simulation);
                 self.profile
-                    .end(&simulation.device, window, "SORT", "InputTile");
+                    .measure(&simulation.device, "SORT", "InputTile", || {
+                        self.sort_input_tile(simulation)
+                    });
                 self.parameters.sort_source = 0;
                 self.launch_stage(
                     simulation,
@@ -311,17 +296,16 @@ impl MarketRound<'_> {
 
 impl Simulation {
     fn observe_input_orders(&mut self) -> Result<InputActivity> {
-        let start = flags::CONSTRUCTED_EVENTS_WORD;
-        let rail = INPUT_RAIL_WORD - start;
-        let words = self.device.read_range(&self.control, start, rail + 1)?;
-        self.readback_bytes += (words.len() * WORD_BYTES) as u64;
+        let words = ControlWords::read(
+            &self.device,
+            &self.economy.control,
+            flags::CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
+        )?;
         Ok(InputActivity {
-            candidates: words
-                [crate::simulation::economy::market::orders::PREPARATION_ACTORS_WORD - start]
-                as usize,
+            candidates: words.word(flags::PREPARATION_ACTORS_WORD)? as usize,
             orders: InputOrders {
-                count: words[0] as usize,
-                routing: match words[rail] {
+                count: words.word(flags::CONSTRUCTED_EVENTS_WORD)? as usize,
+                routing: match words.word(flags::INPUT_RAIL_WORD)? {
                     0 => RouteAvailability::Dormant,
                     _ => RouteAvailability::Available,
                 },

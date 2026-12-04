@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::storage::{
+    codes::Code,
     flags::CONSTRUCTED_EVENTS_WORD,
     layout::{HIGH_WORD, LOW_WORD, TICK_BITS, WORD_BITS, WORD_TOP_BIT},
     state::BalanceBuffer,
@@ -22,17 +23,18 @@ impl<'a> SupportRecipients<'a> {
     }
 
     fn cash(&self, id: u32) -> u32 {
-        self.records[self.row(id).field(SupportMeta::CASH, 1usize)]
+        self.row(id).number(self.records, SupportMeta::CASH)
     }
 
     fn need(&self, balances: &BalanceBuffer, id: u32) -> Ticks {
         let row = self.row(id);
         let need = positive(
-            read_tick_words(self.records, row.field(SupportMeta::TARGET, TICK_WORDS)),
+            row.amount(self.records, SupportMeta::TARGET),
             balances.value(self.cash(id)),
         );
         select(
-            self.records[row.field(SupportMeta::CONSENT, 1usize)] == 1,
+            Code::<ConsentCode>::load(row.number(self.records, SupportMeta::CONSENT))
+                .is(ConsentCode::Granted),
             need,
             zero(),
         )

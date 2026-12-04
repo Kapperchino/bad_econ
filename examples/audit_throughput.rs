@@ -1,10 +1,12 @@
 use anyhow::{Result, anyhow};
 use bad_econ::{
-    domain::{Experiment, Scenario},
+    cli::{Trials, canonical, write_pretty},
+    domain::{Experiment, ObservationSnapshot, Scenario},
     simulation::{Device, Simulation},
 };
 use clap::Parser;
-use std::{num::NonZeroU32, path::PathBuf, time::Instant};
+use serde::Serialize;
+use std::{num::NonZeroU32, path::PathBuf};
 
 #[derive(Parser)]
 struct Arguments {
@@ -24,49 +26,68 @@ struct Arguments {
     output: PathBuf,
 }
 
+#[derive(Serialize)]
+struct ObservationReport<'a> {
+    households: u32,
+    firms: u64,
+    device: &'a str,
+    workgroup: u32,
+    warmup_days: u32,
+    repeats_per_trial: u32,
+    milliseconds_per_observation: Vec<f64>,
+    scenario_hash: String,
+    state_hash: String,
+    snapshot: ObservationSnapshot,
+}
+
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let mut reports = Vec::new();
-    for households in args.sizes {
-        let device = Device::headless(args.workgroup)?;
-        let scenario = Scenario::industrial(households, args.seed, Experiment::Baseline)?;
-        let mut simulation = Simulation::new(scenario, device)?;
-        (0..args.warmup_days).try_for_each(|_| simulation.advance())?;
-        let expected = simulation.observe()?;
-        let before = simulation.download()?.digest();
-        simulation.observe()?;
-        let mut milliseconds = Vec::new();
-        for _ in 0..args.trials.get() {
-            let start = Instant::now();
-            for _ in 0..args.repeats.get() {
-                match simulation.observe()? == expected {
-                    true => (),
-                    false => Err(anyhow!("audit snapshot changed across observations"))?,
-                }
-            }
-            simulation.device.sync()?;
-            milliseconds
-                .push(start.elapsed().as_secs_f64() * 1000.0 / f64::from(args.repeats.get()));
-        }
-        let after = simulation.download()?.digest();
-        match before == after {
-            true => (),
-            false => Err(anyhow!("audit observations changed simulation state"))?,
-        }
-        eprintln!("{households} households: {milliseconds:?} ms/observation");
-        reports.push(serde_json::json!({
-            "households": households,
-            "firms": expected.firms,
-            "device": simulation.device.name,
-            "workgroup": args.workgroup,
-            "warmup_days": args.warmup_days,
-            "repeats_per_trial": args.repeats.get(),
-            "milliseconds_per_observation": milliseconds,
-            "scenario_hash": simulation.scenario.fingerprint()?,
-            "state_hash": after,
-            "snapshot": expected,
-        }));
-        std::fs::write(&args.output, serde_json::to_vec_pretty(&reports)?)?;
+    args.sizes
+        .iter()
+        .try_fold(Vec::new(), |mut reports, &households| -> Result<_> {
+            reports.push(measure(households, &args)?);
+            write_pretty(&args.output, &reports)?;
+            Ok(reports)
+        })
+        .map(drop)
+}
+
+fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
+    let device = Device::headless(args.workgroup)?;
+    let scenario = Scenario::industrial(households, args.seed, Experiment::Baseline)?;
+    let mut simulation = Simulation::new(scenario, device)?;
+    (0..args.warmup_days).try_for_each(|_| simulation.advance())?;
+    let expected = simulation.observe()?;
+    let before = simulation.download()?.digest();
+    simulation.observe()?;
+    let milliseconds = Trials {
+        trials: args.trials,
+        repeats: args.repeats,
     }
-    Ok(())
+    .milliseconds_per_repeat(|mut repeats| {
+        repeats.try_for_each(|_| match simulation.observe()? == expected {
+            true => Ok(()),
+            false => Err(anyhow!("audit snapshot changed across observations")),
+        })?;
+        simulation.device.sync()
+    })
+    .collect::<Result<Vec<_>>>()?;
+    let after = simulation.download()?.digest();
+    match before == after {
+        true => Ok(()),
+        false => Err(anyhow!("audit observations changed simulation state")),
+    }?;
+    eprintln!("{households} households: {milliseconds:?} ms/observation");
+    canonical(&ObservationReport {
+        households,
+        firms: expected.firms,
+        device: &simulation.device.name,
+        workgroup: args.workgroup,
+        warmup_days: args.warmup_days,
+        repeats_per_trial: args.repeats.get(),
+        milliseconds_per_observation: milliseconds,
+        scenario_hash: simulation.scenario.fingerprint()?,
+        state_hash: after,
+        snapshot: expected,
+    })
 }

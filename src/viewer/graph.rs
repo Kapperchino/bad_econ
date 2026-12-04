@@ -2,7 +2,7 @@ mod history;
 
 use super::{
     Chart, Display,
-    model::{ChartRange, Period, SeriesSelection},
+    model::{ChartRange, Period, Reading, SeriesSelection},
     theme::{Theme, Tone},
 };
 use bevy::{
@@ -217,12 +217,13 @@ impl SegmentHit {
             .checked_sub(1)
             .filter(|&prior| self.day_offset - offset(history[prior].day) < next_distance)
             .unwrap_or(next);
-        let sample = self.line.chart.sample(history, index);
+        let reading = Reading::at(history, index);
+        let series = self.line.chart.spec().series().nth(self.line.series)?;
         Some(LineHit {
             observation: LineObservation {
                 line: self.line,
-                day: sample.day,
-                value: sample.values[self.line.series],
+                day: reading.snapshot.day,
+                value: series.value(reading),
             },
             point: self.point,
         })

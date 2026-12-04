@@ -8,62 +8,110 @@ mod systems;
 use super::registry::records::PendingRecord;
 use super::{
     Device,
-    storage::layout::WORD_BYTES,
-    system::{AsBufferArg, System},
+    storage::{layout::WORD_BYTES, rows::word_layout, segments::Segment},
+    system::{AsBufferArg, LaunchShape, System},
 };
-use crate::domain::{Phase, Scenario, State, demography::*};
-use anyhow::{Context, Result, anyhow};
+use crate::domain::{
+    ActorKind, ActorRows, Field, Phase, Scenario, State, codes::WordCode, demography::*,
+};
+use crate::ledger::TickLayout;
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
+use bytemuck::Pod;
 use cubecl::prelude::*;
 use std::{
     collections::HashMap,
-    mem::offset_of,
     sync::{Arc, Mutex},
 };
 use systems::*;
 
 const OBSERVATION_SHARDS: usize = 1024;
-const OBSERVATION_METRICS: usize = 16;
+const LIVING: u32 = 0;
+const NO_WORKER: u32 = u32::MAX;
+const PERSON_DRAWS: usize = 5;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PersonLayout {
-    identity: [u32; 2],
-    household: u32,
-    age: u32,
-    sex_and_cold_exposure: u32,
-    cause: u32,
-    death_day: u32,
-    employer: u32,
-    work: u32,
-    fatigue: u32,
-    exposure: u32,
-    cooldown: u32,
-}
+word_layout!(
+    struct PersonLayout {
+        identity: TickLayout => IDENTITY,
+        household: u32 => HOUSEHOLD,
+        age: u32 => AGE,
+        sex_and_cold_exposure: u32 => SEX_AND_COLD_EXPOSURE,
+        cause: u32 => CAUSE,
+        death_day: u32 => DEATH_DAY,
+        employer: u32 => EMPLOYER,
+        work: u32 => WORK,
+        fatigue: u32 => FATIGUE,
+        exposure: u32 => EXPOSURE,
+        cooldown: u32 => COOLDOWN,
+    }
+);
+
+const _: () = assert!(PersonLayout::WORDS % PersonLayout::LANES == 0);
+
 impl PersonLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const IDENTITY: usize = offset_of!(Self, identity) / WORD_BYTES;
-    const HOUSEHOLD: usize = offset_of!(Self, household) / WORD_BYTES;
-    const AGE: usize = offset_of!(Self, age) / WORD_BYTES;
-    const SEX_AND_COLD_EXPOSURE: usize = offset_of!(Self, sex_and_cold_exposure) / WORD_BYTES;
-    const CAUSE: usize = offset_of!(Self, cause) / WORD_BYTES;
-    const DEATH_DAY: usize = offset_of!(Self, death_day) / WORD_BYTES;
-    const EMPLOYER: usize = offset_of!(Self, employer) / WORD_BYTES;
-    const WORK: usize = offset_of!(Self, work) / WORD_BYTES;
-    const FATIGUE: usize = offset_of!(Self, fatigue) / WORD_BYTES;
-    const EXPOSURE: usize = offset_of!(Self, exposure) / WORD_BYTES;
-    const COOLDOWN: usize = offset_of!(Self, cooldown) / WORD_BYTES;
+    const LANES: usize = 4;
+    const VECTORS: usize = Self::WORDS / Self::LANES;
+
+    const fn vector(word: usize) -> usize {
+        word / Self::LANES
+    }
+
+    const fn lane(word: usize) -> usize {
+        word % Self::LANES
+    }
+
+    const fn pack_sex(sex: Sex, cold_exposure: u32) -> u32 {
+        sex as u32 | (cold_exposure << 1)
+    }
+
+    fn encode(person: &Person, rows: &HashMap<u64, u32>) -> Result<Self> {
+        let household = *rows
+            .get(&person.household)
+            .context("unknown person household")?;
+        let (cause, death_day) = match person.state {
+            LivingState::Living => (LIVING, 0),
+            LivingState::Deceased { cause, day } => (cause.word(), u32::try_from(day)?),
+        };
+        Ok(Self {
+            identity: person.identity.into(),
+            household,
+            age: person.age_days,
+            sex_and_cold_exposure: Self::pack_sex(person.sex, person.cold_exposure),
+            cause,
+            death_day,
+            employer: person
+                .employer
+                .map(|employer| rows.get(&employer).copied().context("unknown employer"))
+                .transpose()?
+                .map_or(0, |row| row + 1),
+            work: person.work_minutes,
+            fatigue: person.fatigue,
+            exposure: person.famine_exposure,
+            cooldown: person.birth_cooldown,
+        })
+    }
+
+    fn identity(&self) -> u64 {
+        self.identity.into()
+    }
+
+    fn living(&self) -> bool {
+        self.cause == LIVING
+    }
+
+    fn sex(&self) -> Sex {
+        match self.sex_and_cold_exposure & 1 {
+            0 => Sex::Female,
+            _ => Sex::Male,
+        }
+    }
+
+    fn cold_exposure(&self) -> u32 {
+        self.sex_and_cold_exposure >> 1
+    }
 
     fn living_state(&self) -> Result<LivingState> {
-        let cause = match self.cause {
-            0 => None,
-            1 => Some(DeathCause::Background),
-            2 => Some(DeathCause::Occupational),
-            3 => Some(DeathCause::Famine),
-            4 => Some(DeathCause::Cold),
-            _ => Err(anyhow!("invalid mortality cause"))?,
-        };
+        let cause = DeathCause::optional(self.cause.into()).context("invalid mortality cause")?;
         Ok(
             cause.map_or(LivingState::Living, |cause| LivingState::Deceased {
                 day: self.death_day.into(),
@@ -71,6 +119,97 @@ impl PersonLayout {
             }),
         )
     }
+
+    fn person(&self, actors: &ActorRows) -> Result<Person> {
+        Ok(Person {
+            identity: self.identity(),
+            household: actors.at(self.household as usize).identity,
+            age_days: self.age,
+            sex: self.sex(),
+            state: self.living_state()?,
+            employer: self
+                .employer
+                .checked_sub(1)
+                .map(|row| actors.at(row as usize).identity),
+            work_minutes: self.work,
+            fatigue: self.fatigue,
+            famine_exposure: self.exposure,
+            cold_exposure: self.cold_exposure(),
+            birth_cooldown: self.cooldown,
+        })
+    }
+}
+
+word_layout!(
+    struct HouseholdRange {
+        start: u32 => START,
+        count: u32 => COUNT,
+    }
+);
+
+impl From<Segment> for HouseholdRange {
+    fn from(segment: Segment) -> Self {
+        Self {
+            start: segment.first,
+            count: segment.count,
+        }
+    }
+}
+
+impl HouseholdRange {
+    fn contiguous(counts: &[u32]) -> Vec<Self> {
+        Segment::consecutive(counts.iter().copied())
+            .map(Self::from)
+            .collect()
+    }
+
+    fn occupied(people: &[PersonLayout], households: usize) -> Vec<Self> {
+        people.iter().enumerate().fold(
+            vec![Self { start: 0, count: 0 }; households],
+            |mut ranges, (index, person)| {
+                let range = &mut ranges[person.household as usize];
+                if range.count == 0 {
+                    range.start = index as u32;
+                }
+                range.count += 1;
+                ranges
+            },
+        )
+    }
+}
+
+word_layout!(
+    struct PersonTotals {
+        living: u32 => LIVING,
+        dependents: u32 => DEPENDENTS,
+        deaths: [u32; 3] => DEATHS,
+        work: u32 => WORK,
+        famine_exposure: TickLayout => FAMINE_EXPOSURE,
+        occupations: [u32; Occupation::ALL.len()] => OCCUPATIONS,
+        cold_exposure: TickLayout => COLD_EXPOSURE,
+    }
+);
+
+impl PersonTotals {
+    const fn deaths(cause: DeathCause) -> usize {
+        Self::DEATHS + cause as usize - DeathCause::Background as usize
+    }
+}
+
+fn read_record<T: Pod>(words: &[u32]) -> Result<T> {
+    let record = words
+        .get(..size_of::<T>() / WORD_BYTES)
+        .context("population totals are incomplete")?;
+    Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(record)))
+}
+
+fn admit_people(device: &Device, people: usize, households: usize) -> Result<()> {
+    let growth = people as u64 * ((PersonLayout::WORDS * 2 + PERSON_DRAWS) * WORD_BYTES) as u64
+        + households as u64 * (HouseholdRange::WORDS * WORD_BYTES) as u64;
+    device.admit("person registry capacity exhausted", growth)?;
+    u32::try_from(people)
+        .map(drop)
+        .context("person registry capacity exhausted: too many people")
 }
 
 #[derive(CubeType, CubeLaunch, Clone, Copy)]
@@ -86,6 +225,25 @@ struct DemographyParameters {
     cold: u32,
 }
 impl DemographyParameters {
+    fn new(policy: &DemographicPolicy) -> Self {
+        let mortality = &policy.mortality;
+        Self {
+            minimum_age: policy.minimum_work_age_years * DAYS_PER_YEAR,
+            retirement_age: policy.retirement_age_years * DAYS_PER_YEAR,
+            births: policy.annual_births_per_million_fertile_women,
+            spacing: policy.birth_spacing_days,
+            work_food: policy.work_food_per_mille.get(),
+            reference_minutes: mortality.reference_work_minutes_per_year,
+            famine: mortality.famine_daily_ppm_at_thirty_days,
+            recovery: mortality.exposure_recovery_per_day,
+            cold: mortality.cold_daily_ppm_at_seven_days,
+        }
+    }
+
+    fn working_age(&self, age: u32) -> bool {
+        age >= self.minimum_age && age < self.retirement_age
+    }
+
     fn launch(self) -> DemographyParametersLaunch {
         DemographyParametersLaunch {
             minimum_age: self.minimum_age,
@@ -119,6 +277,18 @@ struct Policy {
     cold_vulnerability: CubeTensor,
 }
 impl Policy {
+    fn new(device: &Device, policy: &DemographicPolicy) -> Self {
+        let mortality = &policy.mortality;
+        Self {
+            parameters: DemographyParameters::new(policy),
+            food: device.tensor(&policy.food_requirement_per_mille),
+            background: device.tensor(&mortality.background_annual_ppm),
+            occupational: device.tensor(&mortality.occupational_annual_ppm),
+            vulnerability: device.tensor(&mortality.famine_vulnerability_per_mille),
+            cold_vulnerability: device.tensor(&mortality.cold_vulnerability_per_mille),
+        }
+    }
+
     fn launch(&self) -> DemographyPolicyLaunch {
         DemographyPolicyLaunch {
             parameters: self.parameters.launch(),
@@ -135,6 +305,15 @@ impl Policy {
 enum PopulationModel {
     Cohorts,
     Individuals,
+}
+
+impl PopulationModel {
+    fn mortality_draws(self, people: usize, households: usize) -> [usize; 2] {
+        match self {
+            Self::Individuals => [people, PERSON_DRAWS],
+            Self::Cohorts => [households, 1],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,10 +337,147 @@ enum WorkerRemapping {
 }
 
 #[derive(Clone, Copy)]
+enum PersonOrder {
+    Registered,
+    Reordered,
+}
+
+struct EncodedPeople {
+    records: Vec<PersonLayout>,
+    order: PersonOrder,
+}
+
+impl EncodedPeople {
+    fn new(state: &State, rows: &HashMap<u64, u32>) -> Result<Self> {
+        let mut records = state
+            .people
+            .iter()
+            .map(|person| PersonLayout::encode(person, rows))
+            .collect::<Result<Vec<_>>>()?;
+        records.sort_by_key(|person| (person.household, person.identity()));
+        let order = match records
+            .iter()
+            .zip(&state.people)
+            .any(|(person, original)| person.identity() != original.identity)
+        {
+            true => PersonOrder::Reordered,
+            false => PersonOrder::Registered,
+        };
+        Ok(Self { records, order })
+    }
+
+    fn restore_order(&self, state: &mut State, rows: &HashMap<u64, u32>) {
+        match self.order {
+            PersonOrder::Reordered => state
+                .people
+                .sort_by_key(|person| (rows[&person.household], person.identity)),
+            PersonOrder::Registered => (),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum WorkerSelection {
     Identity(u64),
     Eligible,
     Inactive,
+}
+
+impl WorkerSelection {
+    fn of(state: &State, rows: &HashMap<u64, u32>, order: PersonOrder, household: usize) -> Self {
+        let selected = state.get(Field::Worker, household);
+        match (state.actors.kind(household), selected) {
+            (ActorKind::Household, selected) if selected != u64::from(NO_WORKER) => {
+                Self::recorded(state, rows, order, household, selected as usize)
+            }
+            _ => Self::Inactive,
+        }
+    }
+
+    fn recorded(
+        state: &State,
+        rows: &HashMap<u64, u32>,
+        order: PersonOrder,
+        household: usize,
+        selected: usize,
+    ) -> Self {
+        let identity = state.actors.at(household).identity;
+        match state
+            .people
+            .get(selected)
+            .filter(|person| person.household == identity)
+        {
+            Some(person) => Self::Identity(person.identity),
+            None if Self::reselects(state, rows, order, household, selected) => Self::Eligible,
+            None => Self::Inactive,
+        }
+    }
+
+    fn reselects(
+        state: &State,
+        rows: &HashMap<u64, u32>,
+        order: PersonOrder,
+        household: usize,
+        selected: usize,
+    ) -> bool {
+        let identity = state.actors.at(household).identity;
+        matches!(order, PersonOrder::Reordered)
+            || state.day > 0
+            || state.get(Field::ParentHousehold, household) > 0
+            || state
+                .people
+                .get(selected)
+                .and_then(|person| rows.get(&person.household))
+                .is_some_and(|&parent| {
+                    state.get(Field::ParentHousehold, parent as usize) == identity
+                })
+    }
+
+    fn chooses(
+        self,
+        person: &PersonLayout,
+        chosen: Option<u64>,
+        parameters: &DemographyParameters,
+    ) -> bool {
+        match self {
+            Self::Identity(expected) => person.identity() == expected,
+            Self::Eligible => {
+                chosen.is_none() && person.living() && parameters.working_age(person.age)
+            }
+            Self::Inactive => false,
+        }
+    }
+
+    fn assign(
+        state: &mut State,
+        rows: &HashMap<u64, u32>,
+        people: &EncodedPeople,
+        parameters: &DemographyParameters,
+    ) {
+        let selections = (0..state.actors.len())
+            .map(|household| Self::of(state, rows, people.order, household))
+            .collect::<Vec<_>>();
+        let chosen = people.records.iter().enumerate().fold(
+            vec![None; selections.len()],
+            |mut chosen, (index, person)| {
+                let household = person.household as usize;
+                if selections[household].chooses(person, chosen[household], parameters) {
+                    chosen[household] = Some(index as u64);
+                }
+                chosen
+            },
+        );
+        selections.into_iter().zip(chosen).enumerate().for_each(
+            |(household, (selection, worker))| match selection {
+                Self::Inactive => (),
+                _ => state.set(
+                    Field::Worker,
+                    household,
+                    worker.unwrap_or(u64::from(NO_WORKER)),
+                ),
+            },
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -179,162 +495,61 @@ pub struct DemographyRuntime {
 }
 impl DemographyRuntime {
     pub fn new(device: &Device, scenario: &Scenario, state: &mut State) -> Result<Self> {
-        let indexes = state
+        let rows = state
             .actors
             .iter()
             .enumerate()
-            .map(|(index, actor)| (actor.identity, index as u32))
+            .map(|(row, actor)| (actor.identity, row as u32))
             .collect::<HashMap<_, _>>();
-        let mut encoded = state
-            .people
-            .iter()
-            .map(|person| {
-                let household = *indexes
-                    .get(&person.household)
-                    .context("unknown person household")?;
-                let (cause, death_day) = match person.state {
-                    LivingState::Living => (0, 0),
-                    LivingState::Deceased { cause, day } => (cause as u32, u32::try_from(day)?),
-                };
-                Ok(PersonLayout {
-                    identity: [person.identity as u32, (person.identity >> 32) as u32],
-                    household,
-                    age: person.age_days,
-                    sex_and_cold_exposure: person.sex as u32 | (person.cold_exposure << 1),
-                    cause,
-                    death_day,
-                    employer: person
-                        .employer
-                        .map(|employer| indexes.get(&employer).copied().context("unknown employer"))
-                        .transpose()?
-                        .map_or(0, |index| index + 1),
-                    work: person.work_minutes,
-                    fatigue: person.fatigue,
-                    exposure: person.famine_exposure,
-                    cooldown: person.birth_cooldown,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        encoded.sort_by_key(|person| (person.household, person.identity[1], person.identity[0]));
-        let reordered = encoded.iter().zip(&state.people).any(|(person, original)| {
-            u64::from(person.identity[0]) | (u64::from(person.identity[1]) << 32)
-                != original.identity
-        });
-        let workers = state
-            .actors
-            .iter()
-            .enumerate()
-            .map(|(index, actor)| {
-                let selected = state.get(crate::domain::Field::Worker, index);
-                match (actor.kind, selected) {
-                    (0, selected) if selected != u64::from(u32::MAX) => {
-                        match state
-                            .people
-                            .get(selected as usize)
-                            .filter(|person| person.household == actor.identity)
-                        {
-                            Some(person) => WorkerSelection::Identity(person.identity),
-                            None if reordered
-                                || state.day > 0
-                                || state.get(crate::domain::Field::ParentHousehold, index) > 0
-                                || state
-                                    .people
-                                    .get(selected as usize)
-                                    .and_then(|person| indexes.get(&person.household))
-                                    .is_some_and(|&household| {
-                                        state.get(
-                                            crate::domain::Field::ParentHousehold,
-                                            household as usize,
-                                        ) == actor.identity
-                                    }) =>
-                            {
-                                WorkerSelection::Eligible
-                            }
-                            None => WorkerSelection::Inactive,
-                        }
-                    }
-                    _ => WorkerSelection::Inactive,
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut selected = vec![None; state.actors.len()];
-        let policy = &scenario.config().demography;
-        for (index, person) in encoded.iter().enumerate() {
-            let household = person.household as usize;
-            let identity = u64::from(person.identity[0]) | (u64::from(person.identity[1]) << 32);
-            let choose = match workers[household] {
-                WorkerSelection::Identity(expected) => identity == expected,
-                WorkerSelection::Eligible => {
-                    selected[household].is_none()
-                        && person.cause == 0
-                        && person.age >= policy.minimum_work_age_years * DAYS_PER_YEAR
-                        && person.age < policy.retirement_age_years * DAYS_PER_YEAR
-                }
-                WorkerSelection::Inactive => false,
-            };
-            if choose {
-                selected[household] = Some(index as u64);
-            }
-        }
-        for (household, worker) in workers.into_iter().enumerate() {
-            match worker {
-                WorkerSelection::Inactive => (),
-                _ => state.set(
-                    crate::domain::Field::Worker,
-                    household,
-                    selected[household].unwrap_or(u64::from(u32::MAX)),
-                ),
-            }
-        }
-        if reordered {
-            state
-                .people
-                .sort_by_key(|person| (indexes[&person.household], person.identity));
-        }
-        let mut ranges = vec![0; state.actors.len() * 2];
-        for (index, person) in encoded.iter().enumerate() {
-            let base = person.household as usize * 2;
-            if ranges[base + 1] == 0 {
-                ranges[base] = index as u32;
-            }
-            ranges[base + 1] += 1;
-        }
-        let count = encoded.len();
-        let people = device.record_tensor(&encoded);
-        let audited = device.record_tensor(&encoded);
-        let config = &scenario.config().demography;
-        let mortality = &config.mortality;
-        let policy = Policy {
-            parameters: DemographyParameters {
-                minimum_age: config.minimum_work_age_years * DAYS_PER_YEAR,
-                retirement_age: config.retirement_age_years * DAYS_PER_YEAR,
-                births: config.annual_births_per_million_fertile_women,
-                spacing: config.birth_spacing_days,
-                work_food: config.work_food_per_mille,
-                reference_minutes: mortality.reference_work_minutes_per_year,
-                famine: mortality.famine_daily_ppm_at_thirty_days,
-                recovery: mortality.exposure_recovery_per_day,
-                cold: mortality.cold_daily_ppm_at_seven_days,
-            },
-            food: device.tensor(&config.food_requirement_per_mille),
-            background: device.tensor(&mortality.background_annual_ppm),
-            occupational: device.tensor(&mortality.occupational_annual_ppm),
-            vulnerability: device.tensor(&mortality.famine_vulnerability_per_mille),
-            cold_vulnerability: device.tensor(&mortality.cold_vulnerability_per_mille),
-        };
+        let people = EncodedPeople::new(state, &rows)?;
+        let policy = Policy::new(device, &scenario.config().demography);
+        WorkerSelection::assign(state, &rows, &people, &policy.parameters);
+        people.restore_order(state, &rows);
+        let ranges = HouseholdRange::occupied(&people.records, state.actors.len());
         Ok(Self {
-            people,
-            audited,
+            people: device.record_tensor(&people.records),
+            audited: device.record_tensor(&people.records),
             snapshot: Arc::new(Mutex::new(PersonSnapshot::Current)),
-            ranges: device.tensor(&ranges),
+            ranges: device.tensor(bytemuck::cast_slice(&ranges)),
             policy,
             births: device.tensor(&vec![0; state.actors.len()]),
-            count,
-            range_counts: ranges.chunks_exact(2).map(|range| range[1]).collect(),
+            count: people.records.len(),
+            range_counts: ranges.iter().map(|range| range.count).collect(),
             initial_population: state.initial_population,
             seed: scenario.config().seed,
         })
     }
+
+    fn model(&self) -> PopulationModel {
+        match self.count {
+            0 => PopulationModel::Cohorts,
+            _ => PopulationModel::Individuals,
+        }
+    }
+
+    fn successor(
+        &self,
+        device: &Device,
+        count: usize,
+        ranges: CubeTensor,
+        range_counts: Vec<u32>,
+        births: CubeTensor,
+        snapshot: PersonSnapshot,
+    ) -> Self {
+        Self {
+            people: device.empty(count.max(1) * PersonLayout::WORDS),
+            audited: device.empty(count.max(1) * PersonLayout::WORDS),
+            snapshot: Arc::new(Mutex::new(snapshot)),
+            ranges,
+            policy: self.policy.clone(),
+            births,
+            count,
+            range_counts,
+            initial_population: self.initial_population,
+            seed: self.seed,
+        }
+    }
+
     fn launch(
         &self,
         DeviceEconomy {
@@ -347,21 +562,14 @@ impl DemographyRuntime {
         stage: Stage,
     ) -> Result<()> {
         let count = self.range_counts.len();
-        let model = if self.count == 0 {
-            PopulationModel::Cohorts
-        } else {
-            PopulationModel::Individuals
-        };
+        let model = self.model();
         let samples = match stage {
             Stage::Mortality => super::gpu::random::samples(
                 device,
                 self.seed,
                 day,
                 super::gpu::random::Stream::Demography,
-                match model {
-                    PopulationModel::Individuals => [self.count, 5],
-                    PopulationModel::Cohorts => [count, 1],
-                },
+                model.mortality_draws(self.count, count),
             )?,
             _ => super::gpu::tensor::empty(device, [0]),
         };
@@ -428,28 +636,7 @@ impl DemographyRuntime {
         bytemuck::cast_slice::<u32, PersonLayout>(&words)
             .iter()
             .take(self.count)
-            .map(|person| {
-                let living_state = person.living_state()?;
-                Ok(Person {
-                    identity: u64::from(person.identity[0]) | (u64::from(person.identity[1]) << 32),
-                    household: state.actors.at(person.household as usize).identity,
-                    age_days: person.age,
-                    sex: match person.sex_and_cold_exposure & 1 {
-                        0 => Sex::Female,
-                        _ => Sex::Male,
-                    },
-                    state: living_state,
-                    employer: person
-                        .employer
-                        .checked_sub(1)
-                        .map(|index| state.actors.at(index as usize).identity),
-                    work_minutes: person.work,
-                    fatigue: person.fatigue,
-                    famine_exposure: person.exposure,
-                    cold_exposure: person.sex_and_cold_exposure >> 1,
-                    birth_cooldown: person.cooldown,
-                })
-            })
+            .map(|person| person.person(&state.actors))
             .collect()
     }
     pub fn observation(
@@ -468,9 +655,9 @@ impl DemographyRuntime {
         state: &CubeTensor,
         config: &super::economy::configuration::Configuration,
     ) -> Result<CubeTensor> {
-        match self.count {
-            0 => cohorts::totals(device, state, config),
-            _ => self.individual_totals(device, state, config),
+        match self.model() {
+            PopulationModel::Cohorts => cohorts::totals(device, state, config),
+            PopulationModel::Individuals => self.individual_totals(device, state, config),
         }
     }
     fn individual_totals(
@@ -479,8 +666,8 @@ impl DemographyRuntime {
         state: &CubeTensor,
         config: &super::economy::configuration::Configuration,
     ) -> Result<CubeTensor> {
-        let shards = device.tensor(&[0; OBSERVATION_SHARDS * OBSERVATION_METRICS]);
-        let output = device.empty(OBSERVATION_METRICS);
+        let shards = device.tensor(&[0; OBSERVATION_SHARDS * PersonTotals::WORDS]);
+        let output = device.empty(PersonTotals::WORDS);
         PopulationCounting::launch_elements(
             device,
             self.count,
@@ -494,7 +681,7 @@ impl DemographyRuntime {
             },
         );
         let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-            [OBSERVATION_SHARDS, OBSERVATION_METRICS],
+            [OBSERVATION_SHARDS, PersonTotals::WORDS],
             shards.handle,
             <u32 as cubecl::prelude::Scalar>::elem_type_native(),
         );
@@ -507,8 +694,7 @@ impl DemographyRuntime {
         )?;
         PopulationTotals::launch(
             device,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::groups(device, 1),
             PopulationTotalsInputLaunch {
                 sums: sums.into_arg().into_buffer_arg(),
                 output: output.buffer_arg(),
@@ -518,34 +704,28 @@ impl DemographyRuntime {
     }
 
     pub(super) fn observation_from_words(&self, totals: &[u32]) -> Result<PopulationObservation> {
-        match self.count {
-            0 => cohorts::observation(totals, self.initial_population),
-            _ => self.individual_observation(totals),
+        match self.model() {
+            PopulationModel::Cohorts => cohorts::observation(totals, self.initial_population),
+            PopulationModel::Individuals => self.individual_observation(totals),
         }
     }
 
-    fn individual_observation(&self, totals: &[u32]) -> Result<PopulationObservation> {
-        let classified = [totals[0], totals[2], totals[3], totals[4]]
-            .into_iter()
-            .map(u64::from)
-            .sum::<u64>();
+    fn individual_observation(&self, words: &[u32]) -> Result<PopulationObservation> {
+        let totals = read_record::<PersonTotals>(words)?;
+        let [background, occupational, famine] = totals.deaths.map(u64::from);
+        let classified = u64::from(totals.living) + background + occupational + famine;
         let cold_deaths = (self.count as u64)
             .checked_sub(classified)
             .context("classified population exceeds the person registry")?;
         Ok(PopulationObservation {
-            occupations: std::array::from_fn(|index| u64::from(totals[8 + index])),
-            living: totals[0].into(),
-            dependents: totals[1].into(),
+            occupations: totals.occupations.map(u64::from),
+            living: totals.living.into(),
+            dependents: totals.dependents.into(),
             births: self.count as u64 - self.initial_population,
-            deaths: [
-                totals[2].into(),
-                totals[3].into(),
-                totals[4].into(),
-                cold_deaths,
-            ],
-            work_minutes: totals[5].into(),
-            famine_exposure: u64::from(totals[6]) + (u64::from(totals[7]) << 32),
-            cold_exposure: u64::from(totals[14]) + (u64::from(totals[15]) << 32),
+            deaths: [background, occupational, famine, cold_deaths],
+            work_minutes: totals.work.into(),
+            famine_exposure: totals.famine_exposure.into(),
+            cold_exposure: totals.cold_exposure.into(),
         })
     }
     pub(super) fn remap_workers_from(
@@ -589,38 +769,26 @@ impl DemographyRuntime {
         next_identity: u64,
         scratch: &CubeTensor,
     ) -> Result<Self> {
-        let count = self.count + births.iter().filter(|record| record.birth > 0).count();
+        let newborns = births.iter().filter(|record| record.birth > 0);
+        let count = self.count + newborns.clone().count();
         let actors = self.range_counts.len();
-        let growth =
-            count as u64 * ((PersonLayout::WORDS * 2 + 5) * WORD_BYTES) as u64 + actors as u64 * 8;
-        let required = growth.saturating_add(device.reclaim_memory(growth)?.bytes_reserved);
-        match count <= u32::MAX as usize && required <= device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted: {required} bytes exceed device budget"
-            ))?,
-        }
-        let mut range_counts = self.range_counts.clone();
-        for record in births.iter().filter(|record| record.birth > 0) {
-            range_counts[record.actor as usize] += 1;
-        }
-        let grown = Self {
-            people: device.empty(count.max(1) * PersonLayout::WORDS),
-            audited: device.empty(count.max(1) * PersonLayout::WORDS),
-            snapshot: Arc::new(Mutex::new(PersonSnapshot::Current)),
-            ranges: device.empty(actors * 2),
-            policy: self.policy.clone(),
-            births: self.births.clone(),
+        admit_people(device, count, actors)?;
+        let range_counts = newborns.fold(self.range_counts.clone(), |mut counts, record| {
+            counts[record.actor as usize] += 1;
+            counts
+        });
+        let grown = self.successor(
+            device,
             count,
+            device.empty(actors * HouseholdRange::WORDS),
             range_counts,
-            initial_population: self.initial_population,
-            seed: self.seed,
-        };
+            self.births.clone(),
+            PersonSnapshot::Current,
+        );
         let cube_count = device.count(actors);
         BirthCounting::launch(
             device,
-            cube_count.clone(),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count.clone()),
             BirthCountInputLaunch {
                 births: self.births.buffer_arg(),
                 scratch: scratch.buffer_arg(),
@@ -634,8 +802,7 @@ impl DemographyRuntime {
         );
         BirthRanges::launch(
             device,
-            cube_count.clone(),
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count.clone()),
             BirthRangeInputLaunch {
                 old: self.ranges.buffer_arg(),
                 births: self.births.buffer_arg(),
@@ -645,7 +812,7 @@ impl DemographyRuntime {
         );
         PopulationGrowth::launch_elements(
             device,
-            self.count * PersonLayout::WORDS / 4,
+            self.count * PersonLayout::VECTORS,
             PopulationGrowthInputLaunch {
                 source: self.people.buffer_arg(),
                 target: grown.people.buffer_arg(),
@@ -657,8 +824,7 @@ impl DemographyRuntime {
         );
         NewbornInitialization::launch(
             device,
-            cube_count,
-            CubeDim::new_1d(device.workgroup),
+            LaunchShape::dispatched(device, cube_count),
             NewbornInputLaunch {
                 target: grown.people.buffer_arg(),
                 audited: grown.audited.buffer_arg(),
@@ -669,10 +835,8 @@ impl DemographyRuntime {
                 next_high: (next_identity >> 32) as u32,
             },
         );
-        match device.reclaim_memory(0)?.bytes_reserved <= device.memory_budget.bytes() {
-            true => Ok(grown),
-            false => Err(anyhow!("person registry allocation exceeded device budget")),
-        }
+        device.admit("person registry allocation", 0)?;
+        Ok(grown)
     }
     #[cfg(test)]
     pub fn reference_births(
@@ -682,60 +846,41 @@ impl DemographyRuntime {
         next_identity: u64,
     ) -> Result<Self> {
         let count = self.count + births.iter().filter(|&&birth| birth > 0).count();
-        let growth = count as u64 * ((PersonLayout::WORDS * 2 + 5) * WORD_BYTES) as u64
-            + births.len() as u64 * 8;
-        let required = growth.saturating_add(device.reclaim_memory(growth)?.bytes_reserved);
-        match count <= u32::MAX as usize && required <= device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted: {required} bytes exceed device budget"
-            ))?,
-        }
-        let mut offset = 0u32;
-        let mut ranges = Vec::with_capacity(births.len() * 2);
+        admit_people(device, count, births.len())?;
         let range_counts = self
             .range_counts
             .iter()
             .zip(births)
             .map(|(&count, &birth)| count + u32::from(birth > 0))
             .collect::<Vec<_>>();
-        for &count in &range_counts {
-            ranges.extend([offset, count]);
-            offset += count;
-        }
-        let grown = Self {
-            people: device.empty(count.max(1) * PersonLayout::WORDS),
-            audited: device.empty(count.max(1) * PersonLayout::WORDS),
-            snapshot: Arc::new(Mutex::new(PersonSnapshot::Dirty)),
-            ranges: device.tensor(&ranges),
-            policy: self.policy.clone(),
-            births: self.births.clone(),
+        let ranges = HouseholdRange::contiguous(&range_counts);
+        let grown = self.successor(
+            device,
             count,
+            device.tensor(bytemuck::cast_slice(&ranges)),
             range_counts,
-            initial_population: self.initial_population,
-            seed: self.seed,
-        };
-        let cube_count = device.count(births.len());
-        kernels::original_grow::launch(
-            &device.client,
-            cube_count,
-            CubeDim::new_1d(device.workgroup),
-            self.people.buffer_arg(),
-            grown.people.buffer_arg(),
-            self.ranges.buffer_arg(),
-            grown.ranges.buffer_arg(),
-            self.births.buffer_arg(),
-            next_identity as u32,
-            (next_identity >> 32) as u32,
+            self.births.clone(),
+            PersonSnapshot::Dirty,
         );
-        match device.reclaim_memory(0)?.bytes_reserved <= device.memory_budget.bytes() {
-            true => Ok(grown),
-            false => Err(anyhow!("person registry allocation exceeded device budget")),
-        }
+        kernels::OriginalGrowth::launch_elements(
+            device,
+            births.len(),
+            kernels::OriginalGrowthInputLaunch {
+                source: self.people.buffer_arg(),
+                target: grown.people.buffer_arg(),
+                old_ranges: self.ranges.buffer_arg(),
+                new_ranges: grown.ranges.buffer_arg(),
+                births: self.births.buffer_arg(),
+                next_low: next_identity as u32,
+                next_high: (next_identity >> 32) as u32,
+            },
+        );
+        device.admit("person registry allocation", 0)?;
+        Ok(grown)
     }
     pub fn extend_firms(&mut self, device: &Device, count: usize) {
         self.range_counts.resize(count, 0);
-        let ranges = device.empty(count * 2);
+        let ranges = device.empty(count * HouseholdRange::WORDS);
         let births = device.empty(count);
         FirmRegistryExtension::launch_elements(
             device,
@@ -783,27 +928,27 @@ mod tests {
                 .filter(|(_, birth)| **birth > 0)
                 .map(|(actor, &birth)| PendingRecord {
                     actor: actor as u32,
-                    request: 0,
+                    request: crate::simulation::registry::request::RequestWord::NONE,
                     birth,
                 })
                 .collect::<Vec<_>>();
             simulation
                 .device
-                .write(simulation.demography.birth_buffer(), &births);
-            let fused = simulation.demography.grow_births(
+                .write(simulation.runtimes.demography.birth_buffer(), &births);
+            let fused = simulation.runtimes.demography.grow_births(
                 &simulation.device,
                 &records,
                 simulation.metadata.next_identity,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
             )?;
-            let reference = simulation.demography.reference_births(
+            let reference = simulation.runtimes.demography.reference_births(
                 &simulation.device,
                 &births,
                 simulation.metadata.next_identity,
             )?;
             reference.copy(&simulation.device, CopyDirection::Save);
             assert!(!Arc::ptr_eq(
-                &simulation.demography.snapshot,
+                &simulation.runtimes.demography.snapshot,
                 &fused.snapshot
             ));
             assert_eq!(
@@ -818,7 +963,7 @@ mod tests {
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
             let reference_state = simulation
                 .device
-                .tensor(&simulation.device.read(&simulation.state)?);
+                .tensor(&simulation.device.read(&simulation.economy.state)?);
             fused.before(simulation.gpu(), Phase::Observation, 0)?;
             reference.before(
                 DeviceEconomy {
@@ -834,6 +979,7 @@ mod tests {
             );
             assert_eq!(
                 *simulation
+                    .runtimes
                     .demography
                     .snapshot
                     .lock()
@@ -853,7 +999,7 @@ mod tests {
             let formations = [HouseholdFormation {
                 parent: 0,
                 household: actors,
-                person: u64::from(person.identity[0]) | (u64::from(person.identity[1]) << 32),
+                person: person.identity(),
             }];
             let formed = fused.form_households(&simulation.device, &formations, actors + 1)?;
             let expected =
@@ -881,7 +1027,7 @@ mod tests {
                         &constrained,
                         &records,
                         simulation.metadata.next_identity + 3,
-                        &simulation.work.scratch,
+                        &simulation.market.work.scratch,
                     )
                     .is_err()
             );

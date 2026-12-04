@@ -1,27 +1,34 @@
-use crate::domain::railway::{RAIL_ROUTE_WORDS as ROUTE_WORDS, RailCapacityField, RouteStorage};
+use crate::domain::enterprise::EnterpriseState;
+use crate::domain::railway::{RailCapacityField, RouteStorage};
 use crate::simulation::DeviceEconomy;
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::code_word;
+use crate::simulation::system::Kernel;
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
 
 #[cfg(test)]
 mod tests;
 
+fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
+    (tensor.meta.num_elements() >= words).then(|| tensor.clone())
+}
+
 pub(in crate::simulation) mod settlement;
 
-const COMPANY_WORDS: usize = 4;
-const SEGMENT_WORDS: usize = 7;
-const REGION_WORDS: usize = 3;
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = 32;
 
+mod layout;
 mod network;
 mod operations;
 mod regional;
 mod route_table;
 mod routing;
 
-use network::{RailNetworkExpand, RouteCacheState};
+use layout::*;
+use network::RailNetworkExpand;
 use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 
@@ -66,15 +73,10 @@ struct RailInput {
 }
 
 struct RailSystem;
-struct AdvanceRailways;
-impl System for RailSystem {
-    type Input = RailInput;
-    type Passes = gpu_passes![AdvanceRailways];
-}
-
 #[cube]
-impl GpuPass<RailInput> for AdvanceRailways {
-    type Output = ();
+impl Kernel for RailSystem {
+    type Input = RailInput;
+
     fn execute(mut input: RailInput) {
         let levels = LedgerColumn::new(&input.state, &input.config, Field::RailOperating);
         match comptime!(input.stage) {
@@ -117,14 +119,13 @@ pub fn launch(
     control: &CubeTensor,
     stage: RailStage,
 ) {
-    if config.railway.company_count > 0 {
-        let hardware = &device.client.properties().hardware;
+    let topology = &config.railway.topology;
+    if topology.company_count > 0 {
         let routes = match (
-            &device.cube,
-            hardware.plane_size_min,
-            hardware.plane_size_max,
+            device.capabilities.backend,
+            device.capabilities.plane_width(),
         ) {
-            (cubecl::Device::Metal(_), ROUTE_PLANE, ROUTE_PLANE) => RailPass::RoutesPlane,
+            (Backend::Metal, PlaneWidth::Fixed(ROUTE_PLANE)) => RailPass::RoutesPlane,
             _ => RailPass::Routes,
         };
         let planned = [RailPass::DirtyCarriers, RailPass::PrepareRoutes, routes];
@@ -133,26 +134,28 @@ pub fn launch(
             RailStage::DormantDemand => &[RailPass::DormantDemand],
             RailStage::Access => &[RailPass::Access],
             RailStage::Routes => &planned,
-            RailStage::Quotes if config.railway.route_index != 0 => &[
-                RailPass::Quotes,
-                RailPass::Inbound,
-                RailPass::CompleteQuotes,
-            ],
-            RailStage::Quotes => &[RailPass::Quotes, RailPass::CompleteQuotes],
+            RailStage::Quotes => match topology.indexing {
+                RouteIndexing::Indexed => &[
+                    RailPass::Quotes,
+                    RailPass::Inbound,
+                    RailPass::CompleteQuotes,
+                ],
+                RouteIndexing::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
+            },
             RailStage::Close => &[RailPass::Close],
         };
         for &stage in passes {
             let count = match stage {
                 RailPass::Infrastructure | RailPass::DirtyCarriers => {
-                    config.railway.company_count * device.workgroup
+                    topology.company_count * device.workgroup
                 }
-                RailPass::Close => config.railway.company_count,
-                RailPass::DormantDemand => config.railway.region_count,
+                RailPass::Close => topology.company_count,
+                RailPass::DormantDemand => topology.region_count,
                 RailPass::Access => config.actors,
-                RailPass::Routes => config.railway.route_rows,
-                RailPass::RoutesPlane => config.railway.route_rows * ROUTE_PLANE,
-                RailPass::Inbound => config.railway.nodes,
-                RailPass::Quotes => config.railway.nodes * config.railway.nodes * config.ring,
+                RailPass::Routes => topology.route_rows,
+                RailPass::RoutesPlane => topology.route_rows * ROUTE_PLANE,
+                RailPass::Inbound => topology.nodes,
+                RailPass::Quotes => topology.nodes * topology.nodes * config.ring,
                 RailPass::PrepareRoutes | RailPass::CompleteQuotes => 1,
             };
             RailSystem::launch_elements(

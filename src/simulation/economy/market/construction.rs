@@ -1,6 +1,7 @@
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
+use crate::simulation::system::Pipeline;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum QuoteStage {
@@ -17,13 +18,9 @@ struct QuoteInput {
     stage: QuoteStage,
 }
 
-struct ConstructionQuotes;
 struct PostQuote;
 
-impl System for ConstructionQuotes {
-    type Input = QuoteInput;
-    type Passes = gpu_passes![PostQuote];
-}
+type ConstructionQuotes = Pipeline<QuoteInput, gpu_passes![PostQuote]>;
 
 #[cube]
 impl GpuPass<QuoteInput> for PostQuote {
@@ -48,11 +45,13 @@ fn post(economy: &EconomyView<'_>, #[comptime] stage: QuoteStage) {
         }
         QuoteStage::Post => {
             if firm < config.actors
-                && economy.actors.kind(firm).output() == comptime!(Good::Construction as u32)
+                && economy.actors.kind(firm).produces(Good::Construction)
                 && economy.ledger.number(Field::EnterpriseModel, firm)
                     == comptime!(EnterpriseModel::Producer as u32)
-                && economy.ledger.number(Field::EnterpriseStatus, firm)
-                    == comptime!(EnterpriseState::Operating as u32)
+                && economy
+                    .ledger
+                    .code::<EnterpriseState>(firm)
+                    .is(EnterpriseState::Operating)
             {
                 config.post_construction_quote(economy.ledger.number(Field::Price, firm));
             }

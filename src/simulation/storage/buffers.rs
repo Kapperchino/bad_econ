@@ -20,6 +20,25 @@ pub(in crate::simulation) struct DeviceEconomy<'a> {
     pub config: &'a Configuration,
 }
 
+pub(in crate::simulation) struct EconomyTensors {
+    pub(in crate::simulation) state: CubeTensor,
+    pub(in crate::simulation) actors: CubeTensor,
+    pub(in crate::simulation) config: Configuration,
+    pub(in crate::simulation) spatial: CubeTensor,
+    pub(in crate::simulation) control: CubeTensor,
+}
+
+impl EconomyTensors {
+    pub(in crate::simulation) fn view<'a>(&'a self, device: &'a Device) -> DeviceEconomy<'a> {
+        DeviceEconomy {
+            device,
+            state: &self.state,
+            actors: &self.actors,
+            config: &self.config,
+        }
+    }
+}
+
 pub(in crate::simulation) struct PhaseBuffers {
     pub proposals: CubeTensor,
     pub events: CubeTensor,

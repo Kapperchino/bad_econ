@@ -1,17 +1,16 @@
+use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
     parallel::workgroup::{self, WorkgroupTree},
-    pass::GpuPass,
     storage::{
         flags::{FaultFlags, KernelFaults},
         words::{Ticks, ticks},
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::{
-    features::Plane,
     ir::{FloatKind, UIntKind},
     prelude::*,
     std::tensor::TensorHandle,
@@ -43,14 +42,7 @@ impl ReductionPlanes {
                     ElemType::Float(FloatKind::F32) | ElemType::UInt(UIntKind::U32)
                 )
             });
-        match supported_types
-            && device
-                .client
-                .properties()
-                .features
-                .plane
-                .contains(Plane::Ops)
-        {
+        match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
             true => Self::Available,
             false => Self::Unavailable,
         }
@@ -85,7 +77,7 @@ impl ReductionShape {
     }
 
     fn strategy(&self, device: &Device, dtypes: ReduceDtypes) -> ReduceStrategy {
-        let plane_size = device.client.properties().hardware.plane_size_max.max(1) as usize;
+        let plane_size = device.capabilities.planes.max.max(1) as usize;
         let planes = ReductionPlanes::new(device, dtypes);
         let routine = match (self.length, &self.layout, planes) {
             (length, _, _) if length < plane_size => {
@@ -250,16 +242,10 @@ struct SummaryInput {
 }
 
 struct SummaryReduction;
-struct SummarizeTiles;
-
-impl System for SummaryReduction {
-    type Input = SummaryInput;
-    type Passes = gpu_passes![SummarizeTiles];
-}
 
 #[cube]
-impl GpuPass<SummaryInput> for SummarizeTiles {
-    type Output = ();
+impl Kernel for SummaryReduction {
+    type Input = SummaryInput;
 
     fn execute(mut input: SummaryInput) {
         summary_tiles(
@@ -392,27 +378,29 @@ pub(in crate::simulation) fn original_summary(
                 .empty((groups * width).max(1) * size_of::<u64>()),
             u64::elem_type_native(),
         );
-        columns::launch(
-            &device.client,
-            device.count(groups * width),
-            CubeDim::new_1d(device.workgroup),
-            input.clone().into_arg().into_buffer_arg(),
-            values.clone().into_arg().into_buffer_arg(),
-            S::METRICS as u32,
-            width as u32,
-            start as u32,
+        ColumnSelection::launch_elements(
+            device,
+            groups * width,
+            ColumnInputLaunch {
+                input: input.clone().into_arg().into_buffer_arg(),
+                output: values.clone().into_arg().into_buffer_arg(),
+                start: start as u32,
+                input_columns: S::METRICS as u32,
+                columns: width as u32,
+            },
         );
         let total = match operation {
             ReduceOperationConfig::Sum => sum_ticks(device, &values, 0, control)?,
             _ => reduce(device, &values, 0, operation, u64::elem_type_native())?,
         };
-        store_columns::launch(
-            &device.client,
-            device.count(width),
-            CubeDim::new_1d(device.workgroup),
-            total.into_arg().into_buffer_arg(),
-            output.clone().into_arg().into_buffer_arg(),
-            start as u32,
+        ColumnStore::launch_elements(
+            device,
+            width,
+            StoreInputLaunch {
+                input: total.into_arg().into_buffer_arg(),
+                output: output.clone().into_arg().into_buffer_arg(),
+                start: start as u32,
+            },
         );
         start += width;
     }
@@ -420,28 +408,64 @@ pub(in crate::simulation) fn original_summary(
 }
 
 #[cfg(test)]
-#[cube(launch)]
-fn columns(
-    input: &[u64],
-    output: &mut [u64],
-    #[comptime] input_columns: u32,
-    #[comptime] columns: u32,
+#[derive(CubeType, CubeLaunch)]
+struct ColumnInput {
+    input: Box<[u64]>,
+    output: Box<[u64]>,
     start: u32,
-) {
-    let index = ABSOLUTE_POS;
-    if index < output.len() {
-        output[index] = input[index / columns as usize * input_columns as usize
-            + start as usize
-            + index % columns as usize];
+    #[cube(comptime)]
+    input_columns: u32,
+    #[cube(comptime)]
+    columns: u32,
+}
+
+#[cfg(test)]
+struct ColumnSelection;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for ColumnSelection {
+    type Input = ColumnInput;
+
+    fn execute(mut input: ColumnInput) {
+        let source: &[u64] = &input.input;
+        let output: &mut [u64] = &mut input.output;
+        let input_columns = comptime!(input.input_columns);
+        let columns = comptime!(input.columns);
+        let start = input.start;
+        let index = ABSOLUTE_POS;
+        if index < output.len() {
+            output[index] = source[index / columns as usize * input_columns as usize
+                + start as usize
+                + index % columns as usize];
+        }
     }
 }
 
 #[cfg(test)]
-#[cube(launch)]
-fn store_columns(input: &[u64], output: &mut [u64], start: u32) {
-    let index = ABSOLUTE_POS;
-    if index < input.len() {
-        output[start as usize + index] = input[index];
+#[derive(CubeType, CubeLaunch)]
+struct StoreInput {
+    input: Box<[u64]>,
+    output: Box<[u64]>,
+    start: u32,
+}
+
+#[cfg(test)]
+struct ColumnStore;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for ColumnStore {
+    type Input = StoreInput;
+
+    fn execute(mut input: StoreInput) {
+        let source: &[u64] = &input.input;
+        let output: &mut [u64] = &mut input.output;
+        let start = input.start;
+        let index = ABSOLUTE_POS;
+        if index < source.len() {
+            output[start as usize + index] = source[index];
+        }
     }
 }
 
@@ -476,16 +500,10 @@ struct SumInput {
 }
 
 struct WideSum;
-struct FinishSum;
-
-impl System for WideSum {
-    type Input = SumInput;
-    type Passes = gpu_passes![FinishSum];
-}
 
 #[cube]
-impl GpuPass<SumInput> for FinishSum {
-    type Output = ();
+impl Kernel for WideSum {
+    type Input = SumInput;
 
     fn execute(mut input: SumInput) {
         finish_sum(&input.sums, &mut input.output, &input.control);
@@ -663,7 +681,7 @@ mod tests {
 
     #[test]
     fn summary_reductions_preserve_wide_totals_extrema_and_overflow_on_gpu() -> Result<()> {
-        use crate::simulation::storage::flags::CONTROL_WORDS;
+        use crate::simulation::gpu::control::ControlBuffer;
         use crate::simulation::storage::layout::SummaryLayout as S;
         let device = crate::simulation::tests::device(64)?;
         let groups = 257;
@@ -672,11 +690,11 @@ mod tests {
             .collect::<Vec<_>>();
         let input = device.tensor(bytemuck::cast_slice(&values));
         let output = device.empty(S::WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let control = ControlBuffer::new(&device);
         let group_counts = device.tensor(&vec![groups as u32; S::METRICS]);
-        summary(&device, &input, &output, &control, &group_counts)?;
+        summary(&device, &input, &output, control.tensor(), &group_counts)?;
         let actual = device.read(&output)?;
-        original_summary(&device, &input, &output, &control, groups)?;
+        original_summary(&device, &input, &output, control.tensor(), groups)?;
         assert_eq!(actual, device.read(&output)?);
         for metric in 0..S::METRICS {
             let column = (0..groups).map(|group| values[group * S::METRICS + metric]);
@@ -690,7 +708,7 @@ mod tests {
                 expected
             );
         }
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
+        control.check(&device)?;
         let values = [u64::from(u32::MAX), u64::MAX, 1, 1];
         let input = TensorHandle::new_contiguous(
             [2, 2],
@@ -699,11 +717,11 @@ mod tests {
                 .create_from_slice(bytemuck::cast_slice(&values)),
             u64::elem_type_native(),
         );
-        let output = sum_ticks(&device, &input, 0, &control)?;
+        let output = sum_ticks(&device, &input, 0, control.tensor())?;
         let bytes = device.client.read_one(output.handle)?;
         assert_eq!(bytemuck::cast_slice::<u8, u64>(&bytes), [1 << 32, 0]);
         assert_eq!(
-            FaultFlags::read(&device.read(&control)?)?,
+            control.read(&device)?.fault_flags()?,
             FaultFlags::ARITHMETIC_OVERFLOW
         );
         Ok(())

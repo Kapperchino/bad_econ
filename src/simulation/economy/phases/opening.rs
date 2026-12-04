@@ -1,6 +1,22 @@
 use crate::simulation::economy::*;
+use crate::simulation::system::Kernel;
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
+
+pub(in crate::simulation::economy) const DAILY_RESETS: [Field; 12] = [
+    Field::Employed,
+    Field::Employer,
+    Field::Sales,
+    Field::OutboundFreight,
+    Field::GrainSales,
+    Field::Unfilled,
+    Field::Shortage,
+    Field::Purchased,
+    Field::Hours,
+    Field::CartageIncome,
+    Field::HomeMinutes,
+    Field::ResearchMinutes,
+];
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum OpeningStage {
@@ -50,16 +66,10 @@ struct OpeningInput {
 }
 
 struct OpeningSystem;
-struct OpenDay;
-
-impl System for OpeningSystem {
-    type Input = OpeningInput;
-    type Passes = gpu_passes![OpenDay];
-}
 
 #[cube]
-impl GpuPass<OpeningInput> for OpenDay {
-    type Output = ();
+impl Kernel for OpeningSystem {
+    type Input = OpeningInput;
 
     fn execute(mut input: OpeningInput) {
         opening(
@@ -84,28 +94,15 @@ fn opening(
     match stage {
         OpeningStage::Actors => {
             if index < config.actors {
-                let transit = coordinate(config, comptime!(Field::Transit as u32), index);
+                let transit = coordinate(config, field_word(Field::Transit), index);
                 let mut total = state[transit];
                 for good in 0..Good::COUNT as u32 {
-                    let slot = BASE_FIELDS as u32 + good * config.ring + day % config.ring;
+                    let slot = config.delivery_column(good, day % config.ring);
                     total = minus(total, state[coordinate(config, slot, index)]);
                 }
                 state[transit] = total;
-                for field in [
-                    Field::Employed as u32,
-                    Field::Employer as u32,
-                    Field::Sales as u32,
-                    Field::OutboundFreight as u32,
-                    Field::GrainSales as u32,
-                    Field::Unfilled as u32,
-                    Field::Shortage as u32,
-                    Field::Purchased as u32,
-                    Field::Hours as u32,
-                    Field::CartageIncome as u32,
-                    Field::HomeMinutes as u32,
-                    Field::ResearchMinutes as u32,
-                ] {
-                    state[coordinate(config, field, index)] = zero();
+                for field in DAILY_RESETS {
+                    state[coordinate(config, comptime!(field as u32), index)] = zero();
                 }
             }
         }
@@ -115,11 +112,19 @@ fn opening(
             if good < Good::COUNT as u32 {
                 let slot = coordinate(
                     config,
-                    BASE_FIELDS as u32 + good * config.ring + day % config.ring,
+                    config.delivery_column(good, day % config.ring),
                     actor,
                 );
-                let inventory = coordinate(config, good + 1, actor);
-                let transit = coordinate(config, TRANSIT_FIELDS as u32 + good, actor);
+                let inventory = coordinate(
+                    config,
+                    indexed_good_column(GoodAccount::Inventory, good),
+                    actor,
+                );
+                let transit = coordinate(
+                    config,
+                    indexed_good_column(GoodAccount::Transit, good),
+                    actor,
+                );
                 let delivery = state[slot];
                 if !equal(delivery, zero()) {
                     let received = plus(state[inventory], delivery);

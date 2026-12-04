@@ -1,5 +1,6 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bad_econ::{
     arithmetic,
     domain::*,
@@ -7,11 +8,10 @@ use bad_econ::{
 };
 
 fn planning_scenario() -> Result<Scenario> {
-    let mut config = Scenario::baseline(12, 81, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(12, 81, Experiment::Baseline)?
+        .retained_profits()
+        .config();
     config.firms = 6;
-    config.distribution_rate = 0;
     let position = Position { x: 0, y: 0 };
     config.resources = ResourceMap::Explicit {
         regions: vec![ResourceRegion::new(
@@ -25,15 +25,12 @@ fn planning_scenario() -> Result<Scenario> {
         )?],
     };
     config.population = Some(Population {
-        households: (1..=12)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position,
-                cash: 2000,
-                inventories: Good::food([0, 0, 2]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position,
+            cash: 2000,
+            inventories: Good::food([0, 0, 2]),
+        }
+        .seeds(1..=12),
         firms: vec![
             FirmSeed {
                 identity: 100,
@@ -115,7 +112,7 @@ fn planning_scenario() -> Result<Scenario> {
 fn planned_packets(scenario: &Scenario, state: &State, index: usize) -> Result<u64> {
     let actor = &state.actors.at(index);
     let technique = scenario.technique(index);
-    let output = Good::from_index(actor.kind)?;
+    let output = actor.kind.good().context("expected a firm")?;
     let observed = u128::from(state.get(Field::Demand, index));
     let daily = match output {
         Good::Grain | Good::Flour | Good::Bread => (observed * 5).div_ceil(4),
@@ -185,7 +182,7 @@ fn proposal_and_decision_kernels_match_independent_policy_formulas() -> Result<(
                 before.get(Field::Unfilled, firm),
                 u64::from(scenario.config().forecast_weight),
             )?;
-            let good = Good::from_index(before.actors.at(firm).kind)?;
+            let good = before.actors.kind(firm).good().context("expected a firm")?;
             let unsold = before
                 .get(Field::inventory(good), firm)
                 .saturating_sub(before.get(Field::FinishedToday, firm));

@@ -1,4 +1,6 @@
+use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::*;
+use crate::simulation::system::LaunchShape;
 
 pub struct AccountModel {
     goods: SparseMatrix,
@@ -8,8 +10,7 @@ pub struct AccountModel {
 }
 
 pub struct ReproductionModel {
-    goods: SparseMatrix,
-    training: SparseMatrix,
+    coupled: SparseMatrix,
 }
 
 pub struct ResearchModel {
@@ -37,8 +38,9 @@ impl AccountModel {
         goods: SparseMatrix,
         training: SparseMatrix,
     ) -> Result<Self> {
-        let _ = SparseMatrix::coupled(&self.goods, &self.labor, &goods, &training)?;
-        self.reproduction = Some(ReproductionModel { goods, training });
+        self.reproduction = Some(ReproductionModel {
+            coupled: SparseMatrix::coupled(&self.goods, &self.labor, &goods, &training)?,
+        });
         Ok(self)
     }
 
@@ -61,18 +63,7 @@ impl AccountModel {
         let coupled = self
             .reproduction
             .as_ref()
-            .map(|reproduction| -> Result<_> {
-                Ok(DeviceOperator::new(
-                    device,
-                    &SparseMatrix::coupled(
-                        &self.goods,
-                        &self.labor,
-                        &reproduction.goods,
-                        &reproduction.training,
-                    )?,
-                ))
-            })
-            .transpose()?;
+            .map(|reproduction| DeviceOperator::new(device, &reproduction.coupled));
         let research = self.research.as_ref().map(|research| DeviceResearch {
             inputs: DeviceOperator::new(device, &research.inputs),
             input_values: DeviceOperator::new(device, &research.inputs.transpose()),
@@ -151,28 +142,26 @@ impl DeviceAccounts {
     ) -> Result<Diagnostic<DeviceSolution>> {
         match &self.coupled {
             None => Ok(Diagnostic::Inapplicable),
-            Some(coupled) => match scale {
-                0 => Err(anyhow!("analytical scale must be positive")),
-                _ => {
-                    let rhs = (0..coupled.rows)
-                        .map(|row| match row < self.goods.rows {
-                            true => 0,
-                            false => u64::from(scale),
-                        })
-                        .collect::<Vec<_>>();
-                    let solution = coupled.solve(
-                        device,
-                        &DeviceVector::from_ticks(device, &rhs)?,
-                        certificate,
-                        budget,
-                    )?;
-                    Ok(match solution.values(device)? {
-                        Diagnostic::Available(_) => Diagnostic::Available(solution),
-                        Diagnostic::Inadmissible => Diagnostic::Inadmissible,
-                        _ => Diagnostic::UnresolvedAccuracy,
-                    })
-                }
-            },
+            Some(coupled) => {
+                let scale = Scale::try_from(scale)?;
+                let rhs = std::iter::repeat_n(0, self.goods.rows)
+                    .chain(std::iter::repeat_n(
+                        u64::from(scale.get()),
+                        coupled.rows - self.goods.rows,
+                    ))
+                    .collect::<Vec<_>>();
+                let solution = coupled.solve(
+                    device,
+                    &DeviceVector::from_ticks(device, &rhs)?,
+                    certificate,
+                    budget,
+                )?;
+                Ok(match solution.values(device)? {
+                    Diagnostic::Available(_) => Diagnostic::Available(solution),
+                    Diagnostic::Inadmissible => Diagnostic::Inadmissible,
+                    _ => Diagnostic::UnresolvedAccuracy,
+                })
+            }
         }
     }
 
@@ -190,22 +179,6 @@ impl DeviceAccounts {
                     .apply(device, goods_values)?
                     .add(device, &research.hour_values.apply(device, weights)?)?,
             )),
-        }
-    }
-
-    pub fn plan(
-        &self,
-        device: &Device,
-        final_demand: &DeviceVector,
-        attempts: &DeviceVector,
-        certificate: &Contraction,
-        budget: SolveBudget,
-    ) -> Result<Diagnostic<PlanAccount>> {
-        match &self.research {
-            None => Ok(Diagnostic::Inapplicable),
-            Some(_) => self
-                .production_plan(device, final_demand, Some(attempts), certificate, budget)
-                .map(Diagnostic::Available),
         }
     }
 
@@ -239,19 +212,6 @@ impl DeviceAccounts {
             occupational_hours,
         })
     }
-
-    pub fn plan_value(
-        device: &Device,
-        goods_values: &DeviceVector,
-        research_values: &DeviceVector,
-        final_demand: &DeviceVector,
-        attempts: &DeviceVector,
-        scale: u32,
-    ) -> Result<DeviceVector> {
-        goods_values
-            .dot(device, final_demand, scale)?
-            .add(device, &research_values.dot(device, attempts, scale)?)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +240,27 @@ pub struct SignedInterval {
     pub upper: SignedTicks,
 }
 
+impl From<SignedWords> for SignedTicks {
+    fn from(words: SignedWords) -> Self {
+        Self {
+            sign: match words.sign {
+                0 => Sign::NonNegative,
+                _ => Sign::Negative,
+            },
+            magnitude: words.magnitude.into(),
+        }
+    }
+}
+
+impl From<SignedIntervalWords> for SignedInterval {
+    fn from(words: SignedIntervalWords) -> Self {
+        Self {
+            lower: words.lower.into(),
+            upper: words.upper.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ComparatorReport {
     pub context: ComparatorContext,
@@ -301,54 +282,36 @@ pub fn comparator(
         &context.period,
         &context.convention,
     ];
-    match requirement.length == 1
-        && scale > 0
-        && labels.iter().all(|label| !label.trim().is_empty())
-    {
+    let scale = Scale::try_from(scale)?;
+    match requirement.length == 1 && labels.iter().all(|label| !label.trim().is_empty()) {
         false => Err(anyhow!(
-            "comparator requires complete context, a scalar requirement, and a positive scale"
+            "comparator requires complete context and a scalar requirement"
         )),
         true => {
-            let _ = TickEstimate::new(living as f32)?;
-            let output = device.empty(12);
-            let control = device.tensor(&[0; CONTROL_WORDS]);
+            let living = TickEstimate::admit(living)?;
+            let output = device.empty(ComparisonWords::WORDS);
+            let control = ControlBuffer::new(device);
             ValueComparison::launch(
                 device,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::groups(device, 1),
                 ValueComparisonInputLaunch {
                     requirement: requirement.data.buffer_arg(),
                     output: output.buffer_arg(),
-                    control: control.buffer_arg(),
+                    control: control.tensor().buffer_arg(),
                     living_low: living as u32,
                     living_high: (living >> 32) as u32,
-                    scale,
+                    scale: scale.get(),
                 },
             );
-            let status = faults(device, &control)?;
-            let words = device.read(&output)?;
-            let signed = |offset| SignedTicks {
-                sign: match words[offset] {
-                    0 => Sign::NonNegative,
-                    _ => Sign::Negative,
-                },
-                magnitude: decode(&words[offset + 1..offset + 3]),
-            };
+            let status = AnalyticStatus::reported(status(device, &control)?);
+            let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
+                &device.read(&output)?,
+            ));
             Ok(ComparatorReport {
                 context,
-                surplus: SignedInterval {
-                    lower: signed(0),
-                    upper: signed(3),
-                },
-                rate: match status[0] {
-                    0 => Diagnostic::Available(SignedInterval {
-                        lower: signed(6),
-                        upper: signed(9),
-                    }),
-                    kernels::INAPPLICABLE => Diagnostic::Inapplicable,
-                    _ => Diagnostic::UnresolvedAccuracy,
-                },
-                rate_scale: scale,
+                surplus: comparison.surplus.into(),
+                rate: status.flagged(comparison.rate.into()),
+                rate_scale: scale.get(),
             })
         }
     }

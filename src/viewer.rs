@@ -27,7 +27,7 @@ use feedback::Cue;
 use model::{Chart, ComparisonRun, DisplayState, Period, RunTarget, SeriesSelection};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use ui::{ActorSelection, UiAction};
@@ -45,7 +45,7 @@ pub enum ViewMode {
 #[derive(Resource)]
 struct Dashboard {
     sender: Sender<Control>,
-    data: Arc<Mutex<Display>>,
+    data: SharedDisplay,
     selected: u64,
     chart: Chart,
     page: DashboardPage,
@@ -83,10 +83,7 @@ struct Display {
     seed: u64,
     map_size: u32,
     speed: Speed,
-    revision: u64,
-    observation_revision: u64,
-    history_generation: u64,
-    map_revision: u64,
+    revisions: Revisions,
     cues: VecDeque<Cue>,
 }
 impl Display {
@@ -104,13 +101,60 @@ impl Display {
             seed: scenario.config().seed,
             map_size: scenario.config().map_size,
             speed: Speed::Normal,
-            revision: 0,
-            observation_revision: 0,
-            history_generation: 0,
-            map_revision: 0,
+            revisions: Revisions::default(),
             cues: VecDeque::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Revision(u64);
+
+impl Revision {
+    fn advance(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Revisions {
+    display: Revision,
+    observation: Revision,
+    history: Revision,
+    map: Revision,
+}
+
+#[derive(Clone)]
+struct SharedDisplay(Arc<Mutex<Display>>);
+
+impl SharedDisplay {
+    fn new(display: Display) -> Self {
+        Self(Arc::new(Mutex::new(display)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Display> {
+        self.0.lock().expect("dashboard lock")
+    }
+
+    fn publish(&self, update: impl FnOnce(&mut Display)) {
+        let mut display = self.lock();
+        update(&mut display);
+        display.revisions.display.advance();
+    }
+}
+
+#[derive(Default)]
+struct Watch<T>(T);
+
+impl<T: PartialEq> Watch<T> {
+    fn changed(&mut self, current: T) -> bool {
+        std::mem::replace(&mut self.0, current) != self.0
+    }
+}
+
+fn reveal(node: Mut<Node>, display: bevy::ui::Display) {
+    node.map_unchanged(|node| &mut node.display)
+        .set_if_neq(display);
 }
 
 enum Control {
@@ -198,7 +242,7 @@ pub fn run(scenario: Scenario, workgroup: u32, mode: ViewMode) -> Result<()> {
 
 fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopProxyWrapper>) {
     commands.spawn((Camera2d, IsDefaultUiCamera));
-    let data = Arc::new(Mutex::new(Display::new(&launch.scenario)));
+    let data = SharedDisplay::new(Display::new(&launch.scenario));
     let (sender, receiver) = unbounded();
     commands.insert_resource(Dashboard {
         sender,
@@ -224,10 +268,10 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
         match result {
             Ok(()) => (),
             Err(error) => {
-                let mut display = data.lock().expect("dashboard lock");
-                display.status = DisplayState::Unavailable(error.to_string());
-                display.cues.push_back(Cue::Error);
-                display.revision = display.revision.wrapping_add(1);
+                data.publish(|display| {
+                    display.status = DisplayState::Unavailable(error.to_string());
+                    display.cues.push_back(Cue::Error);
+                });
                 let _ = wake.send_event(WinitUserEvent::WakeUp);
             }
         }
@@ -291,12 +335,7 @@ fn controls(
                     None
                 }
                 UiAction::CompanyPage(direction) => {
-                    let count = dashboard
-                        .data
-                        .lock()
-                        .expect("dashboard lock")
-                        .companies
-                        .len();
+                    let count = dashboard.data.lock().companies.len();
                     if let DashboardPage::Companies(page) = &mut dashboard.page {
                         page.turn(direction, count);
                     }
@@ -342,12 +381,10 @@ fn controls(
                     dashboard.series = SeriesSelection::All;
                     None
                 }
-                UiAction::ToggleRun => Some(Control::command(
-                    match dashboard.data.lock().expect("dashboard lock").status {
-                        DisplayState::Active(RuntimeState::Running) => SimulationCommand::Pause,
-                        _ => SimulationCommand::Resume,
-                    },
-                )),
+                UiAction::ToggleRun => Some(Control::command(match dashboard.data.lock().status {
+                    DisplayState::Active(RuntimeState::Running) => SimulationCommand::Pause,
+                    _ => SimulationCommand::Resume,
+                })),
                 UiAction::Step => Some(Control::command(SimulationCommand::AdvanceDay)),
                 UiAction::Reset => Some(Control::command(SimulationCommand::Reset(
                     launch.scenario.clone().into(),
@@ -356,7 +393,7 @@ fn controls(
                 UiAction::Speed(speed) => Some(Control::Speed(speed)),
                 UiAction::Inspect(selection) => {
                     let selected = {
-                        let display = dashboard.data.lock().expect("dashboard lock");
+                        let display = dashboard.data.lock();
                         match selection {
                             ActorSelection::Household => display.identities.first().copied(),
                             ActorSelection::Firm => {
@@ -382,7 +419,7 @@ fn controls(
                         dashboard.selected = identity;
                         InspectionRequest::from_registry(
                             identity,
-                            &dashboard.data.lock().expect("dashboard lock").identities,
+                            &dashboard.data.lock().identities,
                         )
                         .ok()
                         .map(Control::Inspect)

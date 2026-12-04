@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
+use crate::simulation::system::System;
 use crate::simulation::{Market, Simulation};
 use anyhow::Result;
 
@@ -11,7 +12,25 @@ struct ClaimRecord {
     amount: u64,
 }
 
-#[cube(launch)]
+#[derive(CubeType, CubeLaunch)]
+struct TotalsInput {
+    records: Box<[u32]>,
+    resources: Box<[Atomic<u32>]>,
+    count: u32,
+}
+
+struct RequestTotals;
+
+#[cube]
+impl Kernel for RequestTotals {
+    type Input = TotalsInput;
+
+    fn execute(input: TotalsInput) {
+        request_totals(&input.records, &input.resources, input.count);
+    }
+}
+
+#[cube]
 fn request_totals(records: &[u32], resources: &[Atomic<u32>], count: u32) {
     let index = ABSOLUTE_POS as u32;
     if index < count {
@@ -19,8 +38,8 @@ fn request_totals(records: &[u32], resources: &[Atomic<u32>], count: u32) {
         let base = claim.resource as usize * RESOURCE_WORDS;
         add_demand(
             resources,
-            base + REQUESTED,
-            base + REQUEST_OVERFLOW,
+            base + ResourceWords::REQUESTED,
+            base + ResourceWords::REQUEST_OVERFLOW,
             claim.amount,
         );
     }
@@ -90,22 +109,23 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
     let mut initial = vec![0; cases.len() * RESOURCE_WORDS];
     for (resource, case) in cases.iter().enumerate() {
         let base = resource * RESOURCE_WORDS;
-        initial[base + REQUESTED] = case.opening as u32;
-        initial[base + REQUESTED + 1] = (case.opening >> 32) as u32;
-        initial[base + REQUEST_OVERFLOW] = case.overflow;
+        initial[base + ResourceWords::REQUESTED] = case.opening as u32;
+        initial[base + ResourceWords::REQUESTED + 1] = (case.opening >> 32) as u32;
+        initial[base + ResourceWords::REQUEST_OVERFLOW] = case.overflow;
     }
     for workgroup in [32, 64, 256] {
         let device = crate::simulation::tests::device(workgroup)?;
         let claims = device.tensor(&records);
         let resources = device.tensor(&initial);
         let count = records.len() / FREIGHT_CLAIM_WORDS;
-        request_totals::launch(
-            &device.client,
-            device.count(count),
-            CubeDim::new_1d(workgroup),
-            claims.into_buffer_arg(),
-            resources.buffer_arg(),
-            count as u32,
+        RequestTotals::launch(
+            &device,
+            LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
+            TotalsInputLaunch {
+                records: claims.into_buffer_arg(),
+                resources: resources.buffer_arg(),
+                count: count as u32,
+            },
         );
         let actual = device.read(&resources)?;
         for (resource, case) in cases.iter().enumerate() {
@@ -117,13 +137,13 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
                     .sum::<u128>();
             let base = resource * RESOURCE_WORDS;
             assert_eq!(
-                u64::from(actual[base + REQUESTED])
-                    | (u64::from(actual[base + REQUESTED + 1]) << 32),
+                u64::from(actual[base + ResourceWords::REQUESTED])
+                    | (u64::from(actual[base + ResourceWords::REQUESTED + 1]) << 32),
                 sum as u64,
                 "workgroup {workgroup}, resource {resource}"
             );
             assert_eq!(
-                actual[base + REQUEST_OVERFLOW],
+                actual[base + ResourceWords::REQUEST_OVERFLOW],
                 case.overflow | u32::from(sum > u128::from(u64::MAX)),
                 "workgroup {workgroup}, resource {resource}"
             );
@@ -157,43 +177,43 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let scenario = Scenario::new(config)?;
         let device = crate::simulation::tests::device(workgroup)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-        let actors = simulation.config.actors;
-        let regions = simulation.config.railway.region_count;
-        simulation.config.railway.freight =
+        let actors = simulation.economy.config.actors;
+        let regions = simulation.economy.config.railway.topology.region_count;
+        simulation.economy.config.railway.freight =
             Buffers::new(&device, actors as usize, regions as usize);
-        simulation.config.railway.freight.sorting = sorting.for_device(&device);
-        let initial_capacity = simulation.config.railway.freight.claim_capacity;
+        simulation.economy.config.railway.freight.sorting = sorting.for_device(&device);
+        let initial_capacity = simulation.economy.config.railway.freight.claim_capacity;
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, actors * 16 + 1, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Ready
         ));
-        let grown_capacity = simulation.config.railway.freight.claim_capacity;
+        let grown_capacity = simulation.economy.config.railway.freight.claim_capacity;
         assert!(grown_capacity > initial_capacity);
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, 1, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Ready
         ));
         assert_eq!(
-            simulation.config.railway.freight.claim_capacity,
+            simulation.economy.config.railway.freight.claim_capacity,
             grown_capacity
         );
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, 0, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Empty
         ));
-        let buffers = &simulation.config.railway.freight;
+        let buffers = &simulation.economy.config.railway.freight;
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Steel),
@@ -206,11 +226,13 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                     device: &device,
                     ..simulation.gpu()
                 },
-                &simulation.spatial,
-                &simulation.work.proposals,
-                &simulation.work.scratch,
-                &simulation.control,
-                &parameters,
+                FreightLaunch {
+                    spatial: &simulation.economy.spatial,
+                    proposals: &simulation.market.work.proposals,
+                    scratch: &simulation.market.work.scratch,
+                    control: &simulation.economy.control,
+                    parameters: &parameters,
+                },
                 stage,
             )
         };
@@ -329,13 +351,14 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             &vec![0; buffers.accounts.meta.num_elements()],
         );
         device.write(&buffers.progress, &[0, 0, records.len() as u32, 0, 0]);
-        request_totals::launch(
-            &device.client,
-            device.count(records.len()),
-            CubeDim::new_1d(workgroup),
-            buffers.claims.buffer_arg(),
-            buffers.resources.buffer_arg(),
-            records.len() as u32,
+        RequestTotals::launch(
+            &device,
+            LaunchShape::new(device.count(records.len()), CubeDim::new_1d(workgroup)),
+            TotalsInputLaunch {
+                records: buffers.claims.buffer_arg(),
+                resources: buffers.resources.buffer_arg(),
+                count: records.len() as u32,
+            },
         );
         for stage in [Stage::SortClaims, Stage::ClaimOffsets, Stage::Resolve] {
             advance(stage);
@@ -360,7 +383,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         assert_eq!(
             accounts
                 .chunks_exact(ACCOUNT_WORDS)
-                .map(|account| account[DENIED])
+                .map(|account| account[AccountWords::DENIED])
                 .collect::<Vec<_>>(),
             denied
         );
@@ -370,11 +393,12 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             let sum = sums.get(resource).copied().unwrap_or(0);
             assert_eq!(u64::from(words[0]) | (u64::from(words[1]) << 32), budget);
             assert_eq!(
-                words[REQUEST_OVERFLOW],
+                words[ResourceWords::REQUEST_OVERFLOW],
                 u32::from(sum > u128::from(u64::MAX))
             );
             assert_eq!(
-                u64::from(words[REQUESTED]) | (u64::from(words[REQUESTED + 1]) << 32),
+                u64::from(words[ResourceWords::REQUESTED])
+                    | (u64::from(words[ResourceWords::REQUESTED + 1]) << 32),
                 sum as u64
             );
         }

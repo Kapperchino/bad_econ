@@ -1,21 +1,30 @@
 mod config;
 mod generation;
+mod memory;
 mod opening;
 mod setup;
+mod version;
 
 use crate::{
-    arithmetic::{DrawKey, hex},
+    arithmetic::{DrawKey, DrawPurpose, hex},
     domain::{
-        Actor, ActorRows, BASE_FIELDS, Economy, Field, Good, InitialTotals, Market, Population,
-        Position, ProductionMethod, ProductionSite, ResourceRegion, State, SupplierCacheLayout,
-        Technique, calendar, cohorts, employment, enterprise, finance, food, industry, landlords,
-        prices, railway, research, resources, supply,
+        Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Good, InitialTotals, Market, Population,
+        Position, ProductionMethod, ProductionSite, ResourceRegion, State, Technique, calendar,
+        cohorts, employment, enterprise, finance, food, industry, landlords, prices, railway,
+        resources, supply,
     },
 };
-use anyhow::{Result, anyhow};
-pub use config::{Experiment, SCENARIO_VERSION, ScenarioConfig};
+use anyhow::{Context, Result, anyhow};
+pub use config::{Experiment, ScenarioConfig};
 pub(super) use generation::{generated_firm_identity, generated_good};
 use sha2::{Digest, Sha256};
+pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DemographicRecords {
+    Cohorts,
+    Registry,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scenario {
@@ -40,13 +49,13 @@ impl Scenario {
             inputs.extend([Good::Grain, Good::Flour]);
         }
         for firm in self.initial_actors.firm_indices() {
-            let good = Good::from_index(self.actor(firm).kind).expect("validated firm");
+            let good = self.actor(firm).kind.good().expect("validated firm");
             inputs.extend(good.inputs().into_iter().flatten());
         }
         if let Some(research) = &self.config.research {
             for lab in &research.labs {
                 let firm = self.index_of(lab.owner).expect("validated lab");
-                let good = Good::from_index(self.actor(firm).kind).expect("validated firm");
+                let good = self.actor(firm).kind.good().expect("validated firm");
                 let technique = self.technique(firm);
                 inputs.extend(lab.methods.iter().flat_map(|method| {
                     method.recipe(good, technique).inputs.into_iter().flatten()
@@ -140,17 +149,14 @@ impl Scenario {
     }
     pub fn geographic_capacity(&self, actor: &Actor) -> u32 {
         match actor.kind {
-            0 => actor.capacity,
-            _ => self.firm_geographic_capacity(actor),
+            ActorKind::Household => actor.capacity,
+            ActorKind::Firm(good) => self.firm_geographic_capacity(actor, good),
         }
     }
-    fn firm_geographic_capacity(&self, actor: &Actor) -> u32 {
-        match self.merchants.contains_key(&actor.identity) {
-            true => actor.capacity,
-            false => match self.production_site(
-                Good::from_index(actor.kind).expect("validated firm good"),
-                actor.position,
-            ) {
+    fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
+        match self.merchants.get(&actor.identity) {
+            Some(_) => actor.capacity,
+            None => match self.production_site(good, actor.position) {
                 ProductionSite::ResourceMissing => 0,
                 ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
                     actor.capacity
@@ -160,13 +166,19 @@ impl Scenario {
     }
     pub(super) fn operating_capacity(&self, state: &State, index: usize) -> u32 {
         let actor = state.actors.at(index);
-        match state.get(Field::EnterpriseModel, index) {
-            1 | 2 => actor.capacity,
-            _ => self.geographic_capacity(&actor),
+        match enterprise::EnterpriseModel::at(state, index).is_merchant() {
+            true => actor.capacity,
+            false => self.geographic_capacity(&actor),
         }
     }
-    pub(crate) fn aggregate_demography(&self) -> bool {
-        self.config.people.is_some()
+    pub(crate) fn demographic_records(&self) -> DemographicRecords {
+        match self.config.people {
+            Some(_) => DemographicRecords::Cohorts,
+            None => DemographicRecords::Registry,
+        }
+    }
+    pub(crate) fn opening_actor(&self, row: usize) -> Option<Actor> {
+        (row < self.actors()).then(|| self.actor(row))
     }
     pub fn population_rows(&self) -> usize {
         self.cohorts
@@ -206,105 +218,6 @@ impl Scenario {
                 .as_ref()
                 .map_or(0, finance::FinanceConfig::state_len)
     }
-    pub fn memory_estimate(&self) -> u64 {
-        let actors = self.actors() as u64;
-        let batch = u64::from(self.config.batch_size).min(actors);
-        let route_books = match self.config.commercial_networks {
-            enterprise::CommercialNetworks::Enabled
-            | enterprise::CommercialNetworks::Information => {
-                self.config.distributors.len()
-                    * Good::COUNT
-                    * super::commerce::listings::CACHE_WORDS
-            }
-            _ => 0,
-        };
-        self.state_len() as u64 * 8 * 2
-            + (self.state_len() as u64 * 2).div_ceil(512) * 8
-            + self
-                .config
-                .finance
-                .as_ref()
-                .map_or(0, finance::FinanceConfig::memory_estimate)
-            + self
-                .config
-                .research
-                .as_ref()
-                .map_or(0, research::ResearchConfig::memory_estimate)
-            + actors * 128
-            + (actors.div_ceil(128) + 1) * 4
-            + if self.aggregate_demography() {
-                actors * (16 * 8 + 4)
-            } else {
-                self.config.demography.people.len().max(
-                    self.config.population_size() as usize
-                        * self.config.demography.initial_household_members as usize,
-                ) as u64
-                    * 164
-            }
-            + actors * 80
-            + (super::wholesale::words(self.actors() - self.population_rows())
-                + super::wholesale::quote_words(self.actors() - self.population_rows())
-                + super::wholesale::fare_words(self.config.search_radius)) as u64
-                * 4
-            + if self.config.commercial_networks.is_disabled() {
-                0
-            } else {
-                (self.actors() - self.population_rows()).next_multiple_of(256) as u64
-                    * super::commerce::PORTFOLIO_WORDS as u64
-                    * 8
-                    + self.population_rows() as u64
-                        * super::commerce::HOUSEHOLD_FLOW_WORDS as u64
-                        * 8
-            }
-            + route_books as u64 * 4
-            + actors * SupplierCacheLayout::new(&self.initial_actors).extra_words as u64 * 4
-            + actors * 4
-            + u64::from(calendar::DAYS_PER_YEAR) * 4
-            + 12
-            + match self.config.railway.companies.is_empty() {
-                true => 0,
-                false => {
-                    let companies = self.config.railway.companies.len() as u64;
-                    let stations = self.config.railway.stations().len() as u64;
-                    let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
-                    let freight_actors = (actors + growth).next_multiple_of(growth);
-                    ((freight_actors + self.rail_geography.regions.len() as u64)
-                        * (railway::FREIGHT_RESOURCE_WORDS + 1) as u64
-                        + freight_actors
-                            * (railway::FREIGHT_ACCOUNT_WORDS
-                                + railway::FREIGHT_BOOKING_WORDS
-                                + railway::FREIGHT_QUEUE_WORDS
-                                + 4
-                                + 2 * (railway::FREIGHT_CLAIM_WORDS
-                                    + railway::FREIGHT_CLAIM_SORT_WORDS))
-                                as u64
-                        + match self.config.railway.route_storage(stations as usize) {
-                            railway::RouteStorage::Indexed => {
-                                let rows = self.config.railway.route_origins();
-                                (rows as u64 + 1) * stations * railway::RAIL_ROUTE_WORDS as u64
-                                    + companies * stations
-                                    + rows as u64
-                                    + stations
-                            }
-                            railway::RouteStorage::Dense => {
-                                companies * stations.pow(2) * railway::RAIL_ROUTE_WORDS as u64
-                            }
-                        }
-                        + 4 * stations.pow(2) * self.ring() as u64
-                        + companies.pow(2)
-                        + 2 * companies
-                        + 2
-                        + stations
-                        + 1
-                        + 2 * self.config.railway.segments.len() as u64
-                        + railway::FREIGHT_DISPATCH_WORDS as u64
-                        + railway::FREIGHT_PROGRESS_WORDS as u64)
-                        * 4
-                }
-            }
-            + batch * (16 * 8 * 4 + 16 * 4 * 3 + 28)
-            + 128 * 1024 * 1024
-    }
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hex(&Sha256::digest(serde_json::to_vec(&self.config)?)))
     }
@@ -319,8 +232,8 @@ impl Scenario {
                 .and_then(|source| self.member_source(source)),
             None => (1..=u64::from(self.config.population_size() + self.config.firms))
                 .contains(&identity)
-                .then(|| self.member_source((identity - 1) as usize))
-                .flatten(),
+                .then(|| (identity - 1) as usize)
+                .and_then(|source| self.member_source(source)),
         }
     }
     pub fn identity(&self, index: usize) -> Option<u64> {
@@ -334,24 +247,19 @@ impl Scenario {
             .unwrap_or(u64::from(self.config.population_size() + self.config.firms) + 1)
     }
     fn source(&self, row: usize) -> usize {
-        match &self.cohorts {
-            Some(layout) => layout.source(row),
-            None => row,
-        }
+        self.cohorts().map_or(row, |layout| layout.source(row))
     }
     pub(super) fn row(&self, source: usize) -> usize {
         self.member_source(source).expect("registered source")
     }
     fn member_source(&self, source: usize) -> Option<usize> {
-        match &self.cohorts {
-            Some(layout) => layout.row(source),
-            None => Some(source),
-        }
+        self.cohorts()
+            .map_or(Some(source), |layout| layout.row(source))
     }
     pub fn technique(&self, index: usize) -> Technique {
         let actor = self.actor(index);
-        match Good::from_index(actor.kind) {
-            Ok(Good::Flour)
+        match actor.kind {
+            ActorKind::Firm(Good::Flour)
                 if self.config.historical_mills() && self.merchant(actor.identity).is_none() =>
             {
                 food::FlourMill::TraditionalWindmill
@@ -373,16 +281,16 @@ impl Scenario {
             {
                 population.firms[firm].technique
             }
-            _ if self.actor(index).kind == Good::Railway as u32 => Technique {
+            _ if self.actor(index).kind == ActorKind::Firm(Good::Railway) => Technique {
                 labor_minutes: Technique::railway().labor_minutes.min(self.config.work_cap),
                 ..Technique::railway()
             },
-            _ if self.actor(index).kind == Good::Housing as u32 => {
+            _ if self.actor(index).kind == ActorKind::Firm(Good::Housing) => {
                 Technique::housing(landlords::DEFAULT_HOUSING_UNITS).expect("housing recipe")
             }
             _ => food::technique(
                 &self.config,
-                Good::from_index(self.actor(index).kind).unwrap_or(Good::Bread),
+                self.actor(index).kind.good().unwrap_or(Good::Bread),
             ),
         }
     }
@@ -392,7 +300,10 @@ impl Scenario {
         method: Option<ProductionMethod>,
     ) -> Result<industry::Recipe> {
         let actor = self.actor(index);
-        let good = Good::from_index(actor.kind)?;
+        let good = actor
+            .kind
+            .good()
+            .context("households have no production recipe")?;
         let technique = self.technique(index);
         match method {
             None => Ok(industry::Recipe {
@@ -440,11 +351,9 @@ impl Scenario {
             None => {
                 let config = &self.config;
                 let identity = index as u64 + 1;
-                let kind = match index < config.population_size() as usize {
-                    true => 0,
-                    false => {
-                        generated_good(config, index - config.population_size() as usize) as u32
-                    }
+                let kind = match index.checked_sub(config.population_size() as usize) {
+                    None => ActorKind::Household,
+                    Some(firm) => ActorKind::Firm(generated_good(config, firm)),
                 };
                 let position = match config.experiment {
                     Experiment::Concentrated => Position {
@@ -452,15 +361,9 @@ impl Scenario {
                         y: config.map_size / 2,
                     },
                     _ => {
-                        let draw = DrawKey {
-                            seed: config.seed,
-                            day: 0,
-                            phase: 0,
-                            actor: identity,
-                            purpose: 0,
-                            index: 0,
-                        }
-                        .draw();
+                        let draw =
+                            DrawKey::opening(config.seed, identity, DrawPurpose::ActorPosition)
+                                .draw();
                         Position {
                             x: draw as u32 % config.map_size,
                             y: (draw >> 32) as u32 % config.map_size,
@@ -469,7 +372,7 @@ impl Scenario {
                 };
                 let merchant = self.merchants.get(&identity);
                 let position = match (kind, merchant, self.grain_markets.sites.get(&index)) {
-                    (0, _, _) => match (
+                    (ActorKind::Household, _, _) => match (
                         config.household_production,
                         employment::InitialSettlement::new(&config).worker(index),
                     ) {
@@ -498,7 +401,7 @@ impl Scenario {
                     },
                     (_, _, Some(site)) => self.source_actor(*site).position,
                     (_, Some(store), _)
-                        if config.version >= 5
+                        if config.version.supports(ScenarioFeature::GrainDealers)
                             && config.economy == Economy::Industrial
                             && store.good == Good::Grain =>
                     {
@@ -506,12 +409,9 @@ impl Scenario {
                             .place(Good::Grain, identity, config, position)
                     }
                     (_, Some(_), _) => position,
-                    _ => self.resources.place(
-                        Good::from_index(kind).expect("generated firm good"),
-                        identity,
-                        config,
-                        position,
-                    ),
+                    (ActorKind::Firm(good), None, None) => {
+                        self.resources.place(good, identity, config, position)
+                    }
                 };
                 Actor {
                     identity,
@@ -519,9 +419,11 @@ impl Scenario {
                     kind,
                     owner: index as u32 % config.population_size(),
                     capacity: match (kind, merchant) {
-                        (0, _) => 1,
-                        (_, Some(store)) => self.production.merchant_capacity(config, store),
-                        _ => self.production.capacities[kind as usize - 1],
+                        (ActorKind::Household, _) => 1,
+                        (ActorKind::Firm(_), Some(store)) => {
+                            self.production.merchant_capacity(config, store)
+                        }
+                        (ActorKind::Firm(good), None) => self.production.capacities[good],
                     },
                 }
             }

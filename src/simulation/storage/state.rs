@@ -1,9 +1,9 @@
 use super::{
-    flags::KernelActorKind,
+    codes::{Code, KernelActorKind},
     layout::{ActorLayout, LOW_WORD},
     words::*,
 };
-use crate::domain::{Field, TRANSIT_FIELDS};
+use crate::domain::{Field, GoodAccount, codes::StateCode};
 use crate::simulation::economy::configuration::EconomyConfig;
 use cubecl::prelude::*;
 
@@ -44,6 +44,16 @@ impl<'a> ActorBalances<'a> {
 
     pub fn set_at(&mut self, field: u32, actor: u32, value: Ticks) {
         self.balances.set(field * self.stride + actor, value);
+    }
+
+    pub fn set_good(
+        &mut self,
+        #[comptime] account: GoodAccount,
+        good: u32,
+        actor: u32,
+        value: Ticks,
+    ) {
+        self.set_at(good_column(account, good), actor, value);
     }
 
     pub fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
@@ -88,6 +98,14 @@ pub(in crate::simulation) struct Ledger<'a> {
     pub config: &'a EconomyConfig,
 }
 
+#[cfg(test)]
+#[cube]
+impl<'a> Ledger<'a> {
+    pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
+        self.config.delivery_column(good_index, slot)
+    }
+}
+
 #[cube]
 impl<'a> Ledger<'a> {
     pub fn new(words: &'a mut [u32], config: &'a EconomyConfig) -> Self {
@@ -96,9 +114,34 @@ impl<'a> Ledger<'a> {
 
     pub fn stock_with_transit(&self, good: u32, actor: u32) -> CheckedTicks {
         plus(
-            self.value_at(good, actor),
-            self.value_at(TRANSIT_FIELDS as u32 + good - 1, actor),
+            self.good_value(GoodAccount::Inventory, good, actor),
+            self.good_value(GoodAccount::Transit, good, actor),
         )
+    }
+
+    pub fn set_good(
+        &mut self,
+        #[comptime] account: GoodAccount,
+        good: u32,
+        actor: u32,
+        amount: Ticks,
+    ) {
+        self.set_at(good_column(account, good), actor, amount);
+    }
+
+    pub fn increase_good(
+        &mut self,
+        control: &[Atomic<u32>],
+        #[comptime] account: GoodAccount,
+        good: u32,
+        actor: u32,
+        amount: Ticks,
+    ) {
+        self.increase_at(control, good_column(account, good), actor, amount);
+    }
+
+    pub fn set_code<E: StateCode>(&mut self, actor: u32, code: Code<E>) {
+        self.set_number(comptime!(E::FIELD), actor, code.bits());
     }
 
     pub fn set_at(&mut self, field: u32, actor: u32, amount: Ticks) {
@@ -154,11 +197,21 @@ impl<'a> LedgerColumn<'a> {
 }
 
 #[cube]
+pub(in crate::simulation) fn good_column(#[comptime] account: GoodAccount, good: u32) -> u32 {
+    match comptime!(account) {
+        GoodAccount::Inventory => good,
+        _ => comptime!(account.first_column() as u32) + good - 1,
+    }
+}
+
+#[cube]
 pub(in crate::simulation) trait ReadLedger: CubeType {
     fn value_at(&self, field: u32, actor: u32) -> Ticks;
     fn number_at(&self, field: u32, actor: u32) -> u32;
     fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks;
     fn number(&self, #[comptime] field: Field, actor: u32) -> u32;
+    fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks;
+    fn code<E: StateCode>(&self, actor: u32) -> Code<E>;
 }
 
 macro_rules! read_ledger {
@@ -176,6 +229,14 @@ macro_rules! read_ledger {
 
             fn number(&self, #[comptime] field: Field, actor: u32) -> u32 {
                 self.number_at(comptime!(field as u32), actor)
+            }
+
+            fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
+                self.value_at(good_column(account, good), actor)
+            }
+
+            fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
+                Code::<E>::load(self.number(comptime!(E::FIELD), actor))
             }
         }
     };

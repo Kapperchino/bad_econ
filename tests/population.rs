@@ -1,17 +1,19 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
 use bad_econ::domain::*;
 
 fn scenario() -> Result<Scenario> {
-    let mut config = Scenario::baseline(3, 19, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.distribution_rate = 0;
+    let mut config = ScenarioFixture::baseline(3, 19, Experiment::Baseline)?
+        .retained_profits()
+        .config();
     config.behavior = BehaviorPolicy {
-        work_fatigue: 13,
-        rest_recovery: 17,
+        work_fatigue: PerMille::literal(13),
+        rest_recovery: PerMille::literal(17),
         wage_increment: 0,
-        price_response: 0,
+        price_response: PerMille::ZERO,
         ..BehaviorPolicy::default()
     };
     config.resources = ResourceMap::Explicit {
@@ -122,7 +124,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
                         (actor.identity >> 32) as u32,
                         actor.position.x,
                         actor.position.y,
-                        actor.kind,
+                        u32::from(actor.kind),
                         actor.owner,
                         actor.capacity,
                     ]
@@ -133,25 +135,31 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
         Ok(())
     };
     let mut rows = expected.actors.clone();
+    let bakery = ActorKind::Firm(Good::Bread);
     for (index, kind) in [
-        (0, Good::Bread as u32),
-        (3, 0),
-        (0, 0),
-        (4, 0),
-        (5, 0),
-        (2, Good::Bread as u32),
-        (2, 0),
-        (5, Good::Bread as u32),
-        (4, Good::Bread as u32),
-        (4, 0),
-        (5, 0),
+        (0, bakery),
+        (3, ActorKind::Household),
+        (0, ActorKind::Household),
+        (4, ActorKind::Household),
+        (5, ActorKind::Household),
+        (2, bakery),
+        (2, ActorKind::Household),
+        (5, bakery),
+        (4, bakery),
+        (4, ActorKind::Household),
+        (5, ActorKind::Household),
     ] {
         let mut actor = rows.at(index);
         actor.kind = kind;
         rows.set(index, actor);
         check_rows(&rows)?;
     }
-    for kind in [0, Good::Bread as u32, 0, Good::Tools as u32] {
+    for kind in [
+        ActorKind::Household,
+        bakery,
+        ActorKind::Household,
+        ActorKind::Firm(Good::Tools),
+    ] {
         let actor = Actor {
             identity: 10_000 + rows.len() as u64,
             position: Position { x: 1, y: 2 },
@@ -181,11 +189,11 @@ fn negotiated_cohort_shifts_pay_each_hire_on_gpu() -> Result<()> {
         normal_day_minutes: 480,
         work_cost_per_minute: 0,
         desired_wage: 1,
-        mandate: 0,
-        withdrawal: 0,
-        alternatives: 0,
-        concentration: 0,
-        replacements: 0,
+        mandate: PerMille::ZERO,
+        withdrawal: PerMille::ZERO,
+        alternatives: PerMille::ZERO,
+        concentration: PerMille::ZERO,
+        replacements: PerMille::ZERO,
     }))
 }
 
@@ -200,8 +208,8 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
     )?;
     let mut config = scenario.config().clone();
     config.buffer_days = 1;
-    config.behavior.work_fatigue = 48;
-    config.behavior.rest_recovery = 2;
+    config.behavior.work_fatigue = PerMille::literal(48);
+    config.behavior.rest_recovery = PerMille::literal(2);
     config.bargaining = bargaining;
     config.payroll = Some(PayrollPolicy {
         base_rate: 0,
@@ -224,7 +232,7 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
             .collect::<Vec<_>>(),
         [1, 1, 1, 10, 10, 6]
     );
-    for firm in initial.actors.iter().filter(|actor| actor.kind > 0) {
+    for firm in initial.actors.iter().filter(|actor| actor.kind.is_firm()) {
         assert_eq!(initial.actors.at(firm.owner as usize).capacity, 1);
         assert_eq!(
             scenario.index_of(firm.identity),
@@ -318,7 +326,7 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
         {
             if let Some(firm) = state.get(Field::Job, row).checked_sub(1) {
                 let remaining = state.get(Field::JobDaysRemaining, row);
@@ -350,13 +358,13 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
         initial
             .actors
             .iter()
-            .any(|actor| actor.kind == 0 && actor.capacity == 7)
+            .any(|actor| actor.kind.is_household() && actor.capacity == 7)
     );
     assert!(
         initial
             .actors
             .iter()
-            .any(|actor| actor.kind == 0 && actor.capacity == 4)
+            .any(|actor| actor.kind.is_household() && actor.capacity == 4)
     );
     let mut sim = Simulation::new(grouped.clone(), support::device(64)?)?;
     sim.advance()?;
@@ -372,19 +380,18 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
 #[test]
 fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<()> {
     use bad_econ::simulation::Simulation;
-    let mut config = Scenario::for_people(
+    let mut config = ScenarioFixture::of(&Scenario::for_people(
         11,
         CohortSizes::default(),
         Economy::Agrarian,
         42,
         Experiment::Concentrated,
-    )?
-    .config()
-    .clone();
+    )?)
+    .without_births()
+    .without_background_deaths()
+    .config();
     config.household_production = enterprise::HouseholdProduction::industrial();
-    config.entrepreneurship.interested_per_mille = 1000;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
+    config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     let position = Position { x: 500, y: 500 };
     let seeds = (1..=11)
         .map(|identity| {
@@ -442,7 +449,9 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         .actors
         .iter()
         .enumerate()
-        .find(|(row, actor)| actor.kind == 0 && separated.get(Field::ParentHousehold, *row) == 1)
+        .find(|(row, actor)| {
+            actor.kind.is_household() && separated.get(Field::ParentHousehold, *row) == 1
+        })
         .expect("founder separated from the cohort")
         .0;
     assert_eq!(separated.get(Field::LivingMembers, founder), 1);
@@ -453,7 +462,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         state
             .actors
             .iter()
-            .any(|firm| firm.kind > 0 && firm.owner as usize == founder)
+            .any(|firm| firm.kind.is_firm() && firm.owner as usize == founder)
     );
     assert_eq!(state.get(Field::InvestmentFirm, 0), 0);
     assert!(state.get(Field::InvestmentFirm, founder) > 0);

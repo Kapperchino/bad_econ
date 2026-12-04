@@ -1,4 +1,5 @@
 use super::{InputOrders, MarketRound};
+use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::{
     domain::{Good, Market},
     simulation::{
@@ -10,7 +11,7 @@ use crate::{
                 orders,
                 sorting::{self, INPUT_TILE, SortKeys},
             },
-            parameters::{EconomyParameters, MarketClock},
+            parameters::{Discovery, EconomyParameters, MarketClock},
             settlement::batch::{
                 labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
                 payroll::{PayrollInputLaunch, PayrollSettlement},
@@ -19,17 +20,22 @@ use crate::{
             transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
         },
         runtime::profiling::MarketProfile,
-        system::{AsBufferArg, System},
+        system::{AsBufferArg, LaunchShape, System},
     },
 };
 use anyhow::Result;
 use cubecl::CubeDim;
 
 #[derive(Clone, Copy)]
-enum MarketBatch {
+enum BatchSettlement {
     Payroll,
     Labor(LaborExecution),
     Quantity,
+}
+
+#[derive(Clone, Copy)]
+enum MarketBatch {
+    Batched(BatchSettlement),
     Grouped,
 }
 
@@ -76,27 +82,14 @@ impl MarketRound<'_> {
         let batch = self.settlement_batch(simulation);
         match (
             self.pools_checkout(simulation),
-            &simulation.device.cube,
-            simulation
-                .device
-                .client
-                .properties()
-                .hardware
-                .plane_size_min,
-            simulation
-                .device
-                .client
-                .properties()
-                .hardware
-                .plane_size_max,
+            simulation.device.capabilities.backend,
+            simulation.device.capabilities.plane_width(),
         ) {
-            (true, cubecl::Device::Metal(_), 32, 32) => self.fill_checkout(simulation),
+            (true, Backend::Metal, PlaneWidth::Fixed(32)) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
-        if self.market == Market::Household
-            || (self.market == Market::Input(Good::Flour)
-                && self.parameters.discovery
-                    == crate::simulation::economy::parameters::Discovery::Indexed)
+        if let (Market::Household, _) | (Market::Input(Good::Flour), Discovery::Indexed) =
+            (self.market, self.parameters.discovery)
         {
             self.launch_stage(simulation, GroupRemainder, limit);
         }
@@ -118,63 +111,70 @@ impl MarketRound<'_> {
     }
 
     fn sort_orders(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
-        let window = self.profile.start(&simulation.device);
+        self.profile
+            .measure(&simulation.device, "SORT", EconomyStage::GroupSort, || {
+                self.sort_keys(simulation, observed, limit)
+            })
+    }
+
+    fn sort_keys(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
         let sort_keys = SortKeys::for_market(
             self.market,
             simulation.scenario.population_rows() as u32,
-            simulation.config.home_mode,
+            simulation.economy.config.home_mode,
         );
-        let source = match (observed, self.parameters.clock, self.profile) {
-            _ if self.pools_checkout(simulation)
-                && self.index > 0
-                && limit <= sorting::CHECKOUT_TILE
-                && matches!(simulation.device.cube, cubecl::Device::Metal(_)) =>
-            {
+        match (
+            self.pools_checkout(simulation),
+            self.index,
+            limit,
+            simulation.device.capabilities.backend,
+            observed,
+            self.parameters.clock,
+            self.profile,
+        ) {
+            (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _, _, _) => {
                 sorting::sort_checkout(
                     &simulation.device,
-                    &simulation.work.scratch,
-                    &simulation.control,
+                    &simulation.market.work.scratch,
+                    &simulation.economy.control,
                     self.count as u32,
                 );
-                2 * self.count as u32
+                orders::ScratchRegion::AlternatePeers.start(self.count) as u32
             }
-            (Some(1..=INPUT_TILE), _, _) => {
+            (_, _, _, _, Some(1..=INPUT_TILE), _, _) => {
                 self.sort_input_tile(simulation);
                 0
             }
-            (_, MarketClock::Device, _) | (_, _, MarketProfile::Enabled(_)) => sorting::sort_keys(
+            (.., MarketClock::Device, _) | (.., MarketProfile::Enabled(_)) => sorting::sort_keys(
                 &simulation.device,
-                &simulation.work.scratch,
-                &simulation.control,
-                &simulation.searches.dispatches,
+                &simulation.market.work.scratch,
+                &simulation.economy.control,
+                &simulation.market.searches.dispatches,
                 &EconomyParameters {
                     sort_count: limit as u32,
                     ..self.parameters
                 },
                 sort_keys,
             ),
-            (_, MarketClock::Scalars, _) => sorting::sort_keys(
+            (.., MarketClock::Scalars, _) => sorting::sort_keys(
                 &simulation.device,
-                &simulation.work.scratch,
-                &simulation.control,
-                &simulation.searches.dispatches,
+                &simulation.market.work.scratch,
+                &simulation.economy.control,
+                &simulation.market.searches.dispatches,
                 &self.parameters,
                 sort_keys,
             ),
-        };
-        self.profile
-            .end(&simulation.device, window, "SORT", EconomyStage::GroupSort);
-        source
+        }
     }
 
     pub(super) fn sort_input_tile(&self, simulation: &Simulation) {
         sorting::sort_input_tile(
             &simulation.device,
-            &simulation.searches.requests,
-            &simulation.work.proposals,
-            &simulation.work.scratch,
-            &simulation.control,
-            &simulation.config.market_table,
+            &simulation.market.searches.requests,
+            &simulation.market.work.proposals,
+            &simulation.market.work.scratch,
+            &simulation.economy.control,
+            &simulation.economy.config.market_table,
             self.parameters.count,
         );
     }
@@ -201,84 +201,86 @@ impl MarketRound<'_> {
     fn settlement_batch(&self, simulation: &Simulation) -> MarketBatch {
         let config = simulation.scenario.config();
         match (self.market, config.bargaining.as_ref()) {
-            (Market::Payroll, _) => MarketBatch::Payroll,
-            (Market::Labor, None) => {
-                MarketBatch::Labor(match (simulation.config.cohorts, self.count) {
+            (Market::Payroll, _) => MarketBatch::Batched(BatchSettlement::Payroll),
+            (Market::Labor, None) => MarketBatch::Batched(BatchSettlement::Labor(
+                match (simulation.economy.config.cohorts, self.count) {
                     (Feature::Enabled, 4096..) => LaborExecution::Deferred,
                     _ => LaborExecution::Complete,
-                })
-            }
-            (Market::Consumer(_), _) => MarketBatch::Quantity,
+                },
+            )),
+            (Market::Consumer(_), _) => MarketBatch::Batched(BatchSettlement::Quantity),
             _ => MarketBatch::Grouped,
         }
     }
 
     fn execute_orders(&self, simulation: &Simulation, batch: MarketBatch, limit: usize) {
+        match batch {
+            MarketBatch::Grouped => {
+                self.launch_stage(simulation, EconomyStage::GroupExecute, limit)
+            }
+            MarketBatch::Batched(settlement) => self.profile.measure(
+                &simulation.device,
+                "BATCH",
+                EconomyStage::GroupExecute,
+                || self.settle_batch(simulation, settlement),
+            ),
+        }
+    }
+
+    fn settle_batch(&self, simulation: &Simulation, settlement: BatchSettlement) {
         let device = &simulation.device;
-        let window = match batch {
-            MarketBatch::Grouped => None,
-            _ => self.profile.start(device),
-        };
         let groups = || {
             orders::job_dispatch(
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
                 self.count,
             )
         };
         let workgroup = CubeDim::new_1d(device.workgroup);
-        match batch {
-            MarketBatch::Payroll => PayrollSettlement::launch(
+        match settlement {
+            BatchSettlement::Payroll => PayrollSettlement::launch(
                 device,
-                groups(),
-                workgroup,
+                LaunchShape::new(groups(), workgroup),
                 PayrollInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                 },
             ),
-            MarketBatch::Labor(execution) => LaborSettlement::launch(
+            BatchSettlement::Labor(execution) => LaborSettlement::launch(
                 device,
-                groups(),
-                workgroup,
+                LaunchShape::new(groups(), workgroup),
                 LaborInputLaunch {
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    state: simulation.state.buffer_arg(),
-                    config: simulation.config.launch(),
-                    scratch: simulation.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                     execution,
                 },
             ),
-            MarketBatch::Quantity => {
+            BatchSettlement::Quantity => {
                 QuantitySettlement::launch(
                     device,
-                    groups(),
-                    workgroup,
+                    LaunchShape::new(groups(), workgroup),
                     QuantityInputLaunch {
-                        state: simulation.state.buffer_arg(),
-                        actors: simulation.actors.buffer_arg(),
-                        config: simulation.config.launch(),
-                        proposals: simulation.work.proposals.buffer_arg(),
-                        scratch: simulation.work.scratch.buffer_arg(),
-                        control: simulation.control.buffer_arg(),
+                        state: simulation.economy.state.buffer_arg(),
+                        actors: simulation.economy.actors.buffer_arg(),
+                        config: simulation.economy.config.launch(),
+                        proposals: simulation.market.work.proposals.buffer_arg(),
+                        scratch: simulation.market.work.scratch.buffer_arg(),
+                        control: simulation.economy.control.buffer_arg(),
                         parameters: self.parameters.launch(),
                     },
                 );
                 self.launch_stage(simulation, EconomyStage::GroupRemainder, self.count);
             }
-            MarketBatch::Grouped => {
-                self.launch_stage(simulation, EconomyStage::GroupExecute, limit)
-            }
         }
-        self.profile
-            .end(device, window, "BATCH", EconomyStage::GroupExecute);
     }
 
     fn finalize_orders(&self, simulation: &Simulation, batch: MarketBatch, limit: usize) {
@@ -286,7 +288,9 @@ impl MarketRound<'_> {
             self.market
         {
             let stage = match batch {
-                MarketBatch::Labor(LaborExecution::Deferred) => EconomyStage::FinalizeFixedWages,
+                MarketBatch::Batched(BatchSettlement::Labor(LaborExecution::Deferred)) => {
+                    EconomyStage::FinalizeFixedWages
+                }
                 _ => EconomyStage::GroupFinalize,
             };
             self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);

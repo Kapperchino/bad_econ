@@ -1,6 +1,7 @@
-use super::staple_feedback::{StapleJournal, StapleOrder};
+use super::staple_feedback::{FeedbackRecord, StapleJournal, StapleOrder, unfilled_offset};
 use crate::domain::enterprise::FoodAccess;
-use crate::simulation::economy::*;
+use crate::simulation::economy::{search::SearchColumn, *};
+use crate::simulation::storage::{codes::code_word, rows::Columns};
 
 #[allow(
     clippy::collapsible_if,
@@ -21,14 +22,14 @@ pub(in crate::simulation::economy) fn record_feedback(
         #[cfg(test)]
         _ => parameters.count,
     };
-    if id < count && feedback[CONSTRUCTED_EVENTS_WORD].load() == 0 {
+    if id < count && feedback[orders::FEEDBACK_LATCHED_FAULTS_WORD].load() == 0 {
         let source = feedback[orders::FEEDBACK_SOURCE_WORD].load();
         let index = match comptime!(parameters.discovery) {
             Discovery::Indexed => {
-                if source == comptime!(orders::FeedbackSource::Searches as u32) {
+                if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
                     requests[id as usize]
                 } else {
-                    outcomes[(parameters.sort_source + parameters.count + id) as usize]
+                    outcomes[SortedOrders::of(parameters).buyer(id)]
                 }
             }
             #[cfg(test)]
@@ -47,10 +48,7 @@ pub(in crate::simulation::economy) fn record_feedback(
         );
         let observed = tracked
             && firm != NO_ACTOR
-            && economy
-                .actors
-                .kind(actor)
-                .is(comptime!(ActorKind::Household))
+            && economy.actors.kind(actor).is_household()
             && pricing::merchant(&economy.ledger, firm);
         if observed && feedback[crate::simulation::storage::flags::FAULT_WORD].load() == 0 {
             observe_staple(
@@ -66,7 +64,8 @@ pub(in crate::simulation::economy) fn record_feedback(
         }
         let ledger = &mut economy.ledger;
         let mut unfilled = zero();
-        let terminal = source != comptime!(orders::FeedbackSource::ObserveStaples as u32);
+        let terminal =
+            source != code_word::<orders::FeedbackSource>(orders::FeedbackSource::ObserveStaples);
         if terminal
             && firm != NO_ACTOR
             && status.contains(comptime!(EventStatus::Accepted))
@@ -82,19 +81,13 @@ pub(in crate::simulation::economy) fn record_feedback(
             );
 
             if comptime!(parameters.market == MarketFlag::Household)
-                && ledger.number(Field::FoodAccess, actor)
-                    == comptime!(FoodAccess::Satisfied as u32)
+                && ledger.code::<FoodAccess>(actor).is(FoodAccess::Satisfied)
             {
-                ledger.set_number(
-                    Field::FoodAccess,
-                    actor,
-                    comptime!(FoodAccess::MatchingFailure as u32),
-                );
+                ledger.set_code(actor, Code::<FoodAccess>::of(FoodAccess::MatchingFailure));
             }
         }
         if !equal(unfilled, zero()) {
-            let base = CONTROL_WORDS as u32 + firm * TICK_WORDS as u32;
-            add_count(feedback, base, unfilled);
+            add_count(feedback, unfilled_offset(firm), unfilled);
             if observed {
                 let journal = StapleJournal::new(ledger.config.actors);
                 add_count(feedback, journal.terminal_offset(firm), unfilled);
@@ -125,13 +118,14 @@ fn observe_staple(
             parameters.traded_good(),
         );
         let price = economy.ledger.number_at(terms.price, seller);
+        let demand = Columns::<SearchColumn>::new(requests, actors);
         let wanted = ticks(
-            requests[(actors + actor) as usize],
-            requests[(2 * actors + actor) as usize],
+            demand.get(SearchColumn::WantedLow, actor),
+            demand.get(SearchColumn::WantedHigh, actor),
         );
         let budget = ticks(
-            requests[(3 * actors + actor) as usize],
-            requests[(4 * actors + actor) as usize],
+            demand.get(SearchColumn::PowerLow, actor),
+            demand.get(SearchColumn::PowerHigh, actor),
         );
         let at = actor as usize * ProposalLayout::WORDS;
         let filled = select(
@@ -161,11 +155,12 @@ fn observe_staple(
 
 #[cube]
 pub(super) fn add_count(feedback: &[Atomic<u32>], base: u32, amount: Ticks) {
+    let count = FeedbackRecord::at(base);
     let quantity = amount.extract(LOW_WORD);
-    let old = feedback[base as usize].fetch_add(quantity);
+    let old = feedback[count.word(LOW_WORD)].fetch_add(quantity);
     let carry = u32::cast_from(quantity > u32::MAX - old);
     let high = amount.extract(HIGH_WORD);
-    let prior = feedback[(base + 1) as usize].fetch_add(high + carry);
+    let prior = feedback[count.word(HIGH_WORD)].fetch_add(high + carry);
     if high > u32::MAX - carry || high + carry > u32::MAX - prior {
         KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(feedback);
     }
@@ -179,14 +174,7 @@ pub(in crate::simulation::economy) fn apply_feedback(
 ) {
     let config = ledger.config;
     if id < config.actors {
-        let base = CONTROL_WORDS as u32 + id * TICK_WORDS as u32;
-        ledger.set(
-            Field::Unfilled,
-            id,
-            ticks(
-                feedback[base as usize].load(),
-                feedback[(base + 1) as usize].load(),
-            ),
-        );
+        let unfilled = FeedbackRecord::at(unfilled_offset(id)).count(feedback);
+        ledger.set(Field::Unfilled, id, unfilled);
     }
 }

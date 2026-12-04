@@ -243,13 +243,14 @@ pub enum LoanField {
     LastAccrual,
 }
 
-#[repr(u32)]
+super::codes::word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoanStatus {
-    Dormant,
-    Active,
-    Overdue,
-    Repaid,
+    Dormant = 0,
+    Active = 1,
+    Overdue = 2,
+    Repaid = 3,
+}
 }
 
 pub struct FinanceStateView {
@@ -296,16 +297,21 @@ impl FinanceStateView {
                 let interest = values[layout.loan(LoanField::Interest, loan_index)];
                 let remainder = values[layout.loan(LoanField::InterestRemainder, loan_index)];
                 let due = values[layout.loan(LoanField::Due, loan_index)];
-                let status = values[layout.loan(LoanField::Status, loan_index)];
+                let status =
+                    LoanStatus::try_from(values[layout.loan(LoanField::Status, loan_index)]).ok();
                 let risk = values[layout.loan(LoanField::RiskAssets, loan_index)];
                 let last = values[layout.loan(LoanField::LastAccrual, loan_index)];
                 let lifecycle = match status {
-                    0 => [principal, interest, remainder, due, risk, last]
+                    Some(LoanStatus::Dormant) => [principal, interest, remainder, due, risk, last]
                         .into_iter()
                         .all(|value| value == 0),
-                    1 => principal > 0 && due > last && last <= day && risk > 0,
-                    2 => principal > 0 && due > 0 && last >= due && last <= day && risk > 0,
-                    3 => {
+                    Some(LoanStatus::Active) => {
+                        principal > 0 && due > last && last <= day && risk > 0
+                    }
+                    Some(LoanStatus::Overdue) => {
+                        principal > 0 && due > 0 && last >= due && last <= day && risk > 0
+                    }
+                    Some(LoanStatus::Repaid) => {
                         principal == 0
                             && interest == 0
                             && risk == 0
@@ -313,13 +319,13 @@ impl FinanceStateView {
                             && last >= due
                             && last <= day
                     }
-                    _ => false,
+                    None => false,
                 };
                 match lifecycle
                     && principal <= loan.requested
                     && principal <= loan.target_cash
-                    && (loan.consent == Consent::Granted || status == LoanStatus::Dormant as u64)
-                    && (status == LoanStatus::Dormant as u64
+                    && (loan.consent == Consent::Granted || status == Some(LoanStatus::Dormant))
+                    && (status == Some(LoanStatus::Dormant)
                         || due >= u64::from(loan.first_day) + u64::from(loan.term))
                     && remainder < u64::from(FINANCE_SCALE)
                     && u128::from(risk)
@@ -344,8 +350,8 @@ impl FinanceStateView {
                     .interest_due
                     .checked_add(interest)
                     .context("loan interest total overflow")?;
-                view.active_loans += u64::from(status == 1);
-                view.overdue_loans += u64::from(status == 2);
+                view.active_loans += u64::from(status == Some(LoanStatus::Active));
+                view.overdue_loans += u64::from(status == Some(LoanStatus::Overdue));
             }
             match u128::from(reserve) + principal_total == u128::from(equity)
                 && risk_total == u128::from(risk_assets)

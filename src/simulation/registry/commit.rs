@@ -1,12 +1,18 @@
 use super::{
-    self as registry, RegistryPlan, RegistryTransition, records::PendingRecord,
+    self as registry, RegistryPlan, RegistryTransition,
+    records::PendingRecord,
+    request::{RequestKind, RequestWord},
     settlement::SettlementBatch,
 };
+use crate::runtime::ProfileChannel;
 use crate::{
     domain::{ActorRows, demography::PopulationObservation},
-    simulation::{DeviceEconomy, Simulation, demography, enterprise, runtime::profiling},
+    simulation::{
+        DeviceEconomy, Simulation, demography, economy::accounting::audit::RingValidation,
+        enterprise, runtime::profiling,
+    },
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 
 enum RegistryChange {
@@ -22,6 +28,26 @@ pub(in crate::simulation) enum RegistryAudit {
     #[cfg(test)]
     Full,
     Validated,
+}
+
+impl RegistryAudit {
+    pub(super) fn rings<'a>(
+        self,
+        entries: Option<&'a CubeTensor>,
+        settlement: Option<&'a SettlementBatch>,
+    ) -> RingValidation<'a> {
+        match (self, entries, settlement) {
+            #[cfg(test)]
+            (Self::Full, _, _) => RingValidation::All,
+            (Self::Validated, None, None) => RingValidation::Unchanged,
+            (Self::Validated, None, Some(batch)) => RingValidation::Selected(batch.indices()),
+            (Self::Validated, Some(entries), None) => RingValidation::Selected(entries),
+            (Self::Validated, Some(entries), Some(batch)) => RingValidation::Changed {
+                entries,
+                settlements: batch.indices(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -56,7 +82,7 @@ impl RegistryPlan {
     ) -> impl Iterator<Item = usize> + 'a {
         self.changes
             .iter()
-            .filter(|record| record.request >> 24 == 3)
+            .filter(|record| record.request.is(RequestKind::Arrive))
             .map(|record| record.actor as usize)
             .chain(
                 settlement
@@ -106,8 +132,8 @@ impl RegistryPlan {
             &simulation.device,
             &simulation.scenario,
             registry::spatial::SpatialMigration {
-                spatial: &simulation.spatial,
-                actors: &simulation.actors,
+                spatial: &simulation.economy.spatial,
+                actors: &simulation.economy.actors,
                 previous: &simulation.metadata.actors,
                 current,
                 requests: &self.changes,
@@ -133,11 +159,11 @@ impl Simulation {
     ) -> Result<PopulationObservation> {
         grown.remap_workers_from(
             &self.device,
-            &self.state,
-            self.config.state_stride,
-            &self.demography,
+            &self.economy.state,
+            self.economy.config.state_stride,
+            &self.runtimes.demography,
         );
-        grown.observation(&self.device, &self.state, &self.config)
+        grown.observation(&self.device, &self.economy.state, &self.economy.config)
     }
 
     pub(in crate::simulation::registry) fn grow_births(
@@ -145,66 +171,79 @@ impl Simulation {
         births: &[PendingRecord],
     ) -> Result<demography::DemographyRuntime> {
         #[cfg(test)]
-        let grown = match self.registry_execution {
+        let grown = match self.modes.registry_execution {
             RegistryExecution::Reference => {
                 let mut dense = vec![0; self.metadata.actors.len()];
                 for record in births {
                     dense[record.actor as usize] = record.birth;
                 }
-                self.demography
-                    .reference_births(&self.device, &dense, self.metadata.next_identity)
+                self.runtimes.demography.reference_births(
+                    &self.device,
+                    &dense,
+                    self.metadata.next_identity,
+                )
             }
-            RegistryExecution::Gpu => self.demography.grow_births(
+            RegistryExecution::Gpu => self.runtimes.demography.grow_births(
                 &self.device,
                 births,
                 self.metadata.next_identity,
-                &self.work.scratch,
+                &self.market.work.scratch,
             ),
         };
         #[cfg(not(test))]
-        let grown = self.demography.grow_births(
+        let grown = self.runtimes.demography.grow_births(
             &self.device,
             births,
             self.metadata.next_identity,
-            &self.work.scratch,
+            &self.market.work.scratch,
         );
         grown
     }
     pub(in crate::simulation) fn commit_enterprises(&mut self, audit: RegistryAudit) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let records = registry::records::RecordBuffers {
-            requests: &self.enterprise_requests,
-            births: self.demography.birth_buffer(),
-            scratch: &self.work.scratch,
+            requests: &self.runtimes.enterprise_requests,
+            births: self.runtimes.demography.birth_buffer(),
+            scratch: &self.market.work.scratch,
         };
-        enterprise::propose(self.gpu(), &self.spatial, records, self.day as u32);
+        enterprise::propose(
+            self.gpu(),
+            &self.economy.spatial,
+            records,
+            self.clock.day as u32,
+        );
         let pending = registry::records::PendingRecords::read(
             &self.device,
             records,
-            &self.searches.requests,
+            &self.market.searches.requests,
         )?;
-        self.readback_bytes += pending.readback_bytes;
         #[cfg(test)]
-        let pending = match self.registry_execution {
+        let pending = match self.modes.registry_execution {
             RegistryExecution::Gpu => pending,
             RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
-                &self.device.read(&self.enterprise_requests)?,
-                &self.device.read(self.demography.birth_buffer())?,
+                bytemuck::cast_slice(&self.device.read(&self.runtimes.enterprise_requests)?),
+                &self.device.read(self.runtimes.demography.birth_buffer())?,
             )?,
         };
         checkpoint("PendingRecords");
         let records = &pending.records;
-        if std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some() {
-            let requests = records.iter().filter(|record| record.request > 0).fold(
-                std::collections::BTreeMap::<u32, usize>::new(),
-                |mut counts, record| {
-                    *counts.entry(record.request >> 24).or_default() += 1;
-                    counts
-                },
-            );
-            eprintln!("REGISTRY {} Requests {requests:?}", self.day);
+        if ProfileChannel::Registry.enabled() {
+            let requests = records
+                .iter()
+                .filter(|record| record.request.is_some())
+                .fold(
+                    std::collections::BTreeMap::<u32, usize>::new(),
+                    |mut counts, record| {
+                        *counts.entry(record.request.code()).or_default() += 1;
+                        counts
+                    },
+                );
+            eprintln!("REGISTRY {} Requests {requests:?}", self.clock.day);
         }
-        let count = records.iter().filter(|record| record.request > 0).count();
+        let count = records
+            .iter()
+            .filter(|record| record.request.is_some())
+            .count();
         let newborns = newborn_count(records);
         let change = match (count, newborns) {
             (0, 0) => RegistryChange::Unchanged,
@@ -213,7 +252,7 @@ impl Simulation {
                 let plan = registry::RegistryPlan::new(
                     &self.scenario,
                     &self.metadata,
-                    &self.migrations,
+                    &self.runtimes.migrations,
                     records,
                 )?;
                 checkpoint("RegistryPlan");
@@ -223,7 +262,7 @@ impl Simulation {
                         let growth = registry::entries::EntryGrowth::new(
                             &self.scenario,
                             &self.metadata,
-                            &self.migrations,
+                            &self.runtimes.migrations,
                             records,
                         )?;
                         checkpoint("EntryGrowth");
@@ -233,7 +272,7 @@ impl Simulation {
             }
         };
         #[cfg(test)]
-        let change = match (self.registry_execution, change) {
+        let change = match (self.modes.registry_execution, change) {
             (
                 RegistryExecution::Reference,
                 RegistryChange::Transitions(_) | RegistryChange::Entries(_),
@@ -255,13 +294,9 @@ impl Simulation {
         let next_identity = self.identity_after_births(newborns)?;
         let grown = self.grow_births(records)?;
         let population = self.observe_grown_population(&grown)?;
-        match self.device.reclaim_memory(0)?.bytes_reserved <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "person registry capacity exhausted while observing growth"
-            ))?,
-        }
-        self.demography = grown;
+        self.device
+            .admit("person registry capacity while observing growth", 0)?;
+        self.runtimes.demography = grown;
         self.metadata.next_identity = next_identity;
         self.snapshot.population = population;
         Ok(())
@@ -276,12 +311,9 @@ impl Simulation {
         let mut state = self.download()?;
         let estimated = (state.actors.len() + count) as u64 * self.scenario.fields() as u64 * 24
             + (state.people.len() + newborns) as u64 * 144;
-        match estimated <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "registry capacity exhausted: {estimated} bytes exceed device budget"
-            ))?,
-        }
+        self.device
+            .memory_budget
+            .admit_estimate("registry rebuild", estimated)?;
         for record in records.iter().filter(|record| record.birth > 0) {
             let identity = state.next_identity;
             state.next_identity = identity
@@ -304,17 +336,17 @@ impl Simulation {
                 birth_cooldown: 0,
             });
         }
-        let mut requests = vec![0; state.actors.len()];
+        let mut requests = vec![RequestWord::NONE; state.actors.len()];
         for record in records {
             requests[record.actor as usize] = record.request;
         }
         enterprise::enter(&mut state, &self.scenario, &requests)?;
         enterprise::transitions(&mut state, &self.scenario, &requests)?;
         let timings = self.timings.clone();
-        let readback = self.readback_bytes;
+        let readback = self.readback_bytes();
         self.replace(self.scenario.clone(), state)?;
         self.timings = timings;
-        self.readback_bytes += readback;
+        self.device.readbacks.carry(readback);
         Ok(())
     }
 }

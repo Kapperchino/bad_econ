@@ -1,20 +1,21 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{demography::*, enterprise::HouseholdProduction, food::FoodPolicy, *},
     simulation::Simulation,
 };
 
 fn diet_config() -> Result<ScenarioConfig> {
-    let mut config = Scenario::baseline(3, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(3, 42, Experiment::Concentrated)?
+        .without_births()
+        .retained_profits()
+        .without_entrepreneurs()
+        .fixed_wages()
+        .config();
     config.food = Some(FoodPolicy::default());
     config.prices = FoodPolicy::PRICES;
-    config.distribution_rate = 0;
-    config.entrepreneurship.interested_per_mille = 0;
-    config.behavior.wage_increment = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.people = (1..=3)
         .map(|household| PersonSeed {
             identity: 100 + household,
@@ -24,15 +25,12 @@ fn diet_config() -> Result<ScenarioConfig> {
         })
         .collect();
     config.population = Some(Population {
-        households: (1..=3)
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: Position { x: 500, y: 500 },
-                cash: 100_000,
-                inventories: Good::food([0, 0, 100]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 500, y: 500 },
+            cash: 100_000,
+            inventories: Good::food([0, 0, 100]),
+        }
+        .seeds(1..=3),
         firms: [Good::Grain, Good::Flour, Good::Bread]
             .into_iter()
             .enumerate()
@@ -126,7 +124,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let mut config = diet_config()?;
         config.economy = economy;
         config.household_production = HouseholdProduction::industrial();
-        config.behavior.price_response = 0;
+        config.behavior.price_response = PerMille::ZERO;
         config.coverage = 8;
         let population = config.population.as_mut().unwrap();
         for household in &mut population.households {

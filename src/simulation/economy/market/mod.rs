@@ -13,7 +13,27 @@ pub(in crate::simulation) mod staple_feedback;
 pub(in crate::simulation) mod staple_households;
 mod staple_procurement;
 
-use crate::simulation::economy::*;
+use super::parameters::MarketClockLayout;
+use crate::simulation::economy::{
+    configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
+    *,
+};
+use crate::simulation::storage::rows::word_layout;
+use crate::simulation::system::{Kernel, LaunchShape};
+
+pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
+    MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
+
+word_layout!(
+    pub(in crate::simulation) struct CheckoutClock {
+        cursor: u32 => CURSOR,
+        rotations: [u32; CHECKOUT_BATCH_ROUNDS] => ROTATIONS,
+    }
+);
+
+const CHECKOUT_CURSOR_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::CURSOR;
+
+const CHECKOUT_ROTATIONS_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::ROTATIONS;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum MarketStart {
@@ -32,7 +52,6 @@ impl MarketStart {
         parameters: &EconomyParameters,
     ) {
         let crate::simulation::DeviceEconomy { device, config, .. } = buffers.economy;
-        let width = device.workgroup;
         let count = match self {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
                 device.count(parameters.count as usize)
@@ -42,36 +61,65 @@ impl MarketStart {
             | Self::ContinueInput
             | Self::ContinueCheckout => CubeCount::Static(1, 1, 1),
         };
-        start_market::launch(
-            &device.client,
-            count,
-            CubeDim::new_1d(width),
-            buffers.control.buffer_arg(),
-            buffers.events.buffer_arg(),
-            config.market_table.buffer_arg(),
-            parameters.launch(),
-            config.heating_per_person,
-            self,
+        StartMarket::launch(
+            device,
+            LaunchShape::dispatched(device, count),
+            MarketStartInputLaunch {
+                control: buffers.control.buffer_arg(),
+                outcomes: buffers.events.buffer_arg(),
+                clock: config.market_table.buffer_arg(),
+                parameters: parameters.launch(),
+                heating: config.heating_per_person,
+                start: self,
+            },
         );
     }
 }
 
-#[cube(launch)]
+#[derive(CubeType, CubeLaunch)]
+struct MarketStartInput {
+    control: Box<[Atomic<u32>]>,
+    outcomes: Box<[u32]>,
+    clock: Box<[u32]>,
+    parameters: EconomyParameters,
+    heating: u32,
+    #[cube(comptime)]
+    start: MarketStart,
+}
+
+struct StartMarket;
+
+#[cube]
+impl Kernel for StartMarket {
+    type Input = MarketStartInput;
+
+    fn execute(mut input: MarketStartInput) {
+        start_market(
+            &input.control,
+            &mut input.outcomes,
+            &mut input.clock,
+            &input.parameters,
+            input.heating,
+            comptime!(input.start),
+        );
+    }
+}
+
+#[cube]
 fn start_market(
     control: &[Atomic<u32>],
     outcomes: &mut [u32],
     clock: &mut [u32],
-    parameters: EconomyParameters,
+    parameters: &EconomyParameters,
     heating: u32,
     #[comptime] start: MarketStart,
 ) {
     let id = grid_position() as u32;
     if id == 0 {
         if comptime!(start == MarketStart::ContinueCheckout) {
-            let batch = comptime!(configuration::CHECKOUT_CLOCK_START);
-            let slot = clock[batch] as usize;
-            clock[Good::COUNT + 1usize] = clock[batch + 1 + slot];
-            clock[batch] = slot as u32 + 1;
+            let slot = clock[CHECKOUT_CURSOR_WORD] as usize;
+            clock[ROTATION_CLOCK_WORD] = clock[CHECKOUT_ROTATIONS_WORD + slot];
+            clock[CHECKOUT_CURSOR_WORD] = slot as u32 + 1;
         } else {
             parameters.write_clock(clock, heating);
         }
@@ -127,8 +175,10 @@ fn start_market(
     )) && id < parameters.count
         && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
     {
-        KernelEventStatus::new(comptime!(EventStatus::Inactive))
-            .store(outcomes, 4 * parameters.count + id);
+        KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+            outcomes,
+            scratch_slot(ScratchRegion::Statuses, parameters.count, id),
+        );
     }
 }
 

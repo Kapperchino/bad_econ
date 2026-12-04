@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -21,12 +22,8 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
 
 #[cube]
 impl SearchInput {
-    pub(super) fn prepare_buyer(&mut self, invocation: u32) {
-        let round = comptime!(match self.program.stage {
-            SearchStage::PrepareCandidates => PreparationRound::Capture,
-            SearchStage::PrepareSelected => PreparationRound::Selected,
-            _ => PreparationRound::First,
-        });
+    pub(super) fn prepare_buyer(&mut self, invocation: u32, #[comptime] plan: PreparationPlan) {
+        let round = comptime!(plan.round);
         let reserves = comptime!(self.program.consumer_reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
             let reserve = consumption::ConsumerFoodReserve::capture(
@@ -67,61 +64,72 @@ impl SearchInput {
         };
         if invocation < count {
             if comptime!(round == PreparationRound::Selected) {
-                id = searches[(5 * config.actors + invocation) as usize];
+                id = Columns::<SearchColumn>::new(&*searches, config.actors)
+                    .get(SearchColumn::Prepared, invocation);
             }
             if comptime!(status_reset == StatusReset::Full) {
-                KernelEventStatus::new(comptime!(EventStatus::Inactive))
-                    .store(scratch, 4 * config.actors + invocation);
+                KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
+                    scratch,
+                    scratch_slot(ScratchRegion::Statuses, config.actors, invocation),
+                );
             }
             let market = comptime!(parameters.market);
             if comptime!(
                 matches!(market, MarketFlag::Consumer(_)) && round == PreparationRound::Capture
             ) {
-                searches[(14 * config.actors + id) as usize] = 0;
+                ColumnsMut::<ConsumerColumn>::new(searches, config.actors).set(
+                    ConsumerColumn::CacheSummary,
+                    id,
+                    0,
+                );
             }
             if comptime!(matches!(
                 market,
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
-                searches[(config.actors + id) as usize] = 0;
-                searches[(2 * config.actors + id) as usize] = 0;
+                let mut demand = ColumnsMut::<SearchColumn>::new(searches, config.actors);
+                demand.set(SearchColumn::WantedLow, id, 0);
+                demand.set(SearchColumn::WantedHigh, id, 0);
             }
             let k = economy.actors.kind(id);
-            let mut chosen = u32::new(comptime!(i64::from(NO_ACTOR)));
+            let mut chosen = no_actor();
             let mut quantity = ticks(0u32, 0u32);
             let mut trip = 0u32;
             let good = parameters.traded_good();
             let mut wanted = ticks(0u32, 0u32);
             let household_demand = match comptime!(parameters.market) {
                 MarketFlag::Input(_) => {
-                    let farm_inputs = (good == comptime!(Good::Grain as u32)
-                        || good == comptime!(Good::Flour as u32))
+                    let farm_inputs = (good == good_word(Good::Grain)
+                        || good == good_word(Good::Flour))
                         && food::HomeKitchen::available(&economy.ledger, id)
                         && economy.ledger.number(Field::LivingMembers, id) > 0;
-                    let construction = parameters.traded_good() == Good::Construction as u32
-                        && economy.ledger.number(Field::ProjectStatus, id)
-                            == comptime!(crate::domain::property::ProjectStatus::Building as u32);
+                    let construction = parameters.traded_good() == good_word(Good::Construction)
+                        && economy
+                            .ledger
+                            .code::<ProjectStatus>(id)
+                            .is(ProjectStatus::Building);
                     u32::cast_from(farm_inputs || construction)
                 }
                 _ => u32::new(1),
             };
             let preparation = match comptime!(round) {
-                PreparationRound::Selected => {
-                    u32::new(comptime!(i64::from(Preparation::Demand as u32)))
-                }
-                _ => select(
+                PreparationRound::Selected => Code::<Preparation>::of(Preparation::Demand),
+                _ => Code::<Preparation>::select(
                     household_demand == 0
-                        && k.is(comptime!(ActorKind::Household))
-                        && economy.ledger.number(Field::EnterpriseModel, id) == 0,
-                    comptime!(Preparation::Inventory as u32),
-                    comptime!(Preparation::Demand as u32),
+                        && k.is_household()
+                        && economy
+                            .ledger
+                            .code::<EnterpriseModel>(id)
+                            .is(EnterpriseModel::Producer),
+                    Code::<Preparation>::of(Preparation::Inventory),
+                    Code::<Preparation>::of(Preparation::Demand),
                 ),
             };
             if comptime!(round == PreparationRound::Capture) {
-                eligible = preparation == comptime!(Preparation::Demand as u32);
+                eligible = preparation.is(Preparation::Demand);
             }
-            match preparation {
-                0 => {
+            match preparation.bits() {
+                Preparation::DEMAND_WORD => {
                     let mut purchasing_power = economy.ledger.value(Field::Cash, id);
                     match market {
                         MarketFlag::Labor => {
@@ -149,11 +157,12 @@ impl SearchInput {
                             );
                             searching = order.search;
                             if comptime!(market == MarketFlag::Household) {
-                                let slot = (BREAD_PRIORITY_FIELD * config.actors + id) as usize;
-                                if comptime!(matches!(
-                                    self.program.stage,
-                                    SearchStage::ContinueBreadOrders | SearchStage::PrepareSelected
-                                )) {
+                                let slot = column_word::<BreadColumn>(
+                                    BreadColumn::Priority,
+                                    config.actors,
+                                    id,
+                                ) as usize;
+                                if comptime!(plan.priority == BreadPriority::Continue) {
                                     searching = searches[slot] != 0
                                         && !equal(order.wanted, zero())
                                         && !equal(order.purchasing_power, zero());
@@ -192,9 +201,9 @@ impl SearchInput {
                         let firm = economy.ledger.number(Field::FirstInput, id) == traded
                             || economy.ledger.number(Field::SecondInput, id) == traded
                             || k.output() == traded
-                            || k.output() == comptime!(Good::Railway as u32)
+                            || k.output() == good_word(Good::Railway)
                             || pricing::merchant(&economy.ledger, id);
-                        eligible = select(k.is(comptime!(ActorKind::Household)), searching, firm);
+                        eligible = select(k.is_household(), searching, firm);
                     }
                     if comptime!(
                         round == PreparationRound::Capture && market == MarketFlag::Household
@@ -213,7 +222,7 @@ impl SearchInput {
                             && config.food_income
                                 == crate::domain::food::FoodIncome::PurchasingPower
                     ) && !searching
-                        && k.is(comptime!(ActorKind::Household))
+                        && k.is_household()
                     {
                         let comfort = consumption::HeatingDemand::new(&economy.ledger, id).reserve(
                             &economy.ledger,
@@ -231,9 +240,9 @@ impl SearchInput {
                     }
                     if searching {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
-                            let mut candidates = u32::new(comptime!(u32::MAX as i64));
+                            let mut candidates = max_word();
                             if comptime!(self.program.local_shops == Feature::Enabled)
-                                && k.is(comptime!(ActorKind::Household))
+                                && k.is_household()
                             {
                                 candidates = local::pickup_mask(&*economy, &*searches, id);
                             }
@@ -249,11 +258,11 @@ impl SearchInput {
                             )
                             .store(proposals, id);
                         }
-                        BuyerDemand {
-                            wanted,
-                            purchasing_power,
-                        }
-                        .store(searches, config.actors, id);
+                        BuyerDemand::new(wanted, purchasing_power).store(
+                            searches,
+                            config.actors,
+                            id,
+                        );
                     }
                     if comptime!(market == MarketFlag::Household) {
                         let result = FoodSearchResult {
@@ -320,11 +329,18 @@ impl SearchInput {
         }
         sync_cube();
         if searching {
-            searches[(*base + searching_prefix - 1) as usize] = id;
+            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
+                SearchColumn::Jobs,
+                *base + searching_prefix - 1,
+                id,
+            );
         }
         if comptime!(round == PreparationRound::Capture) && eligible {
-            searches
-                [(5 * config.actors + *eligible_base + (prefix.inclusive >> 16) - 1) as usize] = id;
+            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
+                SearchColumn::Prepared,
+                *eligible_base + (prefix.inclusive >> 16) - 1,
+                id,
+            );
         }
     }
 }

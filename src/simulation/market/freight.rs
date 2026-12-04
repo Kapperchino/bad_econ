@@ -8,7 +8,6 @@ use crate::simulation::{
             Wave,
         },
     },
-    storage::layout::WORD_BYTES,
 };
 use anyhow::Result;
 
@@ -18,6 +17,15 @@ pub(in crate::simulation) enum FreightActivity {
     Dormant,
     #[cfg(test)]
     Unconditional,
+}
+
+impl FreightActivity {
+    pub(super) fn observed(counts: Vec<u32>) -> Self {
+        counts
+            .into_iter()
+            .find(|&count| count != 0)
+            .map_or(Self::Dormant, |_| Self::Active)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,9 +48,9 @@ impl MarketRound<'_> {
     pub(super) fn has_unallocated_freight(&self, simulation: &Simulation) -> bool {
         match (
             simulation.market_has_freight(self.market),
-            simulation.freight_activity,
-            simulation.freight_execution,
-            ClaimStorage::new(&simulation.config),
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
+            ClaimStorage::new(&simulation.economy.config),
         ) {
             (true, FreightActivity::Dormant, _, _) => false,
             (true, _, FreightExecution::Buffered, ClaimStorage::Unallocated) => true,
@@ -58,8 +66,8 @@ impl MarketRound<'_> {
         match (
             simulation.market_has_freight(self.market),
             observed.map(|orders| orders.routing),
-            simulation.freight_activity,
-            simulation.freight_execution,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
             self.trace,
         ) {
             (false, _, _, _, _)
@@ -79,11 +87,13 @@ impl MarketRound<'_> {
             .freight(&simulation.device, stage, execution.wave(), || {
                 settlement::launch_buffered(
                     simulation.gpu(),
-                    &simulation.spatial,
-                    &simulation.work.proposals,
-                    &simulation.work.scratch,
-                    &simulation.control,
-                    &self.parameters,
+                    settlement::FreightLaunch {
+                        spatial: &simulation.economy.spatial,
+                        proposals: &simulation.market.work.proposals,
+                        scratch: &simulation.market.work.scratch,
+                        control: &simulation.economy.control,
+                        parameters: &self.parameters,
+                    },
                     stage,
                     execution,
                     match execution {
@@ -116,8 +126,8 @@ impl MarketRound<'_> {
     pub(super) fn finish_freight(&self, simulation: &mut Simulation) -> Result<MatchingState> {
         let matching = match (
             self.trace,
-            simulation.freight_activity,
-            simulation.freight_execution,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
         ) {
             (Trace::Discard, FreightActivity::Dormant, _) => {
                 self.commit_freight(simulation, Execution::Immediate(Wave::Initial));
@@ -132,21 +142,20 @@ impl MarketRound<'_> {
         self.launch_freight(
             simulation,
             Stage::Accounts,
-            simulation.freight_execution.initial(self.trace),
+            simulation.modes.freight_execution.initial(self.trace),
         );
         Ok(matching)
     }
 
     fn finish_buffered_freight(&self, simulation: &mut Simulation) -> Result<()> {
-        if let ClaimStorage::Unallocated = ClaimStorage::new(&simulation.config) {
+        if let ClaimStorage::Unallocated = ClaimStorage::new(&simulation.economy.config) {
             settlement::reserve_market_claims(
                 &simulation.device,
-                &mut simulation.config,
-                &simulation.control,
+                &mut simulation.economy.config,
+                &simulation.economy.control,
             )?;
-            simulation.readback_bytes += (3 * WORD_BYTES) as u64;
         }
-        let storage = ClaimStorage::new(&simulation.config);
+        let storage = ClaimStorage::new(&simulation.economy.config);
         for &execution in storage.executions() {
             self.prepare_freight_retry(simulation, execution);
             for &stage in storage.stages() {
@@ -165,10 +174,9 @@ impl MarketRound<'_> {
             self.prepare_freight_retry(simulation, execution);
             let ClaimPreparation { claims, searches } = settlement::prepare_market_claims(
                 &simulation.device,
-                &mut simulation.config,
-                &simulation.control,
+                &mut simulation.economy.config,
+                &simulation.economy.control,
             )?;
-            simulation.readback_bytes += (4 * WORD_BYTES) as u64;
             matching = match searches {
                 0 => MatchingState::Exhausted,
                 _ => MatchingState::Searching,

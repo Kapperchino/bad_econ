@@ -1,55 +1,41 @@
-use crate::simulation::gpu::lanes::{grid_position};
 use super::{demand::PurchaseRequest, pricing::QuoteSource};
+use crate::runtime::ProfileChannel;
+use crate::simulation::gpu::lanes::grid_position;
 use crate::{
     domain::{Field, Market, Phase},
     simulation::{
         Simulation,
         economy::{configuration::EconomyConfig, parameters::EconomyParameters},
+        gpu::control::{ControlBuffer, ControlWords},
         market::Provisioning,
         storage::{
-            flags::{ActorKind, CONTROL_WORDS, FaultFlags},
-            layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, WORD_BYTES},
+            flags::CONTROL_WORDS,
+            layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
+            rows::{RecordViewMut, word_layout},
             state::{EconomyView, ReadLedger, ReadLedgerExpand},
-            words::Ticks,
         },
-        system::AsBufferArg,
+        system::{AsBufferArg, Kernel, LaunchShape, System},
     },
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
-use std::mem::offset_of;
 
-pub(in crate::simulation) const STAPLE_HOUSEHOLDS_PROFILE: &str =
-    "BAD_ECON_PROFILE_STAPLE_HOUSEHOLDS";
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct OpeningOrder {
-    living: u32,
-    minimum: u32,
-    searching: u32,
-    bread: [u32; TICK_WORDS],
-    wanted: [u32; TICK_WORDS],
-    budget: [u32; TICK_WORDS],
-    purchased: [u32; TICK_WORDS],
-}
-
-impl OpeningOrder {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const LIVING: usize = offset_of!(Self, living) / WORD_BYTES;
-    const MINIMUM: usize = offset_of!(Self, minimum) / WORD_BYTES;
-    const SEARCHING: usize = offset_of!(Self, searching) / WORD_BYTES;
-    const BREAD: usize = offset_of!(Self, bread) / WORD_BYTES;
-    const WANTED: usize = offset_of!(Self, wanted) / WORD_BYTES;
-    const BUDGET: usize = offset_of!(Self, budget) / WORD_BYTES;
-    const PURCHASED: usize = offset_of!(Self, purchased) / WORD_BYTES;
-}
+word_layout!(
+    struct OpeningOrder {
+        living: u32 => LIVING,
+        minimum: u32 => MINIMUM,
+        searching: u32 => SEARCHING,
+        bread: [u32; TICK_WORDS] => BREAD,
+        wanted: [u32; TICK_WORDS] => WANTED,
+        budget: [u32; TICK_WORDS] => BUDGET,
+        purchased: [u32; TICK_WORDS] => PURCHASED,
+    }
+);
 
 pub(in crate::simulation) struct HouseholdMarketOpen {
     orders: CubeTensor,
-    faults: CubeTensor,
+    faults: ControlBuffer,
 }
 
 #[derive(Default)]
@@ -73,18 +59,19 @@ impl HouseholdMarketOpen {
         let count = sim.actors().len();
         let parameters = sim.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
         let orders = sim.device.tensor(&vec![0; OpeningOrder::WORDS * count]);
-        let faults = sim.device.tensor(&[0; CONTROL_WORDS]);
-        capture_orders::launch(
-            &sim.device.client,
-            sim.device.count(count),
-            CubeDim::new_1d(sim.device.workgroup),
-            sim.state.buffer_arg(),
-            sim.actors.buffer_arg(),
-            sim.spatial.buffer_arg(),
-            faults.buffer_arg(),
-            orders.buffer_arg(),
-            sim.config.launch(),
-            parameters.launch(),
+        let faults = ControlBuffer::new(&sim.device);
+        CaptureOrders::launch(
+            &sim.device,
+            LaunchShape::elements(&sim.device, count),
+            CaptureInputLaunch {
+                state: sim.economy.state.buffer_arg(),
+                actors: sim.economy.actors.buffer_arg(),
+                spatial: sim.economy.spatial.buffer_arg(),
+                faults: faults.tensor().buffer_arg(),
+                output: orders.buffer_arg(),
+                config: sim.economy.config.launch(),
+                parameters: parameters.launch(),
+            },
         );
         Ok(Self { orders, faults })
     }
@@ -95,17 +82,15 @@ impl HouseholdMarketOpen {
         let [words, closed_purchases, faults] = sim.device.read_ranges([
             (&self.orders, 0, OpeningOrder::WORDS * count),
             purchased,
-            (&self.faults, 0, CONTROL_WORDS),
+            (self.faults.tensor(), 0, CONTROL_WORDS),
         ])?;
-        sim.readback_bytes +=
-            ((words.len() + closed_purchases.len() + faults.len()) * WORD_BYTES) as u64;
-        FaultFlags::read(&faults)?.into_result()?;
+        ControlWords::from(faults).faults()?;
         let orders: &[OpeningOrder] = bytemuck::cast_slice(&words);
         let totals = orders
             .iter()
             .zip(closed_purchases.chunks_exact(TICK_WORDS))
             .zip(sim.actors().iter())
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .try_fold(
                 HouseholdMarketTotals::default(),
                 |mut totals, ((order, closed), _)| {
@@ -135,14 +120,14 @@ impl HouseholdMarketOpen {
                     Ok::<_, anyhow::Error>(totals)
                 },
             )?;
-        let stage = match sim.provisioning {
+        let stage = match sim.modes.provisioning {
             Provisioning::Minimum => "minimum",
             Provisioning::Choice => "choice",
             Provisioning::Standard | Provisioning::Nonfuel { .. } => "standard",
         };
         eprintln!(
             "STAPLE_HOUSEHOLDS day={} stage={stage} households={} residents={} minimum={} immediate_minimum_gap={} bread_stock={} zero_budget_gap={} positive_budget_gap={} searching_gap={} searching_budget={} searchers={} bought={} buyers={}",
-            sim.day + 1,
+            sim.clock.day + 1,
             totals.households,
             totals.residents,
             totals.minimum,
@@ -173,14 +158,14 @@ struct NutritionTotals {
 impl Simulation {
     fn state_field_range(&self, field: Field) -> (&CubeTensor, usize, usize) {
         (
-            &self.state,
-            field as usize * self.config.state_stride as usize * TICK_WORDS,
+            &self.economy.state,
+            field as usize * self.economy.config.state_stride as usize * TICK_WORDS,
             self.actors().len() * TICK_WORDS,
         )
     }
 
     pub(in crate::simulation) fn profile_staple_household_nutrition(&mut self) -> Result<()> {
-        if self.market_profiling(STAPLE_HOUSEHOLDS_PROFILE) {
+        if self.profiling(ProfileChannel::StapleHouseholds) {
             let [minimum, desired, shortage, living] = self.device.read_ranges(
                 [
                     Field::NutritionNeed,
@@ -190,13 +175,11 @@ impl Simulation {
                 ]
                 .map(|field| self.state_field_range(field)),
             )?;
-            self.readback_bytes += ((minimum.len() + desired.len() + shortage.len() + living.len())
-                * WORD_BYTES) as u64;
             let totals = self
                 .actors()
                 .iter()
                 .enumerate()
-                .filter(|(_, actor)| actor.kind == 0)
+                .filter(|(_, actor)| actor.kind.is_household())
                 .try_fold(NutritionTotals::default(), |mut totals, (row, _)| {
                     let at = row * TICK_WORDS;
                     let field = |words: &[u32]| amount(&words[at..at + TICK_WORDS]);
@@ -217,7 +200,7 @@ impl Simulation {
                 })?;
             eprintln!(
                 "STAPLE_NUTRITION day={} minimum={} desired={} eaten={} nutritional_shortfall={} short_households={} short_residents={}",
-                self.day + 1,
+                self.clock.day + 1,
                 totals.minimum,
                 totals.desired,
                 totals.eaten,
@@ -230,64 +213,64 @@ impl Simulation {
     }
 }
 
-fn amount(words: &[u32]) -> u64 {
+pub(super) fn amount(words: &[u32]) -> u64 {
     u64::from(words[LOW_WORD]) | (u64::from(words[HIGH_WORD]) << u32::BITS)
 }
 
-#[cube]
-fn write_ticks(output: &mut [u32], at: usize, value: Ticks) {
-    output[at + LOW_WORD] = value.extract(LOW_WORD);
-    output[at + HIGH_WORD] = value.extract(HIGH_WORD);
-}
-
-#[cube(launch)]
-fn capture_orders(
-    state: &mut [u32],
-    actors: &[u32],
-    spatial: &[u32],
-    faults: &[Atomic<u32>],
-    output: &mut [u32],
+#[derive(CubeType, CubeLaunch)]
+struct CaptureInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
+    spatial: Box<[u32]>,
+    faults: Box<[Atomic<u32>]>,
+    output: Box<[u32]>,
     config: EconomyConfig,
     parameters: EconomyParameters,
-) {
-    let actor = grid_position() as u32;
-    if actor < parameters.count {
-        let mut economy = EconomyView::new(state, actors, &config);
-        if economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household))
-        {
-            let order = PurchaseRequest::new(
-                &mut economy,
-                spatial,
-                faults,
-                &parameters,
-                actor,
-                comptime!(QuoteSource::FromLedger),
-            );
-            let at = actor as usize * comptime!(OpeningOrder::WORDS);
-            output[at + comptime!(OpeningOrder::LIVING)] =
-                economy.ledger.number(Field::LivingMembers, actor);
-            output[at + comptime!(OpeningOrder::MINIMUM)] =
-                economy.ledger.number(Field::NutritionNeed, actor);
-            output[at + comptime!(OpeningOrder::SEARCHING)] = u32::cast_from(order.search);
-            write_ticks(
-                output,
-                at + comptime!(OpeningOrder::BREAD),
-                economy.ledger.value(Field::Bread, actor),
-            );
-            write_ticks(output, at + comptime!(OpeningOrder::WANTED), order.wanted);
-            write_ticks(
-                output,
-                at + comptime!(OpeningOrder::BUDGET),
-                order.purchasing_power,
-            );
-            write_ticks(
-                output,
-                at + comptime!(OpeningOrder::PURCHASED),
-                economy.ledger.value(Field::Purchased, actor),
-            );
+}
+
+struct CaptureOrders;
+
+#[cube]
+impl Kernel for CaptureOrders {
+    type Input = CaptureInput;
+
+    fn execute(mut input: CaptureInput) {
+        let actor = grid_position() as u32;
+        if actor < input.parameters.count {
+            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+            if economy.actors.kind(actor).is_household() {
+                let order = PurchaseRequest::new(
+                    &mut economy,
+                    &input.spatial,
+                    &input.faults,
+                    &input.parameters,
+                    actor,
+                    comptime!(QuoteSource::FromLedger),
+                );
+                let mut record = RecordViewMut::at(
+                    &mut input.output,
+                    actor as usize * comptime!(OpeningOrder::WORDS),
+                );
+                record.set_number(
+                    OpeningOrder::LIVING,
+                    economy.ledger.number(Field::LivingMembers, actor),
+                );
+                record.set_number(
+                    OpeningOrder::MINIMUM,
+                    economy.ledger.number(Field::NutritionNeed, actor),
+                );
+                record.set_number(OpeningOrder::SEARCHING, u32::cast_from(order.search));
+                record.set_amount(
+                    OpeningOrder::BREAD,
+                    economy.ledger.value(Field::Bread, actor),
+                );
+                record.set_amount(OpeningOrder::WANTED, order.wanted);
+                record.set_amount(OpeningOrder::BUDGET, order.purchasing_power);
+                record.set_amount(
+                    OpeningOrder::PURCHASED,
+                    economy.ledger.value(Field::Purchased, actor),
+                );
+            }
         }
     }
 }

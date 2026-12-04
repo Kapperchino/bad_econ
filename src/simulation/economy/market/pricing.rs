@@ -1,19 +1,29 @@
+use crate::domain::codes::word_codes;
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
 use crate::simulation::economy::*;
+use crate::simulation::storage::{
+    codes::{code_word, field_word},
+    rows::word_layout,
+};
 
 #[cube]
 pub(in crate::simulation::economy) fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger.number(Field::EnterpriseModel, firm) == comptime!(EnterpriseModel::Distributor as u32)
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Distributor)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger.number(Field::EnterpriseModel, firm) != comptime!(EnterpriseModel::Producer as u32)
+    ledger.code::<EnterpriseModel>(firm).bits()
+        != code_word::<EnterpriseModel>(EnterpriseModel::Producer)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger.number(Field::EnterpriseModel, firm) == comptime!(EnterpriseModel::Store as u32)
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Store)
 }
 
 #[cube]
@@ -49,31 +59,37 @@ pub(in crate::simulation::economy) fn cost_field(
 ) -> u32 {
     select(
         output == good,
-        comptime!(Field::ReplacementCost as u32),
+        field_word(Field::ReplacementCost),
         retail_field(config, good, comptime!(crate::domain::RetailAccount::Cost)),
     )
 }
 
-#[repr(u32)]
-enum InventoryPolicy {
-    Producer,
-    Distributor,
-    Seasonal,
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InventoryPolicy {
+        Producer = 0 => PRODUCER_WORD,
+        Distributor = 1 => DISTRIBUTOR_WORD,
+        Seasonal = 2,
+    }
 }
 
-#[repr(u32)]
-enum QuoteRule {
-    Inventory,
-    DiscountToCost,
-    CostPlusMargin,
-    Scarcity,
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum QuoteRule {
+        Inventory = 0,
+        DiscountToCost = 1 => DISCOUNT_TO_COST_WORD,
+        CostPlusMargin = 2 => COST_PLUS_MARGIN_WORD,
+        Scarcity = 3,
+    }
 }
 
-#[repr(u32)]
-enum FinishedStockPolicy {
-    Market,
-    FirstOffer,
-    Clearance,
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FinishedStockPolicy {
+        Market = 0,
+        FirstOffer = 1 => FIRST_OFFER_WORD,
+        Clearance = 2 => CLEARANCE_WORD,
+    }
 }
 
 #[derive(CubeType)]
@@ -250,12 +266,12 @@ impl<'a> FirmPricing<'a> {
             payroll,
         );
         for input in 0..2u32 {
-            if ledger.number_at(comptime!(Field::FirstInput as u32) + input, firm) > 0 {
+            if ledger.number_at(field_word(Field::FirstInput) + input, firm) > 0 {
                 cost = plus(
                     cost,
                     times32(
                         ledger.number(Field::InputTicks, firm),
-                        ledger.number_at(comptime!(Field::FirstInputCost as u32) + input, firm),
+                        ledger.number_at(field_word(Field::FirstInputCost) + input, firm),
                     ),
                 )
                 .record(control);
@@ -309,7 +325,7 @@ impl<'a> FirmPricing<'a> {
                 && config.home_mode == Feature::Enabled
         ) && fare > 0
             && config.price_response > 0
-            && self.good != comptime!(Good::Construction as u32);
+            && self.good != good_word(Good::Construction);
         let seller_fare = if clearance {
             let trip = economy.actors.distance(buyer, self.firm);
             let road = cartage::FreightPayment::new(economy, buyer, self.firm, trip).seller_rate;
@@ -321,7 +337,7 @@ impl<'a> FirmPricing<'a> {
         if seller_fare > 0 && (clearance || ordinary) {
             let output = max(ledger.number(Field::OutputTicks, self.firm), 1);
             let mut cost = zero();
-            if !kind.is(comptime!(ActorKind::Household)) {
+            if !kind.is_household() {
                 cost = if clearance {
                     batch_pay(ledger, self.firm)
                 } else if merchant(ledger, self.firm) && self.good != kind.output() {
@@ -358,15 +374,20 @@ impl<'a> FirmPricing<'a> {
         !lt(revenue, self.packet_cost(ledger))
     }
 
-    fn quote_rule(&self, ledger: &Ledger<'_>, excess: Ticks, orders: &ProductOrders) -> u32 {
+    fn quote_rule(
+        &self,
+        ledger: &Ledger<'_>,
+        excess: Ticks,
+        orders: &ProductOrders,
+    ) -> Code<QuoteRule> {
         let firm = self.firm;
-        if equal(excess, zero()) {
+        let rule = if equal(excess, zero()) {
             let fulfilled = equal(orders.unfilled, zero())
-                && (self.good <= comptime!(Good::Bread as u32) || equal(orders.requested, zero()));
+                && (self.good <= good_word(Good::Bread) || equal(orders.requested, zero()));
             select(
                 fulfilled,
-                comptime!(QuoteRule::CostPlusMargin as u32),
-                comptime!(QuoteRule::Scarcity as u32),
+                code_word::<QuoteRule>(QuoteRule::CostPlusMargin),
+                code_word::<QuoteRule>(QuoteRule::Scarcity),
             )
         } else {
             let dealer = merchant(ledger, firm);
@@ -378,14 +399,16 @@ impl<'a> FirmPricing<'a> {
                 );
             let operating = (ledger.number(Field::FirstInput, firm) > 0 || dealer)
                 && !stale_retail
-                && ledger.number(Field::EnterpriseStatus, firm)
-                    == comptime!(EnterpriseState::Operating as u32);
+                && ledger
+                    .code::<EnterpriseState>(firm)
+                    .is(EnterpriseState::Operating);
             select(
                 operating,
-                comptime!(QuoteRule::DiscountToCost as u32),
-                comptime!(QuoteRule::Inventory as u32),
+                code_word::<QuoteRule>(QuoteRule::DiscountToCost),
+                code_word::<QuoteRule>(QuoteRule::Inventory),
             )
-        }
+        };
+        Code::<QuoteRule>::load(rule)
     }
 
     fn response(
@@ -403,7 +426,7 @@ impl<'a> FirmPricing<'a> {
         if comptime!(config.economy == crate::domain::Economy::Industrial)
             && comptime!(config.home_mode == Feature::Enabled)
             && config.price_response > 0
-            && repricing != comptime!(QuoteRule::Inventory as u32)
+            && repricing.is_not(QuoteRule::Inventory)
         {
             let freight = times(
                 Self::freight_per_unit(ledger, firm),
@@ -416,13 +439,13 @@ impl<'a> FirmPricing<'a> {
                 ledger.number(Field::LaborMinutes, firm),
             );
             let margin_base = select(
-                self.good <= comptime!(Good::Bread as u32)
+                self.good <= good_word(Good::Bread)
                     && (ledger.number(Field::FirstInput, firm) > 0 || merchant(ledger, firm)),
                 labor,
                 cost,
             );
             let target = select(
-                repricing == comptime!(QuoteRule::DiscountToCost as u32),
+                repricing.is(QuoteRule::DiscountToCost),
                 cost,
                 plus(cost, divide(margin_base, 4)).record(control),
             );
@@ -445,8 +468,8 @@ impl<'a> FirmPricing<'a> {
                 ticks(u32::MAX, 0),
             )
             .extract(LOW_WORD);
-            response = match repricing {
-                1 => max(
+            response = match repricing.bits() {
+                QuoteRule::DISCOUNT_TO_COST_WORD => max(
                     inventory_response,
                     select(
                         equal(orders.requested, zero()),
@@ -454,33 +477,37 @@ impl<'a> FirmPricing<'a> {
                         correction,
                     ),
                 ),
-                2 => correction,
+                QuoteRule::COST_PLUS_MARGIN_WORD => correction,
                 _ => max(inventory_response, correction),
             };
         }
         response
     }
 
-    fn finished_stock_policy(&self, ledger: &Ledger<'_>, orders: &ProductOrders) -> u32 {
+    fn finished_stock_policy(
+        &self,
+        ledger: &Ledger<'_>,
+        orders: &ProductOrders,
+    ) -> Code<FinishedStockPolicy> {
         let firm = self.firm;
         let stock = ledger.value_at(self.good, firm);
-        if comptime!(ledger.config.economy == crate::domain::Economy::Industrial)
+        let policy = if comptime!(ledger.config.economy == crate::domain::Economy::Industrial)
             && ledger.number(Field::FirstInput, firm) > 0
             && !equal(stock, zero())
             && equal(orders.requested, zero())
             && lt(
                 ledger.value(Field::Demand, firm),
                 ledger.value(Field::OutputTicks, firm),
-            )
-        {
+            ) {
             select(
                 equal(stock, ledger.value(Field::FinishedToday, firm)),
-                comptime!(FinishedStockPolicy::FirstOffer as u32),
-                comptime!(FinishedStockPolicy::Clearance as u32),
+                code_word::<FinishedStockPolicy>(FinishedStockPolicy::FirstOffer),
+                code_word::<FinishedStockPolicy>(FinishedStockPolicy::Clearance),
             )
         } else {
-            u32::new(comptime!(FinishedStockPolicy::Market as i64))
-        }
+            code_word::<FinishedStockPolicy>(FinishedStockPolicy::Market)
+        };
+        Code::<FinishedStockPolicy>::load(policy)
     }
 
     pub(in crate::simulation::economy) fn reprice(
@@ -491,9 +518,9 @@ impl<'a> FirmPricing<'a> {
         inventory_response: u32,
     ) {
         let config = ledger.config;
-        let response = match self.finished_stock_policy(&*ledger, orders) {
-            1 => u32::new(comptime!(i64::from(PRICE_SCALE))),
-            2 => {
+        let response = match self.finished_stock_policy(&*ledger, orders).bits() {
+            FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
+            FinishedStockPolicy::CLEARANCE_WORD => {
                 PRICE_SCALE
                     - (PRICE_SCALE - config.price_table[0usize].load()) * config.price_response
                         / POLICY_SCALE
@@ -514,7 +541,7 @@ impl<'a> FirmPricing<'a> {
         let control = self.control;
         let config = economy.ledger.config;
         let coverage = MerchantCoverage::new(&economy.ledger, actor, day);
-        let days = if self.good == comptime!(Good::Grain as u32) && shop(&economy.ledger, actor) {
+        let days = if self.good == good_word(Good::Grain) && shop(&economy.ledger, actor) {
             min(
                 coverage.primary,
                 farming::CropCalendar::new(config).on(day).days_to_harvest(),
@@ -522,7 +549,7 @@ impl<'a> FirmPricing<'a> {
         } else {
             coverage.days(self.good, coverage.primary)
         };
-        let daily = if self.good == comptime!(Good::Grain as u32) {
+        let daily = if self.good == good_word(Good::Grain) {
             let units = economy.ledger.number(Field::BasicOutputTicks, actor);
             let capacity = market::distribution::daily_handling_capacity(economy, actor);
             minimum(capacity, maximum(demand, ticks(units, 0)))
@@ -542,19 +569,19 @@ impl<'a> FirmPricing<'a> {
         let good = self.good;
         let control = self.control;
         let config = economy.ledger.config;
-        let policy = select(
+        let policy = Code::<InventoryPolicy>::select(
             farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
-            comptime!(InventoryPolicy::Seasonal as u32),
-            select(
+            Code::<InventoryPolicy>::of(InventoryPolicy::Seasonal),
+            Code::<InventoryPolicy>::select(
                 merchant(&economy.ledger, firm),
-                comptime!(InventoryPolicy::Distributor as u32),
-                comptime!(InventoryPolicy::Producer as u32),
+                Code::<InventoryPolicy>::of(InventoryPolicy::Distributor),
+                Code::<InventoryPolicy>::of(InventoryPolicy::Producer),
             ),
         );
-        match policy {
-            0 => {
+        match policy.bits() {
+            InventoryPolicy::PRODUCER_WORD => {
                 let daily = select(
-                    good <= comptime!(Good::Bread as u32),
+                    good <= good_word(Good::Bread),
                     farming::production_target(control, demand),
                     demand,
                 );
@@ -565,7 +592,7 @@ impl<'a> FirmPricing<'a> {
                 )
                 .record(control)
             }
-            1 => self.distributor_target(economy, demand, day),
+            InventoryPolicy::DISTRIBUTOR_WORD => self.distributor_target(economy, demand, day),
             _ => farming::CropCalendar::new(config)
                 .on(day)
                 .inventory_target(control, demand),
@@ -579,8 +606,8 @@ pub(in crate::simulation::economy) fn stocked<L: ReadLedger>(
     actor: u32,
     good: u32,
 ) -> bool {
-    good == comptime!(Good::Housing as u32)
-        || good == comptime!(Good::Railway as u32)
+    good == good_word(Good::Housing)
+        || good == good_word(Good::Railway)
         || !equal(ledger.value_at(good, actor), zero())
 }
 
@@ -605,15 +632,15 @@ pub(in crate::simulation::economy) fn offer_price(
     seller: u32,
     good: u32,
 ) -> u32 {
-    let status = economy.ledger.number(Field::EnterpriseStatus, seller);
-    let offered = if good == comptime!(Good::Construction as u32) {
-        status == comptime!(EnterpriseState::Operating as u32)
+    let status = economy.ledger.code::<EnterpriseState>(seller);
+    let offered = if good == good_word(Good::Construction) {
+        status.is(EnterpriseState::Operating)
     } else {
         household_production::offers(economy, seller, good)
     };
     let available = (economy.actors.kind(seller).output() == good
         || merchant(&economy.ledger, seller))
-        && status < comptime!(crate::domain::enterprise::EnterpriseState::Liquidating as u32)
+        && status.before(EnterpriseState::Liquidating)
         && offered;
     if available {
         let terms = household_production::TradeFields::new(
@@ -630,6 +657,13 @@ pub(in crate::simulation::economy) fn offer_price(
 
 pub(in crate::simulation) const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
 
+word_layout!(
+    struct QuotePair {
+        primary: u32 => PRIMARY,
+        secondary: u32 => SECONDARY,
+    }
+);
+
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct FirmQuotes {
     offers: u32,
@@ -642,17 +676,23 @@ impl FirmQuotes {
         let offers = cells + 1 + firms;
         FirmQuotes {
             offers,
-            masks: offers + 2 * firms,
+            masks: offers + comptime!(QuotePair::WORDS as u32) * firms,
         }
     }
 
     pub(in crate::simulation::economy) fn offer(&self, member: u32) -> u32 {
-        self.offers + 2 * member
+        self.offers + comptime!(QuotePair::WORDS as u32) * member
     }
 
     fn mask(&self, rotation: u32, word: u32) -> u32 {
         self.masks + rotation * QUOTE_MASK_WORDS + word
     }
+}
+
+#[cube]
+fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
+    let segments = SpatialSegments::new(cells, config.actors);
+    SegmentCells::new(segments.segment(SpatialSegment::Firms), cells)
 }
 
 #[cube]
@@ -663,21 +703,24 @@ pub(in crate::simulation::economy) fn index_offer_prices(
 ) {
     let config = economy.ledger.config;
     let cells = config.spatial_side * config.spatial_side;
-    let segment = 2 * (cells + 1 + config.actors);
-    let firms = spatial[(segment + cells) as usize];
+    let segment = firm_cells(config, cells);
+    let firms = spatial[segment.total()];
     let first = grid_cube() as u32 * DISCOVERY_BLOCK;
     let mut member = first + UNIT_POS;
     while member < min(first + DISCOVERY_BLOCK, firms) {
-        let seller = spatial[(segment + cells + 1 + member) as usize];
+        let seller = spatial[segment.member(member)];
         let quote = FirmQuotes::new(cells, firms).offer(member);
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                spatial[quote as usize] =
-                    offer_price(economy, seller, comptime!(Good::Coal as u32));
-                spatial[(quote + 1) as usize] =
-                    offer_price(economy, seller, comptime!(Good::Wood as u32));
+                spatial[offset_word(quote, QuotePair::PRIMARY)] =
+                    offer_price(economy, seller, good_word(Good::Coal));
+                spatial[offset_word(quote, QuotePair::SECONDARY)] =
+                    offer_price(economy, seller, good_word(Good::Wood));
             }
-            _ => spatial[quote as usize] = offer_price(economy, seller, parameters.traded_good()),
+            _ => {
+                spatial[offset_word(quote, QuotePair::PRIMARY)] =
+                    offer_price(economy, seller, parameters.traded_good())
+            }
         }
         member += CUBE_DIM;
     }
@@ -700,9 +743,9 @@ pub(in crate::simulation::economy) fn index_quote_masks(
                 let shifted = rotation + offset;
                 let member = select(shifted < firms, shifted, shifted - firms);
                 let quote = quotes.offer(member);
-                let mut available = spatial[quote as usize];
+                let mut available = spatial[offset_word(quote, QuotePair::PRIMARY)];
                 if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
-                    available |= spatial[(quote + 1) as usize];
+                    available |= spatial[offset_word(quote, QuotePair::SECONDARY)];
                 }
                 mask |= u32::cast_from(available > 0) << (sample % 32);
             }
@@ -777,8 +820,8 @@ pub(in crate::simulation) const REPLACEMENT_QUOTES: usize = 3;
 #[cube]
 pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
     match input {
-        0 | 1 => comptime!(Field::FirstInputCost as u32) + input,
-        _ => u32::new(comptime!(Field::ReplacementCost as i64)),
+        0 | 1 => field_word(Field::FirstInputCost) + input,
+        _ => field_word(Field::ReplacementCost),
     }
 }
 
@@ -813,9 +856,9 @@ impl<'a> ReplacementMarket<'a> {
         let ledger = &economy.ledger;
         let output = economy.actors.kind(buyer).output();
         let good = match input {
-            0 | 1 => ledger.number_at(comptime!(Field::FirstInput as u32) + input, buyer),
+            0 | 1 => ledger.number_at(field_word(Field::FirstInput) + input, buyer),
             _ => select(
-                merchant(ledger, buyer) && output != comptime!(Good::Grain as u32),
+                merchant(ledger, buyer) && output != good_word(Good::Grain),
                 output,
                 0,
             ),
@@ -823,8 +866,9 @@ impl<'a> ReplacementMarket<'a> {
         let mut quote = 0u32;
         if good > 0
             && output != 0
-            && ledger.number(Field::EnterpriseStatus, buyer)
-                < comptime!(EnterpriseState::Liquidating as u32)
+            && ledger
+                .code::<EnterpriseState>(buyer)
+                .before(EnterpriseState::Liquidating)
         {
             let stock = ledger.stock_with_transit(good, buyer).record(self.control);
             let batch = max(ledger.number(Field::InputTicks, buyer), 1);
@@ -860,7 +904,7 @@ impl<'a> ReplacementMarket<'a> {
         let config = economy.ledger.config;
         let side = config.spatial_side;
         let cells = side * side;
-        let segment = 2 * (cells + 1 + config.actors);
+        let segment = firm_cells(config, cells);
         let mut buyer_access = 0u32;
         if config.railway.has_routes() {
             buyer_access = config.railway.access[buyer as usize * 2 + 1];
@@ -877,30 +921,31 @@ impl<'a> ReplacementMarket<'a> {
         let rows = search::SearchAxis::around(economy.actors.y(buyer), config);
         let mut quote = 0u32;
         let mut best = ticks(u32::MAX, u32::MAX);
-        let mut order = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut order = max_word();
         let mut visited = 0u32;
         let mut row = rows.first;
         while row <= rows.last {
             let mut column = columns.first;
             while column <= columns.last {
                 let cell = row * side + column;
-                let begin = spatial[(segment + cell) as usize];
-                let length = spatial[(segment + cell + 1) as usize] - begin;
+                let first = segment.cell(cell);
+                let begin = spatial[first];
+                let length = spatial[first + 1] - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer);
                 let mut sample = samples.next(spatial, lane, comptime!(quotes));
                 while sample < samples.count() {
                     let rotated = samples.member(sample);
-                    let seller = spatial[(segment + cells + 1 + begin + rotated) as usize];
+                    let seller = spatial[segment.member(begin + rotated)];
                     let price = match comptime!(quotes) {
                         QuoteSource::Indexed | QuoteSource::Masked => {
-                            let firms = spatial[(segment + cells) as usize];
+                            let firms = spatial[segment.total()];
                             spatial[FirmQuotes::new(cells, firms).offer(begin + rotated) as usize]
                         }
                         QuoteSource::FromLedger => offer_price(economy, seller, good),
                     };
                     if price > 0 && seller != buyer {
                         let trip = economy.actors.distance(buyer, seller);
-                        let construction = good == comptime!(Good::Construction as u32);
+                        let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
                             && household_production::counterparty(
                                 economy, buyer, seller, good, price, trip,
@@ -908,10 +953,7 @@ impl<'a> ReplacementMarket<'a> {
                             && FirmPricing::new(seller, good, control)
                                 .offers_delivery(economy, buyer, trip, price)
                         {
-                            let shelf_price = economy
-                                .actors
-                                .kind(buyer)
-                                .is(comptime!(ActorKind::Household));
+                            let shelf_price = economy.actors.kind(buyer).is_household();
                             let mut days = 0u32;
                             let mut delivered = price;
                             if !construction && !shelf_price {

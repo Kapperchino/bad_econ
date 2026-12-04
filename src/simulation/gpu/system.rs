@@ -3,6 +3,8 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
+pub(in crate::simulation) const MAX_GRID_GROUPS: usize = 65535;
+
 pub struct PassList<First, Next> {
     first: PhantomData<First>,
     next: PhantomData<Next>,
@@ -42,6 +44,26 @@ impl<Input: CubeType, First: GpuPass<Input>, Next: GpuPass<First::Output>> GpuPa
     }
 }
 
+#[cube]
+pub trait Kernel: Send + Sync + 'static {
+    type Input: LaunchArg;
+
+    fn execute(input: Self::Input);
+}
+
+pub struct Pipeline<Input, Passes> {
+    stages: PhantomData<fn() -> (Input, Passes)>,
+}
+
+#[cube]
+impl<Input: LaunchArg, Passes: GpuPass<Input, Output = ()>> Kernel for Pipeline<Input, Passes> {
+    type Input = Input;
+
+    fn execute(input: Input) {
+        Passes::execute(input);
+    }
+}
+
 pub(in crate::simulation) trait AsBufferArg {
     fn buffer_arg(&self) -> BufferArg;
 }
@@ -77,73 +99,110 @@ impl From<CubeCount> for Dispatch {
     }
 }
 
-pub trait System: Sized + Send + Sync + 'static {
-    type Input: LaunchArg;
-    type Passes: GpuPass<Self::Input, Output = ()>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::simulation) struct GroupSpan {
+    pub columns: usize,
+    pub layers: usize,
+}
 
+impl GroupSpan {
+    pub(in crate::simulation) fn new(groups: usize) -> Self {
+        Self {
+            columns: groups.min(MAX_GRID_GROUPS),
+            layers: groups.div_ceil(MAX_GRID_GROUPS),
+        }
+    }
+
+    fn bounded(max_groups: u32) -> CubeCount {
+        let span = Self::new(max_groups as usize);
+        CubeCount::Static(span.columns.max(1) as u32, span.layers.max(1) as u32, 1)
+    }
+}
+
+pub struct LaunchShape {
+    pub dispatch: Dispatch,
+    pub dim: CubeDim,
+}
+
+impl LaunchShape {
+    pub fn new(dispatch: impl Into<Dispatch>, dim: CubeDim) -> Self {
+        Self {
+            dispatch: dispatch.into(),
+            dim,
+        }
+    }
+
+    pub fn elements(device: &Device, elements: usize) -> Self {
+        Self::new(device.count(elements), CubeDim::new_1d(device.workgroup))
+    }
+
+    pub fn groups(device: &Device, groups: u32) -> Self {
+        Self::new(
+            CubeCount::Static(groups, 1, 1),
+            CubeDim::new_1d(device.workgroup),
+        )
+    }
+
+    pub fn dispatched(device: &Device, dispatch: impl Into<Dispatch>) -> Self {
+        Self::new(dispatch, CubeDim::new_1d(device.workgroup))
+    }
+
+    pub fn single() -> Self {
+        Self::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(1))
+    }
+}
+
+pub trait System: Kernel + Sized {
     fn launch_elements(
         device: &Device,
         elements: usize,
         input: <Self::Input as LaunchArg>::RuntimeArg,
     ) {
-        Self::launch(
-            device,
-            device.count(elements),
-            CubeDim::new_1d(device.workgroup),
-            input,
-        );
+        Self::launch(device, LaunchShape::elements(device, elements), input);
     }
 
     fn launch_single(device: &Device, input: <Self::Input as LaunchArg>::RuntimeArg) {
-        Self::launch(
-            device,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(1),
-            input,
-        );
+        Self::launch(device, LaunchShape::single(), input);
     }
 
-    fn launch(
-        device: &Device,
-        count: impl Into<Dispatch>,
-        dimensions: CubeDim,
-        input: <Self::Input as LaunchArg>::RuntimeArg,
-    ) {
-        match count.into() {
+    fn launch(device: &Device, shape: LaunchShape, input: <Self::Input as LaunchArg>::RuntimeArg) {
+        match shape.dispatch {
             Dispatch::Grid(count) => {
-                launch_system::launch::<Self>(&device.client, count, dimensions, input)
+                launch_system::launch::<Self>(&device.client, count, shape.dim, input)
             }
             Dispatch::Bounded {
                 counts,
                 offset,
                 max_groups,
-            } => {
-                let grid = CubeCount::Static(
-                    max_groups.clamp(1, 65535),
-                    max_groups.div_ceil(65535).max(1),
-                    1,
-                );
-                launch_bounded::launch::<Self>(
-                    &device.client,
-                    grid,
-                    dimensions,
-                    input,
-                    counts,
-                    offset,
-                );
-            }
+            } => launch_bounded::launch::<Self>(
+                &device.client,
+                GroupSpan::bounded(max_groups),
+                shape.dim,
+                input,
+                counts,
+                offset,
+            ),
         }
     }
 }
 
-#[cube(launch)]
-fn launch_system<S: System>(input: S::Input) {
-    S::Passes::execute(input);
+impl<K: Kernel> System for K {}
+
+#[cfg(test)]
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct ProbeBuffers {
+    pub input: Box<[u32]>,
+    pub output: Box<[u32]>,
 }
 
 #[cube(launch)]
-fn launch_bounded<S: System>(input: S::Input, counts: &[u32], offset: u32) {
+fn launch_system<K: Kernel>(input: K::Input) {
+    K::execute(input);
+}
+
+#[cube(launch)]
+fn launch_bounded<K: Kernel>(input: K::Input, counts: &[u32], offset: u32) {
     if CUBE_POS_X < counts[offset as usize] && CUBE_POS_Y < counts[offset as usize + 1] {
-        S::Passes::execute(input);
+        K::execute(input);
     }
 }

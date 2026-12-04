@@ -1,10 +1,10 @@
 use super::{
-    Dashboard, DashboardPage, Speed, atlas,
+    Dashboard, DashboardPage, Speed, Watch, atlas,
     cabinet::{self, Register},
     companies::{self, Direction, Ranking},
     feedback,
     model::{Chart, Menu, Period, SeriesSelection},
-    railway,
+    railway, reveal,
     theme::{Appearance, AppearanceSettings, Theme, Tone},
 };
 use bevy::{
@@ -92,7 +92,7 @@ impl UiAction {
             Self::Rank(order) => order.label().into(),
             Self::CompanyPage(direction) => direction.label().into(),
             Self::Menu(menu) => menu.description().into(),
-            Self::Chart(chart) => chart.label().into(),
+            Self::Chart(chart) => chart.spec().label.into(),
             Self::Period(period) => format!("Show {} across charts", period.label()),
             Self::Metrics => "Esc: return to the dashboard".into(),
             Self::FocusSeries(_) => "Click a series to isolate it or restore all series".into(),
@@ -165,14 +165,93 @@ enum WorkspaceSection {
     Preview(Chart),
 }
 
-#[derive(Component)]
-struct MetricCard;
+#[derive(Component, Clone, Copy)]
+enum ButtonRole {
+    Nav,
+    Primary,
+    Card,
+    Plain,
+}
 
-#[derive(Component)]
-struct NavButton;
+#[derive(Clone, Copy)]
+enum Selection {
+    Selected,
+    Unselected,
+}
 
-#[derive(Component)]
-struct PrimaryButton;
+#[derive(Clone, Copy)]
+enum Press {
+    Down,
+    Up,
+}
+
+#[derive(Clone, Copy)]
+enum Hover {
+    Over,
+    Away,
+}
+
+impl From<bool> for Selection {
+    fn from(selected: bool) -> Self {
+        match selected {
+            true => Self::Selected,
+            false => Self::Unselected,
+        }
+    }
+}
+
+impl From<bool> for Press {
+    fn from(pressed: bool) -> Self {
+        match pressed {
+            true => Self::Down,
+            false => Self::Up,
+        }
+    }
+}
+
+impl From<bool> for Hover {
+    fn from(hovered: bool) -> Self {
+        match hovered {
+            true => Self::Over,
+            false => Self::Away,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Interaction {
+    selection: Selection,
+    press: Press,
+    hover: Hover,
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    fill: Tone,
+    outline: Tone,
+}
+
+impl ButtonRole {
+    fn palette(self, interaction: Interaction) -> Palette {
+        let (fill, outline) = match (
+            self,
+            interaction.selection,
+            interaction.press,
+            interaction.hover,
+        ) {
+            (Self::Nav, Selection::Selected, _, _) => (Tone::NavSelected, Tone::NavAccent),
+            (Self::Nav, _, _, Hover::Over) => (Tone::NavHover, Tone::Brass),
+            (Self::Nav, ..) => (Tone::Nav, Tone::Brass),
+            (Self::Primary, _, _, Hover::Over) => (Tone::NavSelected, Tone::NavSelected),
+            (Self::Primary, ..) => (Tone::Primary, Tone::Brass),
+            (Self::Card, _, _, Hover::Over) => (Tone::Panel, Tone::Accent),
+            (_, _, Press::Down, _) | (_, Selection::Selected, _, _) => (Tone::Raised, Tone::Accent),
+            (.., Hover::Over) => (Tone::Canvas, Tone::Accent),
+            _ => (Tone::Panel, Tone::Rule),
+        };
+        Palette { fill, outline }
+    }
+}
 
 #[derive(Component)]
 pub(super) struct ChartReadout;
@@ -245,6 +324,7 @@ fn button_with(
         Button,
         Hovered::default(),
         action,
+        ButtonRole::Plain,
         Node {
             min_height: px(29),
             column_gap: px(6),
@@ -307,7 +387,7 @@ fn nav_button(parent: &mut ChildSpawnerCommands, register: Register) {
         |tab| register.seal(tab),
     );
     parent.commands().entity(entity).insert((
-        NavButton,
+        ButtonRole::Nav,
         Node {
             height: percent(100),
             flex_grow: 1.0,
@@ -486,7 +566,7 @@ fn run_toolbar(parent: &mut ChildSpawnerCommands) {
                     (Label::ToggleRun, text("Resume", 12.0, Tone::OnPrimary)),
                     |_| {},
                 );
-                controls.commands().entity(run).insert(PrimaryButton);
+                controls.commands().entity(run).insert(ButtonRole::Primary);
                 button(controls, UiAction::Step, "+1 day");
                 railway::governor(controls);
                 controls.spawn(text("Speed", 12.0, Tone::NavMuted));
@@ -735,7 +815,7 @@ fn metric_values(parent: &mut ChildSpawnerCommands) {
 fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
     parent
         .spawn((
-            MetricCard,
+            ButtonRole::Card,
             WorkspaceSection::Preview(chart),
             Button,
             Hovered::default(),
@@ -745,15 +825,16 @@ fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
             BorderColor::all(Theme::Light.color(Tone::Rule)),
         ))
         .with_children(|card| {
+            let spec = chart.spec();
             card.spawn(Node {
                 justify_content: JustifyContent::SpaceBetween,
                 ..row(8.0)
             })
             .with_children(|title| {
-                title.spawn(heading(chart.label(), 16.0, Tone::Text));
+                title.spawn(heading(spec.label, 16.0, Tone::Text));
                 title.spawn(text("Open ›", 11.0, Tone::Accent));
             });
-            card.spawn(text(chart.unit(), 11.0, Tone::Muted));
+            card.spawn(text(spec.unit, 11.0, Tone::Muted));
             plot(
                 card,
                 Plot::Preview(chart),
@@ -769,16 +850,15 @@ fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
                 ..row(8.0)
             })
             .with_children(|legend| {
-                let series = chart.series();
-                for (index, name) in series.iter().take(2).enumerate() {
+                for series in spec.series().take(2) {
                     legend.spawn(row(4.0)).with_children(|item| {
-                        swatch(item, Tone::Series(chart, index));
-                        item.spawn(text(name, 11.0, Tone::Muted));
+                        swatch(item, Tone::Series(chart, series.index));
+                        item.spawn(text(series.name.to_string(), 11.0, Tone::Muted));
                     });
                 }
-                if series.len() > 2 {
+                if spec.series_count() > 2 {
                     legend.spawn(text(
-                        format!("+{} series", series.len() - 2),
+                        format!("+{} series", spec.series_count() - 2),
                         11.0,
                         Tone::Muted,
                     ));
@@ -806,7 +886,7 @@ fn chart_detail(parent: &mut ChildSpawnerCommands) {
                 .with_children(|tabs| {
                     button(tabs, UiAction::Metrics, "‹ Dashboard");
                     for chart in Chart::ALL {
-                        let entity = button(tabs, UiAction::Chart(chart), chart.tab());
+                        let entity = button(tabs, UiAction::Chart(chart), chart.spec().tab);
                         tabs.commands().entity(entity).insert(ChartTab(chart));
                     }
                 });
@@ -935,7 +1015,7 @@ fn map(parent: &mut ChildSpawnerCommands) {
                     .with_children(|heading| {
                         ruled_heading(heading, "Regional survey");
                         heading.spawn(row(4.0)).with_children(|layers| {
-                            for layer in [atlas::Layer::Sites, atlas::Layer::Shortage] {
+                            for layer in atlas::Layer::ALL {
                                 button(layers, UiAction::Atlas(layer), layer.label());
                             }
                         });
@@ -992,22 +1072,20 @@ fn style_workspace(
     mut nodes: Query<(&WorkspaceSection, &mut Node)>,
 ) {
     if let Some(dashboard) = dashboard.filter(|dashboard| dashboard.is_changed()) {
-        for (section, mut node) in &mut nodes {
+        for (section, node) in &mut nodes {
             let display = match (dashboard.page, section) {
                 (DashboardPage::Companies(_), _) => bevy::ui::Display::None,
                 (_, WorkspaceSection::Report)
                 | (DashboardPage::Chart, WorkspaceSection::Detail)
                 | (DashboardPage::Metrics, WorkspaceSection::Grid) => bevy::ui::Display::Flex,
                 (DashboardPage::Metrics, WorkspaceSection::Preview(chart))
-                    if chart.menu() == dashboard.chart.menu() =>
+                    if chart.spec().menu == dashboard.chart.spec().menu =>
                 {
                     bevy::ui::Display::Flex
                 }
                 _ => bevy::ui::Display::None,
             };
-            if node.display != display {
-                node.display = display;
-            }
+            reveal(node, display);
         }
     }
 }
@@ -1016,11 +1094,9 @@ fn style_workspace(
 #[query_data(mutable)]
 struct ButtonAppearance {
     action: &'static UiAction,
+    role: &'static ButtonRole,
     hovered: &'static Hovered,
     pressed: Has<Pressed>,
-    nav: Has<NavButton>,
-    primary: Has<PrimaryButton>,
-    card: Has<MetricCard>,
     tab: Has<ChartTab>,
     background: &'static mut BackgroundColor,
     border: &'static mut BorderColor,
@@ -1030,15 +1106,15 @@ fn style_buttons(
     dashboard: Option<Res<Dashboard>>,
     theme: Res<Theme>,
     layer: Res<atlas::Layer>,
-    mut buttons: Query<ButtonAppearance, Without<FirmMarker>>,
+    mut buttons: Query<ButtonAppearance>,
 ) {
     if let Some(dashboard) = dashboard {
-        let display = dashboard.data.lock().expect("dashboard lock");
+        let speed = dashboard.data.lock().speed;
         buttons.iter_mut().for_each(|mut button| {
             let selected = match button.action {
                 UiAction::Atlas(selection) => *selection == *layer,
                 UiAction::Menu(menu) => {
-                    dashboard.page.company_page().is_none() && *menu == dashboard.chart.menu()
+                    dashboard.page.company_page().is_none() && *menu == dashboard.chart.spec().menu
                 }
                 UiAction::Companies => dashboard.page.company_page().is_some(),
                 UiAction::Rank(order) => dashboard
@@ -1049,34 +1125,20 @@ fn style_buttons(
                 UiAction::Period(period) => *period == dashboard.period,
                 UiAction::AllSeries => dashboard.series == SeriesSelection::All,
                 UiAction::FocusSeries(index) => dashboard.series == SeriesSelection::Only(*index),
-                UiAction::Speed(speed) => *speed == display.speed,
+                UiAction::Speed(choice) => *choice == speed,
                 _ => false,
             };
-            let (color, outline) = match (
-                button.nav,
-                button.primary,
-                button.card,
-                button.pressed,
-                selected,
-                button.hovered.get(),
-            ) {
-                (true, _, _, _, true, _) => (Tone::NavSelected, Tone::NavAccent),
-                (true, _, _, _, _, true) => (Tone::NavHover, Tone::Brass),
-                (true, _, _, _, _, _) => (Tone::Nav, Tone::Brass),
-                (_, true, _, _, _, true) => (Tone::NavSelected, Tone::NavSelected),
-                (_, true, ..) => (Tone::Primary, Tone::Brass),
-                (_, _, true, _, _, true) => (Tone::Panel, Tone::Accent),
-                (_, _, _, true, _, _) => (Tone::Raised, Tone::Accent),
-                (_, _, _, _, true, _) => (Tone::Raised, Tone::Accent),
-                (_, _, _, _, _, true) => (Tone::Canvas, Tone::Accent),
-                _ => (Tone::Panel, Tone::Rule),
-            };
+            let palette = button.role.palette(Interaction {
+                selection: Selection::from(selected),
+                press: Press::from(button.pressed),
+                hover: Hover::from(button.hovered.get()),
+            });
             button
                 .background
-                .set_if_neq(BackgroundColor(theme.color(color)));
+                .set_if_neq(BackgroundColor(theme.color(palette.fill)));
             button
                 .border
-                .set_if_neq(BorderColor::all(theme.color(outline)));
+                .set_if_neq(BorderColor::all(theme.color(palette.outline)));
         });
     }
 }
@@ -1117,17 +1179,25 @@ fn scroll(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReportPlace {
+    menu: Menu,
+    page: DashboardPage,
+}
+
 fn reset_report_scroll(
     dashboard: Option<Res<Dashboard>>,
     mut panels: Query<&mut ScrollPosition, With<Report>>,
-    mut previous: Local<Option<(Menu, DashboardPage)>>,
+    mut previous: Local<Watch<Option<ReportPlace>>>,
 ) {
-    let current = dashboard.map(|dashboard| (dashboard.chart.menu(), dashboard.page));
-    if current != *previous {
+    let current = dashboard.map(|dashboard| ReportPlace {
+        menu: dashboard.chart.spec().menu,
+        page: dashboard.page,
+    });
+    if previous.changed(current) {
         panels
             .iter_mut()
             .for_each(|mut position| position.0 = Vec2::ZERO);
-        *previous = current;
     }
 }
 
@@ -1160,21 +1230,19 @@ fn style_markers(
 fn reset_inspector_scroll(
     dashboard: Option<Res<Dashboard>>,
     mut panels: Query<&mut ScrollPosition, With<InspectorDetails>>,
-    mut previous: Local<Option<u64>>,
+    mut previous: Local<Watch<Option<u64>>>,
 ) {
     let current = dashboard.and_then(|dashboard| {
         dashboard
             .data
             .lock()
-            .expect("dashboard lock")
             .inspection
             .as_ref()
             .map(|inspection| inspection.actor.identity)
     });
-    if current != *previous {
+    if previous.changed(current) {
         panels
             .iter_mut()
             .for_each(|mut position| position.0 = Vec2::ZERO);
-        *previous = current;
     }
 }

@@ -46,7 +46,7 @@ pub(super) fn indicate(
     mut steam: Query<&mut Visibility, With<Steam>>,
     mut hands: Query<&mut UiTransform, With<GovernorHand>>,
 ) {
-    let display = dashboard.data.lock().expect("dashboard lock");
+    let display = dashboard.data.lock();
     let exhaust = match display.status {
         DisplayState::Active(RuntimeState::Running | RuntimeState::Advancing(_)) => {
             Visibility::Inherited

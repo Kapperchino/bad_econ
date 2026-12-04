@@ -1,12 +1,14 @@
 use super::flags::ControlLayout;
 
-use super::rows::row_layout;
+use super::rows::{row_layout, tick_layout, word_layout};
+use super::words::ceildiv;
 use crate::{
-    domain::{Actor, ActorRows, Good, Scenario, State},
+    domain::{Actor, ActorRows, Good, Position, Scenario, ScenarioConfig, State},
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
 };
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
+use cubecl::prelude::*;
 use std::mem::offset_of;
 
 pub const WORD_BYTES: usize = size_of::<u32>();
@@ -24,6 +26,222 @@ pub const NO_PREDECESSOR: u32 = u32::MAX;
 pub const NO_SUCCESSOR: u32 = u32::MAX;
 pub const DISCOVERY_BLOCK: u32 = 128;
 
+pub const QUERY_GRID: u32 = 128;
+
+#[derive(CubeType, CubeLaunch, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpatialGrid {
+    pub side: u32,
+    pub tile: u32,
+}
+
+impl SpatialGrid {
+    pub fn market(config: &ScenarioConfig) -> Self {
+        Self {
+            side: config.map_size.div_ceil(config.search_radius),
+            tile: config.search_radius,
+        }
+    }
+
+    pub fn query(config: &ScenarioConfig) -> Self {
+        let tile = config.map_size.div_ceil(QUERY_GRID);
+        Self {
+            side: config.map_size.div_ceil(tile),
+            tile,
+        }
+    }
+
+    pub fn cells(self) -> u32 {
+        self.side * self.side
+    }
+
+    pub fn cell(self, position: Position) -> u32 {
+        position.y / self.tile * self.side + position.x / self.tile
+    }
+
+    pub fn launch(self) -> SpatialGridLaunch {
+        SpatialGridLaunch {
+            side: self.side,
+            tile: self.tile,
+        }
+    }
+}
+
+#[cube]
+impl SpatialGrid {
+    pub fn cell_count(&self) -> u32 {
+        self.side * self.side
+    }
+
+    pub fn cell_at(&self, x: u32, y: u32) -> u32 {
+        y / self.tile * self.side + x / self.tile
+    }
+}
+
+enumerated! {
+    #[repr(u32)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum SpatialSegment {
+        Sellers = 0,
+        Actors = 1,
+        Firms = 2,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpatialIndexLayout {
+    pub market: SpatialGrid,
+    pub query: SpatialGrid,
+    pub actors: usize,
+}
+
+impl SpatialIndexLayout {
+    pub fn new(config: &ScenarioConfig, actors: usize) -> Self {
+        Self {
+            market: SpatialGrid::market(config),
+            query: SpatialGrid::query(config),
+            actors,
+        }
+    }
+
+    pub fn cells(self) -> usize {
+        self.market.cells() as usize
+    }
+
+    pub fn segment_words(self) -> usize {
+        self.cells() + 1 + self.actors
+    }
+
+    pub fn segment(self, segment: SpatialSegment) -> usize {
+        segment as usize * self.segment_words()
+    }
+
+    pub fn discovery(self) -> usize {
+        3 * self.segment_words()
+    }
+
+    pub fn discovery_blocks(self) -> usize {
+        self.actors.div_ceil(DISCOVERY_BLOCK as usize)
+    }
+
+    pub fn query_members(self) -> usize {
+        self.discovery() + self.discovery_blocks() + 1
+    }
+
+    pub fn query_offsets(self) -> usize {
+        self.query_members() + self.actors
+    }
+
+    pub fn words(self) -> usize {
+        self.query_offsets() + self.query.cells() as usize + 1
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub struct SpatialSegments {
+    cells: u32,
+    actors: u32,
+}
+
+#[cube]
+impl SpatialSegments {
+    pub fn new(cells: u32, actors: u32) -> SpatialSegments {
+        SpatialSegments { cells, actors }
+    }
+
+    pub fn words(&self) -> u32 {
+        self.cells + 1 + self.actors
+    }
+
+    pub fn part(&self, part: u32) -> u32 {
+        part * self.words()
+    }
+
+    pub fn segment(&self, #[comptime] segment: SpatialSegment) -> u32 {
+        match segment {
+            SpatialSegment::Sellers => 0u32,
+            _ => comptime!(segment as u32) * self.words(),
+        }
+    }
+
+    pub fn total(&self, #[comptime] segment: SpatialSegment) -> u32 {
+        match segment {
+            SpatialSegment::Sellers => self.cells,
+            _ => self.segment(segment) + self.cells,
+        }
+    }
+
+    pub fn members(&self, #[comptime] segment: SpatialSegment) -> u32 {
+        match segment {
+            SpatialSegment::Sellers => self.cells + 1,
+            _ => self.segment(segment) + self.cells + 1,
+        }
+    }
+
+    pub fn discovery(&self) -> u32 {
+        3 * self.words()
+    }
+
+    pub fn query_members(&self) -> u32 {
+        self.discovery() + ceildiv(self.actors, DISCOVERY_BLOCK) + 1
+    }
+
+    pub fn query_offsets(&self) -> u32 {
+        self.query_members() + self.actors
+    }
+}
+
+struct CellIndex {
+    offsets: Vec<u32>,
+    members: Vec<u32>,
+}
+
+impl CellIndex {
+    fn new(cells: u32, entries: &[CellEntry]) -> Self {
+        let offsets = entries
+            .iter()
+            .fold(vec![0u32; cells as usize + 1], |mut counts, entry| {
+                counts[entry.cell as usize + 1] += 1;
+                counts
+            })
+            .into_iter()
+            .scan(0u32, |total, count| {
+                *total += count;
+                Some(*total)
+            })
+            .collect::<Vec<_>>();
+        let (_, members) = entries.iter().fold(
+            (offsets.clone(), vec![0u32; entries.len()]),
+            |(mut cursors, mut members), entry| {
+                let cursor = &mut cursors[entry.cell as usize];
+                members[*cursor as usize] = entry.actor;
+                *cursor += 1;
+                (cursors, members)
+            },
+        );
+        Self { offsets, members }
+    }
+
+    fn padded(self, capacity: usize) -> impl Iterator<Item = u32> {
+        let unused = capacity - self.members.len();
+        self.offsets
+            .into_iter()
+            .chain(self.members)
+            .chain(std::iter::repeat_n(0, unused))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Membership {
+    Everyone,
+    Firms,
+}
+
+#[derive(Clone, Copy)]
+struct CellEntry {
+    cell: u32,
+    actor: u32,
+}
+
 pub struct SpatialIndex {
     pub words: Vec<u32>,
 }
@@ -32,67 +250,45 @@ impl SpatialIndex {
         Self::from_actors(scenario, &state.actors)
     }
     pub(in crate::simulation) fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
-        let config = scenario.config();
-        let side = config.map_size.div_ceil(config.search_radius);
-        let cells = (side * side) as usize;
-        let segment = cells + 1 + actors.len();
-        let cell = |index: usize| {
-            let position = actors.at(index).position;
-            (position.y / config.search_radius * side + position.x / config.search_radius) as usize
+        let layout = SpatialIndexLayout::new(scenario.config(), actors.len());
+        let entries = |grid: SpatialGrid, membership: Membership| {
+            actors
+                .iter()
+                .enumerate()
+                .filter(|(_, actor)| match membership {
+                    Membership::Firms => actor.kind.is_firm(),
+                    Membership::Everyone => true,
+                })
+                .map(|(index, actor)| CellEntry {
+                    cell: grid.cell(actor.position),
+                    actor: index as u32,
+                })
+                .collect::<Vec<_>>()
         };
-        let mut starts = vec![0; cells + 1];
-        for actor in 0..actors.len() {
-            starts[cell(actor) + 1] += 1;
-        }
-        for cell in 1..starts.len() {
-            starts[cell] += starts[cell - 1];
-        }
-        let mut members = vec![0; actors.len()];
-        for actor in 0..actors.len() {
-            let offset = &mut starts[cell(actor)];
-            members[*offset] = actor;
-            *offset += 1;
-        }
-        let firms = members
-            .iter()
-            .copied()
-            .filter(|&index| actors.at(index).kind > 0)
-            .collect::<Vec<_>>();
-        let mut words =
-            vec![
-                0;
-                3 * segment + actors.len().div_ceil(DISCOVERY_BLOCK as usize) + 1 + actors.len()
-            ];
-        for (base, members) in [(segment, &members), (2 * segment, &firms)] {
-            for (slot, &actor) in members.iter().enumerate() {
-                words[base + cell(actor) + 1] += 1;
-                words[base + cells + 1 + slot] = actor as u32;
-            }
-            for index in 1..=cells {
-                words[base + index] += words[base + index - 1];
-            }
-        }
-        let tile = config.map_size.div_ceil(128);
-        let query_side = config.map_size.div_ceil(tile);
-        let query_cell = |index: usize| {
-            let position = actors.at(index).position;
-            (position.y / tile * query_side + position.x / tile) as usize
+        let segment = |segment: SpatialSegment| match segment {
+            SpatialSegment::Sellers => CellIndex::new(layout.market.cells(), &[]),
+            SpatialSegment::Actors => CellIndex::new(
+                layout.market.cells(),
+                &entries(layout.market, Membership::Everyone),
+            ),
+            SpatialSegment::Firms => CellIndex::new(
+                layout.market.cells(),
+                &entries(layout.market, Membership::Firms),
+            ),
         };
-        let mut offsets = vec![0; (query_side * query_side) as usize + 1];
-        for actor in 0..actors.len() {
-            offsets[query_cell(actor) + 1] += 1;
+        let query = CellIndex::new(
+            layout.query.cells(),
+            &entries(layout.query, Membership::Everyone),
+        );
+        Self {
+            words: SpatialSegment::ALL
+                .into_iter()
+                .flat_map(|kind| segment(kind).padded(layout.actors))
+                .chain(std::iter::repeat_n(0, layout.discovery_blocks() + 1))
+                .chain(query.members)
+                .chain(query.offsets)
+                .collect(),
         }
-        for cell in 1..offsets.len() {
-            offsets[cell] += offsets[cell - 1];
-        }
-        let query_base = 3 * segment + actors.len().div_ceil(DISCOVERY_BLOCK as usize) + 1;
-        words.extend(offsets.iter().map(|&offset| offset as u32));
-        for actor in 0..actors.len() {
-            let offset = &mut offsets[query_cell(actor)];
-            words[query_base + *offset] = actor as u32;
-            *offset += 1;
-        }
-        Self { words }
     }
 }
 
@@ -111,7 +307,7 @@ impl ActorLayout {
         Self {
             x: actor.position.x,
             y: actor.position.y,
-            kind: actor.kind,
+            kind: actor.kind.into(),
             owner: actor.owner,
             capacity: actor.capacity,
             geographic_capacity: scenario.geographic_capacity(actor),
@@ -128,19 +324,16 @@ impl ActorLayout {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ProposalLayout {
-    actor: u32,
-    quantity: TickLayout,
-    distance: u32,
-}
+word_layout!(
+    pub struct ProposalLayout {
+        actor: u32 => ACTOR,
+        quantity: TickLayout => QUANTITY,
+        distance: u32 => DISTANCE,
+    }
+);
 impl ProposalLayout {
-    pub const ACTOR: usize = offset_of!(Self, actor) / WORD_BYTES;
-    pub const QUANTITY_LOW: usize = offset_of!(Self, quantity) / WORD_BYTES + TickLayout::LOW;
-    pub const QUANTITY_HIGH: usize = offset_of!(Self, quantity) / WORD_BYTES + TickLayout::HIGH;
-    pub const DISTANCE: usize = offset_of!(Self, distance) / WORD_BYTES;
-    pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
+    pub const QUANTITY_LOW: usize = Self::QUANTITY + TickLayout::LOW;
+    pub const QUANTITY_HIGH: usize = Self::QUANTITY + TickLayout::HIGH;
 }
 
 #[repr(C)]
@@ -171,111 +364,60 @@ impl LinkLayout {
     pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct SummaryLayout {
-    pub cash: TickLayout,
-    pub payroll_reserves: TickLayout,
-    pub income_tax: TickLayout,
-    pub employee_charges: TickLayout,
-    pub rent_collected: TickLayout,
-    pub rent_arrears: TickLayout,
-    pub homeless_households: TickLayout,
-    pub employed: TickLayout,
-    pub shortages: TickLayout,
-    pub inventories: [TickLayout; Good::COUNT],
-    pub transit: [TickLayout; Good::COUNT],
-    pub produced: [TickLayout; Good::COUNT],
-    pub used: [TickLayout; Good::COUNT],
-    pub consumed: TickLayout,
-    pub household_production: [TickLayout; Good::COUNT],
-    pub distributors: TickLayout,
-    pub closures: TickLayout,
-    pub consumption: [TickLayout; Good::COUNT],
-    pub minimum_wage: TickLayout,
-    pub maximum_wage: TickLayout,
-    pub minimum_price: TickLayout,
-    pub maximum_price: TickLayout,
-    pub firms_by_good: [TickLayout; Good::COUNT],
-    pub wage_minima: [TickLayout; Good::COUNT],
-    pub wage_maxima: [TickLayout; Good::COUNT],
-    pub wage_totals: [TickLayout; Good::COUNT],
-    pub wage_squares: [TickLayout; Good::COUNT],
-    pub price_minima: [TickLayout; Good::COUNT],
-    pub price_maxima: [TickLayout; Good::COUNT],
-    pub price_totals: [TickLayout; Good::COUNT],
-    pub price_squares: [TickLayout; Good::COUNT],
-    pub workforce: TickLayout,
-    pub subsistence: TickLayout,
-    pub inactive: TickLayout,
-    pub rural_employed: TickLayout,
-    pub transport_workers: TickLayout,
-    pub cartage_minutes: TickLayout,
-    pub cartage_receipts: TickLayout,
-    pub awaiting_pickup: TickLayout,
-    pub household_cash: TickLayout,
-    pub active_by_good: [TickLayout; Good::COUNT],
-    pub business_types: [TickLayout; 4],
-    pub business_states: [TickLayout; 4],
-    pub firm_cash: [TickLayout; Good::COUNT],
-    pub business_opening: [TickLayout; Good::COUNT],
-    pub business_closing: [TickLayout; Good::COUNT],
-    pub business_revenue: [TickLayout; Good::COUNT],
-    pub price_counts: [TickLayout; Good::COUNT],
-}
+tick_layout!(
+    pub struct SummaryLayout {
+        cash: TickLayout => CASH,
+        payroll_reserves: TickLayout => PAYROLL_RESERVES,
+        income_tax: TickLayout => INCOME_TAX,
+        employee_charges: TickLayout => EMPLOYEE_CHARGES,
+        rent_collected: TickLayout => RENT_COLLECTED,
+        rent_arrears: TickLayout => RENT_ARREARS,
+        homeless_households: TickLayout => HOMELESS_HOUSEHOLDS,
+        employed: TickLayout => EMPLOYED,
+        shortages: TickLayout => SHORTAGES,
+        inventories: [TickLayout; Good::COUNT] => INVENTORIES,
+        transit: [TickLayout; Good::COUNT] => TRANSIT,
+        produced: [TickLayout; Good::COUNT] => PRODUCED,
+        used: [TickLayout; Good::COUNT] => USED,
+        consumed: TickLayout => CONSUMED,
+        household_production: [TickLayout; Good::COUNT] => HOUSEHOLD_PRODUCTION,
+        distributors: TickLayout => DISTRIBUTORS,
+        closures: TickLayout => CLOSURES,
+        consumption: [TickLayout; Good::COUNT] => CONSUMPTION,
+        minimum_wage: TickLayout => MINIMUM_WAGE,
+        maximum_wage: TickLayout => MAXIMUM_WAGE,
+        minimum_price: TickLayout => MINIMUM_PRICE,
+        maximum_price: TickLayout => MAXIMUM_PRICE,
+        firms_by_good: [TickLayout; Good::COUNT] => FIRMS_BY_GOOD,
+        wage_minima: [TickLayout; Good::COUNT] => WAGE_MINIMA,
+        wage_maxima: [TickLayout; Good::COUNT] => WAGE_MAXIMA,
+        wage_totals: [TickLayout; Good::COUNT] => WAGE_TOTALS,
+        wage_squares: [TickLayout; Good::COUNT] => WAGE_SQUARES,
+        price_minima: [TickLayout; Good::COUNT] => PRICE_MINIMA,
+        price_maxima: [TickLayout; Good::COUNT] => PRICE_MAXIMA,
+        price_totals: [TickLayout; Good::COUNT] => PRICE_TOTALS,
+        price_squares: [TickLayout; Good::COUNT] => PRICE_SQUARES,
+        workforce: TickLayout => WORKFORCE,
+        subsistence: TickLayout => SUBSISTENCE,
+        inactive: TickLayout => INACTIVE,
+        rural_employed: TickLayout => RURAL_EMPLOYED,
+        transport_workers: TickLayout => TRANSPORT_WORKERS,
+        cartage_minutes: TickLayout => CARTAGE_MINUTES,
+        cartage_receipts: TickLayout => CARTAGE_RECEIPTS,
+        awaiting_pickup: TickLayout => AWAITING_PICKUP,
+        household_cash: TickLayout => HOUSEHOLD_CASH,
+        active_by_good: [TickLayout; Good::COUNT] => ACTIVE_BY_GOOD,
+        business_types: [TickLayout; 4] => BUSINESS_TYPES,
+        business_states: [TickLayout; 4] => BUSINESS_STATES,
+        firm_cash: [TickLayout; Good::COUNT] => FIRM_CASH,
+        business_opening: [TickLayout; Good::COUNT] => BUSINESS_OPENING,
+        business_closing: [TickLayout; Good::COUNT] => BUSINESS_CLOSING,
+        business_revenue: [TickLayout; Good::COUNT] => BUSINESS_REVENUE,
+        price_counts: [TickLayout; Good::COUNT] => PRICE_COUNTS,
+    }
+);
 impl SummaryLayout {
-    pub const CASH: u32 = (offset_of!(Self, cash) / TICK_BYTES) as u32;
-    pub const PAYROLL_RESERVES: u32 = (offset_of!(Self, payroll_reserves) / TICK_BYTES) as u32;
-    pub const INCOME_TAX: u32 = (offset_of!(Self, income_tax) / TICK_BYTES) as u32;
-    pub const EMPLOYEE_CHARGES: u32 = (offset_of!(Self, employee_charges) / TICK_BYTES) as u32;
-    pub const RENT_COLLECTED: u32 = (offset_of!(Self, rent_collected) / TICK_BYTES) as u32;
-    pub const RENT_ARREARS: u32 = (offset_of!(Self, rent_arrears) / TICK_BYTES) as u32;
-    pub const HOMELESS_HOUSEHOLDS: u32 =
-        (offset_of!(Self, homeless_households) / TICK_BYTES) as u32;
-    pub const EMPLOYED: u32 = (offset_of!(Self, employed) / TICK_BYTES) as u32;
-    pub const SHORTAGES: u32 = (offset_of!(Self, shortages) / TICK_BYTES) as u32;
-    pub const INVENTORIES: u32 = (offset_of!(Self, inventories) / TICK_BYTES) as u32;
-    pub const TRANSIT: u32 = (offset_of!(Self, transit) / TICK_BYTES) as u32;
-    pub const PRODUCED: u32 = (offset_of!(Self, produced) / TICK_BYTES) as u32;
-    pub const USED: u32 = (offset_of!(Self, used) / TICK_BYTES) as u32;
-    pub const CONSUMPTION: u32 = (offset_of!(Self, consumption) / TICK_BYTES) as u32;
-    pub const HOUSEHOLD_PRODUCTION: u32 =
-        (offset_of!(Self, household_production) / TICK_BYTES) as u32;
-    pub const DISTRIBUTORS: u32 = (offset_of!(Self, distributors) / TICK_BYTES) as u32;
-    pub const CLOSURES: u32 = (offset_of!(Self, closures) / TICK_BYTES) as u32;
-    pub const CONSUMED: u32 = (offset_of!(Self, consumed) / TICK_BYTES) as u32;
-    pub const MINIMUM_WAGE: u32 = (offset_of!(Self, minimum_wage) / TICK_BYTES) as u32;
-    pub const MAXIMUM_WAGE: u32 = (offset_of!(Self, maximum_wage) / TICK_BYTES) as u32;
-    pub const MINIMUM_PRICE: u32 = (offset_of!(Self, minimum_price) / TICK_BYTES) as u32;
-    pub const MAXIMUM_PRICE: u32 = (offset_of!(Self, maximum_price) / TICK_BYTES) as u32;
-    pub const FIRMS_BY_GOOD: u32 = (offset_of!(Self, firms_by_good) / TICK_BYTES) as u32;
-    pub const PRICE_COUNTS: u32 = (offset_of!(Self, price_counts) / TICK_BYTES) as u32;
-    pub const WAGE_MINIMA: u32 = (offset_of!(Self, wage_minima) / TICK_BYTES) as u32;
-    pub const WAGE_MAXIMA: u32 = (offset_of!(Self, wage_maxima) / TICK_BYTES) as u32;
-    pub const WAGE_TOTALS: u32 = (offset_of!(Self, wage_totals) / TICK_BYTES) as u32;
-    pub const WAGE_SQUARES: u32 = (offset_of!(Self, wage_squares) / TICK_BYTES) as u32;
-    pub const PRICE_MINIMA: u32 = (offset_of!(Self, price_minima) / TICK_BYTES) as u32;
-    pub const PRICE_MAXIMA: u32 = (offset_of!(Self, price_maxima) / TICK_BYTES) as u32;
-    pub const PRICE_TOTALS: u32 = (offset_of!(Self, price_totals) / TICK_BYTES) as u32;
-    pub const PRICE_SQUARES: u32 = (offset_of!(Self, price_squares) / TICK_BYTES) as u32;
-    pub const WORKFORCE: u32 = (offset_of!(Self, workforce) / TICK_BYTES) as u32;
-    pub const SUBSISTENCE: u32 = (offset_of!(Self, subsistence) / TICK_BYTES) as u32;
-    pub const INACTIVE: u32 = (offset_of!(Self, inactive) / TICK_BYTES) as u32;
-    pub const RURAL_EMPLOYED: u32 = (offset_of!(Self, rural_employed) / TICK_BYTES) as u32;
-    pub const TRANSPORT_WORKERS: u32 = (offset_of!(Self, transport_workers) / TICK_BYTES) as u32;
-    pub const CARTAGE_MINUTES: u32 = (offset_of!(Self, cartage_minutes) / TICK_BYTES) as u32;
-    pub const CARTAGE_RECEIPTS: u32 = (offset_of!(Self, cartage_receipts) / TICK_BYTES) as u32;
-    pub const AWAITING_PICKUP: u32 = (offset_of!(Self, awaiting_pickup) / TICK_BYTES) as u32;
-    pub const HOUSEHOLD_CASH: u32 = (offset_of!(Self, household_cash) / TICK_BYTES) as u32;
-    pub const ACTIVE_BY_GOOD: u32 = (offset_of!(Self, active_by_good) / TICK_BYTES) as u32;
-    pub const BUSINESS_TYPES: u32 = (offset_of!(Self, business_types) / TICK_BYTES) as u32;
-    pub const BUSINESS_STATES: u32 = (offset_of!(Self, business_states) / TICK_BYTES) as u32;
-    pub const FIRM_CASH: u32 = (offset_of!(Self, firm_cash) / TICK_BYTES) as u32;
-    pub const BUSINESS_OPENING: u32 = (offset_of!(Self, business_opening) / TICK_BYTES) as u32;
-    pub const BUSINESS_CLOSING: u32 = (offset_of!(Self, business_closing) / TICK_BYTES) as u32;
-    pub const BUSINESS_REVENUE: u32 = (offset_of!(Self, business_revenue) / TICK_BYTES) as u32;
-    pub const METRICS: usize = size_of::<Self>() / TICK_BYTES;
-    pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
+    pub const METRICS: usize = Self::TICKS;
     pub const ACTORS_PER_GROUP: u32 = 64;
     pub const WEALTH_BINS: usize = u64::BITS as usize;
     pub const REGION_SIDE: usize = crate::domain::wholesale::SIDE;

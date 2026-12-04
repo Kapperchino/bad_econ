@@ -1,4 +1,6 @@
 use super::*;
+use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
+use crate::simulation::system::{Kernel, LaunchShape};
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
@@ -21,16 +23,10 @@ pub enum ResourceSelection {
 }
 
 struct FreightDispatch;
-struct PrepareDispatch;
-
-impl System for FreightDispatch {
-    type Input = DispatchInput;
-    type Passes = gpu_passes![PrepareDispatch];
-}
 
 #[cube]
-impl GpuPass<DispatchInput> for PrepareDispatch {
-    type Output = ();
+impl Kernel for FreightDispatch {
+    type Input = DispatchInput;
 
     fn execute(mut input: DispatchInput) {
         input.parameters.refresh(&input.config);
@@ -47,8 +43,8 @@ impl GpuPass<DispatchInput> for PrepareDispatch {
             || input.control[crate::simulation::economy::market::search::INPUT_RAIL_WORD].load()
                 > 0;
         if !routed {
-            input.progress[comptime!(Wave::Initial as usize)].store(0);
-            input.progress[comptime!(Wave::Retry as usize)].store(0);
+            input.progress[comptime!(Wave::Initial.progress())].store(0);
+            input.progress[comptime!(Wave::Retry.progress())].store(0);
         }
         orders::store_dispatch(
             &mut input.dispatches,
@@ -78,23 +74,17 @@ struct QueueInput {
 }
 
 struct FreightQueue;
-struct PrepareQueue;
-
-impl System for FreightQueue {
-    type Input = QueueInput;
-    type Passes = gpu_passes![PrepareQueue];
-}
 
 #[cube]
-impl GpuPass<QueueInput> for PrepareQueue {
-    type Output = ();
+impl Kernel for FreightQueue {
+    type Input = QueueInput;
 
     fn execute(mut input: QueueInput) {
         let mut groups = 0u32;
         let enabled =
             execution_enabled(&input.progress, &input.control, comptime!(input.execution));
         if enabled {
-            let count = input.progress[comptime!(input.execution.wave() as usize)].load();
+            let count = input.progress[comptime!(input.execution.wave().progress())].load();
             input.progress[CLAIM_COUNT].store(0);
             input.progress[CLAIM_COUNT + 1].store(0);
             input.progress[CLAIM_CURSOR].store(0);
@@ -111,31 +101,22 @@ impl GpuPass<QueueInput> for PrepareQueue {
     }
 }
 
-struct FreightSettlement;
 pub(super) struct SettleFreight;
 
-impl System for FreightSettlement {
-    type Input = FreightSettlementInput;
-    type Passes = gpu_passes![SettleFreight];
+#[derive(Clone, Copy)]
+pub struct FreightLaunch<'a> {
+    pub spatial: &'a CubeTensor,
+    pub proposals: &'a CubeTensor,
+    pub scratch: &'a CubeTensor,
+    pub control: &'a CubeTensor,
+    pub parameters: &'a EconomyParameters,
 }
 
 #[cfg(test)]
-pub fn launch(
-    economy: DeviceEconomy<'_>,
-    spatial: &CubeTensor,
-    proposals: &CubeTensor,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    parameters: &crate::simulation::economy::parameters::EconomyParameters,
-    stage: Stage,
-) {
+pub fn launch(economy: DeviceEconomy<'_>, work: FreightLaunch<'_>, stage: Stage) {
     launch_buffered(
         economy,
-        spatial,
-        proposals,
-        scratch,
-        control,
-        parameters,
+        work,
         stage,
         Execution::Immediate(Wave::Initial),
         ResourceSelection::AllFirms,
@@ -149,11 +130,13 @@ pub fn launch_buffered(
         actors,
         config,
     }: DeviceEconomy<'_>,
-    spatial: &CubeTensor,
-    proposals: &CubeTensor,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    parameters: &crate::simulation::economy::parameters::EconomyParameters,
+    FreightLaunch {
+        spatial,
+        proposals,
+        scratch,
+        control,
+        parameters,
+    }: FreightLaunch<'_>,
     stage: Stage,
     execution: Execution,
     resource_selection: ResourceSelection,
@@ -174,13 +157,13 @@ pub fn launch_buffered(
             },
         );
     }
-    match stage {
-        Stage::SortClaims => claims::sort_buffered(device, buffers, control, execution),
-        Stage::AdmitClaims => {
+    match StageRoute::from(stage) {
+        StageRoute::SortClaims => claims::sort_buffered(device, buffers, control, execution),
+        StageRoute::AdmitClaims => {
             admit_claims(device, buffers, control, execution);
             1
         }
-        Stage::Queue => {
+        StageRoute::Queue => {
             FreightQueue::launch_single(
                 device,
                 QueueInputLaunch {
@@ -193,7 +176,7 @@ pub fn launch_buffered(
             );
             1
         }
-        _ => {
+        StageRoute::Kernel(stage) => {
             let input = FreightSettlementInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
@@ -225,19 +208,22 @@ pub fn launch_buffered(
                     offset,
                     max_groups,
                 } => {
-                    let groups = max_groups.clamp(1, 32);
-                    strided_freight::launch(
-                        &device.client,
-                        CubeCount::Static(groups, 1, 1),
-                        dimensions,
-                        input,
-                        counts,
-                        offset,
+                    StridedFreight::launch(
+                        device,
+                        LaunchShape::new(
+                            CubeCount::Static(max_groups.clamp(1, 32), 1, 1),
+                            dimensions,
+                        ),
+                        StridedFreightInputLaunch {
+                            settlement: input,
+                            counts,
+                            offset,
+                        },
                     );
                 }
-                grid => FreightSettlement::launch(device, grid, dimensions, input),
+                grid => SettleFreight::launch(device, LaunchShape::new(grid, dimensions), input),
             }
-            1 + usize::from(stage == Stage::Snapshot)
+            1 + usize::from(stage == KernelStage::Snapshot)
         }
     }
 }
@@ -245,8 +231,8 @@ pub fn launch_buffered(
 fn settlement_dispatch(
     device: &Device,
     config: &Configuration,
-    parameters: &crate::simulation::economy::parameters::EconomyParameters,
-    stage: Stage,
+    parameters: &EconomyParameters,
+    stage: KernelStage,
     execution: Execution,
 ) -> crate::simulation::system::Dispatch {
     let buffers = &config.railway.freight;
@@ -257,34 +243,36 @@ fn settlement_dispatch(
         }
         _ => 0,
     };
-    let resource_groups =
-        (config.railway.firms as usize + config.railway.region_count as usize + seller_bound)
-            .div_ceil(device.workgroup as usize);
+    let resource_groups = (config.railway.firms as usize
+        + config.railway.topology.region_count as usize
+        + seller_bound)
+        .div_ceil(device.workgroup as usize);
     let initialize_groups = resource_groups.max(active_groups);
     match (execution, stage) {
-        (Execution::Buffered(_), Stage::EmitClaims) => {
+        (Execution::Buffered(_), KernelStage::EmitClaims) => {
             orders::dispatch(&buffers.dispatches, CLAIM_ACTIVE_DISPATCH, active_groups)
         }
-        (Execution::Buffered(_), Stage::Resolve) => orders::dispatch(
+        (Execution::Buffered(_), KernelStage::Resolve) => orders::dispatch(
             &buffers.dispatches,
             CLAIM_RESOURCE_DISPATCH,
             resource_groups,
         ),
-        (_, Stage::Propose | Stage::EmitClaims | Stage::Commit) => {
+        (_, KernelStage::Propose | KernelStage::EmitClaims | KernelStage::Commit) => {
             orders::dispatch(&buffers.dispatches, BOOKING_DISPATCH, active_groups)
         }
-        (Execution::Buffered(Wave::Retry), Stage::Reset | Stage::CountClaims | Stage::Release) => {
-            orders::dispatch(
-                &buffers.dispatches,
-                RETRY_RESOURCE_DISPATCH,
-                resource_groups,
-            )
-        }
-        (_, Stage::Initialize) => {
+        (
+            Execution::Buffered(Wave::Retry),
+            KernelStage::Reset | KernelStage::CountClaims | KernelStage::Release,
+        ) => orders::dispatch(
+            &buffers.dispatches,
+            RETRY_RESOURCE_DISPATCH,
+            resource_groups,
+        ),
+        (_, KernelStage::Initialize) => {
             orders::dispatch(&buffers.dispatches, INITIALIZE_DISPATCH, initialize_groups)
         }
-        (_, Stage::ClaimOffsets) => device
-            .count((config.actors + config.railway.region_count) as usize + 1)
+        (_, KernelStage::ClaimOffsets) => device
+            .count((config.actors + config.railway.topology.region_count) as usize + 1)
             .into(),
         _ => orders::dispatch(&buffers.dispatches, RESOURCE_DISPATCH, resource_groups),
     }
@@ -306,11 +294,10 @@ impl FreightParticipants {
         active: u32,
         #[comptime] selection: ResourceSelection,
     ) -> Self {
-        let cells = config.spatial_side * config.spatial_side;
-        let base = 2 * (cells + 1 + config.actors);
-        let firms = spatial[(base + cells) as usize];
+        let sites = SpatialView::new(spatial, config);
+        let firms = sites.firm_count();
         let home = good == comptime!(Good::Bread as u32) || good == comptime!(Good::Grain as u32);
-        let suppliers = spatial[cells as usize];
+        let suppliers = sites.seller_count();
         let indexed = comptime!(selection != ResourceSelection::AllFirms)
             && !home
             && good != comptime!(Good::Railway as u32)
@@ -360,16 +347,10 @@ pub(super) fn admit_claims(
 }
 
 struct FreightAdmission;
-struct AdmitFreightClaims;
-
-impl System for FreightAdmission {
-    type Input = AdmissionInput;
-    type Passes = gpu_passes![AdmitFreightClaims];
-}
 
 #[cube]
-impl GpuPass<AdmissionInput> for AdmitFreightClaims {
-    type Output = ();
+impl Kernel for FreightAdmission {
+    type Input = AdmissionInput;
 
     fn execute(mut input: AdmissionInput) {
         let mut count = 0u32;
@@ -415,15 +396,33 @@ impl GpuPass<AdmissionInput> for AdmitFreightClaims {
     }
 }
 
-#[cube(launch)]
-fn strided_freight(mut input: FreightSettlementInput, counts: &[u32], offset: u32) {
-    input.parameters.refresh(&input.config);
-    let groups = counts[offset as usize] * counts[offset as usize + 1];
-    let mut group = CUBE_POS as u32;
-    if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-        while group < groups {
-            input.settle_freight(group * CUBE_DIM + UNIT_POS);
-            group += CUBE_COUNT as u32;
+#[derive(CubeType, CubeLaunch)]
+struct StridedFreightInput {
+    settlement: FreightSettlementInput,
+    counts: Box<[u32]>,
+    offset: u32,
+}
+
+struct StridedFreight;
+
+#[cube]
+impl Kernel for StridedFreight {
+    type Input = StridedFreightInput;
+
+    fn execute(mut input: StridedFreightInput) {
+        let settlement = &mut input.settlement;
+        settlement.parameters.refresh(&settlement.config);
+        let groups = input.counts[input.offset as usize] * input.counts[input.offset as usize + 1];
+        let mut group = CUBE_POS as u32;
+        if execution_enabled(
+            &settlement.progress,
+            &settlement.control,
+            comptime!(settlement.execution),
+        ) {
+            while group < groups {
+                settlement.settle_freight(group * CUBE_DIM + UNIT_POS);
+                group += CUBE_COUNT as u32;
+            }
         }
     }
 }
@@ -432,8 +431,10 @@ fn strided_freight(mut input: FreightSettlementInput, counts: &[u32], offset: u3
 impl FreightSettlementInput {
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = ActorTable::new(&self.actors);
-        let cells = self.config.spatial_side * self.config.spatial_side;
-        let base = 2 * (cells + 1 + self.config.actors);
+        let segments = SpatialSegments::new(
+            self.config.spatial_side * self.config.spatial_side,
+            self.config.actors,
+        );
         let active = self.parameters.active(&self.control);
         let layout = FreightParticipants::new(
             &self.config,
@@ -444,19 +445,24 @@ impl FreightSettlementInput {
         );
         let mut resource = u32::new(comptime!(i64::from(u32::MAX)));
         if index < layout.sellers {
-            resource = self.spatial[(select(layout.indexed, 0, base) + cells + 1 + index) as usize];
+            let members = select(
+                layout.indexed,
+                segments.members(SpatialSegment::Sellers),
+                segments.members(SpatialSegment::Firms),
+            );
+            resource = self.spatial[(members + index) as usize];
         } else if index < layout.sellers + layout.carriers {
             let slot = index - layout.sellers;
             if layout.indexed {
-                resource = self.config.railway.companies[slot as usize * COMPANY_WORDS];
+                resource = self.config.railway.company(slot, CompanyRecord::FIRM);
             } else {
-                let seller = self.scratch[(self.parameters.sort_source + slot) as usize];
+                let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
+                let seller = self.scratch[sorted.peer(slot)];
                 let mut first = true;
                 if slot > 0 {
-                    first =
-                        self.scratch[(self.parameters.sort_source + slot - 1) as usize] != seller;
+                    first = self.scratch[sorted.peer(slot - 1)] != seller;
                 }
-                if first && actors.kind(seller).is(comptime!(ActorKind::Household)) {
+                if first && actors.kind(seller).is_household() {
                     resource = seller;
                 }
             }

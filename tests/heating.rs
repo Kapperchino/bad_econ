@@ -1,5 +1,7 @@
+use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     domain::{
         demography::{DeathCause, LivingState},
@@ -9,26 +11,20 @@ use bad_econ::{
 };
 
 fn heating_scenario(households: u32) -> Result<Scenario> {
-    let mut config = Scenario::baseline(households, 19, Experiment::Baseline)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(households, 19, Experiment::Baseline)?
+        .stable_population()
+        .without_famine()
+        .without_cold()
+        .config();
     config.household_cash = 0;
     config.firm_cash = 0;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.demography.mortality.famine_daily_ppm_at_thirty_days = 0;
-    config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
     config.population = Some(Population {
-        households: (1..=u64::from(households))
-            .map(|identity| HouseholdSeed {
-                identity,
-                position: Position { x: 0, y: 0 },
-                cash: 0,
-                inventories: Good::food([0, 0, 4]),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 0, y: 0 },
+            cash: 0,
+            inventories: Good::food([0, 0, 4]),
+        }
+        .seeds(1..=u64::from(households)),
         firms: [Good::Wood, Good::Coal, Good::Bread]
             .into_iter()
             .enumerate()
@@ -64,7 +60,7 @@ fn fuel(state: &mut State, household: usize, good: Good, quantity: u64) {
     let supplier = state
         .actors
         .iter()
-        .position(|actor| actor.kind == good as u32)
+        .position(|actor| actor.kind == ActorKind::Firm(good))
         .unwrap();
     let stock = state.get(Field::inventory(good), supplier);
     state.set(Field::inventory(good), supplier, stock - quantity);
@@ -118,10 +114,11 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
 
 #[test]
 fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()> {
-    let mut config = heating_scenario(3)?.config().clone();
+    let mut config = ScenarioFixture::of(&heating_scenario(3)?)
+        .retained_profits()
+        .fixed_prices()
+        .config();
     config.economy = Economy::Industrial;
-    config.distribution_rate = 0;
-    config.behavior.price_response = 0;
     config.search_radius = 400;
     config.shipment_speed = 50;
     let population = config.population.as_mut().unwrap();

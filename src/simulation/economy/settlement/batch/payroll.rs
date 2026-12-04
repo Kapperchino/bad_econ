@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::scheduler::settle;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct PayrollInput {
@@ -13,16 +14,10 @@ pub(in crate::simulation) struct PayrollInput {
 }
 
 pub(in crate::simulation) struct PayrollSettlement;
-pub(in crate::simulation) struct SettlePayroll;
-
-impl System for PayrollSettlement {
-    type Input = PayrollInput;
-    type Passes = gpu_passes![SettlePayroll];
-}
 
 #[cube]
-impl GpuPass<PayrollInput> for SettlePayroll {
-    type Output = ();
+impl Kernel for PayrollSettlement {
+    type Input = PayrollInput;
 
     fn execute(mut input: PayrollInput) {
         input.parameters.refresh(&mut input.config);
@@ -32,9 +27,10 @@ impl GpuPass<PayrollInput> for SettlePayroll {
         while job < jobs {
             let count = input.parameters.count;
             let source = input.parameters.sort_source;
-            let start = input.scratch[(5 * count + job) as usize];
-            let length = input.scratch[(6 * count + job) as usize];
-            let peer = input.scratch[(source + start) as usize];
+            let range = JobRange::load(&input.scratch, count, source, job);
+            let start = range.start;
+            let length = range.length;
+            let peer = range.peer;
             let balance = economy.ledger.value(Field::Escrow, peer);
             let mut escrow = Shared::<[u64]>::new_slice(1usize);
             if UNIT_POS == 0 {
@@ -49,7 +45,7 @@ impl GpuPass<PayrollInput> for SettlePayroll {
                 let mut event = Array::<u32>::new(EVENT_WORDS);
                 let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
                 if index < start + length {
-                    actor = input.scratch[(source + count + index) as usize];
+                    actor = input.scratch[SortedOrders::new(source, count).buyer(index)];
                     construct(
                         &mut economy,
                         &mut input.proposals,
@@ -105,7 +101,10 @@ impl GpuPass<PayrollInput> for SettlePayroll {
                     ));
                 }
                 if index < start + length {
-                    status.store(&mut input.scratch, 4 * count + actor);
+                    status.store(
+                        &mut input.scratch,
+                        scratch_slot(ScratchRegion::Statuses, count, actor),
+                    );
                 }
                 sync_storage();
                 cursor += CUBE_DIM;
@@ -119,8 +118,7 @@ impl GpuPass<PayrollInput> for SettlePayroll {
                         u32::cast_from(escrow[0usize] >> 32),
                     ),
                 );
-                input.control[PROGRESS_WORD].fetch_max(length);
-                input.control[COMPLETED_WORD].fetch_add(length);
+                range.complete(&input.control);
             }
             sync_cube();
             job += CUBE_COUNT as u32;
@@ -132,6 +130,7 @@ impl GpuPass<PayrollInput> for SettlePayroll {
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
+    use crate::simulation::system::LaunchShape;
     use crate::simulation::{Simulation, encode};
     use anyhow::Result;
 
@@ -187,15 +186,15 @@ mod tests {
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         for payroll in [Feature::Disabled, Feature::Enabled] {
             for simulation in [&mut actual, &mut expected] {
-                simulation.config.payroll = payroll;
-                simulation.config.tax_base_rate = 100;
-                simulation.config.employee_charge = 50;
+                simulation.economy.config.payroll = payroll;
+                simulation.economy.config.tax_base_rate = 100;
+                simulation.economy.config.employee_charge = 50;
             }
             for (case_index, case) in cases.iter().enumerate() {
                 let mut state = initial.clone();
                 state.set(Field::Escrow, peer, case.escrow);
                 let mut proposals = vec![0; count * ProposalLayout::WORDS];
-                let mut scratch = vec![0; actual.work.scratch.meta.num_elements()];
+                let mut scratch = vec![0; actual.market.work.scratch.meta.num_elements()];
                 for (actor, &amount) in case.amounts.iter().enumerate() {
                     state.set(Field::Due, actor, amount);
                     state.set(Field::Employer, actor, peer as u64 + 1);
@@ -210,54 +209,56 @@ mod tests {
                     scratch[count + actor] = actor as u32;
                 }
                 scratch[6 * count] = case.amounts.len() as u32;
-                let mut control = vec![0; actual.control.meta.num_elements()];
+                let mut control = vec![0; actual.economy.control.meta.num_elements()];
                 control[CONSTRUCTED_EVENTS_WORD] = case.amounts.len() as u32;
                 control[RANGE_SLOTS_WORD] = 1;
                 for simulation in [&actual, &expected] {
                     device.write(
-                        &simulation.state,
+                        &simulation.economy.state,
                         bytemuck::cast_slice(&encode(&state.values)),
                     );
-                    device.write(&simulation.work.proposals, &proposals);
-                    device.write(&simulation.work.scratch, &scratch);
-                    device.write(&simulation.control, &control);
+                    device.write(&simulation.market.work.proposals, &proposals);
+                    device.write(&simulation.market.work.scratch, &scratch);
+                    device.write(&simulation.economy.control, &control);
                 }
                 let parameters =
                     actual.parameters(Phase::WorkPayment, Market::Payroll, 0, count)?;
                 EconomySystem::launch(
                     &device,
-                    device.count(1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(1), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
-                        state: expected.state.buffer_arg(),
-                        actors: expected.actors.buffer_arg(),
-                        config: expected.config.launch(),
-                        spatial: expected.spatial.buffer_arg(),
-                        proposals: expected.work.proposals.buffer_arg(),
-                        bundles: expected.work.scratch.buffer_arg(),
-                        control: expected.control.buffer_arg(),
+                        state: expected.economy.state.buffer_arg(),
+                        actors: expected.economy.actors.buffer_arg(),
+                        config: expected.economy.config.launch(),
+                        spatial: expected.economy.spatial.buffer_arg(),
+                        proposals: expected.market.work.proposals.buffer_arg(),
+                        bundles: expected.market.work.scratch.buffer_arg(),
+                        control: expected.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         stage: EconomyStage::GroupExecute,
                     },
                 );
                 PayrollSettlement::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     PayrollInputLaunch {
-                        state: actual.state.buffer_arg(),
-                        actors: actual.actors.buffer_arg(),
-                        config: actual.config.launch(),
-                        proposals: actual.work.proposals.buffer_arg(),
-                        scratch: actual.work.scratch.buffer_arg(),
-                        control: actual.control.buffer_arg(),
+                        state: actual.economy.state.buffer_arg(),
+                        actors: actual.economy.actors.buffer_arg(),
+                        config: actual.economy.config.launch(),
+                        proposals: actual.market.work.proposals.buffer_arg(),
+                        scratch: actual.market.work.scratch.buffer_arg(),
+                        control: actual.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                     },
                 );
                 for (name, actual, expected) in [
-                    ("state", &actual.state, &expected.state),
-                    ("statuses", &actual.work.scratch, &expected.work.scratch),
-                    ("faults", &actual.control, &expected.control),
+                    ("state", &actual.economy.state, &expected.economy.state),
+                    (
+                        "statuses",
+                        &actual.market.work.scratch,
+                        &expected.market.work.scratch,
+                    ),
+                    ("faults", &actual.economy.control, &expected.economy.control),
                 ] {
                     let actual = device.read(actual)?;
                     let expected = device.read(expected)?;

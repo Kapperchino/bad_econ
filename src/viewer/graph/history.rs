@@ -1,5 +1,11 @@
 use super::{Chart, ChartLine, GraphLine, LineRun};
-use crate::{domain::ObservationSnapshot, viewer::model::SeriesSelection};
+use crate::{
+    domain::ObservationSnapshot,
+    viewer::{
+        Revision,
+        model::{Reading, SeriesSelection},
+    },
+};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     ops::{Range, RangeInclusive},
@@ -71,19 +77,28 @@ impl Block {
         indices: Range<usize>,
         bucket_days: u64,
     ) -> Self {
-        let mut series = Vec::new();
-        for sample in indices.clone().map(|index| chart.sample(history, index)) {
-            series.resize_with(sample.values.len(), Trace::default);
-            for (trace, value) in series.iter_mut().zip(sample.values) {
-                trace.points.push(Point {
-                    day: sample.day,
-                    value,
+        let spec = chart.spec();
+        let mut series = spec
+            .series()
+            .map(|_| Trace {
+                points: Vec::with_capacity(indices.len()),
+            })
+            .collect::<Vec<_>>();
+        indices.clone().for_each(|index| {
+            let reading = Reading::at(history, index);
+            series
+                .iter_mut()
+                .zip(spec.series())
+                .for_each(|(trace, line)| {
+                    trace.points.push(Point {
+                        day: reading.snapshot.day,
+                        value: line.value(reading),
+                    })
                 });
-            }
-        }
-        for trace in &mut series {
-            trace.reduce(bucket_days);
-        }
+        });
+        series
+            .iter_mut()
+            .for_each(|trace| trace.reduce(bucket_days));
         Self { indices, series }
     }
 }
@@ -96,12 +111,12 @@ struct CachedHistory {
 
 #[derive(Default)]
 pub(in crate::viewer) struct GraphCache {
-    generation: u64,
+    generation: Revision,
     histories: HashMap<(Chart, LineRun), CachedHistory>,
 }
 
 impl GraphCache {
-    pub fn retain(&mut self, generation: u64, charts: impl Iterator<Item = Chart> + Clone) {
+    pub fn retain(&mut self, generation: Revision, charts: impl Iterator<Item = Chart> + Clone) {
         if self.generation != generation {
             self.histories.clear();
             self.generation = generation;

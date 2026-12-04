@@ -1,7 +1,11 @@
 use super::*;
 use crate::domain::{Experiment, Position, Scenario};
-use crate::simulation::{economy::configuration::Configuration, encode};
+use crate::simulation::{
+    economy::configuration::Configuration, encode, gpu::control::ControlBuffer,
+    parallel::bits::pack_pair, storage::flags::ControlLayout,
+};
 use anyhow::Result;
+use bytemuck::Zeroable;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Selection {
@@ -23,16 +27,10 @@ struct ConsolidationInput {
 }
 
 struct ConsolidationCheck;
-struct SelectPlots;
-
-impl System for ConsolidationCheck {
-    type Input = ConsolidationInput;
-    type Passes = gpu_passes![SelectPlots];
-}
 
 #[cube]
-impl GpuPass<ConsolidationInput> for SelectPlots {
-    type Output = ();
+impl Kernel for ConsolidationCheck {
+    type Input = ConsolidationInput;
 
     fn execute(mut input: ConsolidationInput) {
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
@@ -63,7 +61,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == Good::Grain as u32)
+        .filter(|(_, actor)| actor.kind == crate::domain::ActorKind::Firm(Good::Grain))
         .map(|(index, _)| index)
         .take(2)
         .collect::<Vec<_>>();
@@ -102,18 +100,17 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
         let mut results = Vec::new();
         for selection in [Selection::Serial, Selection::Bulk] {
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let control = device.tensor(&[0; CONTROL_WORDS]);
+            let control = ControlBuffer::new(&device);
             for &farm in &farms {
                 ConsolidationCheck::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     ConsolidationInputLaunch {
                         state: state.buffer_arg(),
                         actors: actors.buffer_arg(),
                         spatial: spatial.buffer_arg(),
                         config: config.launch(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         farm: farm as u32,
                         required,
                         selection,
@@ -121,7 +118,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
                 );
             }
             results.push(device.read(&state)?);
-            assert_eq!(device.read(&control)?, [0; CONTROL_WORDS]);
+            assert_eq!(control.read(&device)?.layout()?, ControlLayout::zeroed());
         }
         assert_eq!(results[0], results[1], "{workgroup} {required}");
     }
@@ -168,13 +165,10 @@ fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
     while household < config.actors {
         let plots = economy.ledger.number(Field::LandPlots, household);
         let trip = economy.actors.distance(farm, household);
-        let eligible = economy
-            .actors
-            .kind(household)
-            .is(comptime!(ActorKind::Household))
+        let eligible = economy.actors.kind(household).is_household()
             && plots > 0
             && trip <= config.search_radius;
-        let rank = (u64::cast_from(trip) << 32) | u64::cast_from(household);
+        let rank = pack_pair(trip, household);
         nearest = min(nearest, select(eligible, rank, u64::MAX));
         household += CUBE_DIM;
     }

@@ -1,3 +1,4 @@
+use super::policy::policy_document;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
@@ -11,17 +12,22 @@ pub struct TaxBracket {
     pub marginal_rate: u32,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PayrollPolicy {
-    pub base_rate: u32,
-    pub employee_charge: u32,
-    #[serde(default)]
-    pub brackets: Vec<TaxBracket>,
+policy_document! {
+    #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "PayrollDocument")]
+    pub struct PayrollPolicy from #[serde(deny_unknown_fields)] PayrollDocument {
+        pub base_rate: u32,
+        pub employee_charge: u32,
+        #[serde(default)]
+        pub brackets: Vec<TaxBracket>,
+    }
 }
 
-impl PayrollPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
+impl TryFrom<PayrollDocument> for PayrollPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: PayrollDocument) -> Result<Self> {
+        let policy = document.policy();
         let rates = std::iter::once(policy.base_rate)
             .chain(policy.brackets.iter().map(|bracket| bracket.marginal_rate));
         let ordered = policy

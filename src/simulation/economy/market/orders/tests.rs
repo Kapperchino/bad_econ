@@ -1,10 +1,15 @@
 use super::*;
+use crate::simulation::gpu::control::ControlWords;
+use crate::simulation::system::LaunchShape;
 use crate::{
     domain::Phase,
     simulation::{
         Device,
         parallel::ScanMode,
-        storage::layout::{NO_ACTOR, ProposalLayout},
+        storage::{
+            codes::no_actor,
+            layout::{NO_ACTOR, ProposalLayout},
+        },
     },
 };
 use anyhow::Result;
@@ -16,16 +21,10 @@ struct DispatchProbeInput {
 }
 
 struct DispatchProbe;
-struct CountDispatches;
-
-impl System for DispatchProbe {
-    type Input = DispatchProbeInput;
-    type Passes = gpu_passes![CountDispatches];
-}
 
 #[cube]
-impl GpuPass<DispatchProbeInput> for CountDispatches {
-    type Output = ();
+impl Kernel for DispatchProbe {
+    type Input = DispatchProbeInput;
 
     fn execute(input: DispatchProbeInput) {
         if UNIT_POS == 0 {
@@ -38,22 +37,25 @@ impl GpuPass<DispatchProbeInput> for CountDispatches {
 fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()> {
     let device = crate::simulation::tests::device(64)?;
     let dispatches = SearchBuffers::dispatch_buffer(&device);
-    let control = device.empty(CONTROL_WORDS + 3);
+    let control = device.empty(SEARCH_CONTROL_WORDS);
     let executed = device.tensor(&[17]);
     let mut expected = 17;
     for active in [0u32, 1, 64, 65, 129, 0] {
-        let mut words = vec![0; CONTROL_WORDS + 3];
-        words[CONSTRUCTED_EVENTS_WORD] = active;
-        device.write(&control, &words);
+        device.write(
+            &control,
+            &search_control([(CONSTRUCTED_EVENTS_WORD, active)]),
+        );
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch(
             &device,
-            dispatch(
-                &dispatches,
-                SORT_DISPATCH,
-                129u32.div_ceil(device.workgroup) as usize,
+            LaunchShape::dispatched(
+                &device,
+                dispatch(
+                    &dispatches,
+                    SORT_DISPATCH,
+                    129u32.div_ceil(device.workgroup) as usize,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
@@ -76,38 +78,48 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let mut parameters =
         simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), 0, count)?;
     parameters.settlement_rotation = 0;
-    let mut control = vec![0; simulation.control.meta.num_elements()];
+    let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
     control[CONSTRUCTED_EVENTS_WORD] = 1;
     control[SEARCHES_WORD] = 1;
-    let mut scratch = vec![0; simulation.work.scratch.meta.num_elements()];
+    let mut scratch = vec![0; simulation.market.work.scratch.meta.num_elements()];
     scratch[0] = 1;
-    let mut proposals = vec![NO_ACTOR; simulation.work.proposals.meta.num_elements()];
+    let mut proposals = vec![NO_ACTOR; simulation.market.work.proposals.meta.num_elements()];
     proposals[ProposalLayout::ACTOR] = 2;
-    let mut successes = vec![0; simulation.searches.successes.meta.num_elements()];
+    let mut successes = vec![0; simulation.market.searches.successes.meta.num_elements()];
     successes[0] = 1;
     successes[search_counts_offset(count) + search_blocks(count) - 1] = 1;
-    simulation.device.write(&simulation.control, &control);
-    simulation.device.write(&simulation.work.scratch, &scratch);
     simulation
         .device
-        .write(&simulation.work.proposals, &proposals);
+        .write(&simulation.economy.control, &control);
     simulation
         .device
-        .write(&simulation.searches.successes, &successes);
+        .write(&simulation.market.work.scratch, &scratch);
+    simulation
+        .device
+        .write(&simulation.market.work.proposals, &proposals);
+    simulation
+        .device
+        .write(&simulation.market.searches.successes, &successes);
     simulation.device.write(
-        &simulation.searches.requests,
-        &vec![0; simulation.searches.requests.meta.num_elements()],
+        &simulation.market.searches.requests,
+        &vec![0; simulation.market.searches.requests.meta.num_elements()],
     );
     for stage in [
         crate::simulation::economy::EconomyStage::GroupCompactFill,
         crate::simulation::economy::EconomyStage::GroupRanges,
     ] {
-        simulation.economy(stage, count, &parameters, &simulation.work.proposals);
-        assert_eq!(simulation.device.read(&simulation.work.scratch)?, scratch);
-        assert_eq!(simulation.device.read(&simulation.control)?, control);
+        simulation.run_stage(stage, count, &parameters, &simulation.market.work.proposals);
         assert_eq!(
-            simulation.device.read(&simulation.work.proposals)?,
+            simulation.device.read(&simulation.market.work.scratch)?,
+            scratch
+        );
+        assert_eq!(
+            simulation.device.read(&simulation.economy.control)?,
+            control
+        );
+        assert_eq!(
+            simulation.device.read(&simulation.market.work.proposals)?,
             proposals
         );
     }
@@ -115,24 +127,30 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         &simulation.device,
         count,
         search::SearchInputLaunch {
-            state: simulation.state.buffer_arg(),
-            actors: simulation.actors.buffer_arg(),
-            config: simulation.config.launch(),
-            spatial: simulation.spatial.buffer_arg(),
-            proposals: simulation.work.proposals.buffer_arg(),
-            searches: simulation.searches.requests.buffer_arg(),
-            successes: simulation.searches.successes.buffer_arg(),
-            scratch: simulation.work.scratch.buffer_arg(),
-            control: simulation.control.buffer_arg(),
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            config: simulation.economy.config.launch(),
+            spatial: simulation.economy.spatial.buffer_arg(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            searches: simulation.market.searches.requests.buffer_arg(),
+            successes: simulation.market.searches.successes.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
             parameters: parameters.launch(),
-            program: search::SearchStage::Compact.program(&simulation.config),
+            program: search::SearchStage::Compact.program(&simulation.economy.config),
             status_reset: search::StatusReset::Full,
         },
     );
-    assert_eq!(simulation.device.read(&simulation.work.scratch)?, scratch);
-    assert_eq!(simulation.device.read(&simulation.control)?, control);
     assert_eq!(
-        simulation.device.read(&simulation.work.proposals)?,
+        simulation.device.read(&simulation.market.work.scratch)?,
+        scratch
+    );
+    assert_eq!(
+        simulation.device.read(&simulation.economy.control)?,
+        control
+    );
+    assert_eq!(
+        simulation.device.read(&simulation.market.work.proposals)?,
         proposals
     );
     Ok(())
@@ -163,9 +181,9 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
     let firm = 97;
     let mut parameters =
         simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
-    parameters.status_start = 4 * count as u32;
-    parameters.sort_source = 2 * count as u32;
-    let mut proposals = vec![0; simulation.work.proposals.meta.num_elements()];
+    parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
+    parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
+    let mut proposals = vec![0; simulation.market.work.proposals.meta.num_elements()];
     for actor in 0..count {
         proposals[actor * ProposalLayout::WORDS + ProposalLayout::ACTOR] = firm as u32;
         proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 7;
@@ -173,7 +191,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
     proposals[64 * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] = 9;
     simulation
         .device
-        .write(&simulation.work.proposals, &proposals);
+        .write(&simulation.market.work.proposals, &proposals);
     for case in [
         FeedbackCase::Active,
         FeedbackCase::Empty,
@@ -184,40 +202,46 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
             FeedbackCase::Empty => 0,
             _ => 3,
         };
-        let mut control = vec![0; simulation.control.meta.num_elements()];
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         control[CONSTRUCTED_EVENTS_WORD] = active;
         if let FeedbackCase::Faulted = case {
             control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
         }
-        simulation.device.write(&simulation.control, &control);
-        let mut feedback = vec![0; simulation.work.feedback.meta.num_elements()];
-        let base = CONTROL_WORDS + firm * TICK_WORDS;
+        simulation
+            .device
+            .write(&simulation.economy.control, &control);
+        let mut feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
+        let base = FeedbackHeader::WORDS + firm * TICK_WORDS;
         if let FeedbackCase::Overflow = case {
             feedback[base] = u32::MAX - 8;
             feedback[base + 1] = u32::MAX;
         }
-        let mut indexed = vec![0; simulation.work.scratch.meta.num_elements()];
-        indexed[3 * count..3 * count + 3].copy_from_slice(&[64, 37, 3]);
-        indexed[4 * count..5 * count].fill(EventStatus::Rejected as u32);
-        indexed[4 * count + 37] = EventStatus::Accepted as u32;
+        let buyers = ScratchRegion::AlternateBuyers.start(count);
+        let statuses = ScratchRegion::Statuses.start(count);
+        let mut indexed = vec![0; simulation.market.work.scratch.meta.num_elements()];
+        indexed[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
+        indexed[statuses..statuses + count].fill(EventStatus::Rejected as u32);
+        indexed[statuses + 37] = EventStatus::Accepted as u32;
         let mut dense = indexed.clone();
-        dense[4 * count..5 * count].fill(EventStatus::Inactive as u32);
+        dense[statuses..statuses + count].fill(EventStatus::Inactive as u32);
         for actor in [64, 37, 3].into_iter().take(active as usize) {
-            dense[4 * count + actor] = indexed[4 * count + actor];
+            dense[statuses + actor] = indexed[statuses + actor];
         }
         let capture = |discovery, outcomes: &[u32]| -> Result<FeedbackSnapshot> {
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
             simulation
                 .device
-                .write(&simulation.work.feedback, &feedback);
-            simulation.device.write(&simulation.work.scratch, outcomes);
+                .write(&simulation.market.work.feedback, &feedback);
+            simulation
+                .device
+                .write(&simulation.market.work.scratch, outcomes);
             feedback_boundary(
                 &simulation.device,
-                &simulation.control,
-                &simulation.work.feedback,
+                &simulation.economy.control,
+                &simulation.market.work.feedback,
                 FeedbackSource::Constructed,
             );
             simulation.feedback_operation(
@@ -229,9 +253,9 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
                 },
             );
             Ok(FeedbackSnapshot {
-                feedback: simulation.device.read(&simulation.work.feedback)?,
+                feedback: simulation.device.read(&simulation.market.work.feedback)?,
                 access: simulation.device.read_range(
-                    &simulation.state,
+                    &simulation.economy.state,
                     Field::FoodAccess as usize * count * TICK_WORDS,
                     count * TICK_WORDS,
                 )?,
@@ -289,23 +313,17 @@ struct ProposalInput {
 }
 
 struct ProposalSystem;
-struct ProposalPass;
-
-impl System for ProposalSystem {
-    type Input = ProposalInput;
-    type Passes = gpu_passes![ProposalPass];
-}
 
 #[cube]
-impl GpuPass<ProposalInput> for ProposalPass {
-    type Output = ();
+impl Kernel for ProposalSystem {
+    type Input = ProposalInput;
 
     fn execute(mut input: ProposalInput) {
         let id = ABSOLUTE_POS as u32;
         let count = input.parameters.count;
         match comptime!(input.stage) {
             ProposalStage::CountDirect => {
-                let mut peer = u32::new(comptime!(i64::from(NO_ACTOR)));
+                let mut peer = no_actor();
                 if id < count {
                     let actor = (id + input.parameters.settlement_rotation) % count;
                     peer = input.proposals[actor as usize * ProposalLayout::WORDS];
@@ -401,11 +419,9 @@ impl ProposalCase {
                 + 512
         ]);
         let proposals = device.tensor(&proposals);
-        let mut control = vec![0; CONTROL_WORDS + 3];
-        control[SEARCHES_WORD] = queue.len() as u32;
         let buffers = SortBuffers {
             scratch: device.tensor(&vec![NO_ACTOR; scratch_words(count)]),
-            control: device.tensor(&control),
+            control: device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)])),
             dispatches: device
                 .client
                 .memory_dedicated_allocation(144, |_| device.empty(36)),
@@ -440,8 +456,7 @@ impl ProposalCase {
             };
             ProposalSystem::launch(
                 device,
-                dispatch,
-                CubeDim::new_1d(device.workgroup),
+                LaunchShape::dispatched(device, dispatch),
                 ProposalInputLaunch {
                     proposals: proposals.buffer_arg(),
                     searches: searches.buffer_arg(),
@@ -467,12 +482,16 @@ impl ProposalCase {
         parallel::scan(
             device,
             &buffers.scratch,
-            7 * count,
+            ScratchRegion::Totals.start(count),
             count.div_ceil(device.workgroup as usize),
         );
         launch(ProposalStage::FillDirect);
         self.check_output(device, &buffers, &expected)?;
-        let statuses = device.read_range(&buffers.scratch, 4 * count, count)?;
+        let statuses = device.read_range(
+            &buffers.scratch,
+            ScratchRegion::Statuses.start(count),
+            count,
+        )?;
         assert_eq!(statuses, vec![EventStatus::Inactive as u32; count]);
         Ok(())
     }
@@ -483,8 +502,8 @@ impl ProposalCase {
         buffers: &SortBuffers,
         expected: &[SortItem],
     ) -> Result<()> {
-        let control = device.read(&buffers.control)?;
-        assert_eq!(control[CONSTRUCTED_EVENTS_WORD] as usize, expected.len());
+        let constructed = ControlWords::single(device, &buffers.control, CONSTRUCTED_EVENTS_WORD)?;
+        assert_eq!(constructed as usize, expected.len());
         let scratch = device.read(&buffers.scratch)?;
         let actual = (0..expected.len())
             .map(|slot| SortItem {

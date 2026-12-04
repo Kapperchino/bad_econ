@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct EconomyInput {
@@ -15,16 +16,10 @@ pub(in crate::simulation) struct EconomyInput {
 }
 
 pub(in crate::simulation) struct EconomySystem;
-pub(in crate::simulation) struct AdvanceEconomy;
-
-impl System for EconomySystem {
-    type Input = EconomyInput;
-    type Passes = gpu_passes![AdvanceEconomy];
-}
 
 #[cube]
-impl GpuPass<EconomyInput> for AdvanceEconomy {
-    type Output = ();
+impl Kernel for EconomySystem {
+    type Input = EconomyInput;
 
     fn execute(mut input: EconomyInput) {
         input.parameters.refresh(&mut input.config);
@@ -32,32 +27,48 @@ impl GpuPass<EconomyInput> for AdvanceEconomy {
     }
 }
 
-#[cube(launch)]
-pub(in crate::simulation) fn settle_blocks(
-    mut input: EconomyInput,
-    dispatches: &[u32],
-    offset: u32,
-) {
-    input.parameters.refresh(&mut input.config);
-    let groups = dispatches[offset as usize] * dispatches[offset as usize + 1];
-    let mut group = CUBE_POS as u32;
-    while group < groups {
-        input.dispatch(group * CUBE_DIM + UNIT_POS);
-        if comptime!(input.stage == EconomyStage::GroupRanges) {
-            sync_cube();
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct BlockInput {
+    pub economy: EconomyInput,
+    pub dispatches: Box<[u32]>,
+    pub offset: u32,
+}
+
+pub(in crate::simulation) struct SettleBlocks;
+
+#[cube]
+impl Kernel for SettleBlocks {
+    type Input = BlockInput;
+
+    fn execute(mut input: BlockInput) {
+        input.economy.parameters.refresh(&mut input.economy.config);
+        let groups =
+            input.dispatches[input.offset as usize] * input.dispatches[input.offset as usize + 1];
+        let mut group = CUBE_POS as u32;
+        while group < groups {
+            input.economy.dispatch(group * CUBE_DIM + UNIT_POS);
+            if comptime!(input.economy.stage == EconomyStage::GroupRanges) {
+                sync_cube();
+            }
+            group += CUBE_COUNT as u32;
         }
-        group += CUBE_COUNT as u32;
     }
 }
 
-#[cube(launch)]
-pub(in crate::simulation) fn feedback_blocks(mut input: EconomyInput) {
-    input.parameters.refresh(&mut input.config);
-    let count = input.control[orders::FEEDBACK_EVENTS_WORD].load();
-    let mut id = ABSOLUTE_POS as u32;
-    while id < count {
-        input.dispatch(id);
-        id += CUBE_COUNT as u32 * CUBE_DIM;
+pub(in crate::simulation) struct FeedbackBlocks;
+
+#[cube]
+impl Kernel for FeedbackBlocks {
+    type Input = EconomyInput;
+
+    fn execute(mut input: EconomyInput) {
+        input.parameters.refresh(&mut input.config);
+        let count = input.control[orders::FEEDBACK_EVENTS_WORD].load();
+        let mut id = ABSOLUTE_POS as u32;
+        while id < count {
+            input.dispatch(id);
+            id += CUBE_COUNT as u32 * CUBE_DIM;
+        }
     }
 }
 
@@ -135,8 +146,7 @@ impl EconomyInput {
                 }
                 EconomyStage::MarketBoundary => {
                     if id == 0 {
-                        control[LATCH_WORD]
-                            .store(control[crate::simulation::storage::flags::FAULT_WORD].load());
+                        control[LATCH_WORD].store(control[FAULT_WORD].load());
                     }
                 }
                 EconomyStage::ProposeCompact | EconomyStage::ProposeRetainedCompact => {
@@ -157,7 +167,7 @@ impl EconomyInput {
                     orders::compact_proposal(peer, bundles, parameters, id);
                 }
                 EconomyStage::GroupCompactFill => {
-                    if control[crate::simulation::storage::flags::FAULT_WORD].load() == 0 {
+                    if control[FAULT_WORD].load() == 0 {
                         orders::compact_fill(proposals, bundles, control, parameters, id);
                     }
                 }
@@ -172,7 +182,7 @@ impl EconomyInput {
                         .record_supplier(&*spatial, config, id)
                 }
                 EconomyStage::GroupRanges => {
-                    if control[crate::simulation::storage::flags::FAULT_WORD].load() == 0 {
+                    if control[FAULT_WORD].load() == 0 {
                         orders::OrderRanges::new(bundles, control, parameters)
                             .record_order(config, id);
                     }
@@ -258,16 +268,26 @@ impl EconomyInput {
                         && id < orders::active(control, parameters)
                     {
                         let count = self.parameters.count;
-                        let peer = bundles[(parameters.sort_source + id) as usize];
-                        if id >= bundles[(7 * count + peer) as usize] {
-                            let actor = bundles[(parameters.sort_source + count + id) as usize];
-                            let prior = KernelEventStatus::load(bundles, 4 * count + actor);
+                        let peer = WordWindow::at(&*bundles, parameters.sort_source).get(id);
+                        if id
+                            >= bundles
+                                [scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize]
+                        {
+                            let actor =
+                                WordWindow::at(&*bundles, parameters.sort_source).get(count + id);
+                            let prior = KernelEventStatus::load(
+                                bundles,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
                             let mut status =
                                 KernelEventStatus::new(comptime!(EventStatus::Rejected));
                             if prior.contains(comptime!(EventStatus::Faulted)) {
                                 status.set(comptime!(EventStatus::Faulted));
                             }
-                            status.store(bundles, 4 * count + actor);
+                            status.store(
+                                bundles,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
                             proposals[(actor + parameters.offset) as usize
                                 * ProposalLayout::WORDS
                                 + ProposalLayout::QUANTITY_HIGH] = 0;
@@ -290,7 +310,6 @@ impl EconomyInput {
                     parameters,
                     id,
                 ),
-                EconomyStage::Summarize => economy.summarize(bundles, control, id),
                 EconomyStage::Inspect => economy.ledger.inspect(proposals, parameters, id),
             }
         }

@@ -1,7 +1,9 @@
+use super::{assets::SiteBook, reserve_floor, shares::ProRata};
+use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::add,
     domain::{
-        Field, Good, Scenario, State,
+        AssignedRow, Field, Scenario, State,
         company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
         enterprise::{EnterpriseState, Ownership},
     },
@@ -9,7 +11,23 @@ use crate::{
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::simulation) const PURCHASE: u32 = 11;
+pub(in crate::simulation) struct CompanyFounders(BTreeMap<u64, u64>);
+
+impl CompanyFounders {
+    pub fn company(&self, site: u64) -> u64 {
+        self.0.get(&site).copied().unwrap_or(site)
+    }
+}
+
+impl From<BTreeMap<u64, u64>> for CompanyFounders {
+    fn from(founders: BTreeMap<u64, u64>) -> Self {
+        Self(founders)
+    }
+}
+
+fn closed(state: &State, site: usize) -> bool {
+    state.get(Field::EnterpriseStatus, site) == u64::from(EnterpriseState::Closed)
+}
 
 struct TargetValue {
     assets: i128,
@@ -18,24 +36,24 @@ struct TargetValue {
 
 impl TargetValue {
     fn new(state: &State, sites: &[usize]) -> Self {
-        let mut value = Self {
-            assets: 0,
-            profit: 0,
-        };
-        for &site in sites {
-            let actor = state.actors.at(site);
-            let inventory = state.values[actor.kind as usize * state.actors.len() + site];
-            let capacity = match state.get(Field::EnterpriseStatus, site) {
-                status if status == EnterpriseState::Closed as u64 => 0,
-                _ => i128::from(actor.capacity),
-            };
-            value.assets += i128::from(state.get(Field::Cash, site))
-                + i128::from(inventory) * i128::from(state.get(Field::Price, site))
-                + 100 * (capacity + i128::from(state.get(Field::InstalledCapital, site)));
-            value.profit += i128::from(state.get(Field::BusinessClosingCash, site))
-                - i128::from(state.get(Field::BusinessOpeningCash, site));
-        }
-        value
+        sites.iter().fold(
+            Self {
+                assets: 0,
+                profit: 0,
+            },
+            |value, &site| {
+                let capacity = match closed(state, site) {
+                    true => 0,
+                    false => i128::from(state.actors.at(site).capacity),
+                };
+                Self {
+                    assets: value.assets + SiteBook::read(state, site).acquisition_assets(capacity),
+                    profit: value.profit
+                        + (i128::from(state.get(Field::BusinessClosingCash, site))
+                            - i128::from(state.get(Field::BusinessOpeningCash, site))),
+                }
+            },
+        )
     }
 
     fn agreed_price(&self, available: u64, stubbornness: OwnerStubbornness) -> Option<u64> {
@@ -58,7 +76,7 @@ struct Holdings {
 impl Holdings {
     fn add(&mut self, state: &State, site: usize) {
         self.sites.push(site);
-        if state.get(Field::EnterpriseStatus, site) != EnterpriseState::Closed as u64 {
+        if !closed(state, site) {
             let actor = state.actors.at(site);
             let line = BusinessLine::from_site(actor.kind, state.get(Field::EnterpriseModel, site))
                 .expect("audited enterprise");
@@ -78,21 +96,23 @@ impl Holdings {
 struct CompanyIndex {
     actors: BTreeMap<u64, usize>,
     ownership: BTreeMap<u64, usize>,
-    founders: BTreeMap<u64, u64>,
+    founders: CompanyFounders,
     holdings: BTreeMap<u64, Holdings>,
 }
 
 impl CompanyIndex {
     fn new(state: &State) -> Self {
-        let founders = state.company_founders();
-        let mut holdings = BTreeMap::<_, Holdings>::new();
-        for row in state.actors.firm_indices() {
-            let id = state.actors.at(row).identity;
-            holdings
-                .entry(founders.get(&id).copied().unwrap_or(id))
-                .or_default()
-                .add(state, row);
-        }
+        let founders = CompanyFounders::from(state.company_founders());
+        let holdings = state.actors.firm_indices().fold(
+            BTreeMap::<_, Holdings>::new(),
+            |mut holdings, row| {
+                holdings
+                    .entry(founders.company(state.actors.at(row).identity))
+                    .or_default()
+                    .add(state, row);
+                holdings
+            },
+        );
         Self {
             actors: state
                 .actors
@@ -112,8 +132,7 @@ impl CompanyIndex {
     }
 
     fn founder(&self, state: &State, site: usize) -> u64 {
-        let id = state.actors.at(site).identity;
-        self.founders.get(&id).copied().unwrap_or(id)
+        self.founders.company(state.actors.at(site).identity)
     }
 
     fn issued<'a>(&self, state: &'a State, company: u64) -> &'a Ownership {
@@ -142,13 +161,12 @@ impl Purchase {
         let seller = index.founder(state, target);
         let manager = state.actors.at(index.actors[&buyer]).owner;
         let owners = &index.issued(state, seller).shares;
-        let status =
-            EnterpriseState::from_index(state.get(Field::EnterpriseStatus, target)).ok()?;
+        let status = state.code::<EnterpriseState>(target).ok()?;
         let eligible = buyer != seller
             && !traded.contains(&buyer)
             && !traded.contains(&seller)
             && index.holdings[&buyer].permits(&index.holdings[&seller])
-            && state.get(Field::EnterpriseStatus, bidder) == EnterpriseState::Operating as u64
+            && state.get(Field::EnterpriseStatus, bidder) == u64::from(EnterpriseState::Operating)
             && matches!(
                 status,
                 EnterpriseState::Operating | EnterpriseState::Dormant
@@ -160,11 +178,12 @@ impl Purchase {
                 .all(|share| state.get(Field::LivingMembers, index.actors[&share.household]) > 0)
             && index.issued(state, buyer).shares != *owners;
         eligible.then_some(())?;
-        let floor = match state.actors.at(bidder).kind {
-            kind if kind == Good::Housing as u32 => 0,
-            _ => scenario.config().reserve,
-        };
-        let reserve = state.get(Field::OperatingReserve, bidder).max(floor);
+        let reserve = state
+            .get(Field::OperatingReserve, bidder)
+            .max(reserve_floor(
+                state.actors.kind(bidder),
+                scenario.config().reserve,
+            ));
         let available = state.get(Field::Cash, bidder).saturating_sub(reserve);
         let stubbornness = owners
             .iter()
@@ -192,25 +211,24 @@ impl Purchase {
             self.bidder,
             state.get(Field::Cash, self.bidder) - self.price,
         );
-        let mut paid = 0;
-        let mut units = 0u64;
-        for owner in index.issued(state, self.seller).shares.clone() {
-            units += u64::from(owner.units);
-            let cumulative = (u128::from(self.price) * u128::from(units) / 1_000_000) as u64;
-            let receiver = index.actors[&owner.household];
-            state.set(
-                Field::Cash,
-                receiver,
-                add(state.get(Field::Cash, receiver), cumulative - paid)?,
-            );
-            paid = cumulative;
-        }
+        let sellers = index.issued(state, self.seller).shares.clone();
+        ProRata::new(&sellers)
+            .cumulative_floor(self.price)
+            .try_for_each(|payment| {
+                let receiver = index.actors[&payment.household];
+                state.set(
+                    Field::Cash,
+                    receiver,
+                    add(state.get(Field::Cash, receiver), payment.amount)?,
+                );
+                anyhow::Ok(())
+            })?;
         let shares = index.issued(state, self.buyer).shares.clone();
         for &site in &index.holdings[&self.seller].sites {
             let mut actor = state.actors.at(site);
             let former = actor.owner as usize;
-            if state.get(Field::InvestmentFirm, former) == global_row(site) as u64 + 1 {
-                state.set(Field::InvestmentFirm, former, 0);
+            if state.assigned(Field::InvestmentFirm, former).row() == Some(global_row(site)) {
+                state.set(Field::InvestmentFirm, former, AssignedRow::NONE.word());
             }
             actor.owner = self.manager;
             state.ownership[index.ownership[&actor.identity]]
@@ -235,20 +253,20 @@ impl Purchase {
 pub(super) fn settle(
     state: &mut State,
     scenario: &Scenario,
-    requests: &[u32],
+    requests: &[RequestWord],
     global_row: impl Fn(usize) -> usize,
 ) -> Result<()> {
     let mut bids = requests
         .iter()
         .enumerate()
-        .filter(|(_, request)| **request >> 24 == PURCHASE)
+        .filter(|(_, request)| request.is(RequestKind::Purchase))
         .peekable();
     if bids.peek().is_some() {
         let index = CompanyIndex::new(state);
         let mut traded = BTreeSet::new();
         let mut merged = Vec::new();
         for (bidder, request) in bids {
-            let target = (request & 0x00ff_ffff) as usize - 1;
+            let target = request.target();
             if let Some(sale) =
                 Purchase::negotiate(state, scenario, &index, &traded, bidder, target)
             {

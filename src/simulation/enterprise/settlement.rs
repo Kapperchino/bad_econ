@@ -1,7 +1,12 @@
+use super::{
+    assets::{SiteBook, TransferableAssets, forfeit_land},
+    shares::{ProRata, SHARE_UNITS},
+};
+use crate::simulation::registry::request::{RequestKind, RequestWord};
 use crate::{
     arithmetic::{add, mul},
     domain::{
-        ActorRows, BASE_FIELDS, Field, Good, Scenario, State, TRANSIT_FIELDS,
+        ActorKind, ActorRows, Field, Good, Scenario, State, StateColumn,
         enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
         finance::{LoanField, LoanStatus},
         property::PropertyConfig,
@@ -60,15 +65,14 @@ pub(in crate::simulation) fn nearest_living_household(
     let region = property
         .map(|property| property.region(origin).map(|row| &property.regions[row]))
         .transpose()?;
-    let colocated = actors
-        .iter()
-        .enumerate()
-        .position(|(row, actor)| actor.position == origin && actor.kind == 0 && living(row));
+    let colocated = actors.iter().enumerate().position(|(row, actor)| {
+        actor.position == origin && actor.kind.is_household() && living(row)
+    });
     Ok(colocated.or_else(|| {
         actors
             .iter()
             .enumerate()
-            .filter(|(row, actor)| actor.kind == 0 && living(*row))
+            .filter(|(row, actor)| actor.kind.is_household() && living(*row))
             .min_by_key(|(_, actor)| {
                 (
                     region.is_some_and(|region| !region.contains(actor.position)),
@@ -79,41 +83,52 @@ pub(in crate::simulation) fn nearest_living_household(
     }))
 }
 
-impl<'a> Settlement<'a> {
-    pub fn new(scenario: &'a Scenario, state: &State, requests: &[u32]) -> Result<Self> {
-        let mut heirs = HashMap::new();
-        for actor in 0..state.actors.len() {
-            let parent = state.get(Field::ParentHousehold, actor);
-            match (
-                state.actors.at(actor).kind,
-                parent,
-                state.get(Field::LivingMembers, actor),
-            ) {
-                (0, 1.., 1..) => {
-                    heirs.entry(parent).or_insert(actor);
-                }
-                _ => (),
+fn heirs(state: &State) -> HashMap<u64, usize> {
+    (0..state.actors.len()).fold(HashMap::new(), |mut heirs, actor| {
+        match (
+            state.actors.kind(actor),
+            state.get(Field::ParentHousehold, actor),
+            state.get(Field::LivingMembers, actor),
+        ) {
+            (ActorKind::Household, parent @ 1.., 1..) => {
+                heirs.entry(parent).or_insert(actor);
             }
+            _ => (),
         }
-        let mut successors = HashMap::new();
-        for (row, _) in requests
+        heirs
+    })
+}
+
+fn successor(
+    scenario: &Scenario,
+    state: &State,
+    heirs: &HashMap<u64, usize>,
+    estate: usize,
+) -> Result<Option<usize>> {
+    match heirs.get(&state.actors.at(estate).identity) {
+        Some(&heir) => Ok(Some(heir)),
+        None => nearest_living_household(
+            &state.actors,
+            scenario.config().property.as_ref(),
+            estate,
+            |candidate| state.get(Field::LivingMembers, candidate) > 0,
+        ),
+    }
+}
+
+impl<'a> Settlement<'a> {
+    pub fn new(scenario: &'a Scenario, state: &State, requests: &[RequestWord]) -> Result<Self> {
+        let heirs = heirs(state);
+        let successors = requests
             .iter()
             .enumerate()
-            .filter(|(_, action)| *action >> 24 == 5)
-        {
-            let successor = match heirs.get(&state.actors.at(row).identity) {
-                Some(&heir) => Some(heir),
-                None => nearest_living_household(
-                    &state.actors,
-                    scenario.config().property.as_ref(),
-                    row,
-                    |candidate| state.get(Field::LivingMembers, candidate) > 0,
-                )?,
-            };
-            if let Some(successor) = successor {
-                successors.insert(row, successor);
-            }
-        }
+            .filter(|(_, request)| request.is(RequestKind::Estate))
+            .filter_map(|(estate, _)| {
+                successor(scenario, state, &heirs, estate)
+                    .map(|found| found.map(|heir| (estate, heir)))
+                    .transpose()
+            })
+            .collect::<Result<HashMap<_, _>>>()?;
         Ok(Self {
             scenario,
             successors,
@@ -127,11 +142,7 @@ impl<'a> Settlement<'a> {
             Claims::Cleared => {
                 let sites = self.sites.get_or_init(|| SettlementSites::new(state));
                 liquidate(state, sites, self.scenario, actor)?;
-                state.set(
-                    Field::EnterpriseStatus,
-                    actor,
-                    EnterpriseState::Closed as u64,
-                );
+                state.set_code(actor, EnterpriseState::Closed);
                 Ok(())
             }
         }
@@ -144,7 +155,7 @@ impl<'a> Settlement<'a> {
             state.get(Field::LivingMembers, actor),
             state.get(Field::EstateSettled, actor),
         ) {
-            (0, status) if status != EstateStatus::Transferred as u64 => {
+            (0, status) if status != u64::from(EstateStatus::Transferred) => {
                 self.settle_estate(state, actor, identity, heir)
             }
             _ => Ok(()),
@@ -162,36 +173,21 @@ impl<'a> Settlement<'a> {
             Some(_) => EstateStatus::AwaitingSettlement,
             None => EstateStatus::Unclaimed,
         };
-        state.set(Field::EstateSettled, actor, status as u64);
+        state.set(Field::EstateSettled, actor, u64::from(status));
         match (Claims::new(self.scenario, state, actor)?, heir) {
             (Claims::Cleared, Some(receiver)) => {
                 transfer_estate(state, self.scenario, actor, receiver)?;
                 state.set(
                     Field::EstateSettled,
                     actor,
-                    EstateStatus::Transferred as u64,
+                    u64::from(EstateStatus::Transferred),
                 );
                 state.set(Field::InvestmentFirm, actor, 0);
                 let successor = state.actors.at(receiver).identity;
-                for ownership in &mut state.ownership {
-                    if let Some(share) = ownership
-                        .shares
-                        .iter_mut()
-                        .find(|share| share.household == identity)
-                    {
-                        share.household = successor;
-                    }
-                    ownership
-                        .shares
-                        .sort_unstable_by_key(|share| share.household);
-                    ownership.shares.dedup_by(|later, prior| {
-                        let same = later.household == prior.household;
-                        if same {
-                            prior.units += later.units;
-                        }
-                        same
-                    });
-                }
+                state
+                    .ownership
+                    .iter_mut()
+                    .for_each(|ownership| bequeath(&mut ownership.shares, identity, successor));
                 state
                     .actors
                     .transfer_firm_ownership(actor as u32, receiver as u32);
@@ -207,39 +203,59 @@ impl<'a> Settlement<'a> {
     }
 }
 
-fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usize) -> Result<()> {
-    let shared_region = match &scenario.config().property {
-        None => true,
-        Some(property) => {
-            property.region(state.actors.at(from).position)?
-                == property.region(state.actors.at(to).position)?
-        }
-    };
-    let fields = std::iter::once(Field::Cash as usize)
-        .chain(Good::ALL.map(|good| Field::inventory(good) as usize))
-        .chain([
-            Field::Transit as usize,
-            Field::RoadFreight as usize,
-            Field::CartagePayable as usize,
-            Field::DeliveryEscrow as usize,
-            Field::LandPlots as usize,
-            Field::CropWork as usize,
-            Field::InstalledCapital as usize,
-        ])
-        .chain(TRANSIT_FIELDS..TRANSIT_FIELDS + Good::COUNT)
-        .chain(BASE_FIELDS..BASE_FIELDS + 2 * scenario.ring() * Good::COUNT)
-        .filter(|&field| {
-            shared_region || ![Field::LandPlots as usize, Field::CropWork as usize].contains(&field)
-        });
-    let count = state.actors.len();
-    for field in fields {
-        let amount = state.values[field * count + from];
-        state.values[field * count + to] = add(state.values[field * count + to], amount)?;
-        state.values[field * count + from] = 0;
+fn bequeath(shares: &mut Vec<OwnershipShare>, from: u64, to: u64) {
+    if let Some(share) = shares.iter_mut().find(|share| share.household == from) {
+        share.household = to;
     }
-    if !shared_region {
-        state.set(Field::LandPlots, from, 0);
-        state.set(Field::CropWork, from, 0);
+    shares.sort_unstable_by_key(|share| share.household);
+    shares.dedup_by(|later, prior| {
+        let same = later.household == prior.household;
+        if same {
+            prior.units += later.units;
+        }
+        same
+    });
+}
+
+#[derive(Clone, Copy)]
+enum EstateRegion {
+    Shared,
+    Separate,
+}
+
+impl EstateRegion {
+    fn of(scenario: &Scenario, state: &State, from: usize, to: usize) -> Result<Self> {
+        let shared = match &scenario.config().property {
+            None => true,
+            Some(property) => {
+                property.region(state.actors.at(from).position)?
+                    == property.region(state.actors.at(to).position)?
+            }
+        };
+        Ok(match shared {
+            true => Self::Shared,
+            false => Self::Separate,
+        })
+    }
+
+    fn transfers(self, column: StateColumn) -> bool {
+        matches!(self, Self::Shared) || !TransferableAssets::is_land(column)
+    }
+}
+
+fn transfer_estate(state: &mut State, scenario: &Scenario, from: usize, to: usize) -> Result<()> {
+    let region = EstateRegion::of(scenario, state, from, to)?;
+    TransferableAssets::estate(scenario.ring())
+        .filter(|&column| region.transfers(column))
+        .try_for_each(|column| {
+            let amount = state.get(column, from);
+            state.set(column, to, add(state.get(column, to), amount)?);
+            state.set(column, from, 0);
+            anyhow::Ok(())
+        })?;
+    match region {
+        EstateRegion::Separate => forfeit_land(state, from),
+        EstateRegion::Shared => (),
     }
     Ok(())
 }
@@ -276,6 +292,95 @@ impl SettlementSites {
     }
 }
 
+#[derive(Default)]
+struct Freight {
+    awaiting: u64,
+    payable: u64,
+    total: u64,
+}
+
+impl Freight {
+    fn recount(state: &mut State, scenario: &Scenario, actor: usize) -> Result<Self> {
+        let ring = scenario.ring();
+        let wage = u64::from(scenario.config().wage);
+        Good::ALL
+            .into_iter()
+            .try_fold(Self::default(), |freight, good| {
+                let (freight, transit) =
+                    (0..ring).try_fold((freight, 0u64), |(freight, transit), slot| {
+                        let waiting = state.get(
+                            StateColumn::Cartage {
+                                good,
+                                days: slot,
+                                ring,
+                            },
+                            actor,
+                        );
+                        let awaiting = add(freight.awaiting, waiting)?;
+                        let rate =
+                            slot as u64 * u64::from(CART_BILLABLE_MINUTES_PER_UNIT_DAY) * wage;
+                        let payable = add(freight.payable, mul(waiting, rate)?)?;
+                        let shipped = state.get(StateColumn::Shipment { good, slot, ring }, actor);
+                        let transit = add(transit, add(shipped, waiting)?)?;
+                        anyhow::Ok((
+                            Self {
+                                awaiting,
+                                payable,
+                                ..freight
+                            },
+                            transit,
+                        ))
+                    })?;
+                state.set(StateColumn::Transit(good), actor, transit);
+                Ok(Self {
+                    total: add(freight.total, transit)?,
+                    ..freight
+                })
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FreightParty {
+    Liquidating,
+    Receiving,
+}
+
+fn settle_freight(
+    state: &mut State,
+    scenario: &Scenario,
+    firm: usize,
+    receiver: usize,
+    actor: usize,
+) -> Result<()> {
+    let party = match actor == firm {
+        true => FreightParty::Liquidating,
+        false => FreightParty::Receiving,
+    };
+    let freight = Freight::recount(state, scenario, actor)?;
+    state.set(Field::Transit, actor, freight.total);
+    state.set(Field::RoadFreight, actor, freight.awaiting);
+    match party {
+        FreightParty::Liquidating => {
+            let deposit = state.get(Field::DeliveryEscrow, firm);
+            let transferred = deposit.saturating_sub(freight.payable);
+            state.set(Field::DeliveryEscrow, firm, deposit - transferred);
+            state.set(
+                Field::DeliveryEscrow,
+                receiver,
+                add(state.get(Field::DeliveryEscrow, receiver), transferred)?,
+            );
+        }
+        FreightParty::Receiving => (),
+    }
+    state.set(
+        Field::CartagePayable,
+        actor,
+        freight.payable - state.get(Field::DeliveryEscrow, actor),
+    );
+    Ok(())
+}
+
 fn liquidate(
     state: &mut State,
     sites: &SettlementSites,
@@ -287,75 +392,31 @@ fn liquidate(
         .get(&state.actors.at(firm).identity)
         .context("liquidation requires ownership")?;
     let ownership = state.ownership[*issued].clone();
-    let mut remaining = 1_000_000u64;
-    for share in ownership.shares {
-        let receiver = *sites
-            .rows
-            .get(&share.household)
-            .context("liquidation shareholder is missing")?;
-        let count = state.actors.len();
-        let fields = std::iter::once(Field::Cash as usize)
-            .chain(Good::ALL.map(|good| Field::inventory(good) as usize))
-            .chain([
-                Field::LandPlots as usize,
-                Field::CropWork as usize,
-                Field::InstalledCapital as usize,
-            ])
-            .chain(BASE_FIELDS..BASE_FIELDS + 2 * scenario.ring() * Good::COUNT);
-        for field in fields {
-            let balance = state.values[field * count + firm];
-            let amount =
-                (u128::from(balance) * u128::from(share.units) / u128::from(remaining)) as u64;
-            state.values[field * count + firm] = balance - amount;
-            state.values[field * count + receiver] =
-                add(state.values[field * count + receiver], amount)?;
-        }
-        for actor in [firm, receiver] {
-            let mut awaiting = 0;
-            let mut payable = 0;
-            let mut total = 0;
-            for good in Good::ALL {
-                let mut transit = 0;
-                for slot in 0..scenario.ring() {
-                    let coordinate = state
-                        .shipment_coordinate(good, slot, scenario.ring(), actor)
-                        .0 as usize;
-                    let waiting = state.values[coordinate + Good::COUNT * scenario.ring() * count];
-                    awaiting = add(awaiting, waiting)?;
-                    let rate = slot as u64
-                        * u64::from(CART_BILLABLE_MINUTES_PER_UNIT_DAY)
-                        * u64::from(scenario.config().wage);
-                    payable = add(payable, mul(waiting, rate)?)?;
-                    transit = add(transit, add(state.values[coordinate], waiting)?)?;
-                }
-                state.values[(TRANSIT_FIELDS + good as usize - 1) * count + actor] = transit;
-                total = add(total, transit)?;
-            }
-            state.set(Field::Transit, actor, total);
-            state.set(Field::RoadFreight, actor, awaiting);
-            if actor == firm {
-                let deposit = state.get(Field::DeliveryEscrow, firm);
-                let transferred = deposit.saturating_sub(payable);
-                state.set(Field::DeliveryEscrow, firm, deposit - transferred);
-                state.set(
-                    Field::DeliveryEscrow,
-                    receiver,
-                    add(state.get(Field::DeliveryEscrow, receiver), transferred)?,
-                );
-            }
-            state.set(
-                Field::CartagePayable,
-                actor,
-                payable - state.get(Field::DeliveryEscrow, actor),
-            );
-        }
-        remaining -= u64::from(share.units);
-    }
-    Ok(())
+    ProRata::new(&ownership.shares)
+        .remaining_floor()
+        .try_for_each(|share| {
+            let receiver = *sites
+                .rows
+                .get(&share.household)
+                .context("liquidation shareholder is missing")?;
+            TransferableAssets::liquidation(scenario.ring()).try_for_each(|column| {
+                let balance = state.get(column, firm);
+                let amount = share.portion(balance);
+                state.set(column, firm, balance - amount);
+                state.set(column, receiver, add(state.get(column, receiver), amount)?);
+                anyhow::Ok(())
+            })?;
+            [firm, receiver]
+                .into_iter()
+                .try_for_each(|actor| settle_freight(state, scenario, firm, receiver, actor))
+        })
 }
 
+const EQUITY_STAKE: u64 = 5000;
+const MAXIMUM_STAKE_UNITS: u128 = 250_000;
+
 fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usize) -> Result<()> {
-    let paid = 5000u64;
+    let paid = EQUITY_STAKE;
     let household_cash = state
         .get(Field::Cash, investor)
         .checked_sub(paid)
@@ -372,34 +433,32 @@ fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usi
         + sites
             .iter()
             .filter_map(|id| index.rows.get(id))
-            .map(|&site| {
-                let actor = state.actors.at(site);
-                u128::from(state.get(Field::Cash, site))
-                    + u128::from(state.get(Field::InstalledCapital, site)) * 100
-                    + u128::from(state.values[actor.kind as usize * state.actors.len() + site])
-                        * u128::from(state.get(Field::Price, site))
-            })
+            .map(|&site| SiteBook::read(state, site).book_value())
             .sum::<u128>();
-    let units = (u128::from(paid) * 1_000_000 / book.max(1)).clamp(1, 250_000) as u32;
+    let units = (u128::from(paid) * u128::from(SHARE_UNITS) / book.max(1))
+        .clamp(1, MAXIMUM_STAKE_UNITS) as u32;
     let owner = state.actors.at(investor).identity;
     let issued = *index
         .issued
         .get(&identity)
         .context("investment requires issued shares")?;
-    let mut combined = BTreeMap::<u64, u32>::new();
-    for share in &state.ownership[issued].shares {
-        let retained = (u64::from(share.units) * u64::from(1_000_000 - units) / 1_000_000) as u32;
-        if retained > 0 {
-            combined.insert(share.household, retained);
-        }
-    }
+    let mut combined = state.ownership[issued]
+        .shares
+        .iter()
+        .map(|share| {
+            let retained = (u64::from(share.units) * u64::from(SHARE_UNITS - units)
+                / u64::from(SHARE_UNITS)) as u32;
+            (share.household, retained)
+        })
+        .filter(|&(_, retained)| retained > 0)
+        .collect::<BTreeMap<u64, u32>>();
     *combined.entry(owner).or_default() += units;
     let allocated = combined.values().sum::<u32>();
     let founder = state
         .actors
         .at(state.actors.at(firm).owner as usize)
         .identity;
-    *combined.entry(founder).or_default() += 1_000_000 - allocated;
+    *combined.entry(founder).or_default() += SHARE_UNITS - allocated;
     if combined.get(&founder).copied().unwrap_or(0) == 0 {
         combined.insert(founder, 1);
         *combined

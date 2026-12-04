@@ -2,19 +2,18 @@ use super::{
     FreightActivity, FreightExecution, MarketReplay, MatchingState, ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
+use crate::runtime::ProfileChannel;
 use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::staple_households::{HouseholdMarketOpen, STAPLE_HOUSEHOLDS_PROFILE},
+        market::staple_households::HouseholdMarketOpen,
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
+    gpu::control::ControlWords,
     settlement,
-    storage::{
-        flags::{CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultFlags},
-        layout::WORD_BYTES,
-    },
+    storage::flags::{CONTROL_WORDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -25,9 +24,13 @@ impl ProvisionMarket {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        simulation.provisioning = self.provisioning;
+        simulation.modes.provisioning = self.provisioning;
         let market = self.market;
-        if simulation.observes_staple_requests(market) && self.provisioning != Provisioning::Choice
+        let observes = simulation.observes_staple_requests(market);
+        if let (
+            true,
+            Provisioning::Standard | Provisioning::Minimum | Provisioning::Nonfuel { .. },
+        ) = (observes, self.provisioning)
         {
             simulation.clear_staple_observations();
         }
@@ -35,39 +38,30 @@ impl ProvisionMarket {
             Market::Household => simulation.clear_bread_orders(trace, evidence)?,
             _ => self.clear_rounds(simulation, trace, evidence)?,
         }
-        if simulation.observes_staple_requests(market) && self.provisioning != Provisioning::Minimum
+        if let (
+            true,
+            Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
+        ) = (observes, self.provisioning)
         {
             simulation.publish_staple_observations();
         }
-        let parameters = simulation.parameters(
-            Phase::ProvisionPurchase,
-            market,
-            0,
-            simulation.metadata.actors.len(),
-        )?;
-        simulation.feedback_operation(
-            EconomyStage::RetailOrders,
-            simulation.metadata.actors.len() - simulation.config.first_firm as usize,
-            &parameters,
-        );
-        simulation.matching_round = MATCHING_ROUNDS - 1;
+        simulation.retail_feedback(market)?;
+        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
         if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) =
             (market, simulation.scenario.config().rent, self.provisioning)
         {
-            let parameters = simulation.parameters(
-                Phase::ProvisionPurchase,
-                market,
-                0,
-                simulation.metadata.actors.len(),
-            )?;
-            simulation.economy(
+            let parameters = simulation.provision_parameters(market)?;
+            simulation.run_stage(
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
                 &parameters,
-                &simulation.work.proposals,
+                &simulation.market.work.proposals,
             );
             #[cfg(test)]
-            if !matches!(simulation.market_execution, super::MarketExecution::Grouped) {
+            if !matches!(
+                simulation.modes.market_execution,
+                super::MarketExecution::Grouped
+            ) {
                 simulation.fault_check()?;
             }
         }
@@ -81,15 +75,16 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
-        if market == Market::Input(Good::Flour)
-            && simulation.market_profiling("BAD_ECON_PROFILE_STAPLE_PROCUREMENT")
-        {
+        if let (Market::Input(Good::Flour), true) = (
+            market,
+            simulation.profiling(ProfileChannel::StapleProcurement),
+        ) {
             simulation.report_bakery_flour_demand()?;
         }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
         use economy::market::search::diagnostics::Procurement;
-        simulation.procurement_profile = match market {
-            Market::Input(_) if simulation.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") => {
+        simulation.market.procurement_profile = match market {
+            Market::Input(_) if simulation.profiling(ProfileChannel::Commercial) => {
                 Some(Procurement::new(simulation))
             }
             _ => None,
@@ -103,30 +98,30 @@ impl ProvisionMarket {
                     Market::Consumer(Good::Coal | Good::Wood),
                     true,
                 ) => {
-                    simulation.matching_round = round;
-                    simulation.market(market, Phase::ProvisionPurchase, trace, evidence)
+                    simulation.clock.matching_round = round;
+                    simulation.run_market(market, Phase::ProvisionPurchase, trace, evidence)
                 }
                 (MatchingState::DeviceInput { capacity }, _, _, _) => {
-                    simulation.matching_round = round;
+                    simulation.clock.matching_round = round;
                     simulation.continue_input(market, capacity)
                 }
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
-        if self.provisioning == Provisioning::Standard
-            && matches!(simulation.market_execution, super::MarketExecution::Grouped)
+        if let (Provisioning::Standard, super::MarketExecution::Grouped) =
+            (self.provisioning, simulation.modes.market_execution)
         {
             let recovery = economy::market::search::exchange::SellerRecovery::for_market(
-                simulation.config.commercial_networks,
+                simulation.economy.config.commercial_networks,
                 market,
                 rounds,
             );
             let measure = recovery == economy::market::search::exchange::SellerRecovery::Collect
-                && simulation.market_profiling("BAD_ECON_PROFILE_RECOVERY");
+                && simulation.profiling(ProfileChannel::Recovery);
             let buyers = recovery.prepare(simulation)?;
             let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
-                simulation.matching_round = rounds;
+                simulation.clock.matching_round = rounds;
                 simulation.clear_device_market(
                     market,
                     Phase::ProvisionPurchase,
@@ -138,7 +133,7 @@ impl ProvisionMarket {
             if let Some(start) = start {
                 eprintln!(
                     "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={}",
-                    simulation.day + 1,
+                    simulation.clock.day + 1,
                     match buyers {
                         0 => 0,
                         _ => start.elapsed().as_nanos(),
@@ -147,9 +142,9 @@ impl ProvisionMarket {
             }
         }
         if let (Some(profile), Market::Input(good)) =
-            (simulation.procurement_profile.take(), market)
+            (simulation.market.procurement_profile.take(), market)
         {
-            simulation.readback_bytes += profile.report(simulation, good)?.readback_bytes;
+            profile.report(simulation, good)?;
         }
         Ok(())
     }
@@ -158,9 +153,9 @@ impl ProvisionMarket {
 impl Simulation {
     fn clear_staple_observations(&self) {
         use economy::market::staple_feedback::fixed_words;
-        let actors = self.config.actors as usize;
+        let actors = self.economy.config.actors as usize;
         let reset = crate::simulation::gpu::tensor::word_slice(
-            &self.work.feedback,
+            &self.market.work.feedback,
             fixed_words(actors),
             actors + 1,
         );
@@ -168,24 +163,25 @@ impl Simulation {
     }
 
     fn publish_staple_observations(&self) {
-        use crate::simulation::system::AsBufferArg;
-        use economy::market::staple_feedback::publish_staple_observations;
-        let groups = (self.config.actors as usize)
+        use crate::simulation::system::{AsBufferArg, LaunchShape, System};
+        use economy::market::staple_feedback::{ObservationInputLaunch, PublishStapleObservations};
+        let groups = (self.economy.config.actors as usize)
             .div_ceil(self.device.workgroup as usize)
             .min(256);
-        publish_staple_observations::launch(
-            &self.device.client,
-            cubecl::CubeCount::Static(groups as u32, 1, 1),
-            cubecl::CubeDim::new_1d(self.device.workgroup),
-            self.work.feedback.buffer_arg(),
-            self.config.actors,
+        PublishStapleObservations::launch(
+            &self.device,
+            LaunchShape::groups(&self.device, groups as u32),
+            ObservationInputLaunch {
+                feedback: self.market.work.feedback.buffer_arg(),
+                actors: self.economy.config.actors,
+            },
         );
     }
 
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
-        self.matching_round = 0;
+        self.clock.matching_round = 0;
         let profile = self
-            .market_profiling(STAPLE_HOUSEHOLDS_PROFILE)
+            .profiling(ProfileChannel::StapleHouseholds)
             .then(|| HouseholdMarketOpen::capture(self))
             .transpose()?;
         let mut matching = MatchingState::Searching;
@@ -201,7 +197,7 @@ impl Simulation {
                         trace,
                         evidence,
                     )?;
-                    self.matching_round += 1;
+                    self.clock.matching_round += 1;
                     state
                 }
             };
@@ -219,8 +215,8 @@ impl Simulation {
     ) -> Result<MatchingState> {
         use crate::simulation::{
             economy::{
-                configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
-                market::orders,
+                configuration::CHECKOUT_CLOCK_START,
+                market::{CheckoutClock, orders},
                 parameters::MarketClock,
             },
             runtime::profiling::MarketProfile,
@@ -234,28 +230,33 @@ impl Simulation {
         )?;
         round.parameters.sort_count = capacity as u32;
         round.parameters.clock = MarketClock::Device;
-        let mut clock = [0u32; CHECKOUT_BATCH_ROUNDS + 1];
-        for rotation in &mut clock[1..] {
+        let mut clock = CheckoutClock {
+            cursor: 0,
+            rotations: Default::default(),
+        };
+        for rotation in &mut clock.rotations {
             *rotation = self
                 .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
                 .settlement_rotation;
-            self.matching_round += 1;
+            self.clock.matching_round += 1;
         }
         let table = crate::simulation::gpu::tensor::word_slice(
-            &self.config.market_table,
+            &self.economy.config.market_table,
             CHECKOUT_CLOCK_START,
-            clock.len(),
+            CheckoutClock::WORDS,
         );
-        self.device.write(&table, &clock);
+        self.device.write(&table, bytemuck::cast_slice(&[clock]));
         round.submit_checkout_continuation(self, queue)?;
-        let filled = self
-            .device
-            .read_range(&self.control, orders::BREAD_FILLED_WORD, 1)?;
-        self.readback_bytes += WORD_BYTES as u64;
-        Ok(match filled[0] {
-            0 => MatchingState::Exhausted,
-            _ => MatchingState::BreadOrders { capacity, queue },
-        })
+        Ok(
+            match ControlWords::single(
+                &self.device,
+                &self.economy.control,
+                orders::BREAD_FILLED_WORD,
+            )? {
+                0 => MatchingState::Exhausted,
+                _ => MatchingState::BreadOrders { capacity, queue },
+            },
+        )
     }
 
     pub(in crate::simulation) fn provision(
@@ -271,29 +272,35 @@ impl Simulation {
         commercial_stage(self, "WholesaleQuotes", || {
             economy::market::search::wholesale::publish(self.gpu())
         });
-        self.freight_activity = match self.freight_activity {
+        self.modes.freight_activity = match self.modes.freight_activity {
             #[cfg(test)]
             FreightActivity::Unconditional => FreightActivity::Unconditional,
             _ => self.measure_freight_activity()?,
         };
-        if std::env::var_os("BAD_ECON_PROFILE_GRAPHS").is_some() {
+        if ProfileChannel::Graphs.enabled() {
             eprintln!(
                 "FREIGHT_ACTIVITY {} {:?}",
-                self.day + 1,
-                self.freight_activity
+                self.clock.day + 1,
+                self.modes.freight_activity
             );
         }
-        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) =
-            (self.freight_activity, self.freight_execution, trace)
-        {
-            settlement::reserve_active_market(&self.device, &mut self.config)?;
+        if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
+            self.modes.freight_activity,
+            self.modes.freight_execution,
+            trace,
+        ) {
+            settlement::reserve_active_market(&self.device, &mut self.economy.config)?;
         }
-        let heating = self.config.heating_per_person;
-        let availability = match self.freight_activity {
+        let heating = self.economy.config.heating_per_person;
+        let availability = match self.modes.freight_activity {
             FreightActivity::Dormant => railway::RouteAvailability::Dormant,
             _ => railway::RouteAvailability::Available,
         };
-        let routing = self.config.railway.replace_route_availability(availability);
+        let routing = self
+            .economy
+            .config
+            .railway
+            .replace_route_availability(availability);
         let batches = super::batch::Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
@@ -302,16 +309,22 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(|request| match batches.action(request.market, request.provisioning) {
-                super::batch::BatchAction::Clear(batch) => batches.clear(batch, self, trace),
+            .try_for_each(|request| match batches.action(request.market) {
+                super::batch::BatchAction::Clear(batch) => {
+                    batch.clear(self, trace, request.provisioning)
+                }
                 super::batch::BatchAction::Skip => Ok(()),
                 super::batch::BatchAction::Market => request.clear(self, trace, evidence),
             });
-        self.provisioning = Provisioning::Standard;
-        if let (FreightExecution::Buffered, Trace::Discard) = (self.freight_execution, trace) {
+        self.modes.provisioning = Provisioning::Standard;
+        if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
+        {
             self.railways(RailStage::DormantDemand);
         }
-        self.config.railway.replace_route_availability(routing);
+        self.economy
+            .config
+            .railway
+            .replace_route_availability(routing);
         result?;
         let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0, 0)?;
         self.feedback_operation(
@@ -321,18 +334,17 @@ impl Simulation {
         );
         economy::transport::cartage::dispatch(
             self.gpu(),
-            &self.control,
-            self.day as u32,
+            &self.economy.control,
+            self.clock.day as u32,
             self.scenario.config().seed,
-            &self.searches.requests,
-            &self.work.proposals,
+            &self.market.searches.requests,
+            &self.market.work.proposals,
         );
         let [feedback, cartage] = self.device.read_prefixes([
-            (&self.work.feedback, FAULT_WORD + 1),
-            (&self.control, CONTROL_WORDS),
+            (&self.market.work.feedback, FAULT_WORD + 1),
+            (&self.economy.control, CONTROL_WORDS),
         ])?;
-        self.readback_bytes += ((feedback.len() + cartage.len()) * WORD_BYTES) as u64;
-        self.record_market_result(*ControlLayout::new(&cartage)?, evidence)?;
+        self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;
         let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
         faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
@@ -343,20 +355,15 @@ impl Simulation {
             ),
             false => Ok(()),
         }?;
-        self.market_replay = MarketReplay::Reusable;
+        self.modes.market_replay = MarketReplay::Reusable;
         Ok(())
     }
     fn measure_freight_activity(&mut self) -> Result<FreightActivity> {
         match self.scenario.config().railway.companies.len() {
             0 => Ok(FreightActivity::Dormant),
-            _ => {
-                let words = self.config.railway.operating_counts(&self.device)?;
-                self.readback_bytes += (words.len() * WORD_BYTES) as u64;
-                Ok(match words.into_iter().any(|word| word != 0) {
-                    true => FreightActivity::Active,
-                    false => FreightActivity::Dormant,
-                })
-            }
+            _ => Ok(FreightActivity::observed(
+                self.economy.config.railway.operating_counts(&self.device)?,
+            )),
         }
     }
 }
@@ -411,7 +418,7 @@ mod tests {
                 handling_minutes: 60,
                 units_per_shift: 1,
                 reserve_days: 3,
-                margin_per_mille: 100,
+                margin_per_mille: crate::domain::PerMille::literal(100),
             })
             .collect();
         let scenario = Scenario::new(config)?;
@@ -454,6 +461,7 @@ mod tests {
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         device.write(
             &simulation
+                .economy
                 .config
                 .portfolio_buffer(crate::simulation::CopyDirection::Save)
                 .unwrap(),
@@ -462,10 +470,10 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             count,
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
-        simulation.day = 31 - buyer as u64;
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
+        simulation.clock.day = 31 - buyer as u64;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -552,7 +560,7 @@ mod tests {
                 handling_minutes: 60,
                 units_per_shift: 1,
                 reserve_days: 3,
-                margin_per_mille: 100,
+                margin_per_mille: crate::domain::PerMille::literal(100),
             })
             .collect();
         let scenario = Scenario::new(config)?;
@@ -614,6 +622,7 @@ mod tests {
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         device.write(
             &simulation
+                .economy
                 .config
                 .portfolio_buffer(crate::simulation::CopyDirection::Save)
                 .unwrap(),
@@ -622,10 +631,10 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             actors,
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
-        simulation.day = 2;
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
+        simulation.clock.day = 2;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -685,7 +694,7 @@ mod tests {
         let scenario_households = scenario.population_rows();
         let retail = scenario.fields() - RetailAccount::FIELDS;
         for actor in 0..actors {
-            if initial.actors.at(actor).kind == 0 {
+            if initial.actors.kind(actor).is_household() {
                 initial.set(Field::Bread, actor, 0);
                 initial.set(Field::Flour, actor, 0);
                 initial.set(Field::Grain, actor, 0);
@@ -728,10 +737,10 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             actors,
-            actual.config.state_stride as usize,
+            actual.economy.config.state_stride as usize,
         ));
         for simulation in [&actual, &reference] {
-            device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+            device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
         }
         for market in [
             Market::Household,
@@ -766,12 +775,12 @@ mod tests {
             );
             assert_eq!(
                 device.read_range(
-                    &actual.work.feedback,
+                    &actual.market.work.feedback,
                     CONTROL_WORDS,
                     actors * crate::simulation::storage::layout::TICK_WORDS
                 )?,
                 device.read_range(
-                    &reference.work.feedback,
+                    &reference.market.work.feedback,
                     CONTROL_WORDS,
                     actors * crate::simulation::storage::layout::TICK_WORDS
                 )?
@@ -869,7 +878,7 @@ mod seller_feedback_canary {
                 handling_minutes: 1,
                 units_per_shift: 24,
                 reserve_days: 1,
-                margin_per_mille: 250,
+                margin_per_mille: crate::domain::PerMille::literal(250),
             })
             .collect();
         config.population = Some(Population {
@@ -920,17 +929,20 @@ mod seller_feedback_canary {
         let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &state.values,
             state.actors.len(),
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&words));
-        simulation.provisioning = Provisioning::Choice;
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
+        simulation.modes.provisioning = Provisioning::Choice;
         Ok(simulation)
     }
 
     #[test]
     fn observed_partial_bread_orders() -> Result<()> {
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
@@ -952,8 +964,11 @@ mod seller_feedback_canary {
                     (Trace::Record, MatchingState::Searching) => "traced",
                     _ => panic!("unexpected checkout flow for {trace:?}"),
                 };
-                let proposals =
-                    device.read_range(&first.work.proposals, 0, 2 * ProposalLayout::WORDS)?;
+                let proposals = device.read_range(
+                    &first.market.work.proposals,
+                    0,
+                    2 * ProposalLayout::WORDS,
+                )?;
                 let peers = [0, 1]
                     .map(|buyer| proposals[buyer * ProposalLayout::WORDS + ProposalLayout::ACTOR]);
                 assert_eq!(peers, [FIRST_STORE as u32; 2]);
@@ -967,7 +982,7 @@ mod seller_feedback_canary {
                 assert_eq!(state.get(Field::Cash, FIRST_STORE), 1000 + 10 * first_stock);
                 let cursor = CONTROL_WORDS + FIRST_STORE * TICK_WORDS;
                 assert_eq!(
-                    device.read_range(&first.work.feedback, cursor, TICK_WORDS)?,
+                    device.read_range(&first.market.work.feedback, cursor, TICK_WORDS)?,
                     [0, 0]
                 );
                 eprintln!(
@@ -1032,7 +1047,10 @@ mod seller_feedback_canary {
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         for trace in [Trace::Discard, Trace::Record] {
             let mut simulation = fixture(&device, Case::AlternateStore)?;
             let mut initial = simulation.download()?;
@@ -1057,9 +1075,9 @@ mod seller_feedback_canary {
             let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
                 &initial.values,
                 count,
-                simulation.config.state_stride as usize,
+                simulation.economy.config.state_stride as usize,
             ));
-            device.write(&simulation.state, bytemuck::cast_slice(&words));
+            device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
             ProvisionMarket {
                 market: Market::Input(Good::Flour),
                 provisioning: Provisioning::Standard,
@@ -1087,16 +1105,19 @@ mod seller_feedback_canary {
     fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
         use crate::simulation::economy::market::staple_feedback::{RECORD_WORDS, fixed_words};
         let device = Device::headless(64)?;
-        assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+        assert_eq!(
+            device.capabilities.backend,
+            crate::simulation::capabilities::Backend::Metal
+        );
         let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;
-        let count = actual.config.actors as usize;
+        let count = actual.economy.config.actors as usize;
         let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
-        actual.work.feedback = device.empty(minimum_capacity);
+        actual.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
         actual.advance()?;
-        assert!(actual.work.feedback.meta.num_elements() > minimum_capacity);
+        assert!(actual.market.work.feedback.meta.num_elements() > minimum_capacity);
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;
         assert!(replayed == original);
@@ -1126,27 +1147,28 @@ mod continuation {
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation
+            .economy
             .config
             .railway
             .replace_route_availability(RouteAvailability::Dormant);
-        simulation.freight_execution = FreightExecution::Buffered;
+        simulation.modes.freight_execution = FreightExecution::Buffered;
         let before = simulation.download()?;
         let capacity = before.actors.len();
-        let mut control = vec![0; simulation.control.meta.num_elements()];
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         control[orders::PREPARATION_ACTORS_WORD] = capacity as u32;
         control[INPUT_RAIL_WORD] = 1;
-        device.write(&simulation.control, &control);
-        let feedback = vec![0; simulation.work.feedback.meta.num_elements()];
-        device.write(&simulation.work.feedback, &feedback);
-        for round in 1..simulation.config.grain_rounds {
-            simulation.matching_round = round as usize;
+        device.write(&simulation.economy.control, &control);
+        let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
+        device.write(&simulation.market.work.feedback, &feedback);
+        for round in 1..simulation.economy.config.grain_rounds {
+            simulation.clock.matching_round = round as usize;
             simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
         }
-        let control = device.read(&simulation.control)?;
+        let control = device.read(&simulation.economy.control)?;
         assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
         assert_eq!(control[INPUT_RAIL_WORD], 0);
-        let actual = device.read(&simulation.work.feedback)?;
+        let actual = device.read(&simulation.market.work.feedback)?;
         assert_eq!(actual[orders::FEEDBACK_EVENTS_WORD], 0);
         assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
         assert_eq!(simulation.download()?, before);
@@ -1159,7 +1181,7 @@ mod continuation {
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario, device)?;
-        expected.freight_activity = FreightActivity::Unconditional;
+        expected.modes.freight_activity = FreightActivity::Unconditional;
         for _ in 0..2 {
             for phase in Phase::ALL {
                 if let Phase::ProvisionPurchase = phase {
@@ -1170,11 +1192,11 @@ mod continuation {
                             state.set(Field::RailOperating, firm, 0);
                         }
                         simulation.device.write(
-                            &simulation.state,
+                            &simulation.economy.state,
                             bytemuck::cast_slice(&encode(&tensor::state_values(
                                 &state.values,
                                 state.actors.len(),
-                                simulation.config.state_stride as usize,
+                                simulation.economy.config.state_stride as usize,
                             ))),
                         );
                     }
@@ -1182,12 +1204,12 @@ mod continuation {
                 actual.phase(phase, Trace::Discard)?;
                 expected.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    actual.config.railway.route_availability(),
+                    actual.economy.config.railway.route_availability(),
                     RouteAvailability::Available,
                 );
                 assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
             }
-            assert_eq!(actual.freight_activity, FreightActivity::Dormant);
+            assert_eq!(actual.modes.freight_activity, FreightActivity::Dormant);
             assert_eq!(actual.snapshot, expected.snapshot);
         }
         Ok(())
@@ -1198,8 +1220,8 @@ mod continuation {
 mod shop_knowledge {
     use super::*;
     use crate::domain::{
-        Experiment, Field, FirmSeed, HouseholdSeed, Population, Position, Scenario, ShopDiscovery,
-        State, Technique,
+        Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position, Scenario,
+        ShopDiscovery, State, Technique,
         enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
     };
     use crate::simulation::Device;
@@ -1253,7 +1275,7 @@ mod shop_knowledge {
                 handling_minutes: 1,
                 units_per_shift: 24,
                 reserve_days: 1,
-                margin_per_mille: 250,
+                margin_per_mille: PerMille::literal(250),
             })
             .collect();
         config.population = Some(Population {
@@ -1295,21 +1317,17 @@ mod shop_knowledge {
             .filter(|buyer| buyer % 2 == 0)
             .for_each(|buyer| state.set(Field::BreadShop, buyer, DEAR as u64 + 1));
         for seller in DEAR..=MIDDLE {
-            state.set(
-                Field::EnterpriseStatus,
-                seller,
-                EnterpriseState::Operating as u64,
-            );
+            state.set_code(seller, EnterpriseState::Operating);
             state.set(Field::RetailOpen, seller, 24);
         }
         let mut simulation = Simulation::new(scenario, device.clone())?;
         let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &state.values,
             state.actors.len(),
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&words));
-        simulation.provisioning = Provisioning::Choice;
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
+        simulation.modes.provisioning = Provisioning::Choice;
         Ok(simulation)
     }
 

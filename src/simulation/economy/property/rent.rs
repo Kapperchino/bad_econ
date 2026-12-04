@@ -1,4 +1,4 @@
-use crate::domain::{FIRM_RENT_GRACE_DAYS, HousingState, enterprise::EnterpriseState};
+use crate::domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
 use crate::simulation::economy::*;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -47,10 +47,7 @@ pub(in crate::simulation::economy) fn collect(
 ) {
     let config = economy.ledger.config;
     if actor < config.actors {
-        let household = economy
-            .actors
-            .kind(actor)
-            .is(comptime!(ActorKind::Household));
+        let household = economy.actors.kind(actor).is_household();
         let selected = match tenants {
             Tenants::Households => household,
             Tenants::Firms => !household,
@@ -69,17 +66,19 @@ pub(in crate::simulation::economy) fn collect(
                 quote = household_quote(&economy.ledger, actor);
             }
             let mut daily = match economy.actors.kind(actor).bits() {
-                ActorKind::HOUSEHOLD_BITS => select(
+                ActorKind::HOUSEHOLD_WORD => select(
                     economy.ledger.number(Field::LivingMembers, actor) > 0
                         && economy.ledger.number(Field::LandPlots, actor) == 0,
                     times32(quote, units),
                     zero(),
                 ),
                 _ => select(
-                    economy.ledger.number(Field::EnterpriseStatus, actor)
-                        < comptime!(EnterpriseState::Liquidating as u32),
+                    economy
+                        .ledger
+                        .code::<EnterpriseState>(actor)
+                        .before(EnterpriseState::Liquidating),
                     select(
-                        economy.actors.kind(actor).bits() == comptime!(Good::Housing as u32),
+                        economy.actors.kind(actor).produces(Good::Housing),
                         zero(),
                         ticks(config.firm_rent, 0),
                     ),
@@ -100,7 +99,7 @@ pub(in crate::simulation::economy) fn collect(
                 );
                 let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
                 let mut funded = uncommitted;
-                if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
+                if comptime!(config.food_income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent
                 {
                     let next_order = times(
@@ -114,19 +113,13 @@ pub(in crate::simulation::economy) fn collect(
                         maximum(base_rent, positive(uncommitted, next_order)),
                     );
                 }
-                let food = plus(
-                    ledger.value(Field::Bread, actor),
-                    ledger.value_at(
-                        TRANSIT_FIELDS as u32 + comptime!(Good::Bread as u32) - 1,
-                        actor,
-                    ),
-                );
+                let food = ledger.stock_with_transit(good_word(Good::Bread), actor);
                 available = select(lt(food.record(control), reserve), zero(), funded);
             }
             available = select(assigned, available, zero());
             let mut housing = 0u32;
             if comptime!(tenants == Tenants::Households) {
-                let previous = economy.ledger.number(Field::HousingStatus, actor);
+                let previous = economy.ledger.code::<HousingState>(actor);
                 let supplied = config.rental_businesses == 0
                     || economy.ledger.number(Field::HousingAvailable, actor) > 0;
                 let exempt = config.household_rent == 0
@@ -135,14 +128,14 @@ pub(in crate::simulation::economy) fn collect(
                 let sheltered = exempt
                     || (assigned
                         && supplied
-                        && (previous == comptime!(HousingState::Housed as u32)
-                            || !lt(available, obligation)));
+                        && (previous.is(HousingState::Housed) || !lt(available, obligation)));
                 daily = select(sheltered, daily, zero());
-                housing = select(
+                housing = Code::<HousingState>::select(
                     sheltered,
-                    comptime!(HousingState::Housed as u32),
-                    comptime!(HousingState::Homeless as u32),
-                );
+                    Code::<HousingState>::of(HousingState::Housed),
+                    Code::<HousingState>::of(HousingState::Homeless),
+                )
+                .bits();
             }
             let due = plus(arrears, daily).record(control);
             let paid = minimum(available, due);
@@ -156,10 +149,13 @@ pub(in crate::simulation::economy) fn collect(
                         && economy.ledger.number(Field::HousingAvailable, actor)
                             < consumption::consumers(&economy.ledger, actor);
                     let evicted = partial || (charged && !equal(remaining, zero()));
-                    economy.ledger.set_number(
-                        Field::HousingStatus,
+                    economy.ledger.set_code(
                         actor,
-                        select(evicted, comptime!(HousingState::Homeless as u32), housing),
+                        Code::<HousingState>::select(
+                            evicted,
+                            Code::<HousingState>::of(HousingState::Homeless),
+                            Code::<HousingState>::load(housing),
+                        ),
                     );
                 }
                 Tenants::Firms => {
@@ -169,10 +165,13 @@ pub(in crate::simulation::economy) fn collect(
                         0,
                         min(previous + 1, FIRM_RENT_GRACE_DAYS),
                     );
-                    let status = economy.ledger.number(Field::EnterpriseStatus, actor);
+                    let status = economy.ledger.code::<EnterpriseState>(actor).bits();
                     let next = select(
                         days == FIRM_RENT_GRACE_DAYS,
-                        max(status, comptime!(EnterpriseState::Liquidating as u32)),
+                        max(
+                            status,
+                            code_word::<EnterpriseState>(EnterpriseState::Liquidating),
+                        ),
                         status,
                     );
                     economy
@@ -180,7 +179,7 @@ pub(in crate::simulation::economy) fn collect(
                         .set_number(Field::RentOverdueDays, actor, days);
                     economy
                         .ledger
-                        .set_number(Field::EnterpriseStatus, actor, next);
+                        .set_code(actor, Code::<EnterpriseState>::load(next));
                 }
             }
             let treasury =
@@ -199,24 +198,41 @@ pub(in crate::simulation::economy) fn collect(
 mod tests {
     use super::*;
     use crate::domain::{Experiment, RentPolicy, Scenario};
-    use crate::simulation::{decode, economy::configuration::Configuration, encode, tests::device};
+    use crate::simulation::{
+        decode,
+        economy::configuration::Configuration,
+        encode,
+        gpu::control::ControlBuffer,
+        system::{Kernel, LaunchShape, System},
+        tests::device,
+    };
     use anyhow::Result;
 
-    #[cube(launch)]
-    fn collect_rent(
-        state: &mut [u32],
-        actors: &[u32],
-        config: &EconomyConfig,
-        control: &[Atomic<u32>],
-    ) {
-        let mut economy = EconomyView::new(state, actors, config);
-        collect(&mut economy, control, ABSOLUTE_POS as u32, Tenants::Firms);
-        collect(
-            &mut economy,
-            control,
-            ABSOLUTE_POS as u32,
-            Tenants::Households,
-        );
+    #[derive(CubeType, CubeLaunch)]
+    struct RentInput {
+        state: Box<[u32]>,
+        actors: Box<[u32]>,
+        config: EconomyConfig,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    struct RentCollection;
+
+    #[cube]
+    impl Kernel for RentCollection {
+        type Input = RentInput;
+
+        fn execute(mut input: RentInput) {
+            let control: &[Atomic<u32>] = &input.control;
+            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+            collect(&mut economy, control, ABSOLUTE_POS as u32, Tenants::Firms);
+            collect(
+                &mut economy,
+                control,
+                ABSOLUTE_POS as u32,
+                Tenants::Households,
+            );
+        }
     }
 
     struct TenantCase {
@@ -270,21 +286,25 @@ mod tests {
             .map(|actor| ActorLayout::new(&actor, &scenario))
             .collect::<ActorMetadataRows>();
         let actors = device.tensor(&metadata.words());
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        collect_rent::launch(
-            &device.client,
-            device.count(initial.actors.len()),
-            CubeDim::new_1d(workgroup),
-            state.buffer_arg(),
-            actors.into_buffer_arg(),
-            config.launch(),
-            control.buffer_arg(),
+        let control = ControlBuffer::new(&device);
+        RentCollection::launch(
+            &device,
+            LaunchShape::new(
+                device.count(initial.actors.len()),
+                CubeDim::new_1d(workgroup),
+            ),
+            RentInputLaunch {
+                state: state.buffer_arg(),
+                actors: actors.into_buffer_arg(),
+                config: config.launch(),
+                control: control.tensor().buffer_arg(),
+            },
         );
         initial.values = decode(&device.read(&state)?);
         assert_eq!(initial.get(Field::Cash, tenant), bread_cash + freight);
         assert_eq!(initial.get(Field::RentPending, tenant), 8);
         assert_eq!(initial.get(Field::RentArrears, tenant), 2);
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
+        control.check(&device)?;
         Ok(())
     }
 
@@ -437,15 +457,19 @@ mod tests {
                 .map(|actor| ActorLayout::new(&actor, &scenario))
                 .collect::<ActorMetadataRows>();
             let actors = device.tensor(&metadata.words());
-            let control = device.tensor(&[0; CONTROL_WORDS]);
-            collect_rent::launch(
-                &device.client,
-                device.count(initial.actors.len()),
-                CubeDim::new_1d(workgroup),
-                state.buffer_arg(),
-                actors.into_buffer_arg(),
-                config.launch(),
-                control.buffer_arg(),
+            let control = ControlBuffer::new(&device);
+            RentCollection::launch(
+                &device,
+                LaunchShape::new(
+                    device.count(initial.actors.len()),
+                    CubeDim::new_1d(workgroup),
+                ),
+                RentInputLaunch {
+                    state: state.buffer_arg(),
+                    actors: actors.into_buffer_arg(),
+                    config: config.launch(),
+                    control: control.tensor().buffer_arg(),
+                },
             );
             let mut actual = initial.clone();
             actual.values = decode(&device.read(&state)?);
@@ -471,7 +495,7 @@ mod tests {
                 assert_eq!(actual.get(Field::HousingStatus, actor), housing as u64);
             }
             assert_eq!(actual.get(Field::RentOverdueDays, 7), 1);
-            FaultFlags::read(&device.read(&control)?)?.into_result()?;
+            control.check(&device)?;
         }
         Ok(())
     }
@@ -650,7 +674,7 @@ mod tests {
         let scenario = Scenario::new(policy)?;
         let mut initial = scenario.initial()?;
         for (actor, case) in cases.iter().enumerate() {
-            let living = u64::from(initial.actors.at(actor).kind == 0);
+            let living = u64::from(initial.actors.kind(actor).is_household());
             initial.set(Field::HousingAvailable, actor, 1);
             initial.set(Field::LivingMembers, actor, living);
             initial.set(Field::FoodNeed, actor, living);
@@ -672,15 +696,19 @@ mod tests {
                 .map(|actor| ActorLayout::new(&actor, &scenario))
                 .collect::<ActorMetadataRows>();
             let actors = device.tensor(&metadata.words());
-            let control = device.tensor(&[0; CONTROL_WORDS]);
-            collect_rent::launch(
-                &device.client,
-                device.count(initial.actors.len()),
-                CubeDim::new_1d(workgroup),
-                state.buffer_arg(),
-                actors.into_buffer_arg(),
-                config.launch(),
-                control.buffer_arg(),
+            let control = ControlBuffer::new(&device);
+            RentCollection::launch(
+                &device,
+                LaunchShape::new(
+                    device.count(initial.actors.len()),
+                    CubeDim::new_1d(workgroup),
+                ),
+                RentInputLaunch {
+                    state: state.buffer_arg(),
+                    actors: actors.into_buffer_arg(),
+                    config: config.launch(),
+                    control: control.tensor().buffer_arg(),
+                },
             );
             let mut actual = initial.clone();
             actual.values = decode(&device.read(&state)?);
@@ -716,7 +744,7 @@ mod tests {
                     "actor {actor}"
                 );
             }
-            FaultFlags::read(&device.read(&control)?)?.into_result()?;
+            control.check(&device)?;
         }
         Ok(())
     }

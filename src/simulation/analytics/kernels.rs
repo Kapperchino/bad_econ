@@ -1,11 +1,67 @@
-use crate::simulation::storage::flags::{FaultFlags, KernelFaults};
+use crate::domain::codes::word_codes;
+use crate::ledger::TickLayout;
+use crate::simulation::storage::{
+    codes::{Code, code_word},
+    flags::{FaultFlags, KernelFaults, PROGRESS_WORD},
+    layout::{HIGH_WORD, LOW_WORD},
+    rows::word_layout,
+};
 use cubecl::prelude::*;
 
 pub const ENTRY_WORDS: usize = 3;
-pub const AVAILABLE: u32 = 1;
-pub const INADMISSIBLE: u32 = 2;
-pub const UNRESOLVED: u32 = 3;
-pub const INAPPLICABLE: u32 = 4;
+pub(super) const STATUS_WORD: usize = PROGRESS_WORD;
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AnalyticStatus {
+    Unflagged = 0,
+    Available = 1,
+    Inadmissible = 2,
+    Unresolved = 3,
+    Inapplicable = 4,
+}
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReciprocalStatus {
+    Defined = 0,
+    Inapplicable = 1,
+    Unresolved = 2,
+}
+}
+
+word_layout!(pub(super) struct SignedWords {
+    sign: u32 => SIGN,
+    magnitude: TickLayout => MAGNITUDE,
+});
+
+word_layout!(pub(super) struct SignedIntervalWords {
+    lower: SignedWords => LOWER,
+    upper: SignedWords => UPPER,
+});
+
+const _: () = assert!(SignedIntervalWords::UPPER == SignedWords::WORDS);
+
+word_layout!(pub(super) struct ComparisonWords {
+    surplus: SignedIntervalWords => SURPLUS,
+    rate: SignedIntervalWords => RATE,
+});
+
+#[cube]
+pub(super) fn status_code(#[comptime] status: AnalyticStatus) -> u32 {
+    code_word::<AnalyticStatus>(status)
+}
+
+#[cube]
+pub(super) fn report_status(control: &[Atomic<u32>], #[comptime] status: AnalyticStatus) {
+    control[STATUS_WORD].store(status_code(status));
+}
+
+#[cube]
+pub(super) fn reported_status(control: &[Atomic<u32>]) -> Code<AnalyticStatus> {
+    Code::<AnalyticStatus>::load(control[STATUS_WORD].load())
+}
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct Bounds {
@@ -134,9 +190,10 @@ impl<'a> SignedBoundsWriter<'a> {
             Rounding::Upper => f32::ceil(left - right),
         };
         let magnitude = u64::cast_from(checked(f32::abs(difference), self.control));
-        self.output[offset] = u32::cast_from(difference < 0.0);
-        self.output[offset + 1] = magnitude as u32;
-        self.output[offset + 2] = (magnitude >> 32) as u32;
+        self.output[offset + SignedWords::SIGN] = u32::cast_from(difference < 0.0);
+        self.output[offset + comptime!(SignedWords::MAGNITUDE + LOW_WORD)] = magnitude as u32;
+        self.output[offset + comptime!(SignedWords::MAGNITUDE + HIGH_WORD)] =
+            (magnitude >> 32) as u32;
     }
 }
 

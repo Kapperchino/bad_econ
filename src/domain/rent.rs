@@ -1,31 +1,31 @@
+use super::Field;
+use super::codes::{StateCode, word_codes};
+use super::policy::policy_document;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 pub const FIRM_RENT_GRACE_DAYS: u32 = 30;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum HousingState {
     #[default]
-    Housed,
-    Homeless,
+    Housed = 0,
+    Homeless = 1,
+}
 }
 
-impl HousingState {
-    pub fn from_index(index: u64) -> Result<Self> {
-        match index {
-            0 => Ok(Self::Housed),
-            1 => Ok(Self::Homeless),
-            _ => Err(anyhow!("unknown housing state {index}")),
-        }
+impl StateCode for HousingState {
+    const FIELD: Field = Field::HousingStatus;
+}
+
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "RentDocument")]
+    pub struct RentPolicy from #[serde(deny_unknown_fields)] RentDocument {
+        pub household_daily: u32,
+        pub firm_daily: u32,
     }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RentPolicy {
-    pub household_daily: u32,
-    pub firm_daily: u32,
 }
 
 impl Default for RentPolicy {
@@ -37,8 +37,11 @@ impl Default for RentPolicy {
     }
 }
 
-impl RentPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
+impl TryFrom<RentDocument> for RentPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: RentDocument) -> Result<Self> {
+        let policy = document.policy();
         match [policy.household_daily, policy.firm_daily]
             .into_iter()
             .all(|amount| amount <= 1_000_000)

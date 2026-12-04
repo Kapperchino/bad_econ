@@ -1,5 +1,8 @@
 use super::commit::{RegistryAudit, apply_records, newborn_count};
-use super::{self as registry, records::PendingRecord, settlement::SettlementBatch};
+use super::{
+    self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
+};
+use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::{
     Simulation,
     economy::{self, configuration, transport::railway::Network},
@@ -7,8 +10,7 @@ use crate::simulation::{
     gpu::tensor,
     runtime::profiling,
 };
-use anyhow::{Context, Result, anyhow};
-use std::time::Instant;
+use anyhow::{Context, Result};
 
 struct RegistryBindings {
     rows: Option<crate::domain::ActorRows>,
@@ -24,8 +26,8 @@ impl RegistryBindings {
         Self {
             rows: rows.map(|rows| std::mem::replace(&mut simulation.metadata.actors, rows)),
             buffers: registry::RegistryBuffers {
-                actors: std::mem::replace(&mut simulation.actors, buffers.actors),
-                spatial: std::mem::replace(&mut simulation.spatial, buffers.spatial),
+                actors: std::mem::replace(&mut simulation.economy.actors, buffers.actors),
+                spatial: std::mem::replace(&mut simulation.economy.spatial, buffers.spatial),
             },
         }
     }
@@ -37,16 +39,16 @@ impl RegistryBindings {
                 *current = previous;
             }
         };
-        reused(&mut simulation.actors, self.buffers.actors);
-        reused(&mut simulation.spatial, self.buffers.spatial);
+        reused(&mut simulation.economy.actors, self.buffers.actors);
+        reused(&mut simulation.economy.spatial, self.buffers.spatial);
     }
 
     fn restore(self, simulation: &mut Simulation) {
         if let Some(rows) = self.rows {
             simulation.metadata.actors = rows;
         }
-        simulation.actors = self.buffers.actors;
-        simulation.spatial = self.buffers.spatial;
+        simulation.economy.actors = self.buffers.actors;
+        simulation.economy.spatial = self.buffers.spatial;
     }
 }
 
@@ -76,21 +78,15 @@ impl SettlementRuntimes {
     ) -> Result<Self> {
         let mut staged = None;
         let mut metadata = || simulation.metadata.clone();
-        let management = match batch.owners.is_empty() {
-            false => {
-                let actors = plan
-                    .actors
-                    .get_or_insert_with(|| simulation.metadata.actors.clone());
-                batch.update_owners(actors);
-                let state = staged.get_or_insert_with(&mut metadata);
-                state.actors.clone_from(actors);
-                Some(management::EnterpriseManagement::new(
-                    &simulation.device,
-                    state,
-                ))
-            }
-            true => None,
-        };
+        let management = (!batch.owners.is_empty()).then(|| {
+            let actors = plan
+                .actors
+                .get_or_insert_with(|| simulation.metadata.actors.clone());
+            batch.update_owners(actors);
+            let state = staged.get_or_insert_with(&mut metadata);
+            state.actors.clone_from(actors);
+            management::EnterpriseManagement::new(&simulation.device, state)
+        });
         let ownership = batch
             .ownership
             .as_ref()
@@ -107,10 +103,11 @@ impl SettlementRuntimes {
             .map(|companies| {
                 let state = staged.get_or_insert_with(&mut metadata);
                 state.companies.clone_from(companies);
-                simulation
-                    .config
-                    .railway
-                    .updated(&simulation.device, &simulation.scenario, state)
+                simulation.economy.config.railway.updated(
+                    &simulation.device,
+                    &simulation.scenario,
+                    state,
+                )
             });
         Ok(Self {
             management,
@@ -121,13 +118,13 @@ impl SettlementRuntimes {
 
     fn commit(self, simulation: &mut Simulation) {
         if let Some(ownership) = self.ownership {
-            simulation.ownership = Some(ownership);
+            simulation.runtimes.ownership = Some(ownership);
         }
         if let Some(management) = self.management {
-            simulation.management = management;
+            simulation.runtimes.management = management;
         }
         if let Some(railway) = self.railway {
-            simulation.config.railway = railway;
+            simulation.economy.config.railway = railway;
         }
     }
 }
@@ -147,14 +144,14 @@ impl Simulation {
         births: &[PendingRecord],
         audit: RegistryAudit,
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
             &self.scenario,
             &self.metadata,
-            &self.state,
+            &self.economy.state,
             births,
-            self.day,
+            self.clock.day,
             &plan.migrations,
         )?;
         checkpoint("RegistrySettlement");
@@ -177,47 +174,44 @@ impl Simulation {
         let producer_orders = plan
             .changes
             .iter()
-            .any(|record| record.request >> 24 == 3 && rows.at(record.actor as usize).kind > 0)
+            .any(|record| {
+                record.request.is(RequestKind::Arrive) && rows.is_firm(record.actor as usize)
+            })
             .then(|| {
                 economy::market::farm_offers::CommercialOrders::new(
                     &self.device,
                     rows,
-                    self.config.map_size,
-                    self.config.commercial_networks,
-                    &self.config.broker_directory,
+                    self.economy.config.map_size,
+                    self.economy.config.commercial_networks,
+                    &self.economy.config.broker_directory,
                 )
             });
         let spatial = match plan.transition {
             registry::RegistryTransition::Migration => plan.migrate_spatial(self, rows),
-            _ => self.spatial.clone(),
+            _ => self.economy.spatial.clone(),
         };
         let buffers = registry::RegistryBuffers {
             actors: plan.patch_actors(
                 self,
-                &self.actors,
+                &self.economy.actors,
                 rows,
-                &self.enterprise_requests,
+                &self.runtimes.enterprise_requests,
                 settlement.as_ref(),
             ),
             spatial,
         };
         checkpoint("RegistryBuffers");
-        match self.device.reclaim_memory(0)?.bytes_reserved <= self.device.memory_budget.bytes() {
-            true => (),
-            false => Err(anyhow!(
-                "registry capacity exhausted while preparing GPU transitions"
-            ))?,
-        }
-        self.device.clear_except_fault(&self.control);
+        self.device
+            .admit("registry capacity while preparing GPU transitions", 0)?;
+        self.device.clear_except_fault(&self.economy.control);
         apply_records(
             self.gpu(),
             settlement.as_ref(),
-            &self.enterprise_requests,
-            &self.work.scratch,
-            &self.control,
-            self.day as u32,
+            &self.runtimes.enterprise_requests,
+            &self.market.work.scratch,
+            &self.economy.control,
+            self.clock.day as u32,
         );
-        self.readback_bytes += settlement.as_ref().map_or(0, |batch| batch.readback_bytes);
         checkpoint("RegistryApply");
         let population = grown
             .as_ref()
@@ -225,23 +219,17 @@ impl Simulation {
             .transpose();
         checkpoint("RegistryPopulation");
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
-        let rings = match (audit, &settlement) {
-            #[cfg(test)]
-            (RegistryAudit::Full, _) => economy::accounting::audit::RingValidation::All,
-            (RegistryAudit::Validated, Some(batch)) => {
-                economy::accounting::audit::RingValidation::Selected(batch.indices())
-            }
-            (RegistryAudit::Validated, None) => {
-                economy::accounting::audit::RingValidation::Unchanged
-            }
-        };
+        let rings = audit.rings(None, settlement.as_ref());
         let registry_observation = economy::accounting::audit::RegistryObservation::new(
             audit,
             births,
             settlement.as_ref(),
         );
-        if std::env::var_os("BAD_ECON_PROFILE_REGISTRY").is_some() {
-            eprintln!("REGISTRY {} Observation {registry_observation:?}", self.day);
+        if ProfileChannel::Registry.enabled() {
+            eprintln!(
+                "REGISTRY {} Observation {registry_observation:?}",
+                self.clock.day
+            );
         }
         let observation = population
             .and_then(|population| {
@@ -261,14 +249,9 @@ impl Simulation {
                 })
             })
             .and_then(|observation| {
-                match self.device.reclaim_memory(0)?.bytes_reserved
-                    <= self.device.memory_budget.bytes()
-                {
-                    true => Ok(observation),
-                    false => Err(anyhow!(
-                        "registry capacity exhausted while auditing GPU transitions"
-                    )),
-                }
+                self.device
+                    .admit("registry capacity while auditing GPU transitions", 0)?;
+                Ok(observation)
             });
         checkpoint("RegistryObservation");
         match observation {
@@ -276,8 +259,8 @@ impl Simulation {
                 match (
                     &runtimes.management,
                     plan.transition,
-                    self.config.property_mode,
-                    self.config.rental_businesses,
+                    self.economy.config.property_mode,
+                    self.economy.config.rental_businesses,
                 ) {
                     (Some(_), _, _, _)
                     | (
@@ -287,27 +270,24 @@ impl Simulation {
                         _,
                     )
                     | (_, registry::RegistryTransition::Migration, _, 1..) => {
-                        let started = Instant::now();
-                        self.config.update_rentals(
+                        let timer = StageTimer::start(ProfileChannel::Stages);
+                        self.economy.config.update_rentals(
                             &self.device,
                             &self.scenario,
                             &self.metadata,
                             plan.changed_rentals(settlement.as_ref()),
                         );
-                        if std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some() {
-                            eprintln!(
-                                "CONFIG {} {:.3}",
-                                self.day,
-                                started.elapsed().as_secs_f64() * 1000.0
-                            );
-                        }
+                        timer.report(format_args!("CONFIG {}", self.clock.day));
                     }
                     _ => (),
                 }
                 if let Some(market) = producer_orders {
-                    self.config.producer_orders = market;
-                    self.config
-                        .relocate_brokers(&self.device, &self.scenario, &self.metadata);
+                    self.economy.config.producer_orders = market;
+                    self.economy.config.relocate_brokers(
+                        &self.device,
+                        &self.scenario,
+                        &self.metadata,
+                    );
                 }
                 runtimes.commit(self);
                 if let Some(companies) =
@@ -319,10 +299,10 @@ impl Simulation {
                     self.metadata.ownership = ownership;
                 }
                 if let Some(grown) = grown {
-                    self.demography = grown;
+                    self.runtimes.demography = grown;
                 }
                 self.metadata.next_identity = next_identity;
-                self.migrations = plan.migrations;
+                self.runtimes.migrations = plan.migrations;
                 self.snapshot = snapshot;
                 bindings.commit(self);
                 Ok(())

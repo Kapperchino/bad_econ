@@ -1,9 +1,5 @@
 use crate::domain::*;
-use crate::simulation::{
-    Simulation, decode,
-    economy::EconomyStage,
-    storage::layout::{TICK_BYTES, TICK_WORDS},
-};
+use crate::simulation::{Simulation, decode, economy::EconomyStage, storage::layout::TICK_WORDS};
 use anyhow::Result;
 
 impl Simulation {
@@ -22,22 +18,21 @@ impl Simulation {
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let index = request.row(&self.metadata.actors)?;
         let parameters = self.parameters(Phase::Audit, Market::Labor, index, 1)?;
-        self.economy(
+        self.run_stage(
             EconomyStage::Inspect,
             self.scenario.fields(),
             &parameters,
-            &self.summary,
+            &self.observation.summary,
         );
         let values = decode(&self.device.read_range(
-            &self.summary,
+            &self.observation.summary,
             0,
             self.scenario.fields() * TICK_WORDS,
         )?);
-        self.readback_bytes += (values.len() * TICK_BYTES) as u64;
         Inspection::from_fields(
             &self.scenario,
             &self.metadata,
-            self.day,
+            self.clock.day,
             self.metadata.actors.at(index),
             |field| values[field as usize],
         )

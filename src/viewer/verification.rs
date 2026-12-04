@@ -2,7 +2,8 @@ use super::{
     ActorSelection, Chart, Cue, Dashboard, DashboardPage, DisplayState, Launch, Period,
     SeriesSelection, Speed, UiAction, atlas, companies, feedback,
     graph::{HoverDot, PLOT_MARGIN},
-    model, presentation,
+    model::{self, Reading},
+    presentation,
     theme::{Appearance, AppearanceSettings, Surface, Theme, Tone},
     ui,
 };
@@ -69,8 +70,8 @@ enum VerificationState {
     Start,
     AwaitReset,
     AwaitDay,
-    FeedbackFrames(u32),
-    AwaitFeedbackCapture,
+    Countdown(Countdown),
+    AwaitCapture,
     InspectHousehold,
     AwaitInspection,
     AwaitInspectionRefresh,
@@ -89,7 +90,6 @@ enum VerificationState {
     },
     AwaitCompanies,
     AwaitCompanyRanking,
-    AwaitCompanyCapture,
     LeaveCompanies,
     AwaitOverview,
     AwaitOverviewHover,
@@ -103,22 +103,61 @@ enum VerificationState {
     AwaitMenu(Chart),
     AwaitCategoryChart(Chart),
     AwaitChart(Chart),
-    Frames(u32),
-    AwaitCapture,
     AwaitPeriod(Period),
     AwaitFocus,
     AwaitAllSeries,
     AwaitPreferences,
     Resize,
-    CompactFrames(u32),
-    AwaitCompactCapture,
     AwaitLightOverride,
     AwaitDarkOverride,
     AwaitSystemSetting,
     AwaitFinalLightOverride,
-    AppearanceFrames(u32),
-    AwaitAppearanceCapture,
     Complete,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Capture {
+    StepFeedback,
+    Companies,
+    Chart,
+    Compact,
+    Light,
+}
+
+impl Capture {
+    fn take(self, commands: &mut Commands) -> VerificationState {
+        let mut screenshot = commands.spawn(Screenshot::primary_window());
+        match self {
+            Self::StepFeedback => screenshot.observe(capture_step_feedback),
+            Self::Companies => screenshot.observe(capture_companies),
+            Self::Chart => screenshot.observe(capture_verified_frame),
+            Self::Compact => screenshot.observe(capture_compact_frame),
+            Self::Light => screenshot.observe(capture_light_frame),
+        };
+        VerificationState::AwaitCapture
+    }
+
+    fn after(self, frames: u32) -> VerificationState {
+        VerificationState::Countdown(Countdown {
+            frames,
+            capture: self,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Countdown {
+    frames: u32,
+    capture: Capture,
+}
+
+impl Countdown {
+    fn tick(self, commands: &mut Commands) -> VerificationState {
+        match self.frames {
+            0 => self.capture.take(commands),
+            frames => self.capture.after(frames - 1),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug)]
 struct RetainedPresentation {
@@ -207,10 +246,10 @@ impl VerificationPresentation<'_, '_> {
             period,
             SeriesSelection::All,
         );
-        let mut points = chart.samples(&display.history, 1, 2).map(|sample| {
+        let mut points = Reading::span(&display.history, 1..=2).map(|reading| {
             Vec2::new(
-                range.day_fraction(sample.day),
-                1.0 - range.fraction(sample.values[3]) as f32,
+                range.day_fraction(reading.snapshot.day),
+                1.0 - range.fraction(farmers_without_paid_work(reading)) as f32,
             )
         });
         let from = points.next().expect("employment sample on day 1");
@@ -271,7 +310,7 @@ impl VerificationPresentation<'_, '_> {
     }
     fn grid_plots(&self, menu: model::Menu) -> impl Iterator<Item = &Children> {
         self.plots.iter().filter_map(move |(plot, node, children)| {
-            (matches!(plot, ui::Plot::Preview(chart) if chart.menu() == menu)
+            (matches!(plot, ui::Plot::Preview(chart) if chart.spec().menu == menu)
                 && node.size().min_element() > 0.0)
                 .then_some(children)
         })
@@ -330,7 +369,7 @@ fn verify(
     mut appearances: MessageWriter<WindowThemeChanged>,
 ) {
     if let Some(dashboard) = dashboard {
-        let display = dashboard.data.lock().expect("dashboard lock");
+        let display = dashboard.data.lock();
         match (
             Instant::now() >= verification.deadline,
             display.status.failed() || display.error.is_some(),
@@ -370,17 +409,9 @@ fn verify(
                     }
                     VerificationState::AwaitDay if feedback.current() == Some(Cue::Stepped) => {
                         assert_eq!(display.snapshot.day, 1);
-                        VerificationState::FeedbackFrames(6)
+                        Capture::StepFeedback.after(6)
                     }
-                    VerificationState::FeedbackFrames(0) => {
-                        commands
-                            .spawn(Screenshot::primary_window())
-                            .observe(capture_step_feedback);
-                        VerificationState::AwaitFeedbackCapture
-                    }
-                    VerificationState::FeedbackFrames(frames) => {
-                        VerificationState::FeedbackFrames(frames - 1)
-                    }
+                    VerificationState::Countdown(countdown) => countdown.tick(&mut commands),
                     VerificationState::InspectHousehold => {
                         verification.click =
                             VerificationClick::Move(UiAction::Inspect(ActorSelection::Household));
@@ -417,7 +448,7 @@ fn verify(
                         if display
                             .inspection
                             .as_ref()
-                            .is_some_and(|record| record.actor.kind > 0) =>
+                            .is_some_and(|record| record.actor.kind.is_firm()) =>
                     {
                         let identity = display.firms.last().expect("map firm").identity;
                         verification.click = VerificationClick::Move(UiAction::Inspect(
@@ -517,10 +548,7 @@ fn verify(
                             .is_some_and(|page| page.ranking == companies::Ranking::Profit)
                             && matches!(verification.click, VerificationClick::Idle) =>
                     {
-                        commands
-                            .spawn(Screenshot::primary_window())
-                            .observe(capture_companies);
-                        VerificationState::AwaitCompanyCapture
+                        Capture::Companies.take(&mut commands)
                     }
                     VerificationState::LeaveCompanies => {
                         verification.click =
@@ -581,11 +609,10 @@ fn verify(
                             }
                             header => panic!("unexpected tooltip header {header:?}"),
                         };
-                        let value = Chart::Employment
-                            .samples(history, 2, 2)
+                        let value = Reading::span(history, 2..=2)
                             .next()
-                            .expect("hovered employment sample")
-                            .values[3];
+                            .map(farmers_without_paid_work)
+                            .expect("hovered employment sample");
                         assert_eq!(
                             text[1..],
                             ["Farmers without paid work", &format!("{value:.0}")]
@@ -656,12 +683,12 @@ fn verify(
                     }
                     VerificationState::AwaitMenu(chart)
                         if dashboard.page == DashboardPage::Metrics
-                            && dashboard.chart.menu() == chart.menu()
-                            && presentation.grid_ready(chart.menu())
+                            && dashboard.chart.spec().menu == chart.spec().menu
+                            && presentation.grid_ready(chart.spec().menu)
                             && matches!(verification.click, VerificationClick::Idle) =>
                     {
-                        presentation.assert_grid(chart.menu());
-                        let first = chart.menu().charts()[0];
+                        presentation.assert_grid(chart.spec().menu);
+                        let first = chart.spec().menu.charts()[0];
                         verification.click = VerificationClick::Move(UiAction::Chart(first));
                         match first == chart {
                             true => VerificationState::AwaitChart(chart),
@@ -680,15 +707,8 @@ fn verify(
                             && dashboard.chart == chart
                             && matches!(verification.click, VerificationClick::Idle) =>
                     {
-                        VerificationState::Frames(3)
+                        Capture::Chart.after(3)
                     }
-                    VerificationState::Frames(0) => {
-                        commands
-                            .spawn(Screenshot::primary_window())
-                            .observe(capture_verified_frame);
-                        VerificationState::AwaitCapture
-                    }
-                    VerificationState::Frames(frames) => VerificationState::Frames(frames - 1),
                     VerificationState::AwaitPeriod(period)
                         if dashboard.period == period
                             && matches!(verification.click, VerificationClick::Idle) =>
@@ -743,16 +763,7 @@ fn verify(
                             .1
                             .resolution
                             .set(1280.0, 800.0);
-                        VerificationState::CompactFrames(24)
-                    }
-                    VerificationState::CompactFrames(0) => {
-                        commands
-                            .spawn(Screenshot::primary_window())
-                            .observe(capture_compact_frame);
-                        VerificationState::AwaitCompactCapture
-                    }
-                    VerificationState::CompactFrames(frames) => {
-                        VerificationState::CompactFrames(frames - 1)
+                        Capture::Compact.after(24)
                     }
                     VerificationState::AwaitLightOverride
                         if presentation.appearance.selection
@@ -789,16 +800,7 @@ fn verify(
                             && matches!(verification.click, VerificationClick::Idle) =>
                     {
                         assert_eq!(*presentation.theme, Theme::Light);
-                        VerificationState::AppearanceFrames(12)
-                    }
-                    VerificationState::AppearanceFrames(0) => {
-                        commands
-                            .spawn(Screenshot::primary_window())
-                            .observe(capture_light_frame);
-                        VerificationState::AwaitAppearanceCapture
-                    }
-                    VerificationState::AppearanceFrames(frames) => {
-                        VerificationState::AppearanceFrames(frames - 1)
+                        Capture::Light.after(12)
                     }
                     state => state,
                 };
@@ -876,6 +878,15 @@ fn verify_clicks(
     };
 }
 
+fn farmers_without_paid_work(reading: Reading) -> f64 {
+    Chart::Employment
+        .spec()
+        .series()
+        .nth(3)
+        .expect("employment series")
+        .value(reading)
+}
+
 fn pointer_input(window: Entity, position: Vec2, action: PointerAction) -> PointerInput {
     let target = RenderTarget::Window(WindowRef::Entity(window))
         .normalize(Some(window))
@@ -919,13 +930,14 @@ fn capture_verified_frame(
         }
         _ => {
             let next = chart.next();
-            (verification.click, verification.state) = match next.menu() == chart.menu() {
+            let menu = next.spec().menu;
+            (verification.click, verification.state) = match menu == chart.spec().menu {
                 true => (
                     VerificationClick::Move(UiAction::Chart(next)),
                     VerificationState::AwaitChart(next),
                 ),
                 false => (
-                    VerificationClick::Move(UiAction::Menu(next.menu())),
+                    VerificationClick::Move(UiAction::Menu(menu)),
                     VerificationState::AwaitMenu(next),
                 ),
             };

@@ -1,4 +1,6 @@
 use crate::domain::{Good, Market, Phase};
+use crate::simulation::capabilities::Backend;
+use crate::simulation::system::{LaunchShape, System};
 use crate::simulation::{
     DeviceEconomy, Simulation,
     economy::{
@@ -15,12 +17,7 @@ use burn_wgpu::CubeTensor;
 
 impl Simulation {
     pub(in crate::simulation) fn gpu(&self) -> DeviceEconomy<'_> {
-        DeviceEconomy {
-            device: &self.device,
-            state: &self.state,
-            actors: &self.actors,
-            config: &self.config,
-        }
+        self.economy.view(&self.device)
     }
 
     pub(in crate::simulation) fn parameters(
@@ -30,7 +27,7 @@ impl Simulation {
         offset: usize,
         count: usize,
     ) -> Result<EconomyParameters> {
-        let day = u32::try_from(self.day).context("day identity capacity exhausted")?;
+        let day = u32::try_from(self.clock.day).context("day identity capacity exhausted")?;
         match phase {
             Phase::Audit => (),
             _ => {
@@ -45,25 +42,29 @@ impl Simulation {
             scan: parallel::ScanMode::new(&self.device),
             empty_orders: parameters::EmptyOrderMode::Settle,
             day,
-            matching_round: match self.provisioning {
-                Provisioning::Standard | Provisioning::Nonfuel { .. } => self.matching_round as u32,
+            matching_round: match self.modes.provisioning {
+                Provisioning::Standard | Provisioning::Nonfuel { .. } => {
+                    self.clock.matching_round as u32
+                }
                 Provisioning::Minimum => 0,
                 Provisioning::Choice => MATCHING_ROUNDS as u32 - 1,
             },
             settlement_rotation: (crate::arithmetic::DrawKey {
                 seed: self.scenario.config().seed,
-                day: self.day,
+                day: self.clock.day,
                 phase: phase as u32,
                 actor: 0,
-                purpose: 0x5e771e,
+                purpose: crate::arithmetic::DrawPurpose::SettlementRotation.word(),
                 index: match market != Market::Input(crate::domain::Good::Grain)
-                    || self.matching_round < MATCHING_ROUNDS
+                    || self.clock.matching_round < MATCHING_ROUNDS
                 {
                     true => {
                         u64::from(market.code()) * MATCHING_ROUNDS as u64
-                            + self.matching_round as u64
+                            + self.clock.matching_round as u64
                     }
-                    false => ((u64::from(market.code()) + 1) << 32) | self.matching_round as u64,
+                    false => {
+                        ((u64::from(market.code()) + 1) << 32) | self.clock.matching_round as u64
+                    }
                 },
             }
             .draw()
@@ -75,7 +76,7 @@ impl Simulation {
                 Market::Household => Good::Bread as u32,
                 _ => 0,
             },
-            discovery: match self.market_execution {
+            discovery: match self.modes.market_execution {
                 MarketExecution::Grouped => Discovery::Indexed,
                 #[cfg(test)]
                 MarketExecution::Original => Discovery::Original,
@@ -93,14 +94,14 @@ impl Simulation {
     pub(in crate::simulation) fn market_buffers(&self) -> EconomyBuffers<'_> {
         EconomyBuffers {
             economy: self.gpu(),
-            spatial: &self.spatial,
-            proposals: &self.work.proposals,
-            events: &self.work.scratch,
-            control: &self.control,
+            spatial: &self.economy.spatial,
+            proposals: &self.market.work.proposals,
+            events: &self.market.work.scratch,
+            control: &self.economy.control,
         }
     }
 
-    pub(in crate::simulation) fn economy(
+    pub(in crate::simulation) fn run_stage(
         &self,
         entry: EconomyStage,
         count: usize,
@@ -109,7 +110,7 @@ impl Simulation {
     ) {
         EconomyBuffers {
             proposals: output,
-            events: &self.work.events,
+            events: &self.market.work.events,
             ..self.market_buffers()
         }
         .run(entry, count, parameters);
@@ -122,26 +123,25 @@ impl Simulation {
         parameters: &EconomyParameters,
     ) {
         let spatial = match stage {
-            EconomyStage::RecordFeedback => &self.searches.requests,
-            _ => &self.spatial,
+            EconomyStage::RecordFeedback => &self.market.searches.requests,
+            _ => &self.economy.spatial,
         };
         let buffers = EconomyBuffers {
             spatial,
-            control: &self.work.feedback,
+            control: &self.market.work.feedback,
             ..self.market_buffers()
         };
-        match (stage, parameters.discovery, &self.device.cube, count) {
-            (
-                EconomyStage::RecordFeedback,
-                Discovery::Indexed,
-                cubecl::Device::Metal(_),
-                4096..,
-            ) => {
+        match (
+            stage,
+            parameters.discovery,
+            self.device.capabilities.backend,
+            count,
+        ) {
+            (EconomyStage::RecordFeedback, Discovery::Indexed, Backend::Metal, 4096..) => {
                 let groups = count.div_ceil(self.device.workgroup as usize).min(256);
-                crate::simulation::economy::feedback_blocks::launch(
-                    &self.device.client,
-                    cubecl::CubeCount::Static(groups as u32, 1, 1),
-                    cubecl::CubeDim::new_1d(self.device.workgroup),
+                crate::simulation::economy::FeedbackBlocks::launch(
+                    &self.device,
+                    LaunchShape::groups(&self.device, groups as u32),
                     buffers.launch_input(stage, parameters),
                 );
             }

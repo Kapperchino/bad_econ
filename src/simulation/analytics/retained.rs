@@ -6,7 +6,7 @@ impl DeviceVector {
             data: self.data.clone(),
             rows: self.length,
             columns: 1,
-            scale: 1,
+            scale: Scale::ONE,
         };
         Ok(Self {
             data: matrix
@@ -22,39 +22,25 @@ impl DeviceVector {
         reference: usize,
         scale: u32,
     ) -> Result<Diagnostic<Self>> {
-        match reference < self.length && scale > 0 {
-            false => Err(anyhow!(
-                "reciprocal reference requires an existing index and positive scale"
-            )),
+        let scale = Scale::try_from(scale)?;
+        match reference < self.length {
+            false => Err(anyhow!("reciprocal reference requires an existing index")),
             true => {
                 let output = Self::empty(device, 1);
-                let control = device.tensor(&[0; CONTROL_WORDS]);
+                let control = ControlBuffer::new(device);
                 retained_kernels::ReciprocalReference::launch_single(
                     device,
                     retained_kernels::ReciprocalInputLaunch {
                         values: self.data.buffer_arg(),
                         output: output.data.buffer_arg(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         reference: reference as u32,
-                        scale,
+                        scale: scale.get(),
                     },
                 );
-                Ok(match faults(device, &control)?[0] {
-                    0 => Diagnostic::Available(output),
-                    1 => Diagnostic::Inapplicable,
-                    _ => Diagnostic::UnresolvedAccuracy,
-                })
+                Ok(ReciprocalStatus::reported(status(device, &control)?).diagnostic(output))
             }
         }
-    }
-}
-
-impl DeviceSignedVector {
-    pub fn scale_units(&self, device: &Device, factors: &[UnitFactor]) -> Result<Self> {
-        Self::difference(
-            self.positive.scale_units(device, factors)?,
-            self.negative.scale_units(device, factors)?,
-        )
     }
 }
 
@@ -107,66 +93,28 @@ impl InventoryHorizon {
                 "inventory horizon requires one context, matching dimensions, and at most 4096 stages"
             )),
             true => {
-                let zero = DeviceVector::zeros(device, m);
-                let mut current = opening;
-                let mut actual_hours = zero.clone();
-                let mut final_and_project_hours = zero.clone();
-                let mut positive_adjustment = zero.clone();
-                let mut negative_adjustment = zero;
-                let mut physical_residuals = Vec::with_capacity(stages.len());
-                for stage in stages {
-                    let account = InventoryAccount::new(
-                        device,
-                        regime.goods,
-                        regime.direct_labor,
-                        regime.labor_requirements,
-                        InventoryFlows {
-                            opening: current,
-                            closing: stage.closing,
-                            production: stage.production,
-                            final_demand: stage.final_demand,
-                            research_inputs: stage.research_inputs,
-                            direct_research_hours: stage.direct_research_hours,
-                        },
-                    )?;
-                    actual_hours = actual_hours.add(device, &account.actual_hours)?;
-                    final_and_project_hours = final_and_project_hours.add(
-                        device,
-                        &regime
-                            .labor_requirements
-                            .apply(
-                                device,
-                                &stage.final_demand.add(device, stage.research_inputs)?,
-                            )?
-                            .add(device, stage.direct_research_hours)?,
-                    )?;
-                    positive_adjustment = positive_adjustment.add(
-                        device,
-                        &regime.labor_requirements.apply(device, stage.closing)?,
-                    )?;
-                    negative_adjustment =
-                        negative_adjustment.add(device, &account.reconciled_hours.negative)?;
-                    physical_residuals.push(account.physical_residual);
-                    current = stage.closing;
-                }
-                let terminal = regime.labor_requirements.apply(device, current)?;
+                let totals = stages.iter().try_fold(
+                    HorizonTotals::opening(device, opening, m, stages.len()),
+                    |totals, stage| totals.with_stage(device, &regime, stage),
+                )?;
+                let terminal = regime.labor_requirements.apply(device, totals.current)?;
                 let initial = regime.labor_requirements.apply(device, opening)?;
-                let output_hours = final_and_project_hours.add(device, &terminal)?;
+                let output_hours = totals.final_and_project_hours.add(device, &terminal)?;
                 let reconciled_hours =
                     DeviceSignedVector::difference(output_hours.clone(), initial.clone())?;
                 let reconciliation_residual = DeviceSignedVector::difference(
-                    actual_hours.add(device, &initial)?,
+                    totals.actual_hours.add(device, &initial)?,
                     output_hours,
                 )?;
                 Ok(Self {
                     context: regime.context,
                     stages: stages.len(),
-                    physical_residuals,
-                    actual_hours,
-                    final_and_project_hours,
+                    physical_residuals: totals.physical_residuals,
+                    actual_hours: totals.actual_hours,
+                    final_and_project_hours: totals.final_and_project_hours,
                     accumulated_stock_adjustment: DeviceSignedVector::difference(
-                        positive_adjustment,
-                        negative_adjustment,
+                        totals.positive_adjustment,
+                        totals.negative_adjustment,
                     )?,
                     terminal_stock_adjustment: DeviceSignedVector::difference(terminal, initial)?,
                     reconciled_hours,
@@ -174,6 +122,78 @@ impl InventoryHorizon {
                 })
             }
         }
+    }
+}
+
+struct HorizonTotals<'a> {
+    current: &'a DeviceVector,
+    actual_hours: DeviceVector,
+    final_and_project_hours: DeviceVector,
+    positive_adjustment: DeviceVector,
+    negative_adjustment: DeviceVector,
+    physical_residuals: Vec<DeviceSignedVector>,
+}
+
+impl<'a> HorizonTotals<'a> {
+    fn opening(device: &Device, opening: &'a DeviceVector, hours: usize, stages: usize) -> Self {
+        let zero = DeviceVector::zeros(device, hours);
+        Self {
+            current: opening,
+            actual_hours: zero.clone(),
+            final_and_project_hours: zero.clone(),
+            positive_adjustment: zero.clone(),
+            negative_adjustment: zero,
+            physical_residuals: Vec::with_capacity(stages),
+        }
+    }
+
+    fn with_stage(
+        mut self,
+        device: &Device,
+        regime: &InventoryRegime<'_>,
+        stage: &InventoryStage<'a>,
+    ) -> Result<Self> {
+        let account = InventoryAccount::new(
+            device,
+            regime.goods,
+            regime.direct_labor,
+            regime.labor_requirements,
+            InventoryFlows {
+                opening: self.current,
+                closing: stage.closing,
+                production: stage.production,
+                final_demand: stage.final_demand,
+                research_inputs: stage.research_inputs,
+                direct_research_hours: stage.direct_research_hours,
+            },
+        )?;
+        let actual_hours = self.actual_hours.add(device, &account.actual_hours)?;
+        let final_and_project_hours = self.final_and_project_hours.add(
+            device,
+            &regime
+                .labor_requirements
+                .apply(
+                    device,
+                    &stage.final_demand.add(device, stage.research_inputs)?,
+                )?
+                .add(device, stage.direct_research_hours)?,
+        )?;
+        let positive_adjustment = self.positive_adjustment.add(
+            device,
+            &regime.labor_requirements.apply(device, stage.closing)?,
+        )?;
+        let negative_adjustment = self
+            .negative_adjustment
+            .add(device, &account.reconciled_hours.negative)?;
+        self.physical_residuals.push(account.physical_residual);
+        Ok(Self {
+            current: stage.closing,
+            actual_hours,
+            final_and_project_hours,
+            positive_adjustment,
+            negative_adjustment,
+            physical_residuals: self.physical_residuals,
+        })
     }
 }
 
@@ -219,10 +239,10 @@ impl BoundaryDemandAccount {
 }
 
 pub struct AugmentedBlocks<'a> {
-    pub goods_inverse: &'a DeviceMatrix,
+    pub goods_inverse: &'a Square<DeviceMatrix>,
     pub reproduction: &'a DeviceMatrix,
     pub direct_labor: &'a DeviceMatrix,
-    pub reproduction_inverse: &'a DeviceMatrix,
+    pub reproduction_inverse: &'a Square<DeviceMatrix>,
 }
 
 pub struct AugmentedInverse {
@@ -239,26 +259,19 @@ pub struct AugmentedRequirements {
 
 impl AugmentedInverse {
     pub fn new(device: &Device, blocks: AugmentedBlocks<'_>) -> Result<Self> {
-        let admitted = blocks.goods_inverse.rows == blocks.goods_inverse.columns
-            && blocks.reproduction_inverse.rows == blocks.reproduction_inverse.columns;
-        match admitted {
-            false => Err(anyhow!("augmented inverse requires square inverse blocks")),
-            true => {
-                let labor = blocks.direct_labor.product(device, blocks.goods_inverse)?;
-                let goods_from_labor = blocks
-                    .goods_inverse
-                    .product(device, blocks.reproduction)?
-                    .product(device, blocks.reproduction_inverse)?;
-                Ok(Self {
-                    goods_from_goods: blocks
-                        .goods_inverse
-                        .add(device, &goods_from_labor.product(device, &labor)?)?,
-                    goods_from_labor,
-                    labor_from_goods: blocks.reproduction_inverse.product(device, &labor)?,
-                    labor_from_labor: blocks.reproduction_inverse.clone(),
-                })
-            }
-        }
+        let labor = blocks.direct_labor.product(device, blocks.goods_inverse)?;
+        let goods_from_labor = blocks
+            .goods_inverse
+            .product(device, blocks.reproduction)?
+            .product(device, blocks.reproduction_inverse)?;
+        Ok(Self {
+            goods_from_goods: blocks
+                .goods_inverse
+                .add(device, &goods_from_labor.product(device, &labor)?)?,
+            goods_from_labor,
+            labor_from_goods: blocks.reproduction_inverse.product(device, &labor)?,
+            labor_from_labor: blocks.reproduction_inverse.clone().into_inner(),
+        })
     }
 
     pub fn apply(
@@ -281,11 +294,8 @@ impl AugmentedInverse {
 }
 
 mod retained_kernels {
-    use super::super::kernels::{Bounds, divide_product};
-    use crate::simulation::{
-        pass::GpuPass,
-        system::{System, gpu_passes},
-    };
+    use super::super::kernels::{Bounds, ReciprocalStatus, STATUS_WORD, divide_product};
+    use crate::simulation::{storage::codes::code_word, system::Kernel};
     use cubecl::prelude::*;
 
     #[derive(CubeType, CubeLaunch)]
@@ -298,25 +308,22 @@ mod retained_kernels {
     }
 
     pub(super) struct ReciprocalReference;
-    pub(super) struct InvertReference;
-
-    impl System for ReciprocalReference {
-        type Input = ReciprocalInput;
-        type Passes = gpu_passes![InvertReference];
-    }
 
     #[cube]
-    impl GpuPass<ReciprocalInput> for InvertReference {
-        type Output = ();
+    impl Kernel for ReciprocalReference {
+        type Input = ReciprocalInput;
 
         fn execute(mut input: ReciprocalInput) {
             if ABSOLUTE_POS == 0 {
                 let divisor = Bounds::read(&input.values, input.reference as usize);
                 if divisor.upper == 0.0 {
-                    input.control[0].store(1);
+                    input.control[STATUS_WORD].store(code_word::<ReciprocalStatus>(
+                        ReciprocalStatus::Inapplicable,
+                    ));
                 }
                 if (divisor.lower == 0.0) && !(divisor.upper == 0.0) {
-                    input.control[0].store(2);
+                    input.control[STATUS_WORD]
+                        .store(code_word::<ReciprocalStatus>(ReciprocalStatus::Unresolved));
                 }
                 if !(divisor.lower == 0.0) {
                     let units = input.scale as f32;

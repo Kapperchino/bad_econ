@@ -5,10 +5,12 @@ use super::{
 use crate::simulation::{
     pass::GpuPass,
     storage::{
+        codes::{Code, code_word},
         layout::{HIGH_WORD, LOW_WORD},
+        rows::{RecordView, RecordViewMut},
         words::*,
     },
-    system::{System, gpu_passes},
+    system::{Pipeline, gpu_passes},
 };
 use cubecl::prelude::*;
 
@@ -66,14 +68,9 @@ impl KernelDeficit {
     }
 }
 
-#[cube]
-pub fn service_deficit(need: Ticks, delivered: Ticks, weight: u32) -> KernelDeficit {
-    KernelDeficit::measure(need, delivered, weight)
-}
-
 #[derive(CubeType, Clone, Copy)]
 pub struct KernelCapacity {
-    pub participation: u32,
+    pub participation: Code<Participation>,
     pub capacity_minutes: u32,
     pub fatigue: u32,
     pub reserved_minutes: u32,
@@ -85,16 +82,11 @@ impl KernelCapacity {
         let physical = self.capacity_minutes * (HOUSEHOLD_SCALE - self.fatigue) / HOUSEHOLD_SCALE;
         let clock = DAY_MINUTES - min(self.reserved_minutes, DAY_MINUTES);
         select(
-            self.participation == comptime!(Participation::Available as u32),
+            self.participation.is(Participation::Available),
             min(physical, clock),
             0,
         )
     }
-}
-
-#[cube]
-pub fn available_minutes(request: KernelCapacity) -> u32 {
-    request.available_minutes()
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -117,11 +109,6 @@ impl KernelFatigue {
     }
 }
 
-#[cube]
-pub fn next_fatigue(request: KernelFatigue) -> u32 {
-    request.next_fatigue()
-}
-
 #[derive(CubeType, Clone, Copy)]
 pub struct KernelObservation {
     pub kind: u32,
@@ -131,7 +118,7 @@ pub struct KernelObservation {
 #[cube]
 impl KernelObservation {
     pub fn blend(&self, previous: Ticks, weight: u32, control: &[Atomic<u32>]) -> Ticks {
-        if self.kind == comptime!(ObservationKind::Observed as u32) {
+        if self.kind == code_word::<ObservationKind>(ObservationKind::Observed) {
             let baseline = minimum(previous, self.value);
             let difference = minus(maximum(previous, self.value), baseline);
             let selected_weight =
@@ -146,16 +133,6 @@ impl KernelObservation {
     }
 }
 
-#[cube]
-pub fn observed_blend(
-    previous: Ticks,
-    observation: KernelObservation,
-    weight: u32,
-    control: &[Atomic<u32>],
-) -> Ticks {
-    observation.blend(previous, weight, control)
-}
-
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct HouseholdInput {
     pub requests: Box<[u32]>,
@@ -165,21 +142,20 @@ pub(super) struct HouseholdInput {
     pub count: u32,
 }
 
-pub(super) struct HouseholdPolicy;
 pub(super) struct MeasureDeficits;
 pub(super) struct EvaluateCapacity;
 pub(super) struct UpdateFatigue;
 pub(super) struct UpdateForecast;
 
-impl System for HouseholdPolicy {
-    type Input = HouseholdInput;
-    type Passes = gpu_passes![
+pub(super) type HouseholdPolicy = Pipeline<
+    HouseholdInput,
+    gpu_passes![
         MeasureDeficits,
         EvaluateCapacity,
         UpdateFatigue,
         UpdateForecast,
-    ];
-}
+    ],
+>;
 
 #[cube]
 impl GpuPass<HouseholdInput> for MeasureDeficits {
@@ -188,24 +164,25 @@ impl GpuPass<HouseholdInput> for MeasureDeficits {
     fn execute(mut input: HouseholdInput) -> HouseholdInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let base = index * RequestLayout::WORDS;
-            let target = index * ResultLayout::WORDS;
+            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let mut result = RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS);
             let mut lower = 0u32;
             let mut upper = 0u32;
-            let start = input.requests[base + RequestLayout::SERVICE_OFFSET];
-            let end = start + input.requests[base + RequestLayout::SERVICE_COUNT];
+            let start = request.number(RequestLayout::SERVICE_OFFSET);
+            let end = start + request.number(RequestLayout::SERVICE_COUNT);
             for service in start..end {
-                let source = service as usize * ServiceLayout::WORDS;
+                let record =
+                    RecordView::at(&input.services, service as usize * ServiceLayout::WORDS);
                 let deficit = KernelDeficit::measure(
-                    read_tick_words(&input.services, source + ServiceLayout::NEED),
-                    read_tick_words(&input.services, source + ServiceLayout::DELIVERED),
-                    input.services[source + ServiceLayout::WEIGHT],
+                    record.amount(ServiceLayout::NEED),
+                    record.amount(ServiceLayout::DELIVERED),
+                    record.number(ServiceLayout::WEIGHT),
                 );
                 lower += deficit.lower;
                 upper += deficit.upper;
             }
-            input.output[target + ResultLayout::DEFICIT_LOWER] = lower;
-            input.output[target + ResultLayout::DEFICIT_UPPER] = upper;
+            result.set_number(ResultLayout::DEFICIT_LOWER, lower);
+            result.set_number(ResultLayout::DEFICIT_UPPER, upper);
         }
         input
     }
@@ -218,15 +195,15 @@ impl GpuPass<HouseholdInput> for EvaluateCapacity {
     fn execute(mut input: HouseholdInput) -> HouseholdInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let base = index * RequestLayout::WORDS;
+            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
             let capacity = KernelCapacity {
-                participation: input.requests[base + RequestLayout::PARTICIPATION],
-                capacity_minutes: input.requests[base + RequestLayout::CAPACITY],
-                fatigue: input.requests[base + RequestLayout::FATIGUE],
-                reserved_minutes: input.requests[base + RequestLayout::RESERVED],
+                participation: Code::load(request.number(RequestLayout::PARTICIPATION)),
+                capacity_minutes: request.number(RequestLayout::CAPACITY),
+                fatigue: request.number(RequestLayout::FATIGUE),
+                reserved_minutes: request.number(RequestLayout::RESERVED),
             };
-            input.output[index * ResultLayout::WORDS + ResultLayout::AVAILABLE] =
-                capacity.available_minutes();
+            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
+                .set_number(ResultLayout::AVAILABLE, capacity.available_minutes());
         }
         input
     }
@@ -239,15 +216,15 @@ impl GpuPass<HouseholdInput> for UpdateFatigue {
     fn execute(mut input: HouseholdInput) -> HouseholdInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let base = index * RequestLayout::WORDS;
+            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
             let fatigue = KernelFatigue {
-                fatigue: input.requests[base + RequestLayout::FATIGUE],
-                response: input.requests[base + RequestLayout::FATIGUE_RESPONSE],
-                exertion_minutes: input.requests[base + RequestLayout::EXERTION],
-                rest_minutes: input.requests[base + RequestLayout::REST],
+                fatigue: request.number(RequestLayout::FATIGUE),
+                response: request.number(RequestLayout::FATIGUE_RESPONSE),
+                exertion_minutes: request.number(RequestLayout::EXERTION),
+                rest_minutes: request.number(RequestLayout::REST),
             };
-            input.output[index * ResultLayout::WORDS + ResultLayout::FATIGUE] =
-                fatigue.next_fatigue();
+            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
+                .set_number(ResultLayout::FATIGUE, fatigue.next_fatigue());
         }
         input
     }
@@ -260,18 +237,18 @@ impl GpuPass<HouseholdInput> for UpdateForecast {
     fn execute(mut input: HouseholdInput) {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let base = index * RequestLayout::WORDS;
-            let target = index * ResultLayout::WORDS;
+            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
             let observation = KernelObservation {
-                kind: input.requests[base + RequestLayout::OBSERVATION],
-                value: read_tick_words(&input.requests, base + RequestLayout::SIGNAL),
+                kind: request.number(RequestLayout::OBSERVATION),
+                value: request.amount(RequestLayout::SIGNAL),
             };
             let forecast = observation.blend(
-                read_tick_words(&input.requests, base + RequestLayout::FORECAST),
-                input.requests[base + RequestLayout::WEIGHT],
+                request.amount(RequestLayout::FORECAST),
+                request.number(RequestLayout::WEIGHT),
                 &input.control,
             );
-            write_tick_words(&mut input.output, target + ResultLayout::FORECAST, forecast);
+            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
+                .set_amount(ResultLayout::FORECAST, forecast);
         }
     }
 }

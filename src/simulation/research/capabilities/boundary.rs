@@ -1,9 +1,8 @@
-use super::{CapabilityClosure, CapabilityGraph, padded, propagate_until_stable};
+use super::{CapabilityClosure, CapabilityGraph, non_empty, propagate_until_stable};
 use crate::simulation::{
     Device,
     analytics::SparseMatrix,
-    pass::GpuPass,
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::{Result, anyhow};
 use burn_wgpu::CubeTensor;
@@ -35,15 +34,17 @@ impl CapabilityGraph {
             )),
             true => {
                 let row_words = self.nodes.div_ceil(32);
-                let mut adjacency = vec![0; self.nodes * row_words];
-                for edge in &self.edges {
-                    adjacency
-                        [edge.prerequisite as usize * row_words + edge.dependent as usize / 32] |=
-                        1 << (edge.dependent % 32);
-                }
+                let adjacency = self.edges.iter().fold(
+                    vec![0; self.nodes * row_words],
+                    |mut adjacency, edge| {
+                        adjacency[edge.prerequisite as usize * row_words
+                            + edge.dependent as usize / 32] |= 1 << (edge.dependent % 32);
+                        adjacency
+                    },
+                );
                 Ok(DeviceCapabilityGraph {
-                    adjacency: device.tensor(padded(&adjacency)),
-                    labels: device.tensor(padded(labels)),
+                    adjacency: device.tensor(non_empty(&adjacency)),
+                    labels: device.tensor(non_empty(labels)),
                     nodes: self.nodes,
                     row_words,
                 })
@@ -69,7 +70,7 @@ impl DeviceCapabilityGraph {
                     .iter()
                     .flat_map(|entry| [entry.row as u32, entry.column as u32, entry.numerator])
                     .collect::<Vec<_>>();
-                let input = device.tensor(padded(&records));
+                let input = device.tensor(non_empty(&records));
                 let adjacency = device.tensor(&vec![0; (nodes * row_words).max(1)]);
                 PositiveSupport::launch_elements(
                     device,
@@ -83,7 +84,7 @@ impl DeviceCapabilityGraph {
                 );
                 Ok(Self {
                     adjacency,
-                    labels: device.tensor(padded(labels)),
+                    labels: device.tensor(non_empty(labels)),
                     nodes,
                     row_words,
                 })
@@ -264,16 +265,9 @@ pub(super) struct PositiveSupportInput {
 
 pub(super) struct PositiveSupport;
 
-pub(super) struct CollectPositiveSupport;
-
-impl System for PositiveSupport {
-    type Input = PositiveSupportInput;
-    type Passes = gpu_passes![CollectPositiveSupport];
-}
-
 #[cube]
-impl GpuPass<PositiveSupportInput> for CollectPositiveSupport {
-    type Output = ();
+impl Kernel for PositiveSupport {
+    type Input = PositiveSupportInput;
 
     fn execute(input: PositiveSupportInput) {
         positive_support(&input.input, &input.output, input.entries, input.row_words);
@@ -291,16 +285,9 @@ pub(super) struct BoundaryEliminationInput {
 
 pub(super) struct BoundaryElimination;
 
-pub(super) struct EliminateNode;
-
-impl System for BoundaryElimination {
-    type Input = BoundaryEliminationInput;
-    type Passes = gpu_passes![EliminateNode];
-}
-
 #[cube]
-impl GpuPass<BoundaryEliminationInput> for EliminateNode {
-    type Output = ();
+impl Kernel for BoundaryElimination {
+    type Input = BoundaryEliminationInput;
 
     fn execute(mut input: BoundaryEliminationInput) {
         eliminate(
@@ -326,16 +313,9 @@ pub(super) struct BoundaryProjectionInput {
 
 pub(super) struct BoundaryProjection;
 
-pub(super) struct ProjectBoundary;
-
-impl System for BoundaryProjection {
-    type Input = BoundaryProjectionInput;
-    type Passes = gpu_passes![ProjectBoundary];
-}
-
 #[cube]
-impl GpuPass<BoundaryProjectionInput> for ProjectBoundary {
-    type Output = ();
+impl Kernel for BoundaryProjection {
+    type Input = BoundaryProjectionInput;
 
     fn execute(mut input: BoundaryProjectionInput) {
         project(
@@ -361,16 +341,9 @@ pub(super) struct BoundaryPropagationInput {
 
 pub(super) struct BoundaryPropagation;
 
-pub(super) struct PropagateBoundary;
-
-impl System for BoundaryPropagation {
-    type Input = BoundaryPropagationInput;
-    type Passes = gpu_passes![PropagateBoundary];
-}
-
 #[cube]
-impl GpuPass<BoundaryPropagationInput> for PropagateBoundary {
-    type Output = ();
+impl Kernel for BoundaryPropagation {
+    type Input = BoundaryPropagationInput;
 
     fn execute(input: BoundaryPropagationInput) {
         propagate(

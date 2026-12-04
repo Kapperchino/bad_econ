@@ -1,3 +1,4 @@
+use crate::runtime::ProfileChannel;
 use crate::{
     domain::{
         Field, Good,
@@ -6,54 +7,41 @@ use crate::{
     ledger::TickLayout,
     simulation::{
         Simulation,
-        storage::layout::{TICK_WORDS, WORD_BYTES},
+        storage::{layout::TICK_WORDS, rows::word_layout},
     },
 };
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
-use std::mem::offset_of;
 
-pub(in crate::simulation) const PRODUCTION_PROFILE: &str = "BAD_ECON_PROFILE_STAPLE_PRODUCTION";
 const ENTERPRISE_STATES: usize = EnterpriseState::Closed as usize + 1;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(in crate::simulation) struct ProducerPlanRecord {
-    pub input_loss: TickLayout,
-    pub bakery_status: u32,
-    pub output_per_shift: u32,
-    pub capacity_shifts: u32,
-    pub demand_shifts: u32,
-    pub funded_shifts: u32,
-    pub input_shifts: u32,
-    pub stocked_shifts: u32,
-    pub shift_payroll: u32,
-    pub active_method: u32,
-    pub equipped: u32,
-    pub flour_stock: TickLayout,
-    pub flour_transit: TickLayout,
-    pub opening_cash: TickLayout,
-    pub cash_after_rent: TickLayout,
-}
+word_layout!(
+    pub(in crate::simulation) struct ProducerPlanRecord {
+        input_loss: TickLayout => INPUT_LOSS,
+        bakery_status: u32 => BAKERY_STATUS,
+        output_per_shift: u32 => OUTPUT_PER_SHIFT,
+        capacity_shifts: u32 => CAPACITY_SHIFTS,
+        demand_shifts: u32 => DEMAND_SHIFTS,
+        funded_shifts: u32 => FUNDED_SHIFTS,
+        input_shifts: u32 => INPUT_SHIFTS,
+        stocked_shifts: u32 => STOCKED_SHIFTS,
+        shift_payroll: u32 => SHIFT_PAYROLL,
+        active_method: u32 => ACTIVE_METHOD,
+        equipped: u32 => EQUIPPED,
+        flour_stock: TickLayout => FLOUR_STOCK,
+        flour_transit: TickLayout => FLOUR_TRANSIT,
+        opening_cash: TickLayout => OPENING_CASH,
+        cash_after_rent: TickLayout => CASH_AFTER_RENT,
+    }
+);
 
 impl ProducerPlanRecord {
-    pub const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    pub const INPUT_LOSS: usize = offset_of!(Self, input_loss) / WORD_BYTES;
-    pub const BAKERY_STATUS: usize = offset_of!(Self, bakery_status) / WORD_BYTES;
-    pub const OUTPUT_PER_SHIFT: usize = offset_of!(Self, output_per_shift) / WORD_BYTES;
-    pub const CAPACITY_SHIFTS: usize = offset_of!(Self, capacity_shifts) / WORD_BYTES;
-    pub const DEMAND_SHIFTS: usize = offset_of!(Self, demand_shifts) / WORD_BYTES;
-    pub const FUNDED_SHIFTS: usize = offset_of!(Self, funded_shifts) / WORD_BYTES;
-    pub const INPUT_SHIFTS: usize = offset_of!(Self, input_shifts) / WORD_BYTES;
-    pub const STOCKED_SHIFTS: usize = offset_of!(Self, stocked_shifts) / WORD_BYTES;
-    pub const SHIFT_PAYROLL: usize = offset_of!(Self, shift_payroll) / WORD_BYTES;
-    pub const ACTIVE_METHOD: usize = offset_of!(Self, active_method) / WORD_BYTES;
-    pub const EQUIPPED: usize = offset_of!(Self, equipped) / WORD_BYTES;
-    pub const FLOUR_STOCK: usize = offset_of!(Self, flour_stock) / WORD_BYTES;
-    pub const FLOUR_TRANSIT: usize = offset_of!(Self, flour_transit) / WORD_BYTES;
-    pub const OPENING_CASH: usize = offset_of!(Self, opening_cash) / WORD_BYTES;
-    pub const CASH_AFTER_RENT: usize = offset_of!(Self, cash_after_rent) / WORD_BYTES;
+    fn bakery_state(&self) -> Result<Option<EnterpriseState>> {
+        self.bakery_status
+            .checked_sub(1)
+            .map(EnterpriseState::try_from)
+            .transpose()
+    }
 }
 
 #[derive(Default)]
@@ -121,41 +109,47 @@ impl Simulation {
         buffer: &CubeTensor,
     ) -> Result<()> {
         let words = self.device.read(buffer)?;
-        self.readback_bytes += size_of_val(words.as_slice()) as u64;
         let rows: &[ProducerPlanRecord] = bytemuck::cast_slice(&words);
-        let day = self.day + 1;
-        if self.market_profiling("BAD_ECON_PROFILE_COMMERCIAL") {
+        let day = self.clock.day + 1;
+        if self.profiling(ProfileChannel::Commercial) {
             let mut totals = [0u128; Good::COUNT];
-            let actors = self.actors().iter_from(self.config.first_firm as usize);
-            for (row, actor) in rows.iter().zip(actors).filter(|(_, actor)| actor.kind > 0) {
-                totals[actor.kind as usize - 1] += u128::from(u64::from(row.input_loss));
+            let actors = self
+                .actors()
+                .iter_from(self.economy.config.first_firm as usize);
+            for (row, good) in rows
+                .iter()
+                .zip(actors)
+                .filter_map(|(row, actor)| actor.kind.good().map(|good| (row, good)))
+            {
+                totals[good.index()] += u128::from(u64::from(row.input_loss));
             }
             for (good, total) in Good::ALL.into_iter().zip(totals) {
                 eprintln!("INPUT_LIMIT day={day} good={good:?} output_units={total}");
             }
         }
-        if self.market_profiling(PRODUCTION_PROFILE) {
+        if self.profiling(ProfileChannel::StapleProduction) {
             let mut totals: [BakeryPlan; ENTERPRISE_STATES] = Default::default();
-            for row in rows.iter().filter(|row| row.bakery_status > 0) {
-                let state = EnterpriseState::from_index(u64::from(row.bakery_status - 1))?;
-                totals[state as usize].record(row);
+            for row in rows {
+                if let Some(state) = row.bakery_state()? {
+                    totals[state as usize].record(row);
+                }
             }
             for (state, total) in totals
                 .iter()
                 .enumerate()
                 .filter(|(_, total)| total.bakeries > 0)
             {
-                total.report(day, EnterpriseState::from_index(state as u64)?);
+                total.report(day, EnterpriseState::try_from(state as u64)?);
             }
         }
         Ok(())
     }
 
     pub(in crate::simulation) fn report_bakery_production(&mut self) -> Result<()> {
-        let first_firm = self.config.first_firm as usize;
+        let first_firm = self.economy.config.first_firm as usize;
         let count = self.metadata.actors.len() - first_firm;
-        if self.market_profiling(PRODUCTION_PROFILE) && count > 0 {
-            let stride = self.config.state_stride as usize;
+        if self.profiling(ProfileChannel::StapleProduction) && count > 0 {
+            let stride = self.economy.config.state_stride as usize;
             let [models, plans, slots, per_shift, finished] = self.device.read_ranges(
                 [
                     Field::EnterpriseModel,
@@ -166,13 +160,12 @@ impl Simulation {
                 ]
                 .map(|field| {
                     (
-                        &self.state,
+                        &self.economy.state,
                         (field as usize * stride + first_firm) * TICK_WORDS,
                         count * TICK_WORDS,
                     )
                 }),
             )?;
-            self.readback_bytes += (5 * count * size_of::<TickLayout>()) as u64;
             let value = |column: &[u32], index: usize| {
                 u64::from(bytemuck::cast_slice::<u32, TickLayout>(column)[index])
             };
@@ -180,7 +173,7 @@ impl Simulation {
             let mut vacant = 0u128;
             let mut finished_units = 0u128;
             for (index, actor) in self.actors().iter_from(first_firm).enumerate() {
-                if actor.kind == Good::Bread as u32
+                if actor.kind == crate::domain::ActorKind::Firm(Good::Bread)
                     && value(&models, index) == EnterpriseModel::Producer as u64
                 {
                     let output = u128::from(value(&per_shift, index));
@@ -191,7 +184,7 @@ impl Simulation {
             }
             eprintln!(
                 "STAPLE_PRODUCTION day={} stage=PhysicalClose planned={planned} labor_unfilled={vacant} finished={finished_units}",
-                self.day + 1,
+                self.clock.day + 1,
             );
         }
         Ok(())

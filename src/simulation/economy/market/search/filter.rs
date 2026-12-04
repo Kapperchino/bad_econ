@@ -22,7 +22,8 @@ pub(super) fn sample_order(
 ) {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let position = (actor + config.actors - parameters.settlement_rotation) % config.actors;
+    let position =
+        SettlementRotation::new(parameters.settlement_rotation, config.actors).position(actor);
     let units = quantity.extract(LOW_WORD);
     if position < comptime!(PREFIX_BUYERS)
         && quantity.extract(HIGH_WORD) == 0
@@ -54,15 +55,15 @@ pub(super) fn stock_limits(
 ) {
     let config = ledger.config;
     let member = grid_position() as u32;
-    let cells = config.spatial_side * config.spatial_side;
-    if member < spatial[cells as usize] {
-        let peer = spatial[(cells + 1 + member) as usize];
+    let sellers = SpatialView::new(spatial, config);
+    if member < sellers.seller_count() {
+        let peer = sellers.seller(member);
         let slot = prefix_slot(successes, config.actors, peer);
         let demand = successes[slot].load();
         let largest = successes[slot + 1].load();
         let supply = index::Supply::load(scratch, member);
         let stock = supply.available.extract(LOW_WORD);
-        let mut limit = u32::new(comptime!(i64::from(u32::MAX)));
+        let mut limit = max_word();
         if demand > 0
             && supply.available.extract(HIGH_WORD) == 0
             && supply.quote <= i32::MAX as u32
@@ -91,10 +92,7 @@ fn empty_order(
     );
     peer != NO_ACTOR
         && !equal(quantity, zero())
-        && !economy
-            .actors
-            .kind(peer)
-            .is(comptime!(ActorKind::Household))
+        && !economy.actors.kind(peer).is_household()
         && equal(
             economy.ledger.value_at(parameters.traded_good(), peer),
             zero(),
@@ -116,10 +114,12 @@ pub(super) fn buyers(
     let count = config.actors;
     let mut kept = false;
     if position < count {
-        let rotated = position + parameters.settlement_rotation;
-        let actor = select(rotated < count, rotated, rotated - count);
-        let searching =
-            (searches[(count + actor) as usize] | searches[(2 * count + actor) as usize]) != 0;
+        let actor =
+            SettlementRotation::new(parameters.settlement_rotation, count).wrapped_actor(position);
+        let demand = Columns::<SearchColumn>::new(searches, count);
+        let searching = (demand.get(SearchColumn::WantedLow, actor)
+            | demand.get(SearchColumn::WantedHigh, actor))
+            != 0;
         if searching {
             let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
             kept = peer != NO_ACTOR;
@@ -139,12 +139,12 @@ pub(super) fn buyers(
         }
     }
     let mask = plane_ballot(kept).extract(0usize);
-    let masks = ceildiv(count, 32);
+    let bitmap = SuccessBitmap::new(successes, count);
     let mut counts = Shared::<[u32]>::new_slice(8usize);
     if UNIT_POS_PLANE == 0 {
         counts[PLANE_POS as usize] = mask.count_ones();
         if position < count {
-            successes[(position / 32) as usize].store(mask);
+            bitmap.store_word(position / 32, mask);
         }
     }
     sync_cube();
@@ -154,7 +154,7 @@ pub(super) fn buyers(
         for plane in 0..8usize {
             total += counts[plane];
         }
-        successes[(masks + position / COMPACTION_BLOCK) as usize].store(total);
+        bitmap.store_block_total(position / COMPACTION_BLOCK, total);
     }
 }
 
@@ -169,19 +169,21 @@ pub(super) fn orders(
     let config = economy.ledger.config;
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && control[WIDE_ORDERS_WORD].load() == 0
-        && parameters.traded_good() != comptime!(Good::Bread as u32)
+        && parameters.traded_good() != good_word(Good::Bread)
     {
-        let masks = ceildiv(parameters.count, 32);
+        let bitmap = SuccessBitmap::new(successes, parameters.count);
+        let rotation = SettlementRotation::new(parameters.settlement_rotation, parameters.count);
+        let masks = bitmap.mask_words();
         let word = grid_position() as u32;
         let mut count = 0u32;
         if word < masks {
-            let original = successes[word as usize].load();
+            let original = bitmap.word(word);
             let mut remaining = original;
             let mut kept = original;
             while remaining != 0 {
                 let bit = remaining.trailing_zeros();
                 let position = word * 32 + bit;
-                let actor = (position + parameters.settlement_rotation) % parameters.count;
+                let actor = rotation.actor(position);
                 let base = actor as usize * ProposalLayout::WORDS;
                 let peer = proposals[base + ProposalLayout::ACTOR];
                 let filtered = empty_order(economy, proposals, parameters, actor, peer);
@@ -191,7 +193,7 @@ pub(super) fn orders(
                 }
                 remaining &= remaining - 1;
             }
-            successes[word as usize].store(kept);
+            bitmap.store_word(word, kept);
             count = kept.count_ones();
         }
         let mut counts = Shared::<[u32]>::new_slice(256usize);
@@ -202,7 +204,7 @@ pub(super) fn orders(
             for offset in 0..8u32 {
                 total += counts[(UNIT_POS + offset) as usize];
             }
-            successes[(masks + word / 8) as usize].store(total);
+            bitmap.store_block_total(word / 8, total);
         }
     }
 }
@@ -220,12 +222,12 @@ pub(super) fn finish(
         && control[WIDE_ORDERS_WORD].load() == 0
         && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
     {
-        let cells = config.spatial_side * config.spatial_side;
+        let sellers = SpatialView::new(spatial, config);
         let member = grid_position() as u32;
         let mut count = 0u32;
         let mut kept = 0u32;
-        if member < spatial[cells as usize] {
-            let peer = spatial[(cells + 1 + member) as usize];
+        if member < sellers.seller_count() {
+            let peer = sellers.seller(member);
             count = successes[filtered_count(config.actors, peer) as usize].load();
             if comptime!(collection == OrderCollection::ConsumerMask) && count > 0 {
                 let slot = prefix_slot(successes, config.actors, peer);

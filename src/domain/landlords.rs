@@ -1,8 +1,10 @@
 use super::{
-    Actor, ActorRows, Field, Good, Position, Scenario, State, Technique,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Position, Scenario, State, Technique,
+    actors::Axis,
     enterprise::{EnterpriseState, Ownership, OwnershipShare},
     property::PropertyUse,
 };
+use crate::runtime::{ProfileChannel, StageTimer};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,7 +69,7 @@ struct RentalLocation {
 struct RentalTenant {
     position: Position,
     household: usize,
-    kind: u32,
+    kind: ActorKind,
 }
 
 impl RentalTenant {
@@ -75,8 +77,8 @@ impl RentalTenant {
         Self {
             position: actor.position,
             household: match actor.kind {
-                0 => index,
-                _ => actor.owner as usize,
+                ActorKind::Household => index,
+                ActorKind::Firm(_) => actor.owner as usize,
             },
             kind: actor.kind,
         }
@@ -88,7 +90,7 @@ impl RentalTenant {
         regions: &BTreeMap<usize, RentalRegion>,
     ) -> Option<usize> {
         match (self.kind, regions.get(&region(scenario, self.position))) {
-            (kind, Some(sites)) if kind != Good::Housing as u32 => {
+            (kind, Some(sites)) if kind != ActorKind::Firm(Good::Housing) => {
                 Some(sites.account(self.position, self.household))
             }
             _ => None,
@@ -107,33 +109,11 @@ struct RentalSite {
     position: Position,
 }
 
-#[derive(Clone, Copy)]
-enum RentalAxis {
-    Horizontal,
-    Vertical,
-}
-
-impl RentalAxis {
-    fn coordinate(self, position: Position) -> u32 {
-        match self {
-            Self::Horizontal => position.x,
-            Self::Vertical => position.y,
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Self::Horizontal => Self::Vertical,
-            Self::Vertical => Self::Horizontal,
-        }
-    }
-}
-
 enum RentalTree {
     Empty,
     Site {
         site: RentalSite,
-        axis: RentalAxis,
+        axis: Axis,
         lower: Box<RentalTree>,
         upper: Box<RentalTree>,
     },
@@ -147,7 +127,7 @@ struct RentalMatch {
 }
 
 impl RentalTree {
-    fn new(mut sites: Vec<RentalSite>, axis: RentalAxis) -> Self {
+    fn new(mut sites: Vec<RentalSite>, axis: Axis) -> Self {
         match sites.len() {
             0 => Self::Empty,
             count => {
@@ -212,7 +192,7 @@ impl RentalRegion {
     fn new(sites: Vec<RentalSite>) -> Self {
         Self {
             count: sites.len(),
-            tree: RentalTree::new(sites, RentalAxis::Horizontal),
+            tree: RentalTree::new(sites, Axis::Horizontal),
         }
     }
 
@@ -252,14 +232,13 @@ impl RentalRegistry {
         state: &State,
         changes: RentalChanges<'_>,
     ) -> Self {
-        let profile = std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
         let housing = state
             .actors
             .iter_from(previous.len())
-            .any(|actor| actor.kind == Good::Housing as u32);
+            .any(|actor| actor.kind == ActorKind::Firm(Good::Housing));
         match (state.actors.len() >= previous.len(), housing) {
             (true, false) => {
-                let started = std::time::Instant::now();
+                let timer = StageTimer::start(ProfileChannel::Stages);
                 let additions = state
                     .actors
                     .iter_from(previous.len())
@@ -273,8 +252,8 @@ impl RentalRegistry {
                 for &account in additions.iter().flatten() {
                     counts[account] += 1;
                 }
-                let planned = started.elapsed();
-                let started = std::time::Instant::now();
+                let planned = timer.elapsed();
+                let cloning = timer.restarted();
                 let mut assignments = Vec::with_capacity(state.actors.len());
                 assignments.extend_from_slice(&self.assignments);
                 let accounts = self
@@ -296,13 +275,8 @@ impl RentalRegistry {
                     locations: self.locations.clone(),
                     regions: self.regions.clone(),
                 };
-                if profile {
-                    eprintln!(
-                        "RENTALS_PART Clone {:.3}",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
-                let started = std::time::Instant::now();
+                cloning.report("RENTALS_PART Clone");
+                let appending = timer.restarted();
                 for (offset, &assignment) in additions.iter().enumerate() {
                     if let Some(account) = assignment {
                         current.accounts[account]
@@ -311,14 +285,14 @@ impl RentalRegistry {
                     }
                 }
                 current.assignments.extend_from_slice(&additions);
-                if profile {
+                if let (Some(planned), Some(appended)) = (planned, appending.elapsed()) {
                     eprintln!(
                         "RENTALS_PART Appends {:.3} actors={}",
-                        (planned + started.elapsed()).as_secs_f64() * 1000.0,
+                        (planned + appended).as_secs_f64() * 1000.0,
                         additions.len()
                     );
                 }
-                let started = std::time::Instant::now();
+                let refreshing = timer.restarted();
                 let changes = match changes {
                     #[cfg(test)]
                     RentalChanges::Compared => previous.rental_changes(&state.actors),
@@ -326,16 +300,13 @@ impl RentalRegistry {
                 };
                 let changed = changes.len();
                 current.refresh(scenario, state, changes);
-                if profile {
-                    eprintln!(
-                        "RENTALS_PART Refresh {:.3} actors={changed}",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
+                refreshing.trace(|milliseconds| {
+                    eprintln!("RENTALS_PART Refresh {milliseconds:.3} actors={changed}")
+                });
                 current
             }
             _ => {
-                let started = std::time::Instant::now();
+                let timer = StageTimer::start(ProfileChannel::Stages);
                 let current = Self::build(
                     scenario,
                     state,
@@ -344,12 +315,9 @@ impl RentalRegistry {
                         actors: previous,
                     }),
                 );
-                if profile {
-                    eprintln!(
-                        "RENTALS_PART Build {:.3} housing={housing}",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
+                timer.trace(|milliseconds| {
+                    eprintln!("RENTALS_PART Build {milliseconds:.3} housing={housing}")
+                });
                 current
             }
         }
@@ -370,7 +338,7 @@ impl RentalRegistry {
                 match (
                     self.locations
                         .binary_search_by_key(&index, |site| site.landlord),
-                    actor.kind == Good::Housing as u32,
+                    actor.kind == ActorKind::Firm(Good::Housing),
                 ) {
                     (Ok(site), true) => self.locations[site].position == actor.position,
                     (Err(_), false) => true,
@@ -383,8 +351,7 @@ impl RentalRegistry {
                 RentalRefresh::Changed
             }
             true => {
-                let profile = std::env::var_os("BAD_ECON_PROFILE_STAGES").is_some();
-                let started = std::time::Instant::now();
+                let timer = StageTimer::start(ProfileChannel::Stages);
                 let moves = changes
                     .iter()
                     .filter_map(|&index| {
@@ -402,17 +369,16 @@ impl RentalRegistry {
                     1..=255 => RentalRefreshMode::Sparse,
                     _ => RentalRefreshMode::Dense,
                 };
-                if profile {
+                timer.trace(|milliseconds| {
                     eprintln!(
-                        "RENTALS_PART MovePlan {:.3} actors={} moves={} accounts={} tenants={}",
-                        started.elapsed().as_secs_f64() * 1000.0,
+                        "RENTALS_PART MovePlan {milliseconds:.3} actors={} moves={} accounts={} tenants={}",
                         changes.len(),
                         moves.len(),
                         self.accounts.len(),
                         self.assignments.len()
-                    );
-                }
-                let started = std::time::Instant::now();
+                    )
+                });
+                let applying = timer.restarted();
                 let refresh = match mode {
                     RentalRefreshMode::Current => RentalRefresh::Current,
                     RentalRefreshMode::Sparse => {
@@ -450,12 +416,9 @@ impl RentalRegistry {
                         RentalRefresh::Changed
                     }
                 };
-                if profile {
-                    eprintln!(
-                        "RENTALS_PART MoveApply {:.3} mode={mode:?}",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
+                applying.trace(|milliseconds| {
+                    eprintln!("RENTALS_PART MoveApply {milliseconds:.3} mode={mode:?}")
+                });
                 refresh
             }
         }
@@ -466,7 +429,7 @@ impl RentalRegistry {
         let mut accounts = Vec::<RentalAccount>::new();
         for index in state.actors.firm_indices() {
             let actor = state.actors.at(index);
-            if actor.kind == Good::Housing as u32 {
+            if actor.kind == ActorKind::Firm(Good::Housing) {
                 let sites = buildings
                     .entry(region(scenario, actor.position))
                     .or_default();
@@ -532,7 +495,7 @@ impl RentalRegistry {
 pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
     let mut households = BTreeMap::<usize, Vec<usize>>::new();
     for (index, actor) in state.actors.iter().enumerate() {
-        if actor.kind == 0 && scenario.config().rent.is_some() {
+        if actor.kind.is_household() && scenario.config().rent.is_some() {
             households
                 .entry(region(scenario, actor.position))
                 .or_default()
@@ -542,7 +505,8 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
     let mut additions = Vec::new();
     for (region_index, members) in households {
         let existing = state.actors.iter().any(|actor| {
-            actor.kind == Good::Housing as u32 && region(scenario, actor.position) == region_index
+            actor.kind == ActorKind::Firm(Good::Housing)
+                && region(scenario, actor.position) == region_index
         });
         if !existing {
             let sites: Vec<_> = match scenario.cohorts() {
@@ -570,7 +534,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 additions.push(Actor {
                     identity: state.next_identity,
                     position: state.actors.at(site).position,
-                    kind: Good::Housing as u32,
+                    kind: ActorKind::Firm(Good::Housing),
                     owner: owner as u32,
                     capacity: 0,
                 });
@@ -638,7 +602,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             state.set(
                 Field::InvestmentFirm,
                 actor.owner as usize,
-                index as u64 + 1,
+                AssignedRow::from(Some(index)).word(),
             );
         }
         state.ownership.push(Ownership {
@@ -652,9 +616,9 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             state.set(
                 Field::PropertyRegion,
                 index,
-                region(scenario, actor.position) as u64 + 1,
+                AssignedRow::from(Some(region(scenario, actor.position))).word(),
             );
-            state.set(Field::PropertyUse, index, PropertyUse::Housing as u64);
+            state.set_code(index, PropertyUse::Housing);
         }
     }
     for account in RentalRegistry::new(scenario, state).accounts {
@@ -662,13 +626,17 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             || (scenario.config().population.is_none() && scenario.config().property.is_none());
         let mut plots = 0;
         for tenant in account.tenants {
-            state.set(Field::Landlord, tenant, account.landlord as u64 + 1);
+            state.set(
+                Field::Landlord,
+                tenant,
+                AssignedRow::from(Some(account.landlord)).word(),
+            );
             match (
                 automatic,
                 state.actors.at(tenant).kind,
                 state.get(Field::LandPlots, tenant),
             ) {
-                (true, 0, 0) => {
+                (true, ActorKind::Household, 0) => {
                     plots += match scenario.config().property {
                         Some(_) => state.get(Field::OccupiedPlots, tenant),
                         None => u64::from(state.actors.at(tenant).capacity),
@@ -727,7 +695,7 @@ mod tests {
                 let bread = state
                     .actors
                     .firm_indices()
-                    .find(|&index| state.actors.at(index).kind == Good::Bread as u32);
+                    .find(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Bread));
                 if let Some(firm) = bread {
                     let mut actor = state.actors.at(firm);
                     actor.owner = 2 + step;
@@ -738,7 +706,7 @@ mod tests {
                     let building = state
                         .actors
                         .firm_indices()
-                        .find(|&index| state.actors.at(index).kind == Good::Housing as u32);
+                        .find(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Housing));
                     if let Some(housing) = building {
                         let mut actor = state.actors.at(housing);
                         actor.position = Position { x: 999, y: 999 };
@@ -748,9 +716,9 @@ mod tests {
                 }
                 for offset in 0..12u32 {
                     let kind = match (step, offset) {
-                        (2, 0) => Good::Housing as u32,
-                        (_, 1) => 0,
-                        _ => Good::Bread as u32,
+                        (2, 0) => ActorKind::Firm(Good::Housing),
+                        (_, 1) => ActorKind::Household,
+                        _ => ActorKind::Firm(Good::Bread),
                     };
                     state.actors.extend([Actor {
                         identity: state.next_identity,
@@ -797,7 +765,7 @@ mod tests {
         let housing = initial
             .actors
             .firm_indices()
-            .filter(|&index| initial.actors.at(index).kind == Good::Housing as u32)
+            .filter(|&index| initial.actors.kind(index) == ActorKind::Firm(Good::Housing))
             .collect::<Vec<_>>();
         assert!(housing.len() >= 2);
         for (ordinal, &index) in housing.iter().enumerate() {

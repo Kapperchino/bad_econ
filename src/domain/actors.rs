@@ -1,4 +1,118 @@
+use super::Good;
+use super::codes::WordCode;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "u32", try_from = "u32")]
+pub enum ActorKind {
+    Household,
+    Firm(Good),
+}
+
+impl ActorKind {
+    pub const HOUSEHOLD_WORD: u32 = 0;
+    const CODES: [Self; Good::COUNT + 1] = {
+        let mut codes = [Self::Household; Good::COUNT + 1];
+        let mut index = 0;
+        while index < Good::COUNT {
+            codes[index + 1] = Self::Firm(Good::ALL[index]);
+            index += 1;
+        }
+        codes
+    };
+
+    pub fn good(self) -> Option<Good> {
+        match self {
+            Self::Household => None,
+            Self::Firm(good) => Some(good),
+        }
+    }
+
+    pub fn is_household(self) -> bool {
+        matches!(self, Self::Household)
+    }
+
+    pub fn is_firm(self) -> bool {
+        matches!(self, Self::Firm(_))
+    }
+}
+
+impl WordCode for ActorKind {
+    const NAME: &'static str = "ActorKind";
+    const ALL: &'static [Self] = &Self::CODES;
+
+    fn word(self) -> u32 {
+        match self {
+            Self::Household => Self::HOUSEHOLD_WORD,
+            Self::Firm(good) => good.word(),
+        }
+    }
+
+    fn decode(word: u32) -> anyhow::Result<Self> {
+        match word {
+            Self::HOUSEHOLD_WORD => Ok(Self::Household),
+            word => Good::decode(word).map(Self::Firm),
+        }
+    }
+}
+
+impl From<ActorKind> for u32 {
+    fn from(kind: ActorKind) -> u32 {
+        kind.word()
+    }
+}
+
+impl TryFrom<u32> for ActorKind {
+    type Error = anyhow::Error;
+
+    fn try_from(word: u32) -> anyhow::Result<Self> {
+        Self::decode(word)
+    }
+}
+
+impl From<Good> for ActorKind {
+    fn from(good: Good) -> Self {
+        Self::Firm(good)
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AssignedRow(u64);
+
+impl AssignedRow {
+    pub const NONE: Self = Self(0);
+
+    pub fn word(self) -> u64 {
+        self.0
+    }
+
+    pub fn row(self) -> Option<usize> {
+        self.0
+            .checked_sub(1)
+            .and_then(|row| usize::try_from(row).ok())
+    }
+}
+
+impl From<u64> for AssignedRow {
+    fn from(word: u64) -> Self {
+        Self(word)
+    }
+}
+
+impl From<Option<usize>> for AssignedRow {
+    fn from(row: Option<usize>) -> Self {
+        Self(row.map_or(0, |row| row as u64 + 1))
+    }
+}
+
+impl From<AssignedRow> for u64 {
+    fn from(assignment: AssignedRow) -> u64 {
+        assignment.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -10,11 +124,53 @@ impl Position {
         self.x.abs_diff(other.x) + self.y.abs_diff(other.y)
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    pub(crate) fn between(from: Position, to: Position) -> Self {
+        match from.y == to.y {
+            true => Self::Horizontal,
+            false => Self::Vertical,
+        }
+    }
+
+    pub(crate) fn coordinate(self, position: Position) -> u32 {
+        match self {
+            Self::Horizontal => position.x,
+            Self::Vertical => position.y,
+        }
+    }
+
+    pub(crate) fn position(self, coordinate: u32, through: Position) -> Position {
+        match self {
+            Self::Horizontal => Position {
+                x: coordinate,
+                y: through.y,
+            },
+            Self::Vertical => Position {
+                x: through.x,
+                y: coordinate,
+            },
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Actor {
     pub identity: u64,
     pub position: Position,
-    pub kind: u32,
+    pub kind: ActorKind,
     pub owner: u32,
     pub capacity: u32,
 }
@@ -23,7 +179,7 @@ pub struct ActorRows {
     identity: Vec<u64>,
     x: Vec<u32>,
     y: Vec<u32>,
-    kind: Vec<u32>,
+    kind: Vec<ActorKind>,
     owner: Vec<u32>,
     capacity: Vec<u32>,
     #[serde(skip)]
@@ -45,9 +201,16 @@ impl ActorRows {
     pub(crate) fn index_of(&self, identity: u64) -> Option<usize> {
         self.identity.iter().position(|&id| id == identity)
     }
-    pub(crate) fn assigned_identity(&self, assignment: u64) -> Option<u64> {
-        let index = usize::try_from(assignment.checked_sub(1)?).ok()?;
-        self.identity.get(index).copied()
+    pub(crate) fn assigned_identity(&self, assignment: AssignedRow) -> Option<u64> {
+        self.identity.get(assignment.row()?).copied()
+    }
+    #[inline]
+    pub fn kind(&self, index: usize) -> ActorKind {
+        self.kind[index]
+    }
+    #[inline]
+    pub fn is_firm(&self, index: usize) -> bool {
+        self.kind[index].is_firm()
     }
     #[cfg(feature = "compute")]
     pub(crate) fn clone_for_growth(&self, additions: usize) -> Self {
@@ -128,8 +291,8 @@ impl ActorRows {
         (index < self.len()).then(|| self.at(index))
     }
     pub fn set(&mut self, index: usize, actor: Actor) {
-        self.firms -= usize::from(self.kind[index] > 0);
-        self.firms += usize::from(actor.kind > 0);
+        self.firms -= usize::from(self.kind[index].is_firm());
+        self.firms += usize::from(actor.kind.is_firm());
         self.identity[index] = actor.identity;
         self.x[index] = actor.position.x;
         self.y[index] = actor.position.y;
@@ -137,11 +300,11 @@ impl ActorRows {
         self.owner[index] = actor.owner;
         self.capacity[index] = actor.capacity;
         self.first_firm = match (actor.kind, index.cmp(&self.first_firm)) {
-            (0, std::cmp::Ordering::Equal) => self.kind[index + 1..]
+            (ActorKind::Household, std::cmp::Ordering::Equal) => self.kind[index + 1..]
                 .iter()
-                .position(|&kind| kind > 0)
+                .position(|kind| kind.is_firm())
                 .map_or(self.len(), |offset| index + 1 + offset),
-            (0, _) => self.first_firm,
+            (ActorKind::Household, _) => self.first_firm,
             _ => self.first_firm.min(index),
         };
     }
@@ -156,7 +319,7 @@ impl ActorRows {
         self.owner.reserve(additional);
         self.capacity.reserve(additional);
         for actor in actors {
-            self.firms += usize::from(actor.kind > 0);
+            self.firms += usize::from(actor.kind.is_firm());
             self.identity.push(actor.identity);
             self.x.push(actor.position.x);
             self.y.push(actor.position.y);
@@ -168,7 +331,7 @@ impl ActorRows {
             true => self.first_firm,
             false => self.kind[start..]
                 .iter()
-                .position(|&kind| kind > 0)
+                .position(|kind| kind.is_firm())
                 .map_or(self.len(), |offset| start + offset),
         };
     }
@@ -187,7 +350,7 @@ impl ActorRows {
             .zip(&self.kind[self.first_firm..])
         {
             match (kind, *owner) {
-                (1.., current) if current == previous => *owner = successor,
+                (ActorKind::Firm(_), current) if current == previous => *owner = successor,
                 _ => (),
             }
         }
@@ -198,7 +361,7 @@ impl ActorRows {
         self.kind[start..]
             .iter()
             .enumerate()
-            .filter_map(move |(offset, &kind)| (kind > 0).then_some(start + offset))
+            .filter_map(move |(offset, kind)| kind.is_firm().then_some(start + offset))
     }
     pub(crate) fn firm_actors(&self) -> impl Iterator<Item = Actor> + '_ {
         self.firm_indices().map(|index| self.at(index))
@@ -221,7 +384,7 @@ impl<'de> Deserialize<'de> for ActorRows {
             identity: Vec<u64>,
             x: Vec<u32>,
             y: Vec<u32>,
-            kind: Vec<u32>,
+            kind: Vec<ActorKind>,
             owner: Vec<u32>,
             capacity: Vec<u32>,
         }
@@ -237,11 +400,11 @@ impl<'de> Deserialize<'de> for ActorRows {
         .all(|len| len == rows.identity.len())
         {
             true => Ok(Self {
-                firms: rows.kind.iter().filter(|&&kind| kind > 0).count(),
+                firms: rows.kind.iter().filter(|kind| kind.is_firm()).count(),
                 first_firm: rows
                     .kind
                     .iter()
-                    .position(|&kind| kind > 0)
+                    .position(|kind| kind.is_firm())
                     .unwrap_or(rows.kind.len()),
                 identity: rows.identity,
                 x: rows.x,

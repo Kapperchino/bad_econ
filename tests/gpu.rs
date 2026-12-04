@@ -54,7 +54,10 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     assert!(scenario.memory_estimate() > 4 * 1024 * 1024 * 1024);
     let mut device = support::device(64)?;
     #[cfg(target_os = "macos")]
-    assert!(matches!(device.cube, cubecl::Device::Metal(_)));
+    assert_eq!(
+        device.capabilities.backend,
+        bad_econ::simulation::capabilities::Backend::Metal
+    );
     eprintln!("{} memory budget: {:?}", device.name, device.memory_budget);
     assert!(matches!(
         device.memory_budget,
@@ -175,8 +178,8 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
             })
             .collect(),
     });
-    config.distribution_rate = 0;
-    config.forecast_weight = 0;
+    config.distribution_rate = PerMille::ZERO;
+    config.forecast_weight = PerMille::ZERO;
     config.demography.annual_births_per_million_fertile_women = 0;
     config.demography.mortality.background_annual_ppm = [0; 5];
     config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];

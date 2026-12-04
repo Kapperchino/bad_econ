@@ -1,6 +1,8 @@
 use super::*;
+use crate::simulation::storage::rows::{Columns, ColumnsMut};
 
-#[derive(CubeType)]
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub(super) struct BuyerDemand {
     pub wanted: Ticks,
     pub purchasing_power: Ticks,
@@ -8,23 +10,48 @@ pub(super) struct BuyerDemand {
 
 #[cube]
 impl BuyerDemand {
+    pub fn new(wanted: Ticks, purchasing_power: Ticks) -> Self {
+        BuyerDemand {
+            wanted,
+            purchasing_power,
+        }
+    }
+
     pub fn load(requests: &[u32], count: u32, buyer: u32) -> Self {
+        let columns = Columns::<SearchColumn>::new(requests, count);
         BuyerDemand {
             wanted: ticks(
-                requests[(count + buyer) as usize],
-                requests[(2 * count + buyer) as usize],
+                columns.get(SearchColumn::WantedLow, buyer),
+                columns.get(SearchColumn::WantedHigh, buyer),
             ),
             purchasing_power: ticks(
-                requests[(3 * count + buyer) as usize],
-                requests[(4 * count + buyer) as usize],
+                columns.get(SearchColumn::PowerLow, buyer),
+                columns.get(SearchColumn::PowerHigh, buyer),
             ),
         }
     }
 
     pub fn store(&self, requests: &mut [u32], count: u32, buyer: u32) {
-        requests[(count + buyer) as usize] = self.wanted.extract(LOW_WORD);
-        requests[(2 * count + buyer) as usize] = self.wanted.extract(HIGH_WORD);
-        requests[(3 * count + buyer) as usize] = self.purchasing_power.extract(LOW_WORD);
-        requests[(4 * count + buyer) as usize] = self.purchasing_power.extract(HIGH_WORD);
+        let mut columns = ColumnsMut::<SearchColumn>::new(requests, count);
+        columns.set(
+            SearchColumn::WantedLow,
+            buyer,
+            self.wanted.extract(LOW_WORD),
+        );
+        columns.set(
+            SearchColumn::WantedHigh,
+            buyer,
+            self.wanted.extract(HIGH_WORD),
+        );
+        columns.set(
+            SearchColumn::PowerLow,
+            buyer,
+            self.purchasing_power.extract(LOW_WORD),
+        );
+        columns.set(
+            SearchColumn::PowerHigh,
+            buyer,
+            self.purchasing_power.extract(HIGH_WORD),
+        );
     }
 }

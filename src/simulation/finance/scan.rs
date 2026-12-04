@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 use crate::simulation::{
     parallel::{
         ScanHierarchy, ScanMode,
@@ -32,12 +33,14 @@ impl Scan {
         for level in &self.hierarchy.levels {
             TickBlockScan::launch(
                 device,
-                cubecl::calculate_cube_count_elemwise(
-                    &device.client,
-                    level.blocks * self.channels * self.cube_dim.num_elems() as usize,
+                LaunchShape::new(
+                    cubecl::calculate_cube_count_elemwise(
+                        &device.client,
+                        level.blocks * self.channels * self.cube_dim.num_elems() as usize,
+                        self.cube_dim,
+                    ),
                     self.cube_dim,
                 ),
-                self.cube_dim,
                 TickScanInputLaunch {
                     buffer: buffer.buffer_arg(),
                     control: control.buffer_arg(),
@@ -51,12 +54,14 @@ impl Scan {
         for level in self.hierarchy.offset_levels().iter().rev() {
             TickBlockOffsets::launch(
                 device,
-                cubecl::calculate_cube_count_elemwise(
-                    &device.client,
-                    level.count * self.channels,
+                LaunchShape::new(
+                    cubecl::calculate_cube_count_elemwise(
+                        &device.client,
+                        level.count * self.channels,
+                        self.cube_dim,
+                    ),
                     self.cube_dim,
                 ),
-                self.cube_dim,
                 TickScanInputLaunch {
                     buffer: buffer.buffer_arg(),
                     control: control.buffer_arg(),
@@ -83,22 +88,10 @@ struct TickScanInput {
 
 struct TickBlockScan;
 struct TickBlockOffsets;
-struct ScanTickBlocks;
-struct AddTickOffsets;
-
-impl System for TickBlockScan {
-    type Input = TickScanInput;
-    type Passes = gpu_passes![ScanTickBlocks];
-}
-
-impl System for TickBlockOffsets {
-    type Input = TickScanInput;
-    type Passes = gpu_passes![AddTickOffsets];
-}
 
 #[cube]
-impl GpuPass<TickScanInput> for ScanTickBlocks {
-    type Output = ();
+impl Kernel for TickBlockScan {
+    type Input = TickScanInput;
 
     fn execute(mut input: TickScanInput) {
         let blocks = ceildiv(input.count, CUBE_DIM);
@@ -129,8 +122,8 @@ impl GpuPass<TickScanInput> for ScanTickBlocks {
 }
 
 #[cube]
-impl GpuPass<TickScanInput> for AddTickOffsets {
-    type Output = ();
+impl Kernel for TickBlockOffsets {
+    type Input = TickScanInput;
 
     fn execute(mut input: TickScanInput) {
         let id = ABSOLUTE_POS as u32;
@@ -221,6 +214,7 @@ impl TickPrefix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::{gpu::control::ControlBuffer, storage::flags::FaultFlags};
 
     fn check_scan(device: &Device, input: &[u64], channels: usize, mode: ScanMode) -> Result<()> {
         let count = input.len() / channels;
@@ -231,8 +225,8 @@ mod tests {
             words.copy_from_slice(&[*value as u32, (value >> 32) as u32]);
         }
         let buffer = device.tensor(&words);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        plan.run(device, &buffer, &control);
+        let control = ControlBuffer::new(device);
+        plan.run(device, &buffer, control.tensor());
         let actual = device.read(&buffer)?;
         let mut expected_faults = FaultFlags::empty();
         for (channel, values) in input.chunks(count.max(1)).enumerate() {
@@ -251,7 +245,7 @@ mod tests {
                 expected_faults.insert(FaultFlags::ARITHMETIC_OVERFLOW);
             }
         }
-        assert_eq!(FaultFlags::read(&device.read(&control)?)?, expected_faults);
+        assert_eq!(control.read(device)?.fault_flags()?, expected_faults);
         assert_eq!(actual[plan.words()..], [u32::MAX; 16]);
         Ok(())
     }

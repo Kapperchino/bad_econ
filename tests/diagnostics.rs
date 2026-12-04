@@ -1,22 +1,22 @@
+use super::fixtures::ScenarioFixture;
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
+use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::*,
     simulation::{Simulation, Trace},
 };
 
 fn economy() -> Result<Scenario> {
-    let mut config = Scenario::industrial(100, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = 0;
+    let mut config = ScenarioFixture::industrial(100, 42, Experiment::Concentrated)?
+        .stable_population()
+        .without_entrepreneurs()
+        .config();
     config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: 0,
-        industrial_per_mille: 0,
+        small_business_per_mille: PerMille::ZERO,
+        industrial_per_mille: PerMille::ZERO,
     };
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
     Scenario::new(config)
 }
 
@@ -48,13 +48,13 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind > 0)
+        .filter(|(_, actor)| actor.kind.is_firm())
     {
         let rent_received =
             closing.get(Field::RentalIncome, index) - opening.get(Field::RentalIncome, index);
         let revenue = match actor.kind {
-            kind if kind == Good::Housing as u32 => rent_received,
-            kind if kind == Good::Railway as u32 => {
+            ActorKind::Firm(Good::Housing) => rent_received,
+            ActorKind::Firm(Good::Railway) => {
                 trading.get(Field::RailRevenue, index) + trading.get(Field::CartageIncome, index)
             }
             _ if trading.get(Field::EnterpriseModel, index) != 0 => Good::ALL
@@ -62,13 +62,16 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                 .map(|good| {
                     let sold = opening.get(Field::inventory(good), index)
                         - trading.get(Field::inventory(good), index);
-                    let quotes = scenario.fields() - RetailAccount::FIELDS;
-                    let price = match good as u32 == actor.kind {
+                    let price = match ActorKind::Firm(good) == actor.kind {
                         true => trading.get(Field::Price, index),
-                        false => {
-                            trading.values
-                                [(quotes + good as usize - 1) * trading.actors.len() + index]
-                        }
+                        false => trading.get(
+                            StateColumn::Retail {
+                                account: RetailAccount::Quote,
+                                good,
+                                fields: scenario.fields(),
+                            },
+                            index,
+                        ),
                     };
                     sold * price
                 })
@@ -105,7 +108,7 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
             .actors
             .iter()
             .enumerate()
-            .filter(|(index, actor)| actor.kind > 0
+            .filter(|(index, actor)| actor.kind.is_firm()
                 && closing.get(Field::EnterpriseStatus, *index)
                     < enterprise::EnterpriseState::Closed as u64)
             .count() as u64

@@ -1,4 +1,7 @@
-use super::{ActorRows, Field, Good, Position, Scenario, State, property::PropertyConfig};
+use super::{
+    ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn, actors::Axis,
+    property::PropertyConfig,
+};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,7 +127,7 @@ impl RailwayConfig {
         let sites = actors.firm_actors().collect::<Vec<_>>();
         let firms = sites
             .iter()
-            .filter(|actor| actor.kind == Good::Railway as u32)
+            .filter(|actor| actor.kind == ActorKind::Firm(Good::Railway))
             .collect::<Vec<_>>();
         let station = |position: Position| Position {
             x: (position.x * 8 / map_size * map_size / 8 + map_size / 16).min(map_size - 1),
@@ -165,7 +168,7 @@ impl RailwayConfig {
         let stations = config.stations();
         config.connections = sites
             .iter()
-            .filter(|firm| firm.capacity >= 20 && firm.kind != Good::Railway as u32)
+            .filter(|firm| firm.capacity >= 20 && firm.kind != ActorKind::Firm(Good::Railway))
             .filter(|firm| !stations.contains(&firm.position))
             .take(256usize.saturating_sub(stations.len()))
             .filter_map(|firm| {
@@ -234,7 +237,7 @@ impl RailwayConfig {
             (1..=1000).contains(&company.freight_rate)
                 && (1..=1000).contains(&company.access_fee)
                 && actors.firm_actors().any(|actor| {
-                    actor.identity == company.firm && actor.kind == Good::Railway as u32
+                    actor.identity == company.firm && actor.kind == ActorKind::Firm(Good::Railway)
                 })
         });
         let mut edges = BTreeSet::new();
@@ -402,11 +405,8 @@ impl RailGeography {
             };
             let mut positions = Vec::new();
             for (from, to) in [(segment.from, corner), (corner, segment.to)] {
-                let horizontal = from.y == to.y;
-                let coordinate = |position: Position| match horizontal {
-                    true => position.x,
-                    false => position.y,
-                };
+                let axis = Axis::between(from, to);
+                let coordinate = |position: Position| axis.coordinate(position);
                 let low = coordinate(from).min(coordinate(to));
                 let high = coordinate(from).max(coordinate(to));
                 let boundaries = match property {
@@ -430,16 +430,7 @@ impl RailGeography {
                 if coordinate(from) > coordinate(to) {
                     points.reverse();
                 }
-                positions.extend(points.into_iter().map(|point| match horizontal {
-                    true => Position {
-                        x: point,
-                        y: from.y,
-                    },
-                    false => Position {
-                        x: from.x,
-                        y: point,
-                    },
-                }));
+                positions.extend(points.into_iter().map(|point| axis.position(point, from)));
             }
             let mut path = Vec::new();
             for position in positions {
@@ -483,9 +474,13 @@ impl RailGeography {
         region: usize,
     ) -> usize {
         let stride = scenario.actors();
-        let base = super::BASE_FIELDS + 2 * scenario.ring() * Good::COUNT;
-        (base + field as usize * self.blocks(stride) + region / stride) * state.actors.len()
-            + region % stride
+        state.position(
+            StateColumn::RailCapacity {
+                offset: field as usize * self.blocks(stride) + region / stride,
+                ring: scenario.ring(),
+            },
+            region % stride,
+        )
     }
 
     pub fn audit(&self, scenario: &Scenario, state: &State) -> Result<()> {

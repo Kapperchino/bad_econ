@@ -1,5 +1,6 @@
 use anyhow::Result;
 use bad_econ::{
+    cli::canonical,
     domain::*,
     simulation::{Device, Simulation},
 };
@@ -32,25 +33,19 @@ struct Arguments {
     research: ResearchPolicy,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[repr(usize)]
-enum HouseholdClass {
-    Landless,
-    LandlessOwner,
-    Farming,
-    FarmingOwner,
-    Formed,
+bad_econ::enumerated! {
+    #[derive(Clone, Copy, Serialize)]
+    #[repr(usize)]
+    enum HouseholdClass {
+        Landless,
+        LandlessOwner,
+        Farming,
+        FarmingOwner,
+        Formed,
+    }
 }
 
 impl HouseholdClass {
-    const ALL: [Self; 5] = [
-        Self::Landless,
-        Self::LandlessOwner,
-        Self::Farming,
-        Self::FarmingOwner,
-        Self::Formed,
-    ];
-
     fn new(state: &State, index: usize, owners: &BTreeSet<u64>) -> Self {
         match (
             state.get(Field::LandPlots, index),
@@ -70,7 +65,7 @@ fn shareholders(state: &State) -> BTreeSet<u64> {
         .iter()
         .enumerate()
         .filter(|(index, actor)| {
-            actor.kind > 0
+            actor.kind.is_firm()
                 && state.get(Field::EnterpriseStatus, *index)
                     != enterprise::EnterpriseState::Closed as u64
         })
@@ -125,7 +120,7 @@ fn household_summaries(
         .actors
         .iter()
         .enumerate()
-        .filter(|(_, actor)| actor.kind == 0)
+        .filter(|(_, actor)| actor.kind.is_household())
     {
         let group = classify(index, actor.identity) as usize;
         let summary = &mut households[group];
@@ -187,7 +182,7 @@ impl InitialCohorts {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, actor)| actor.kind == 0)
+            .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| (actor.identity, HouseholdClass::new(state, index, &owners)))
             .collect::<BTreeMap<_, _>>();
         let people = state
@@ -251,12 +246,17 @@ fn industries(state: &State) -> [Industry; Good::COUNT] {
         good,
         totals: IndustryTotals::default(),
     });
-    for (index, actor) in state.actors.iter().enumerate().filter(|(index, actor)| {
-        actor.kind > 0
-            && state.get(Field::EnterpriseModel, *index)
+    for (index, actor, good) in state
+        .actors
+        .iter()
+        .enumerate()
+        .filter_map(|(index, actor)| actor.kind.good().map(|good| (index, actor, good)))
+        .filter(|(index, _, _)| {
+            state.get(Field::EnterpriseModel, *index)
                 == enterprise::EnterpriseModel::Producer as u64
-    }) {
-        let industry = &mut industries[actor.kind as usize - 1];
+        })
+    {
+        let industry = &mut industries[good.index()];
         let totals = &mut industry.totals;
         let value = |field| state.get(field, index);
         totals.firms += 1;
@@ -277,6 +277,22 @@ fn industries(state: &State) -> [Industry; Good::COUNT] {
     industries
 }
 
+#[derive(Serialize)]
+struct DayInspection<'a> {
+    day: u32,
+    snapshot: &'a ObservationSnapshot,
+    households: Vec<HouseholdSummary>,
+    initial_households: Vec<HouseholdSummary>,
+    initial_people: [PeopleCohort; 5],
+    industries: [Industry; Good::COUNT],
+}
+
+const REPORTED_DAYS: [u32; 9] = [1, 4, 8, 16, 32, 60, 90, 180, 270];
+
+fn reported(day: u32, last: u32) -> bool {
+    REPORTED_DAYS.contains(&day) || day.is_multiple_of(365) || day == last
+}
+
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
     let mut config = match arguments.scenario {
@@ -295,10 +311,7 @@ fn main() -> Result<()> {
     let cohorts = InitialCohorts::new(&simulation.download()?);
     for day in 1..=arguments.days {
         simulation.advance()?;
-        if [1, 4, 8, 16, 32, 60, 90, 180, 270].contains(&day)
-            || day.is_multiple_of(365)
-            || day == arguments.days
-        {
+        if reported(day, arguments.days) {
             let state = simulation.download()?;
             let owners = shareholders(&state);
             let members = state
@@ -319,13 +332,15 @@ fn main() -> Result<()> {
                     .copied()
                     .unwrap_or(HouseholdClass::Formed)
             });
-            let initial_people = cohorts.population(&state);
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &serde_json::json!({"day":day,"snapshot":simulation.snapshot,"households":households,"initial_households":initial_households,"initial_people":initial_people,"industries":industries(&state)})
-                )?
-            );
+            let report = DayInspection {
+                day,
+                snapshot: &simulation.snapshot,
+                households,
+                initial_households,
+                initial_people: cohorts.population(&state),
+                industries: industries(&state),
+            };
+            println!("{}", serde_json::to_string(&canonical(&report)?)?);
         }
     }
     if let Some(path) = arguments.checkpoint {

@@ -1,4 +1,7 @@
 use super::*;
+use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::state::good_column;
+use crate::simulation::system::Kernel;
 
 #[derive(CubeType)]
 struct UniformBalance {
@@ -63,37 +66,33 @@ impl LaborBalances {
             ledger.number(Field::LaborMinutes, peer),
         );
         let output = ticks(ledger.number(Field::OutputTicks, peer), 0);
-        let first = ledger.number(Field::FirstInput, peer);
-        let second = ledger.number(Field::SecondInput, peer);
+        let goods = InputGoods::load(ledger, peer);
+        let first = goods.first;
+        let second = goods.second;
         let input = ledger.value(Field::InputTicks, peer);
         let first_input = select(first > 0, input, zero());
         let second_input = select(second > 0, input, zero());
         let total_input = plus(first_input, second_input);
         LaborBalances {
-            cash: UniformBalance::new(ledger, comptime!(Field::Cash as u32), peer, wage),
-            escrow: UniformBalance::new(ledger, comptime!(Field::Escrow as u32), peer, wage),
-            slots: UniformBalance::new(ledger, comptime!(Field::Slots as u32), peer, ticks(1, 0)),
-            pipeline: UniformBalance::new(ledger, comptime!(Field::Pipeline as u32), peer, output),
+            cash: UniformBalance::new(ledger, field_word(Field::Cash), peer, wage),
+            escrow: UniformBalance::new(ledger, field_word(Field::Escrow), peer, wage),
+            slots: UniformBalance::new(ledger, field_word(Field::Slots), peer, ticks(1, 0)),
+            pipeline: UniformBalance::new(ledger, field_word(Field::Pipeline), peer, output),
             stock: UniformBalance::new(ledger, first, peer, first_input),
             second_stock: UniformBalance::new(ledger, second, peer, second_input),
             first_used: UniformBalance::new(
                 ledger,
-                USED_FIELDS as u32 + max(first, 1) - 1,
+                good_column(GoodAccount::Used, max(first, 1)),
                 peer,
                 first_input,
             ),
             second_used: UniformBalance::new(
                 ledger,
-                USED_FIELDS as u32 + max(second, 1) - 1,
+                good_column(GoodAccount::Used, max(second, 1)),
                 peer,
                 second_input,
             ),
-            used: UniformBalance::new(
-                ledger,
-                comptime!(Field::Used as u32),
-                peer,
-                total_input.value,
-            ),
+            used: UniformBalance::new(ledger, field_word(Field::Used), peer, total_input.value),
             first,
             second,
             faults: total_input.faults,
@@ -136,16 +135,18 @@ impl LaborBalances {
         ledger.set(Field::Used, peer, self.used.credited(accepted));
         if self.first > 0 {
             ledger.set_at(self.first, peer, self.stock.debited(accepted));
-            ledger.set_at(
-                USED_FIELDS as u32 + self.first - 1,
+            ledger.set_good(
+                GoodAccount::Used,
+                self.first,
                 peer,
                 self.first_used.credited(accepted),
             );
         }
         if self.second > 0 {
             ledger.set_at(self.second, peer, self.second_stock.debited(accepted));
-            ledger.set_at(
-                USED_FIELDS as u32 + self.second - 1,
+            ledger.set_good(
+                GoodAccount::Used,
+                self.second,
                 peer,
                 self.second_used.credited(accepted),
             );
@@ -172,16 +173,10 @@ pub(in crate::simulation) struct LaborInput {
 }
 
 pub(in crate::simulation) struct LaborSettlement;
-pub(in crate::simulation) struct SettleLabor;
-
-impl System for LaborSettlement {
-    type Input = LaborInput;
-    type Passes = gpu_passes![SettleLabor];
-}
 
 #[cube]
-impl GpuPass<LaborInput> for SettleLabor {
-    type Output = ();
+impl Kernel for LaborSettlement {
+    type Input = LaborInput;
 
     fn execute(mut input: LaborInput) {
         input.parameters.refresh(&mut input.config);
@@ -211,10 +206,11 @@ fn settle_labor(
     let mut job = CUBE_POS as u32;
     while job < jobs {
         let count = parameters.count;
-        let start = scratch[(5 * count + job) as usize];
-        let length = scratch[(6 * count + job) as usize];
-        let end = start + length;
-        let peer = scratch[(parameters.sort_source + start) as usize];
+        let range = JobRange::load(&*scratch, count, parameters.sort_source, job);
+        let start = range.start;
+        let length = range.length;
+        let end = range.end();
+        let peer = range.peer;
         let balances = LaborBalances::new(&*ledger, peer);
         let limit = match comptime!(config.cohorts) {
             Feature::Disabled => length,
@@ -233,8 +229,11 @@ fn settle_labor(
             let mut actor = 0u32;
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
             if index < end {
-                actor = scratch[(parameters.sort_source + count + index) as usize];
-                prior.replace(KernelEventStatus::load(scratch, 4 * count + actor));
+                actor = scratch[SortedOrders::of(parameters).buyer(index)];
+                prior.replace(KernelEventStatus::load(
+                    scratch,
+                    scratch_slot(ScratchRegion::Statuses, count, actor),
+                ));
             }
             let word = (actor + parameters.offset) as usize * ProposalLayout::WORDS
                 + ProposalLayout::QUANTITY_HIGH;
@@ -251,7 +250,9 @@ fn settle_labor(
                     proposals[word] = min(eligible, max(capacity.limit(), before) - before);
                 }
                 faulted |= u32::cast_from(decision.overflow);
-                decision.status.store(scratch, 4 * count + actor);
+                decision
+                    .status
+                    .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
             }
             accepted = min(accepted + prefix.total, capacity.limit());
             sync_cube();
@@ -263,12 +264,12 @@ fn settle_labor(
         }
         if UNIT_POS == 0 {
             if comptime!(execution == LaborExecution::Deferred) {
-                scratch[(7 * count + peer) as usize] = min(cursor, end);
+                scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] =
+                    min(cursor, end);
             }
             balances.faults.record(control);
             balances.store(ledger, peer, accepted);
-            control[PROGRESS_WORD].fetch_max(length);
-            control[COMPLETED_WORD].fetch_add(length);
+            range.complete(control);
         }
         sync_cube();
         job += CUBE_COUNT as u32;
@@ -279,6 +280,7 @@ fn settle_labor(
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
+    use crate::simulation::system::LaunchShape;
     use crate::simulation::{MarketExecution, Simulation, encode};
     use anyhow::Result;
 
@@ -361,7 +363,7 @@ mod tests {
         let device = crate::simulation::tests::device(workgroup)?;
         let actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
-        expected.market_execution = MarketExecution::Original;
+        expected.modes.market_execution = MarketExecution::Original;
         for mode in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for (case_index, case) in cases.iter().enumerate() {
                 let mut state = initial.clone();
@@ -393,7 +395,7 @@ mod tests {
                 words[first_used] = case.first_used.into();
                 words[second_used] = case.second_used.into();
                 let mut proposals = vec![0; count * ProposalLayout::WORDS];
-                let mut scratch = vec![0; actual.work.scratch.meta.num_elements()];
+                let mut scratch = vec![0; actual.market.work.scratch.meta.num_elements()];
                 let first_length = match case_index {
                     0 => case.length / 2,
                     _ => case.length,
@@ -412,7 +414,7 @@ mod tests {
                 }
                 scratch[5 * count] = 0;
                 scratch[6 * count] = first_length as u32;
-                let mut control = vec![0; actual.control.meta.num_elements()];
+                let mut control = vec![0; actual.economy.control.meta.num_elements()];
                 control[CONSTRUCTED_EVENTS_WORD] = case.length as u32;
                 control[RANGE_SLOTS_WORD] = 1;
                 if first_length < case.length {
@@ -421,26 +423,31 @@ mod tests {
                     control[RANGE_SLOTS_WORD] = 2;
                 }
                 for simulation in [&actual, &expected] {
-                    device.write(&simulation.state, bytemuck::cast_slice(&words));
-                    device.write(&simulation.work.proposals, bytemuck::cast_slice(&proposals));
-                    device.write(&simulation.work.scratch, bytemuck::cast_slice(&scratch));
-                    device.write(&simulation.control, bytemuck::cast_slice(&control));
+                    device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
+                    device.write(
+                        &simulation.market.work.proposals,
+                        bytemuck::cast_slice(&proposals),
+                    );
+                    device.write(
+                        &simulation.market.work.scratch,
+                        bytemuck::cast_slice(&scratch),
+                    );
+                    device.write(&simulation.economy.control, bytemuck::cast_slice(&control));
                 }
                 let mut original =
                     expected.parameters(Phase::Commitment, Market::Labor, 0, count)?;
                 original.sort_count = case.length as u32;
                 EconomySystem::launch(
                     &device,
-                    device.count(case.length),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
-                        state: expected.state.buffer_arg(),
-                        actors: expected.actors.buffer_arg(),
-                        config: expected.config.launch(),
-                        spatial: expected.spatial.buffer_arg(),
-                        proposals: expected.work.proposals.buffer_arg(),
-                        bundles: expected.work.scratch.buffer_arg(),
-                        control: expected.control.buffer_arg(),
+                        state: expected.economy.state.buffer_arg(),
+                        actors: expected.economy.actors.buffer_arg(),
+                        config: expected.economy.config.launch(),
+                        spatial: expected.economy.spatial.buffer_arg(),
+                        proposals: expected.market.work.proposals.buffer_arg(),
+                        bundles: expected.market.work.scratch.buffer_arg(),
+                        control: expected.economy.control.buffer_arg(),
                         parameters: original.launch(),
                         stage: EconomyStage::GroupExecute,
                     },
@@ -450,22 +457,25 @@ mod tests {
                 parameters.scan = mode;
                 LaborSettlement::launch(
                     &device,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     LaborInputLaunch {
-                        proposals: actual.work.proposals.buffer_arg(),
-                        state: actual.state.buffer_arg(),
-                        config: actual.config.launch(),
-                        scratch: actual.work.scratch.buffer_arg(),
-                        control: actual.control.buffer_arg(),
+                        proposals: actual.market.work.proposals.buffer_arg(),
+                        state: actual.economy.state.buffer_arg(),
+                        config: actual.economy.config.launch(),
+                        scratch: actual.market.work.scratch.buffer_arg(),
+                        control: actual.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         execution: LaborExecution::Complete,
                     },
                 );
                 for (name, actual, expected) in [
-                    ("state", &actual.state, &expected.state),
-                    ("statuses", &actual.work.scratch, &expected.work.scratch),
-                    ("faults", &actual.control, &expected.control),
+                    ("state", &actual.economy.state, &expected.economy.state),
+                    (
+                        "statuses",
+                        &actual.market.work.scratch,
+                        &expected.market.work.scratch,
+                    ),
+                    ("faults", &actual.economy.control, &expected.economy.control),
                 ] {
                     let actual = device.read(actual)?;
                     let expected = device.read(expected)?;

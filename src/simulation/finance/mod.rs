@@ -9,20 +9,22 @@ mod systems;
 use super::storage::rows::{RowIndex, row_layout};
 use super::{
     Device,
-    pass::GpuPass,
+    gpu::control::ControlBuffer,
     storage::{
-        flags::{CONTROL_WORDS, FaultFlags},
-        layout::{TICK_WORDS, WORD_BYTES},
+        codes::{ConsentCode, code_word},
+        layout::{TICK_WORDS, decode},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, System},
 };
-use crate::{domain::finance::*, ledger::Coordinate};
+use crate::{
+    domain::{codes::word_codes, finance::*},
+    ledger::Coordinate,
+};
 use anyhow::{Context, Result, anyhow};
 use burn_wgpu::CubeTensor;
-use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
-use std::{collections::BTreeMap, mem::offset_of};
+use std::collections::BTreeMap;
 use systems::*;
 
 pub use payments::{
@@ -47,6 +49,20 @@ pub struct FinancialActor {
     pub identity: u64,
     pub cash: Coordinate,
     pub kind: FinancialActorKind,
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum BankTotal {
+    Reserve,
+    Principal,
+    Interest,
+    Active,
+    Overdue,
+}
+
+impl BankTotal {
+    const CHANNELS: usize = 5;
 }
 
 row_layout!(BankMetaRows, BankMeta {
@@ -87,21 +103,21 @@ pub enum FinanceStage {
     Audit,
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoanDecision {
-    NoEvent,
-    Accepted,
-    Rejected,
+    NoEvent = 0,
+    Accepted = 1,
+    Rejected = 2,
+}
 }
 
 impl LoanDecision {
-    fn decode(code: u32) -> Option<Result<crate::ledger::Decision>> {
-        match code {
-            code if code == Self::NoEvent as u32 => None,
-            code if code == Self::Accepted as u32 => Some(Ok(crate::ledger::Decision::Accepted)),
-            code if code == Self::Rejected as u32 => Some(Ok(crate::ledger::Decision::Rejected)),
-            _ => Some(Err(anyhow!("unknown financial event decision"))),
+    fn event(self) -> Option<crate::ledger::Decision> {
+        match self {
+            Self::NoEvent => None,
+            Self::Accepted => Some(crate::ledger::Decision::Accepted),
+            Self::Rejected => Some(crate::ledger::Decision::Rejected),
         }
     }
 }
@@ -131,7 +147,7 @@ pub struct FinanceRuntime {
     bank_scan: scan::Scan,
     support_scan: scan::Scan,
     output: CubeTensor,
-    control: CubeTensor,
+    control: ControlBuffer,
     decisions: CubeTensor,
     last_event_count: std::cell::Cell<usize>,
     last_support_count: std::cell::Cell<usize>,
@@ -223,7 +239,7 @@ impl FinanceRuntime {
                 advance: loan.advance,
                 collateral: loan.collateral.into(),
                 secured: loan.secured.into(),
-                consent: u32::from(loan.consent == Consent::Granted),
+                consent: ConsentCode::from(loan.consent).into(),
             })
             .collect::<LoanMetaRows>();
         let recipients = admitted
@@ -236,23 +252,27 @@ impl FinanceRuntime {
                     .map(|recipient| SupportMeta {
                         cash: actor_map[&recipient.household],
                         target: recipient.target_cash.into(),
-                        consent: u32::from(recipient.consent == Consent::Granted),
+                        consent: ConsentCode::from(recipient.consent).into(),
                     })
                     .collect::<SupportMetaRows>()
             })
             .unwrap_or_default();
-        let scratch = recipients.len().max(banks.len() * 5).max(1) * TICK_WORDS;
-        let bank_scan = scan::Scan::new(device, banks.len(), 5);
+        let scratch = recipients
+            .len()
+            .max(banks.len() * BankTotal::CHANNELS)
+            .max(1)
+            * TICK_WORDS;
+        let bank_scan = scan::Scan::new(device, banks.len(), BankTotal::CHANNELS);
         let support_scan = scan::Scan::new(device, recipients.len(), 1);
         Ok(Self {
-            banks: padded(device, &banks.words()),
-            loans: padded(device, &loans.words()),
-            support: padded(device, &recipients.words()),
+            banks: with_trailing_word(device, &banks.words()),
+            loans: with_trailing_word(device, &loans.words()),
+            support: with_trailing_word(device, &recipients.words()),
             scanned: device.empty(bank_scan.words().max(support_scan.words())),
             bank_scan,
             support_scan,
             output: device.empty(scratch + 4 * TICK_WORDS),
-            control: device.tensor(&[0; CONTROL_WORDS]),
+            control: ControlBuffer::new(device),
             decisions: device.empty(loans.len().max(1)),
             last_event_count: std::cell::Cell::new(0),
             last_support_count: std::cell::Cell::new(0),
@@ -274,14 +294,6 @@ impl FinanceRuntime {
         }
     }
 
-    fn clear(&self, device: &Device) {
-        device.clear(&self.control);
-    }
-
-    fn faults(&self, device: &Device) -> Result<()> {
-        FaultFlags::read(&device.read(&self.control)?)?.into_result()
-    }
-
     pub fn phase(
         &self,
         device: &Device,
@@ -290,7 +302,7 @@ impl FinanceRuntime {
         stage: FinanceStage,
     ) -> Result<()> {
         self.check_state(state)?;
-        self.clear(device);
+        self.control.clear(device);
         BankAccounting::launch_elements(
             device,
             self.bank_count,
@@ -300,21 +312,20 @@ impl FinanceRuntime {
                 loans: self.loans.buffer_arg(),
                 output: self.scanned.buffer_arg(),
                 decisions: self.decisions.buffer_arg(),
-                control: self.control.buffer_arg(),
+                control: self.control.tensor().buffer_arg(),
                 day,
                 count: self.bank_count as u32,
                 stage,
             },
         );
-        let control = device.read(&self.control)?;
-        self.last_event_count
-            .set(super::storage::flags::ControlLayout::new(&control)?.phase_data as usize);
-        FaultFlags::read(&control)?.into_result()
+        let control = self.control.read(device)?;
+        self.last_event_count.set(control.phase_data()? as usize);
+        control.faults()
     }
 
     pub fn support(&self, device: &Device, state: &CubeTensor) -> Result<()> {
         self.check_state(state)?;
-        self.clear(device);
+        self.control.clear(device);
         self.last_event_count.set(0);
         self.last_support_count.set(0);
         match self.support_mode {
@@ -339,15 +350,13 @@ impl FinanceRuntime {
                         recipients: self.support.buffer_arg(),
                         scanned: scanned.buffer_arg(),
                         output: self.output.buffer_arg(),
-                        control: self.control.buffer_arg(),
+                        control: self.control.tensor().buffer_arg(),
                         count: self.support_count as u32,
                         treasury: self.layout.treasury,
                     },
                 );
-                let control = device.read(&self.control)?;
-                FaultFlags::read(&control)?.into_result()?;
-                self.last_event_count
-                    .set(super::storage::flags::ControlLayout::new(&control)?.phase_data as usize);
+                let control = self.control.read(device)?.checked()?;
+                self.last_event_count.set(control.phase_data()? as usize);
                 self.last_support_count.set(self.last_event_count.get());
                 SupportPosting::launch_elements(
                     device,
@@ -366,8 +375,8 @@ impl FinanceRuntime {
     }
 
     fn scan<'a>(&'a self, device: &Device, plan: &scan::Scan) -> Result<&'a CubeTensor> {
-        plan.run(device, &self.scanned, &self.control);
-        self.faults(device)?;
+        plan.run(device, &self.scanned, self.control.tensor());
+        self.control.check(device)?;
         Ok(&self.scanned)
     }
 
@@ -379,46 +388,27 @@ impl FinanceRuntime {
     ) -> Result<FinanceObservation> {
         self.phase(device, state, day, FinanceStage::Audit)?;
         let totals = self.scan(device, &self.bank_scan)?;
-        let values = match self.bank_count {
-            0 => vec![0; 5],
-            count => (0..5)
-                .map(|channel| {
-                    let words = device.read_range(
-                        totals,
-                        (channel * count + count - 1) * TICK_WORDS,
-                        TICK_WORDS,
-                    )?;
-                    Ok(u64::from(words[0]) | (u64::from(words[1]) << 32))
-                })
-                .collect::<Result<Vec<_>>>()?,
+        let total = |channel: BankTotal| match self.bank_count {
+            0 => Ok(0),
+            count => read_tick(device, totals, channel as usize * count + count - 1),
         };
+        let bank_reserves = total(BankTotal::Reserve)?;
+        let principal = total(BankTotal::Principal)?;
+        let interest_due = total(BankTotal::Interest)?;
+        let active_loans = total(BankTotal::Active)?;
+        let overdue_loans = total(BankTotal::Overdue)?;
         let support_treasury = match self.support_mode {
             SupportMode::Absent => 0,
-            SupportMode::Present => {
-                let words = device.read_range(
-                    state,
-                    self.layout.treasury as usize * TICK_WORDS,
-                    TICK_WORDS,
-                )?;
-                u64::from(words[0]) | (u64::from(words[1]) << 32)
-            }
+            SupportMode::Present => read_tick(device, state, self.layout.treasury as usize)?,
         };
         Ok(FinanceObservation {
-            bank_reserves: values[0],
+            bank_reserves,
             support_treasury,
-            principal: values[1],
-            interest_due: values[2],
-            active_loans: values[3],
-            overdue_loans: values[4],
+            principal,
+            interest_due,
+            active_loans,
+            overdue_loans,
         })
-    }
-
-    pub fn readback_bytes_per_observation(&self) -> u64 {
-        (CONTROL_WORDS * WORD_BYTES * 2
-            + (5 * usize::from(self.bank_count > 0)
-                + usize::from(self.support_mode == SupportMode::Present))
-                * TICK_WORDS
-                * WORD_BYTES) as u64
     }
 
     pub fn loan_count(&self) -> usize {
@@ -439,28 +429,24 @@ impl FinanceRuntime {
             count => device
                 .read_range(&self.decisions, 0, count)?
                 .into_iter()
-                .filter_map(LoanDecision::decode)
+                .filter_map(|word| {
+                    LoanDecision::try_from(word)
+                        .map(LoanDecision::event)
+                        .transpose()
+                })
                 .collect(),
         }
     }
-
-    pub fn phase_readback_bytes(&self) -> u64 {
-        (CONTROL_WORDS * WORD_BYTES) as u64
-    }
-
-    pub fn support_readback_bytes(&self) -> u64 {
-        match self.support_mode {
-            SupportMode::Absent => 0,
-            SupportMode::Present => (2 * CONTROL_WORDS * WORD_BYTES) as u64,
-        }
-    }
-
-    pub fn decision_readback_bytes(&self) -> u64 {
-        (self.loan_count * WORD_BYTES) as u64
-    }
 }
 
-fn padded(device: &Device, words: &[u32]) -> CubeTensor {
+fn read_tick(device: &Device, tensor: &CubeTensor, coordinate: usize) -> Result<u64> {
+    decode(&device.read_range(tensor, coordinate * TICK_WORDS, TICK_WORDS)?)
+        .into_iter()
+        .next()
+        .context("missing financial tick")
+}
+
+fn with_trailing_word(device: &Device, words: &[u32]) -> CubeTensor {
     device.tensor(
         &words
             .iter()

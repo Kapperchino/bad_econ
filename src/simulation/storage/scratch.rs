@@ -1,0 +1,81 @@
+use super::rows::ColumnIndex;
+use crate::simulation::economy::parameters::EconomyParameters;
+use cubecl::prelude::*;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::simulation) enum ScratchRegion {
+    Peers = 0,
+    Buyers = 1,
+    AlternatePeers = 2,
+    AlternateBuyers = 3,
+    Statuses = 4,
+    RangeStarts = 5,
+    RangeLengths = 6,
+    Totals = 7,
+    BoundsTree = 8,
+}
+
+impl ScratchRegion {
+    pub(in crate::simulation) const FILL_CURSORS: Self = Self::Totals;
+    pub(in crate::simulation) const SORTED_MEMBERS: Self = Self::Totals;
+    pub(in crate::simulation) const EMPTY_KEYS: Self = Self::RangeStarts;
+    pub(in crate::simulation) const BLOCK_STATS: Self = Self::RangeLengths;
+    pub(in crate::simulation) const INDEX_RANKS: Self = Self::Peers;
+    pub(in crate::simulation) const INDEX_BLOCKS: Self = Self::Buyers;
+    const REGIONS: usize = Self::BoundsTree as usize + 1;
+    const TAIL_WORDS: usize = 512;
+
+    pub(in crate::simulation) const fn start(self, count: usize) -> usize {
+        self as usize * count
+    }
+}
+
+impl ColumnIndex for ScratchRegion {
+    fn column(self) -> u32 {
+        self as u32
+    }
+}
+
+pub(in crate::simulation) fn scratch_words(actors: usize) -> usize {
+    actors * ScratchRegion::REGIONS + ScratchRegion::TAIL_WORDS
+}
+
+#[cube]
+pub(in crate::simulation) fn scratch_slot(
+    #[comptime] region: ScratchRegion,
+    count: u32,
+    row: u32,
+) -> u32 {
+    comptime!(region as u32) * count + row
+}
+
+#[cube]
+pub(in crate::simulation) fn alternate_source(source: u32, count: u32) -> u32 {
+    2 * count - source
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation) struct SortedOrders {
+    source: u32,
+    count: u32,
+}
+
+#[cube]
+impl SortedOrders {
+    pub(in crate::simulation) fn new(source: u32, count: u32) -> SortedOrders {
+        SortedOrders { source, count }
+    }
+
+    pub(in crate::simulation) fn of(parameters: &EconomyParameters) -> SortedOrders {
+        SortedOrders::new(parameters.sort_source, parameters.count)
+    }
+
+    pub(in crate::simulation) fn peer(&self, position: u32) -> usize {
+        (self.source + position) as usize
+    }
+
+    pub(in crate::simulation) fn buyer(&self, position: u32) -> usize {
+        (self.source + self.count + position) as usize
+    }
+}

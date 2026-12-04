@@ -1,11 +1,40 @@
 use crate::simulation::{
-    Simulation, economy, finance, research,
+    Simulation, economy, research,
     storage::{flags::FaultFlags, layout::*},
 };
 #[cfg(test)]
-use crate::simulation::{economy::EconomyStage, gpu::tensor, reduction};
-use crate::{arithmetic::add, domain::*};
+use crate::simulation::{
+    gpu::tensor,
+    reduction,
+    system::{AsBufferArg, System},
+};
+use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
+use burn_wgpu::CubeTensor;
+
+pub(in crate::simulation) struct ObservationBuffers {
+    pub(in crate::simulation) summary: CubeTensor,
+    pub(in crate::simulation) audit: economy::accounting::audit::AuditBuffers,
+}
+
+fn quote_distribution(
+    count: TickLayout,
+    minimum: TickLayout,
+    maximum: TickLayout,
+    total: TickLayout,
+    squares: TickLayout,
+) -> QuoteDistribution {
+    match u64::from(count) {
+        0 => QuoteDistribution::default(),
+        count => QuoteDistribution {
+            count,
+            minimum: minimum.into(),
+            maximum: maximum.into(),
+            total: total.into(),
+            squares: squares.into(),
+        },
+    }
+}
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -15,15 +44,6 @@ pub(in crate::simulation) enum AuditExecution {
 }
 
 impl Simulation {
-    pub(in crate::simulation) fn account_research_readbacks(&mut self) {
-        let total = self
-            .research
-            .as_ref()
-            .map_or(0, research::ResearchRuntime::readback_bytes);
-        self.readback_bytes += total - self.research_readback;
-        self.research_readback = total;
-    }
-
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
         self.observe_rings(economy::accounting::audit::RingValidation::All)
     }
@@ -41,54 +61,68 @@ impl Simulation {
     ) -> Result<ObservationSnapshot> {
         let input = economy::accounting::audit::AuditInput {
             economy: self.gpu(),
-            spatial: &self.spatial,
-            partials: &self.work.events,
-            summary: &self.summary,
-            control: &self.control,
-            ring_mask: self.snapshot_copy.ring_mask(),
+            spatial: &self.economy.spatial,
+            partials: &self.market.work.events,
+            summary: &self.observation.summary,
+            control: &self.economy.control,
+            ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
         };
         #[cfg(test)]
-        match self.audit_execution {
+        match self.modes.audit_execution {
             AuditExecution::Original => {
-                if let Some(mask) = self.snapshot_copy.ring_mask() {
+                if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
-                let count = self.metadata.actors.len();
-                let parameters = self.parameters(Phase::Audit, Market::Labor, 0, count)?;
-                let groups = count.div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
-                self.economy(EconomyStage::Summarize, groups, &parameters, &self.summary);
+                let groups = self
+                    .metadata
+                    .actors
+                    .len()
+                    .div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
+                let economy = self.gpu();
+                economy::accounting::observation::SummaryReference::launch_elements(
+                    economy.device,
+                    groups,
+                    economy::accounting::observation::SummaryReferenceInputLaunch {
+                        state: economy.state.buffer_arg(),
+                        actors: economy.actors.buffer_arg(),
+                        config: economy.config.launch(),
+                        bundles: self.market.work.events.buffer_arg(),
+                        control: self.economy.control.buffer_arg(),
+                    },
+                );
                 let groups = self
                     .device
                     .tensor(&vec![groups as u32; SummaryLayout::METRICS]);
                 reduction::summary(
                     &self.device,
-                    &self.work.events,
-                    &self.summary,
-                    &self.control,
+                    &self.market.work.events,
+                    &self.observation.summary,
+                    &self.economy.control,
                     &groups,
                 )
             }
-            AuditExecution::Tiled => self.audit.summarize(input),
+            AuditExecution::Tiled => self.observation.audit.summarize(input),
         }?;
         #[cfg(not(test))]
-        self.audit.summarize(input)?;
-        let population_buffer =
-            self.demography
-                .observation_totals(&self.device, &self.state, &self.config)?;
+        self.observation.audit.summarize(input)?;
+        let population_buffer = self.runtimes.demography.observation_totals(
+            &self.device,
+            &self.economy.state,
+            &self.economy.config,
+        )?;
         let population = (&population_buffer, population_buffer.meta.num_elements());
-        let totals = (&self.summary, SummaryLayout::WORDS);
-        let control = (&self.control, SummaryLayout::CONTROL_WORDS);
-        let (totals, control, population, research_summary) = match &self.research {
+        let totals = (&self.observation.summary, SummaryLayout::WORDS);
+        let control = (&self.economy.control, SummaryLayout::CONTROL_WORDS);
+        let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {
-                let buffer = research.observation_buffer(&self.device, &self.control)?;
+                let buffer = research.observation_buffer(&self.device, &self.economy.control)?;
                 let [totals, control, population, summary] = self.device.read_prefixes([
                     totals,
                     control,
                     population,
                     (buffer, buffer.meta.num_elements()),
                 ])?;
-                self.readback_bytes += (summary.len() * WORD_BYTES) as u64;
                 (
                     totals,
                     control,
@@ -102,21 +136,18 @@ impl Simulation {
                 (totals, control, population, Default::default())
             }
         };
-        self.readback_bytes +=
-            ((totals.len() + control.len() + population.len()) * WORD_BYTES) as u64;
         let totals = SummaryLayout::new(&totals)?;
         let control = ObservationControlLayout::new(&control)?;
         FaultFlags::new(control.scheduler.faults)?.into_result()?;
         let financial = self
+            .runtimes
             .finance
             .as_ref()
-            .map(|finance| finance.observe(&self.device, &self.state, self.day as u32))
+            .map(|finance| {
+                finance.observe(&self.device, &self.economy.state, self.clock.day as u32)
+            })
             .transpose()?
             .unwrap_or_default();
-        self.readback_bytes += self
-            .finance
-            .as_ref()
-            .map_or(0, finance::FinanceRuntime::readback_bytes_per_observation);
         let snapshot = ObservationSnapshot {
             economy: diagnostics::EconomyObservation {
                 workforce: totals.workforce.into(),
@@ -138,8 +169,8 @@ impl Simulation {
                     revenue: totals.business_revenue[good].into(),
                 }),
             },
-            day: self.day,
-            weather: self.scenario.weather(self.day),
+            day: self.clock.day,
+            weather: self.scenario.weather(self.clock.day),
             cash: add(totals.cash.into(), financial.cash()?)?,
             payroll_reserves: totals.payroll_reserves.into(),
             income_tax: totals.income_tax.into(),
@@ -161,12 +192,15 @@ impl Simulation {
                 .metadata
                 .actors
                 .iter_from(self.scenario.actors())
-                .filter(|actor| actor.kind > 0)
+                .filter(|actor| actor.kind.is_firm())
                 .count() as u64,
             firm_closures: totals.closures.into(),
             distributors: totals.distributors.into(),
             household_production: totals.household_production.map(u64::from),
-            population: self.demography.observation_from_words(&population)?,
+            population: self
+                .runtimes
+                .demography
+                .observation_from_words(&population)?,
             inventories: totals.inventories.map(u64::from),
             transit: totals.transit.map(u64::from),
             produced: totals.produced.map(u64::from),
@@ -177,36 +211,26 @@ impl Simulation {
             maximum_wage: totals.maximum_wage.into(),
             minimum_price: totals.minimum_price.into(),
             maximum_price: totals.maximum_price.into(),
-            markets: std::array::from_fn(|good| {
-                let count = u64::from(totals.firms_by_good[good]);
-                let wages = match count {
-                    0 => QuoteDistribution::default(),
-                    _ => QuoteDistribution {
-                        count,
-                        minimum: totals.wage_minima[good].into(),
-                        maximum: totals.wage_maxima[good].into(),
-                        total: totals.wage_totals[good].into(),
-                        squares: totals.wage_squares[good].into(),
-                    },
-                };
-                let count = u64::from(totals.price_counts[good]);
-                let prices = match count {
-                    0 => QuoteDistribution::default(),
-                    _ => QuoteDistribution {
-                        count,
-                        minimum: totals.price_minima[good].into(),
-                        maximum: totals.price_maxima[good].into(),
-                        total: totals.price_totals[good].into(),
-                        squares: totals.price_squares[good].into(),
-                    },
-                };
-                MarketObservation { wages, prices }
+            markets: std::array::from_fn(|good| MarketObservation {
+                wages: quote_distribution(
+                    totals.firms_by_good[good],
+                    totals.wage_minima[good],
+                    totals.wage_maxima[good],
+                    totals.wage_totals[good],
+                    totals.wage_squares[good],
+                ),
+                prices: quote_distribution(
+                    totals.price_counts[good],
+                    totals.price_minima[good],
+                    totals.price_maxima[good],
+                    totals.price_totals[good],
+                    totals.price_squares[good],
+                ),
             }),
             wealth_bins: control.wealth_bins.iter().map(|&n| u64::from(n)).collect(),
             regions: control.regions.iter().map(|&n| u64::from(n)).collect(),
         };
         snapshot.audit(self.metadata.initial_cash, self.metadata.initial_goods)?;
-        self.account_research_readbacks();
         Ok(snapshot)
     }
 }

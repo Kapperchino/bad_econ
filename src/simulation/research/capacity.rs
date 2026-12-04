@@ -3,7 +3,7 @@ use super::{
     layout::*,
 };
 use crate::{
-    domain::{Field, research::RESEARCH_SCALE},
+    domain::{Field, GoodAccount, research::RESEARCH_SCALE},
     simulation::storage::{
         state::{ReadLedger, ReadLedgerExpand},
         words::*,
@@ -14,8 +14,8 @@ use cubecl::prelude::*;
 #[cube]
 impl<'a> ResearchView<'a> {
     pub fn open_machine(&mut self, id: usize) {
-        if id < self.parameters.machine_count as usize {
-            let machine = self.parameters.machine(id);
+        if self.parameters.contains(ResearchTable::Machine, id) {
+            let machine = self.parameters.row(ResearchTable::Machine, id);
             let produced = self.main.value(
                 Field::UnscaledProduced,
                 self.records
@@ -29,8 +29,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn open_stock(&mut self, id: usize) {
-        if id < self.parameters.stock_count as usize {
-            let stock = self.parameters.stock(id);
+        if self.parameters.contains(ResearchTable::Stock, id) {
+            let stock = self.parameters.row(ResearchTable::Stock, id);
             let produced = self.main.value(
                 Field::UnscaledProduced,
                 self.records.number(&stock.definition, StockLayout::FIRM),
@@ -41,8 +41,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn machine_capacity(&mut self, id: usize) {
-        if id < self.parameters.machine_count as usize {
-            let machine = self.parameters.machine(id);
+        if self.parameters.contains(ResearchTable::Machine, id) {
+            let machine = self.parameters.row(ResearchTable::Machine, id);
             let nominal = self
                 .records
                 .number(&machine.definition, MachineLayout::NAMEPLATE)
@@ -66,8 +66,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn stock_capacity(&mut self, id: usize) {
-        if id < self.parameters.stock_count as usize {
-            let stock = self.parameters.stock(id);
+        if self.parameters.contains(ResearchTable::Stock, id) {
+            let stock = self.parameters.row(ResearchTable::Stock, id);
             self.cap_plan(
                 self.records.number(&stock.definition, StockLayout::FIRM),
                 ticks(
@@ -82,8 +82,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn maintain(&mut self, id: usize) {
-        if id < self.parameters.machine_count as usize {
-            let machine = self.parameters.machine(id);
+        if self.parameters.contains(ResearchTable::Machine, id) {
+            let machine = self.parameters.row(ResearchTable::Machine, id);
             let good = self
                 .records
                 .number(&machine.definition, MachineLayout::MAINTENANCE_GOOD);
@@ -95,9 +95,14 @@ impl<'a> ResearchView<'a> {
                     .number(&machine.definition, MachineLayout::MAINTENANCE_TICKS),
                 0,
             );
-            let available = self.main.value_at(good, firm);
+            let available = self.main.good_value(GoodAccount::Inventory, good, firm);
             if !lt(available, required) {
-                self.main.set_at(good, firm, minus(available, required));
+                self.main.set_good(
+                    GoodAccount::Inventory,
+                    good,
+                    firm,
+                    minus(available, required),
+                );
                 self.state.increase(
                     &machine.saved,
                     MachineState::CONSUMED,
@@ -118,8 +123,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn close_machine(&mut self, id: usize) {
-        if id < self.parameters.machine_count as usize {
-            let machine = self.parameters.machine(id);
+        if self.parameters.contains(ResearchTable::Machine, id) {
+            let machine = self.parameters.row(ResearchTable::Machine, id);
             let used = self.executed_packets(
                 self.records
                     .number(&machine.definition, MachineLayout::FIRM),
@@ -161,8 +166,8 @@ impl<'a> ResearchView<'a> {
     }
 
     pub fn close_stock(&mut self, id: usize) {
-        if id < self.parameters.stock_count as usize {
-            let stock = self.parameters.stock(id);
+        if self.parameters.contains(ResearchTable::Stock, id) {
+            let stock = self.parameters.row(ResearchTable::Stock, id);
             let used =
                 self.executed_packets(self.records.number(&stock.definition, StockLayout::FIRM));
             let extraction = times(

@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::Result;
+use bad_econ::domain::ActorKind;
 use bad_econ::{
     arithmetic::DrawKey,
     domain::*,
@@ -127,7 +128,7 @@ fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> 
     );
     let mut invalid = scenario.initial()?;
     let mut actor = invalid.actors.at(0);
-    actor.kind = 99;
+    actor.kind = ActorKind::Firm(Good::Bread);
     invalid.actors.set(0, actor);
     assert!(Checkpoint::new(&scenario, &invalid).is_err());
     invalid = scenario.initial()?;

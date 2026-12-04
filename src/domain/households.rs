@@ -1,3 +1,5 @@
+use super::PerMille;
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
@@ -17,15 +19,8 @@ impl HouseholdLiquidity {
         let weight = match self {
             Self::Uniform => 1000,
             Self::PaycheckToPaycheck => {
-                let draw = crate::arithmetic::DrawKey {
-                    seed,
-                    day: 0,
-                    phase: 0,
-                    actor: household,
-                    purpose: 1,
-                    index: 0,
-                }
-                .draw();
+                let draw =
+                    DrawKey::opening(seed, household, DrawPurpose::HouseholdLiquidity).draw();
                 let variation = draw >> 32;
                 match draw % 100 {
                     0..=59 => 250 + variation % 751,
@@ -41,13 +36,13 @@ impl HouseholdLiquidity {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HouseholdPolicy {
-    pub fatigue_response: u32,
+    pub fatigue_response: PerMille,
     pub rest_minutes: u32,
 }
 
 impl HouseholdPolicy {
     pub fn new(policy: Self, reserved_minutes: u32) -> Result<Self> {
-        match policy.fatigue_response <= 1000 && policy.rest_minutes <= reserved_minutes {
+        match policy.rest_minutes <= reserved_minutes {
             true => Ok(policy),
             false => Err(anyhow!(
                 "household coefficients must lie in 0..=1000 and rest must fit reserved time"

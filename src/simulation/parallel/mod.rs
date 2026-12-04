@@ -1,11 +1,15 @@
+pub(super) mod bits;
 pub(super) mod reduction;
+pub(super) mod search;
+pub(super) mod sort;
 mod systems;
 pub(super) mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, LaunchShape, System},
 };
+use crate::simulation::capabilities::PlaneOps;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
@@ -75,20 +79,46 @@ pub(super) fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: u
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct LevelSlots {
+    offset: u32,
+    bound: u32,
+}
+
+#[cube]
+impl LevelSlots {
+    fn new(offset: u32, bound: u32) -> LevelSlots {
+        LevelSlots { offset, bound }
+    }
+
+    fn value(&self, id: u32) -> usize {
+        (self.offset + id) as usize
+    }
+
+    fn block_total(&self, block: u32) -> usize {
+        (self.offset + self.bound + block) as usize
+    }
+
+    fn preceding_total(&self, block: u32) -> usize {
+        (self.offset + self.bound + block - 1) as usize
+    }
+}
+
 #[cube]
 fn scan_blocks(buffer: &mut [u32], offset: u32, count: u32, #[comptime] mode: ScanMode) {
     let id = ABSOLUTE_POS as u32;
     let block = CUBE_POS as u32;
+    let level = LevelSlots::new(offset, count);
     let mut value = 0u32;
     if id < count {
-        value = buffer[(offset + id) as usize];
+        value = buffer[level.value(id)];
     }
     let prefix = scan_prefix(value, mode);
     if id < count {
-        buffer[(offset + id) as usize] = prefix.inclusive;
+        buffer[level.value(id)] = prefix.inclusive;
     }
     if UNIT_POS == 0 && block < ceildiv(count, CUBE_DIM) {
-        buffer[(offset + count + block) as usize] = prefix.total;
+        buffer[level.block_total(block)] = prefix.total;
     }
 }
 
@@ -97,7 +127,8 @@ fn add_block_offsets(buffer: &mut [u32], offset: u32, count: u32) {
     let id = ABSOLUTE_POS as u32;
     let block = CUBE_POS as u32;
     if id < count && block > 0 {
-        buffer[(offset + id) as usize] += buffer[(offset + count + block - 1) as usize];
+        let level = LevelSlots::new(offset, count);
+        buffer[level.value(id)] += buffer[level.preceding_total(block)];
     }
 }
 
@@ -135,8 +166,7 @@ mod tests {
                     let buffer = device.tensor(&words);
                     BlockScan::launch(
                         &device,
-                        device.count(count),
-                        CubeDim::new_1d(workgroup),
+                        LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
                         BlockScanInputLaunch {
                             buffer: buffer.buffer_arg(),
                             offset: offset as u32,
@@ -358,12 +388,14 @@ pub(super) fn scan_histogram(
     for (index, level) in hierarchy.levels.iter().enumerate() {
         ActiveBlockScan::launch(
             device,
-            crate::simulation::orders::dispatch(
-                dispatches,
-                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                level.blocks,
+            LaunchShape::dispatched(
+                device,
+                crate::simulation::orders::dispatch(
+                    dispatches,
+                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
+                    level.blocks,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             ActiveScanInputLaunch {
                 buffer: buffer.buffer_arg(),
                 control: control.buffer_arg(),
@@ -389,12 +421,14 @@ pub(super) fn scan_histogram(
     {
         ActiveBlockOffsets::launch(
             device,
-            crate::simulation::orders::dispatch(
-                dispatches,
-                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                level.blocks,
+            LaunchShape::dispatched(
+                device,
+                crate::simulation::orders::dispatch(
+                    dispatches,
+                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
+                    level.blocks,
+                ),
             ),
-            CubeDim::new_1d(device.workgroup),
             ActiveOffsetInputLaunch {
                 buffer: buffer.buffer_arg(),
                 control: control.buffer_arg(),
@@ -432,13 +466,14 @@ fn scan_active_blocks(
     let block = CUBE_POS as u32;
     let start = block * CUBE_DIM * items + UNIT_POS * items;
     if block * CUBE_DIM * items < count && crate::simulation::orders::faults_clear(control) {
+        let level = LevelSlots::new(offset, bound);
         let mut values = Array::<u32>::new(items as usize);
         let mut total = 0u32;
         #[unroll]
         for item in 0..items {
             let id = start + item;
             if id < count {
-                total += buffer[(offset + id) as usize];
+                total += buffer[level.value(id)];
             }
             values[item as usize] = total;
         }
@@ -448,11 +483,11 @@ fn scan_active_blocks(
         for item in 0..items {
             let id = start + item;
             if id < count {
-                buffer[(offset + id) as usize] = preceding + values[item as usize];
+                buffer[level.value(id)] = preceding + values[item as usize];
             }
         }
         if UNIT_POS == 0 {
-            buffer[(offset + bound + block) as usize] = prefix.total;
+            buffer[level.block_total(block)] = prefix.total;
         }
     }
 }
@@ -479,12 +514,13 @@ fn add_active_offsets(
     let block = CUBE_POS as u32;
     let start = block * CUBE_DIM * items + UNIT_POS;
     if start < count && block > 0 && crate::simulation::orders::faults_clear(control) {
-        let preceding = buffer[(offset + bound + block - 1) as usize];
+        let level = LevelSlots::new(offset, bound);
+        let preceding = buffer[level.preceding_total(block)];
         #[unroll]
         for item in 0..items {
             let id = start + item * CUBE_DIM;
             if id < count {
-                buffer[(offset + id) as usize] += preceding;
+                buffer[level.value(id)] += preceding;
             }
         }
     }
@@ -498,15 +534,9 @@ pub enum ScanMode {
 
 impl ScanMode {
     pub fn new(device: &Device) -> Self {
-        match device
-            .client
-            .properties()
-            .features
-            .plane
-            .contains(cubecl::features::Plane::Ops)
-        {
-            true => Self::Plane,
-            false => Self::Shared,
+        match device.capabilities.plane_ops {
+            PlaneOps::Supported => Self::Plane,
+            PlaneOps::Unsupported => Self::Shared,
         }
     }
 }

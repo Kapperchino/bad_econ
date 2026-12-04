@@ -4,7 +4,7 @@ use crate::simulation::economy::*;
 #[cube]
 pub(in crate::simulation::economy) fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
     comptime!(economy.ledger.config.historical_mills == Feature::Enabled)
-        && economy.actors.kind(firm).output() == comptime!(Good::Flour as u32)
+        && economy.actors.kind(firm).produces(Good::Flour)
         && !pricing::merchant(&economy.ledger, firm)
 }
 
@@ -86,7 +86,11 @@ pub(in crate::simulation::economy) fn select_method(
     ledger.set_number(
         Field::ActiveMethod,
         firm,
-        select(steam, comptime!(ProductionMethod::SteamMilling as u32), 0),
+        select(
+            steam,
+            code_word::<ProductionMethod>(ProductionMethod::SteamMilling),
+            0,
+        ),
     );
     let minutes = ledger.number(Field::BasicLaborMinutes, firm);
     ledger.set_number(Field::LaborMinutes, firm, minutes);
@@ -95,7 +99,7 @@ pub(in crate::simulation::economy) fn select_method(
     ledger.set_number(
         Field::SecondInput,
         firm,
-        select(steam, comptime!(Good::Coal as u32), 0),
+        select(steam, good_word(Good::Coal), 0),
     );
 }
 
@@ -109,8 +113,10 @@ pub(in crate::simulation::economy) fn shift_limit(
     let mut limit = capacity;
     if historical(economy, firm) {
         let weekly = select(
-            economy.ledger.number(Field::ActiveMethod, firm)
-                == comptime!(ProductionMethod::SteamMilling as u32),
+            economy
+                .ledger
+                .code::<ProductionMethod>(firm)
+                .is(ProductionMethod::SteamMilling),
             comptime!(FlourMill::SteamMill.weekly_shifts()),
             wind_or_water_shifts(capacity),
         );
@@ -130,9 +136,11 @@ pub(in crate::simulation::economy) fn input_limit(
     day: u32,
     days: u32,
 ) -> Ticks {
-    let steam = economy.ledger.number(Field::ActiveMethod, firm)
-        == comptime!(ProductionMethod::SteamMilling as u32)
-        || (good == comptime!(Good::Coal as u32) && steam_eligible(economy, firm));
+    let steam = economy
+        .ledger
+        .code::<ProductionMethod>(firm)
+        .is(ProductionMethod::SteamMilling)
+        || (good == good_word(Good::Coal) && steam_eligible(economy, firm));
     let weekly = select(
         steam,
         comptime!(FlourMill::SteamMill.weekly_shifts()),

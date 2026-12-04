@@ -1,3 +1,4 @@
+use crate::domain::{Economy, food::FoodIncome};
 use crate::simulation::economy::*;
 
 #[cube]
@@ -8,19 +9,14 @@ pub(in crate::simulation::economy) fn reserve(
 ) -> Ticks {
     let config = economy.ledger.config;
     let mut held = zero();
-    if economy
-        .actors
-        .kind(actor)
-        .is(comptime!(ActorKind::Household))
-        && good == comptime!(Good::Bread as u32)
-    {
+    if economy.actors.kind(actor).is_household() && good == good_word(Good::Bread) {
         held = ticks(
             economy.ledger.number(Field::FoodNeed, actor)
                 * (food::HouseholdRation::shopping_days(config) + 1),
             0,
         );
     }
-    if good == comptime!(Good::Grain as u32) {
+    if good == good_word(Good::Grain) {
         held = economy.ledger.value(Field::GrainReserve, actor);
     }
     if pricing::merchant(&economy.ledger, actor) {
@@ -42,29 +38,28 @@ pub(in crate::simulation::economy) struct TradeFields {
 #[cube]
 impl TradeFields {
     pub fn new(actors: &ActorTable<'_>, config: &EconomyConfig, seller: u32, good: u32) -> Self {
-        let grain = good == comptime!(Good::Grain as u32)
-            && actors.kind(seller).is(comptime!(ActorKind::Household));
+        let grain = good == good_word(Good::Grain) && actors.kind(seller).is_household();
         TradeFields {
             stock: trade_stock_field(good),
             price: select(
                 grain,
-                comptime!(Field::GrainQuote as u32),
+                field_word(Field::GrainQuote),
                 select(
                     good > 0
-                        && !actors.kind(seller).is(comptime!(ActorKind::Household))
+                        && !actors.kind(seller).is_household()
                         && actors.kind(seller).output() != good,
                     pricing::retail_field(
                         config,
                         good,
                         comptime!(crate::domain::RetailAccount::Quote),
                     ),
-                    comptime!(Field::Price as u32),
+                    field_word(Field::Price),
                 ),
             ),
             sales: select(
                 grain,
-                comptime!(Field::GrainSales as u32),
-                comptime!(Field::Sales as u32),
+                field_word(Field::GrainSales),
+                field_word(Field::Sales),
             ),
         }
     }
@@ -73,8 +68,8 @@ impl TradeFields {
 #[cube]
 pub(in crate::simulation::economy) fn trade_stock_field(good: u32) -> u32 {
     select(
-        good == comptime!(Good::Construction as u32),
-        comptime!(Field::Pipeline as u32),
+        good == good_word(Good::Construction),
+        field_word(Field::Pipeline),
         good,
     )
 }
@@ -87,16 +82,16 @@ pub(in crate::simulation::economy) fn supplier(
 ) -> bool {
     let config = economy.ledger.config;
     let k = economy.actors.kind(actor);
-    let household_good = good == comptime!(Good::Bread as u32)
+    let household_good = good == good_word(Good::Bread)
         || (comptime!(config.home_mode == Feature::Enabled)
-            && good == comptime!(Good::Grain as u32)
+            && good == good_word(Good::Grain)
             && economy.ledger.number(Field::LivingMembers, actor) > 0
             && economy.ledger.number(Field::GrainQuote, actor) > 0);
     let dealer = pricing::merchant(&economy.ledger, actor);
-    if good == comptime!(Good::Construction as u32) {
+    if good == good_word(Good::Construction) {
         k.output() == good && !dealer
     } else {
-        dealer || k.output() == good || (k.is(comptime!(ActorKind::Household)) && household_good)
+        dealer || k.output() == good || (k.is_household() && household_good)
     }
 }
 
@@ -125,7 +120,7 @@ pub(in crate::simulation::economy) fn counterparty(
     let buyer_is_dealer = pricing::distributor(&economy.ledger, buyer);
     let seller_is_dealer = pricing::distributor(&economy.ledger, seller);
     let output = economy.actors.kind(seller).output();
-    if good == comptime!(Good::Construction as u32) {
+    if good == good_word(Good::Construction) {
         output == good && !seller_is_dealer
     } else if buyer_is_dealer && seller_is_dealer {
         market::distribution::profitable_resale(economy, buyer, seller, good, quote, trip)
@@ -133,7 +128,7 @@ pub(in crate::simulation::economy) fn counterparty(
         let buyer_kind = economy.actors.kind(buyer);
         let store = pricing::shop(&economy.ledger, seller);
         let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
-        if buyer_kind.is(comptime!(ActorKind::Household)) {
+        if buyer_kind.is_household() {
             store
         } else if pricing::shop(&economy.ledger, buyer) {
             seller_is_dealer
@@ -144,18 +139,18 @@ pub(in crate::simulation::economy) fn counterparty(
                         ))
         } else if buyer_is_dealer {
             !pricing::merchant(&economy.ledger, seller)
-        } else if good == comptime!(Good::Grain as u32) {
+        } else if good == good_word(Good::Grain) {
             seller_is_dealer
-                || (buyer_kind.output() == comptime!(Good::Flour as u32)
+                || (buyer_kind.output() == good_word(Good::Flour)
                     && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
         } else {
             factory || seller_is_dealer
         }
     } else if buyer_is_dealer {
         !seller_is_dealer
-    } else if good == comptime!(Good::Grain as u32) {
+    } else if good == good_word(Good::Grain) {
         seller_is_dealer
-            || (economy.actors.kind(buyer).output() == comptime!(Good::Flour as u32)
+            || (economy.actors.kind(buyer).output() == good_word(Good::Flour)
                 && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
     } else {
         output > 0 || comptime!(economy.ledger.config.home_mode == Feature::Disabled)
@@ -167,8 +162,7 @@ const SALES_WINDOW: u32 = 30;
 
 #[cube]
 fn seed_required(control: &[Atomic<u32>], work: Ticks, minutes: u32) -> Ticks {
-    let batch = minutes * comptime!(SEED_RETURN);
-    divide(plus(work, ticks(batch - 1, 0)).record(control), batch)
+    divide_up(work, minutes * comptime!(SEED_RETURN), control)
 }
 
 #[cube]
@@ -284,11 +278,8 @@ impl<'a> HouseholdFarm<'a> {
     }
 
     fn output(&mut self, good: u32, amount: Ticks) {
-        let actor = self.actor;
-        let control = self.control;
-        self.ledger.increase_at(control, good, actor, amount);
         self.ledger
-            .increase_at(control, PRODUCTION_FIELDS as u32 + good - 1, actor, amount);
+            .produce_at_home(self.control, good, self.actor, amount);
     }
 
     pub fn grain_to_fund_meals(&self, target: Ticks) -> Ticks {
@@ -296,13 +287,13 @@ impl<'a> HouseholdFarm<'a> {
         let kitchen = food::HomeKitchen::new(&self.ledger, actor);
         let bread = self
             .ledger
-            .stock_with_transit(comptime!(Good::Bread as u32), actor)
+            .stock_with_transit(good_word(Good::Bread), actor)
             .record(self.control);
         let missing = positive(target, bread);
         let flour = minimum(
             missing,
             self.ledger
-                .stock_with_transit(comptime!(Good::Flour as u32), actor)
+                .stock_with_transit(good_word(Good::Flour), actor)
                 .record(self.control),
         );
         let loaves = positive(missing, kitchen.bread_from_flour(flour));
@@ -327,24 +318,20 @@ impl<'a> HouseholdFarm<'a> {
         let control = self.control;
         let seed = seed_reserve(&self.ledger, control, actor);
         let config = self.ledger.config;
-        let reserve =
-            if comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower) {
-                let stock = self.ledger.value(Field::Grain, actor);
-                let daily_lot = CheckedTicks::ceiling_ratio(
-                    positive(stock, seed),
-                    1,
-                    self.date.days_to_harvest(),
-                )
-                .record(control);
-                let meals = times32(
-                    self.ledger.number(Field::NutritionNeed, actor),
-                    food::HouseholdRation::shopping_days(config) + 1,
-                );
-                let food_budget = self.grain_to_fund_meals(times(meals, 2).record(control));
-                maximum(seed, positive(stock, maximum(daily_lot, food_budget)))
-            } else {
-                seed
-            };
+        let reserve = if comptime!(config.food_income == FoodIncome::PurchasingPower) {
+            let stock = self.ledger.value(Field::Grain, actor);
+            let daily_lot =
+                CheckedTicks::ceiling_ratio(positive(stock, seed), 1, self.date.days_to_harvest())
+                    .record(control);
+            let meals = times32(
+                self.ledger.number(Field::NutritionNeed, actor),
+                food::HouseholdRation::shopping_days(config) + 1,
+            );
+            let food_budget = self.grain_to_fund_meals(times(meals, 2).record(control));
+            maximum(seed, positive(stock, maximum(daily_lot, food_budget)))
+        } else {
+            seed
+        };
         self.ledger.set(Field::GrainReserve, actor, reserve);
     }
 
@@ -476,10 +463,8 @@ impl<'a> HouseholdFarm<'a> {
         let planted = plus(standing, work).record(control);
         let spent = minus(seed_required(control, planted, minutes), sown_seed);
         self.ledger.set(Field::CropWork, actor, planted);
-        self.ledger.set(Field::Grain, actor, minus(grain, spent));
         self.ledger
-            .increase_at(control, USED_FIELDS as u32, actor, spent);
-        self.ledger.increase(control, Field::Used, actor, spent);
+            .use_input(control, good_word(Good::Grain), actor, grain, spent);
         work.extract(LOW_WORD)
     }
 
@@ -492,7 +477,7 @@ impl<'a> HouseholdFarm<'a> {
             divide(crop, max(config.home.cultivation_minutes, 1)),
             times32(plots, config.home.annual_yield_per_plot),
         );
-        self.output(comptime!(Good::Grain as u32), yield_ticks);
+        self.output(good_word(Good::Grain), yield_ticks);
         self.ledger.set(
             Field::CropWork,
             actor,
@@ -510,8 +495,8 @@ impl<'a> HouseholdFarm<'a> {
         let control = self.control;
         let config = self.ledger.config;
         let surplus_days = comptime!(match config.economy {
-            crate::domain::Economy::Agrarian => 2u32,
-            crate::domain::Economy::Industrial => 0u32,
+            Economy::Agrarian => 2u32,
+            Economy::Industrial => 0u32,
         });
         let target = ticks(
             self.ledger.number(Field::FoodNeed, actor)
@@ -532,30 +517,24 @@ impl<'a> HouseholdFarm<'a> {
             .set_number(Field::BakingRemainder, actor, bread_output.remainder);
         time -= baked.extract(LOW_WORD) * config.home.baking_minutes;
         let flour = self.ledger.value(Field::Flour, actor);
-        self.ledger.set(Field::Flour, actor, minus(flour, baked));
         self.ledger
-            .increase_at(control, USED_FIELDS as u32 + 1, actor, baked);
-        self.ledger.increase(control, Field::Used, actor, baked);
-        self.output(comptime!(Good::Bread as u32), bread_output.quantity);
+            .use_input(control, good_word(Good::Flour), actor, flour, baked);
+        self.output(good_word(Good::Bread), bread_output.quantity);
         time
     }
 
     fn gather_firewood(&mut self, plots: u32, mut time: u32) -> u32 {
         let actor = self.actor;
         let control = self.control;
-        let wood = plus(
-            self.ledger.value_at(comptime!(Good::Wood as u32), actor),
-            self.ledger.value_at(
-                TRANSIT_FIELDS as u32 + comptime!(Good::Wood as u32) - 1,
-                actor,
-            ),
-        )
-        .record(control);
+        let wood = self
+            .ledger
+            .stock_with_transit(good_word(Good::Wood), actor)
+            .record(control);
         let needed = positive(
             consumption::HeatingDemand::new(&self.ledger, actor).reserve(
                 &self.ledger,
                 control,
-                comptime!(Good::Wood as u32),
+                good_word(Good::Wood),
             ),
             wood,
         );
@@ -566,7 +545,7 @@ impl<'a> HouseholdFarm<'a> {
             zero(),
         );
         time -= gathered.extract(LOW_WORD) * minutes;
-        self.output(comptime!(Good::Wood as u32), gathered);
+        self.output(good_word(Good::Wood), gathered);
         time
     }
 

@@ -1,11 +1,17 @@
+use crate::domain::{codes::word_codes, food::FoodIncome};
 use crate::simulation::economy::*;
 
-#[repr(u32)]
-enum BreadTier {
-    Low,
-    Medium,
-    Rich,
+word_codes! {
+    #[derive(Clone, Copy)]
+    enum BreadTier {
+        Low = 0 => LOW_WORD,
+        Medium = 1 => MEDIUM_WORD,
+        Rich = 2,
+    }
 }
+
+const BAKING_FLOUR_UNITS: u32 = 25;
+const BAKING_BREAD_UNITS: u32 = 64;
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ConvertedFood {
@@ -48,15 +54,15 @@ impl HouseholdRation {
 
     pub fn reserve(&self, config: &EconomyConfig) -> u32 {
         match comptime!(config.food_income) {
-            crate::domain::food::FoodIncome::PurchasingPower => self.minimum(),
-            crate::domain::food::FoodIncome::Nominal => self.desired,
+            FoodIncome::PurchasingPower => self.minimum(),
+            FoodIncome::Nominal => self.desired,
         }
     }
 
     pub fn purchase(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
         select(
-            comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower)
-                && parameters.matching_round + 1 < MATCHING_ROUNDS as u32,
+            comptime!(config.food_income == FoodIncome::PurchasingPower)
+                && parameters.early_round(),
             self.minimum(),
             self.desired,
         )
@@ -107,8 +113,8 @@ impl HomeKitchen {
     pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
         let calibrated = ledger.config.wheat_kg_per_hectare > 0;
         HomeKitchen {
-            flour_units: select(calibrated, 25u32, 1u32),
-            bread_units: select(calibrated, 64u32, 1u32),
+            flour_units: select(calibrated, BAKING_FLOUR_UNITS, 1u32),
+            bread_units: select(calibrated, BAKING_BREAD_UNITS, 1u32),
             remainder: ledger.number(Field::BakingRemainder, household),
         }
     }
@@ -118,10 +124,7 @@ impl HomeKitchen {
             times(bread, self.flour_units).record(control),
             ticks(self.remainder, 0),
         );
-        divide(
-            plus(missing, ticks(self.bread_units - 1, 0)).record(control),
-            self.bread_units,
-        )
+        divide_up(missing, self.bread_units, control)
     }
 
     fn scaled_bread(&self, flour: Ticks) -> CheckedTicks {
@@ -154,7 +157,7 @@ impl HomeKitchen {
 impl BreadDemand {
     pub fn target(&self, config: &EconomyConfig) -> u32 {
         let gross = select(
-            comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower),
+            comptime!(config.food_income == FoodIncome::PurchasingPower),
             plus(
                 divide(self.expected_income, POLICY_SCALE),
                 self.daily_savings,
@@ -169,18 +172,18 @@ impl BreadDemand {
                 max(self.members, 1),
                 1,
             ));
-        let tier = select(
+        let tier = Code::<BreadTier>::select(
             per_capita >= u64::cast_from(config.food_rich_salary),
-            comptime!(BreadTier::Rich as u32),
-            select(
+            Code::<BreadTier>::of(BreadTier::Rich),
+            Code::<BreadTier>::select(
                 per_capita >= u64::cast_from(config.food_medium_salary),
-                comptime!(BreadTier::Medium as u32),
-                comptime!(BreadTier::Low as u32),
+                Code::<BreadTier>::of(BreadTier::Medium),
+                Code::<BreadTier>::of(BreadTier::Low),
             ),
         );
-        let portions = match tier {
-            0 => 1u32,
-            1 => 2u32,
+        let portions = match tier.bits() {
+            BreadTier::LOW_WORD => 1u32,
+            BreadTier::MEDIUM_WORD => 2u32,
             _ => 10u32,
         };
         let nominal = self.members * config.household_need * portions;
@@ -195,7 +198,7 @@ impl BreadDemand {
         select(
             config.food_medium_salary > 0,
             select(
-                comptime!(config.food_income == crate::domain::food::FoodIncome::PurchasingPower),
+                comptime!(config.food_income == FoodIncome::PurchasingPower),
                 purchasing,
                 nominal,
             ),

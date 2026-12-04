@@ -1,28 +1,35 @@
 use super::Good;
+use super::codes::{OrderedCode, StateCode, word_codes};
+use super::policy::policy_document;
+use super::{Field, PerMille, State};
+use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy)]
 pub(crate) enum EstateStatus {
-    Open,
-    Transferred,
-    Unclaimed,
-    AwaitingSettlement,
+    Open = 0,
+    Transferred = 1,
+    Unclaimed = 2,
+    AwaitingSettlement = 3,
+}
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntrepreneurialInterest {
-    Uninterested,
-    Interested,
+    Uninterested = 0,
+    Interested = 1,
+}
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ExpansionDisposition {
-    Maintain,
-    Expand,
+    Maintain = 0,
+    Expand = 1,
+}
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,14 +53,12 @@ impl BusinessScale {
         )
     }
 
-    pub fn for_business(actor: &super::Actor, homes: u64) -> Self {
-        Self::for_model(actor, EnterpriseModel::Producer, homes)
-    }
-
     pub fn for_model(actor: &super::Actor, model: EnterpriseModel, homes: u64) -> Self {
-        match Good::from_index(actor.kind) {
-            Ok(Good::Housing) => Self::from_capacity(homes),
-            Ok(good) if model == EnterpriseModel::Producer && Self::industrial_producer(good) => {
+        match actor.kind {
+            super::ActorKind::Firm(Good::Housing) => Self::from_capacity(homes),
+            super::ActorKind::Firm(good)
+                if model == EnterpriseModel::Producer && Self::industrial_producer(good) =>
+            {
                 Self::Industrial
             }
             _ => Self::from_workers(actor.capacity),
@@ -72,69 +77,65 @@ impl BusinessScale {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ExpansionPolicy {
-    pub small_business_per_mille: u32,
-    pub industrial_per_mille: u32,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "ExpansionDocument")]
+    pub struct ExpansionPolicy from #[serde(deny_unknown_fields)] ExpansionDocument {
+        pub small_business_per_mille: PerMille,
+        pub industrial_per_mille: PerMille,
+    }
 }
 
 impl Default for ExpansionPolicy {
     fn default() -> Self {
         Self {
-            small_business_per_mille: 400,
-            industrial_per_mille: 800,
+            small_business_per_mille: PerMille::literal(400),
+            industrial_per_mille: PerMille::literal(800),
         }
     }
 }
 
-impl ExpansionPolicy {
-    pub fn new(policy: Self) -> Result<Self> {
-        match policy.small_business_per_mille <= policy.industrial_per_mille
-            && policy.industrial_per_mille <= 1000
-        {
+impl TryFrom<ExpansionDocument> for ExpansionPolicy {
+    type Error = anyhow::Error;
+
+    fn try_from(document: ExpansionDocument) -> Result<Self> {
+        let policy = document.policy();
+        match policy.small_business_per_mille <= policy.industrial_per_mille {
             true => Ok(policy),
             false => Err(anyhow!(
                 "expansion probabilities require 0 <= small business <= industrial <= 1000"
             )),
         }
     }
+}
 
+impl ExpansionPolicy {
     pub fn disposition(self, seed: u64, owner: u64, scale: BusinessScale) -> ExpansionDisposition {
         let threshold = match scale {
             BusinessScale::SmallBusiness => self.small_business_per_mille,
             BusinessScale::Industrial => self.industrial_per_mille,
         };
-        match Self::draw(seed, owner) < threshold {
+        match Self::draw(seed, owner) < threshold.get() {
             true => ExpansionDisposition::Expand,
             false => ExpansionDisposition::Maintain,
         }
     }
 
     pub fn draw(seed: u64, owner: u64) -> u32 {
-        (crate::arithmetic::DrawKey {
-            seed,
-            day: 0,
-            phase: 0,
-            actor: owner,
-            purpose: 3,
-            index: 0,
-        }
-        .draw()
-            % 1000) as u32
+        (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EntrepreneurshipPolicy {
-    pub interested_per_mille: u32,
+    pub interested_per_mille: PerMille,
 }
 
 impl Default for EntrepreneurshipPolicy {
     fn default() -> Self {
         Self {
-            interested_per_mille: 80,
+            interested_per_mille: PerMille::literal(80),
         }
     }
 }
@@ -144,23 +145,8 @@ impl EntrepreneurshipPolicy {
         *self == Self::default()
     }
 
-    pub fn new(policy: Self) -> Result<Self> {
-        match policy.interested_per_mille <= 1000 {
-            true => Ok(policy),
-            false => Err(anyhow!("entrepreneurial interest must lie in 0..=1000")),
-        }
-    }
-
     pub fn interest(self, seed: u64, household: u64) -> EntrepreneurialInterest {
-        let draw = crate::arithmetic::DrawKey {
-            seed,
-            day: 0,
-            phase: 0,
-            actor: household,
-            purpose: 2,
-            index: 0,
-        }
-        .draw();
+        let draw = DrawKey::opening(seed, household, DrawPurpose::EntrepreneurialInterest).draw();
         match draw % 1000 < u64::from(self.interested_per_mille) {
             true => EntrepreneurialInterest::Interested,
             false => EntrepreneurialInterest::Uninterested,
@@ -168,30 +154,25 @@ impl EntrepreneurshipPolicy {
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnterpriseState {
-    Forming,
-    Operating,
-    Dormant,
-    Liquidating,
-    Closed,
+    Forming = 0,
+    Operating = 1,
+    Dormant = 2,
+    Liquidating = 3,
+    Closed = 4,
+}
 }
 
-impl EnterpriseState {
-    pub fn from_index(index: u64) -> Result<Self> {
-        match index {
-            0 => Ok(Self::Forming),
-            1 => Ok(Self::Operating),
-            2 => Ok(Self::Dormant),
-            3 => Ok(Self::Liquidating),
-            4 => Ok(Self::Closed),
-            _ => Err(anyhow!("unknown enterprise state {index}")),
-        }
-    }
+impl OrderedCode for EnterpriseState {}
+
+impl StateCode for EnterpriseState {
+    const FIELD: Field = Field::EnterpriseStatus;
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "HouseholdProductionDocument")]
 pub enum HouseholdProduction {
     #[default]
     Unavailable,
@@ -217,28 +198,53 @@ impl HouseholdProduction {
             annual_yield_per_plot: 730,
         }
     }
-    pub fn new(policy: Self) -> Result<Self> {
-        let valid = match policy {
-            Self::Unavailable => true,
-            Self::Available {
+}
+
+#[derive(Deserialize)]
+enum HouseholdProductionDocument {
+    Unavailable,
+    Available {
+        milling_minutes: u32,
+        baking_minutes: u32,
+        cultivation_minutes: u32,
+        harvest_start: u32,
+        harvest_days: u32,
+        annual_yield_per_plot: u32,
+    },
+}
+
+impl TryFrom<HouseholdProductionDocument> for HouseholdProduction {
+    type Error = anyhow::Error;
+
+    fn try_from(document: HouseholdProductionDocument) -> Result<Self> {
+        match document {
+            HouseholdProductionDocument::Unavailable => Ok(Self::Unavailable),
+            HouseholdProductionDocument::Available {
                 milling_minutes,
                 baking_minutes,
                 cultivation_minutes,
                 harvest_start,
                 harvest_days,
                 annual_yield_per_plot,
-            } => {
-                [milling_minutes, baking_minutes, cultivation_minutes]
-                    .into_iter()
-                    .all(|minutes| (1..=480).contains(&minutes))
-                    && (1..=365).contains(&harvest_days)
-                    && harvest_start < 365
-                    && (1..=10_000).contains(&annual_yield_per_plot)
+            } if [milling_minutes, baking_minutes, cultivation_minutes]
+                .into_iter()
+                .all(|minutes| (1..=480).contains(&minutes))
+                && (1..=365).contains(&harvest_days)
+                && harvest_start < 365
+                && (1..=10_000).contains(&annual_yield_per_plot) =>
+            {
+                Ok(Self::Available {
+                    milling_minutes,
+                    baking_minutes,
+                    cultivation_minutes,
+                    harvest_start,
+                    harvest_days,
+                    annual_yield_per_plot,
+                })
             }
-        };
-        match valid {
-            true => Ok(policy),
-            false => Err(anyhow!("invalid household recipes or harvest season")),
+            HouseholdProductionDocument::Available { .. } => {
+                Err(anyhow!("invalid household recipes or harvest season"))
+            }
         }
     }
 }
@@ -278,29 +284,24 @@ impl Ownership {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum MigrationState {
-    Settled,
-    Moving {
-        destination: super::Position,
-        arrival_day: u64,
-        carrier: u64,
-        cost: u64,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LandAccess {
-    pub total_plots: u32,
-    pub allocations: Vec<LandGrant>,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "LandDocument")]
+    pub struct LandAccess from LandDocument {
+        pub total_plots: u32,
+        pub allocations: Vec<LandGrant>,
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LandGrant {
     pub household: u64,
     pub plots: u32,
 }
-impl LandAccess {
-    pub fn new(land: Self) -> Result<Self> {
+impl TryFrom<LandDocument> for LandAccess {
+    type Error = anyhow::Error;
+
+    fn try_from(document: LandDocument) -> Result<Self> {
+        let land = document.policy();
         let allocated = land
             .allocations
             .iter()
@@ -326,40 +327,51 @@ impl LandAccess {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkingConditions {
-    pub equipment_condition: u32,
-    pub safety_provision: u32,
+policy_document! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "ConditionsDocument")]
+    pub struct WorkingConditions from ConditionsDocument {
+        pub equipment_condition: PerMille,
+        pub safety_provision: u32,
+    }
 }
-impl WorkingConditions {
-    pub fn new(conditions: Self) -> Result<Self> {
-        match conditions.equipment_condition <= 1000 && conditions.safety_provision <= 900 {
+
+impl TryFrom<ConditionsDocument> for WorkingConditions {
+    type Error = anyhow::Error;
+
+    fn try_from(document: ConditionsDocument) -> Result<Self> {
+        let conditions = document.policy();
+        match conditions.safety_provision <= 900 {
             true => Ok(conditions),
             false => Err(anyhow!("working conditions exceed per-mille bounds")),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Enterprise {
-    pub identity: u64,
-    pub good: Good,
-    pub state: EnterpriseState,
-    pub construction_remaining: u32,
-    pub ownership: Ownership,
-}
-
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnterpriseModel {
     #[default]
-    Producer,
-    Distributor,
-    Store,
+    Producer = 0,
+    Distributor = 1,
+    Store = 2,
+}
+}
+
+impl StateCode for EnterpriseModel {
+    const FIELD: Field = Field::EnterpriseModel;
 }
 
 impl EnterpriseModel {
     pub const FACTORY_PURCHASE_CAPACITY: u32 = 50;
+
+    pub fn at(state: &State, site: usize) -> Self {
+        state.code(site).unwrap_or_default()
+    }
+
+    pub fn is_merchant(self) -> bool {
+        matches!(self, Self::Distributor | Self::Store)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -390,28 +402,32 @@ impl CommercialNetworks {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct MerchantSite {
-    pub firm: u64,
-    pub good: Good,
-    pub handling_minutes: u32,
-    pub units_per_shift: u32,
-    pub reserve_days: u32,
-    pub margin_per_mille: u32,
+policy_document! {
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(try_from = "MerchantDocument")]
+    pub struct MerchantSite from #[serde(deny_unknown_fields)] MerchantDocument {
+        pub firm: u64,
+        pub good: Good,
+        pub handling_minutes: u32,
+        pub units_per_shift: u32,
+        pub reserve_days: u32,
+        pub margin_per_mille: PerMille,
+    }
 }
 pub type Distributor = MerchantSite;
 
-impl MerchantSite {
-    pub fn new(merchant: Self) -> Result<Self> {
+impl TryFrom<MerchantDocument> for MerchantSite {
+    type Error = anyhow::Error;
+
+    fn try_from(document: MerchantDocument) -> Result<Self> {
+        let merchant = document.policy();
         match (1..=480).contains(&merchant.handling_minutes)
             && (1..=100).contains(&merchant.units_per_shift)
-            && (1..=match Good::CROP_MASK & (1 << merchant.good as u32) {
-                0 => 30,
-                _ => super::calendar::DAYS_PER_YEAR,
+            && (1..=match merchant.good.is_crop() {
+                false => 30,
+                true => super::calendar::DAYS_PER_YEAR,
             })
                 .contains(&merchant.reserve_days)
-            && merchant.margin_per_mille <= 1000
         {
             true => Ok(merchant),
             false => Err(anyhow!(
@@ -428,13 +444,18 @@ pub struct FirmConditions {
     pub conditions: WorkingConditions,
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FoodAccess {
-    Satisfied,
-    MissingSupply,
-    Unaffordable,
-    MatchingFailure,
+    Satisfied = 0,
+    MissingSupply = 1,
+    Unaffordable = 2,
+    MatchingFailure = 3,
+}
+}
+
+impl StateCode for FoodAccess {
+    const FIELD: Field = Field::FoodAccess;
 }
 
 pub struct OwnershipRegistry<'a> {
@@ -451,17 +472,26 @@ impl<'a> OwnershipRegistry<'a> {
         for ownership in &state.ownership {
             Ownership::new(ownership.clone())?;
             let valid = firms.insert(ownership.firm)
-                && actors.get(&ownership.firm).is_some_and(|&kind| kind > 0)
-                && ownership
-                    .shares
-                    .iter()
-                    .all(|share| actors.get(&share.household) == Some(&0));
+                && actors
+                    .get(&ownership.firm)
+                    .is_some_and(|kind| kind.is_firm())
+                && ownership.shares.iter().all(|share| {
+                    actors
+                        .get(&share.household)
+                        .is_some_and(|kind| kind.is_household())
+                });
             match valid {
                 true => (),
                 false => Err(anyhow!("invalid ownership registry membership"))?,
             }
         }
-        match firms.len() == state.actors.iter().filter(|actor| actor.kind > 0).count() {
+        match firms.len()
+            == state
+                .actors
+                .iter()
+                .filter(|actor| actor.kind.is_firm())
+                .count()
+        {
             true => Ok(Self {
                 ownership: &state.ownership,
             }),

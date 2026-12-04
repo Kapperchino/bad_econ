@@ -9,16 +9,10 @@ struct FuelRotationInput {
 }
 
 struct FuelRotationCheck;
-struct CompareFuelRotation;
-
-impl System for FuelRotationCheck {
-    type Input = FuelRotationInput;
-    type Passes = gpu_passes![CompareFuelRotation];
-}
 
 #[cube]
-impl GpuPass<FuelRotationInput> for CompareFuelRotation {
-    type Output = ();
+impl Kernel for FuelRotationCheck {
+    type Input = FuelRotationInput;
 
     fn execute(mut input: FuelRotationInput) {
         let index = ABSOLUTE_POS;
@@ -105,32 +99,40 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
     Ok(())
 }
 
-#[cube(launch)]
-fn compare_firm_quotes(
-    state: &mut [u32],
-    actors: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct CompareFirmQuotesInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
     config: EconomyConfig,
-    spatial: &mut [u32],
-    prices: &mut [u32],
+    spatial: Box<[u32]>,
+    prices: Box<[u32]>,
     parameters: EconomyParameters,
-) {
-    let economy = EconomyView::new(state, actors, &config);
-    pricing::index_offer_prices(&economy, spatial, &parameters);
-    let cells = config.spatial_side * config.spatial_side;
-    let segment = 2 * (cells + 1 + config.actors);
-    let member = ABSOLUTE_POS as u32;
-    if member < spatial[(segment + cells) as usize] {
-        let actor = spatial[(segment + cells + 1 + member) as usize];
-        match comptime!(parameters.market) {
-            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                prices[(2 * member) as usize] =
-                    pricing::offer_price(&economy, actor, comptime!(Good::Coal as u32));
-                prices[(2 * member + 1) as usize] =
-                    pricing::offer_price(&economy, actor, comptime!(Good::Wood as u32));
-            }
-            _ => {
-                prices[(2 * member) as usize] =
-                    pricing::offer_price(&economy, actor, parameters.traded_good())
+}
+
+struct CompareFirmQuotes;
+
+#[cube]
+impl Kernel for CompareFirmQuotes {
+    type Input = CompareFirmQuotesInput;
+
+    fn execute(mut input: CompareFirmQuotesInput) {
+        let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+        pricing::index_offer_prices(&economy, &mut input.spatial, &input.parameters);
+        let firms = SpatialView::new(&input.spatial, &input.config);
+        let member = ABSOLUTE_POS as u32;
+        if member < firms.firm_count() {
+            let actor = firms.firm(member);
+            match comptime!(input.parameters.market) {
+                MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+                    input.prices[(2 * member) as usize] =
+                        pricing::offer_price(&economy, actor, good_word(Good::Coal));
+                    input.prices[(2 * member + 1) as usize] =
+                        pricing::offer_price(&economy, actor, good_word(Good::Wood));
+                }
+                _ => {
+                    input.prices[(2 * member) as usize] =
+                        pricing::offer_price(&economy, actor, input.parameters.traded_good())
+                }
             }
         }
     }
@@ -145,7 +147,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
     let reference = device.empty(2 * firms.len());
-    let cells = simulation.config.spatial_side.pow(2) as usize;
+    let cells = simulation.economy.config.spatial_side.pow(2) as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
@@ -163,22 +165,23 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::Sales, firm, 0);
             }
             device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            compare_firm_quotes::launch(
-                &device.client,
-                device.count(firms.len()),
-                CubeDim::new_1d(device.workgroup),
-                simulation.state.buffer_arg(),
-                simulation.actors.buffer_arg(),
-                simulation.config.launch(),
-                simulation.spatial.buffer_arg(),
-                reference.buffer_arg(),
-                parameters.launch(),
+            CompareFirmQuotes::launch_elements(
+                &device,
+                firms.len(),
+                CompareFirmQuotesInputLaunch {
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
+                    prices: reference.buffer_arg(),
+                    parameters: parameters.launch(),
+                },
             );
             let indexed = device.read_range(
-                &simulation.spatial,
+                &simulation.economy.spatial,
                 cells + 1 + firms.len(),
                 2 * firms.len(),
             )?;
@@ -201,38 +204,63 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[cube(launch)]
-fn build_test_masks(spatial: &mut [u32], firms: u32, #[comptime] market: MarketFlag) {
-    pricing::index_quote_masks(spatial, firms, comptime!(market));
+#[derive(CubeType, CubeLaunch)]
+struct BuildTestMasksInput {
+    spatial: Box<[u32]>,
+    firms: u32,
+    #[cube(comptime)]
+    market: MarketFlag,
 }
 
-#[cube(launch)]
-fn sampled_offers(
-    spatial: &[u32],
-    results: &mut [u32],
+struct BuildTestMasks;
+
+#[cube]
+impl Kernel for BuildTestMasks {
+    type Input = BuildTestMasksInput;
+
+    fn execute(mut input: BuildTestMasksInput) {
+        pricing::index_quote_masks(&mut input.spatial, input.firms, comptime!(input.market));
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SampledOffersInput {
+    spatial: Box<[u32]>,
+    results: Box<[u32]>,
     firms: u32,
     origin: u32,
-    #[comptime] market: MarketFlag,
-    #[comptime] source: QuoteSource,
-) {
-    let start = ABSOLUTE_POS as u32;
-    if start < HOUSEHOLD_SEARCH_SAMPLES {
-        let rotation = pricing::QuoteSamples::new(firms, origin);
-        let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
-        let mut next = rotation.next(spatial, start, comptime!(source));
-        let mut found = samples;
-        while next < samples && found == samples {
-            let slot = pricing::FirmQuotes::new(1, firms).offer(rotation.member(next));
-            let mut price = spatial[slot as usize];
-            if comptime!(market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
-                price |= spatial[(slot + 1) as usize];
+    #[cube(comptime)]
+    market: MarketFlag,
+    #[cube(comptime)]
+    source: QuoteSource,
+}
+
+struct SampledOffers;
+
+#[cube]
+impl Kernel for SampledOffers {
+    type Input = SampledOffersInput;
+
+    fn execute(mut input: SampledOffersInput) {
+        let start = ABSOLUTE_POS as u32;
+        if start < HOUSEHOLD_SEARCH_SAMPLES {
+            let rotation = pricing::QuoteSamples::new(input.firms, input.origin);
+            let samples = min(input.firms, HOUSEHOLD_SEARCH_SAMPLES);
+            let mut next = rotation.next(&input.spatial, start, comptime!(input.source));
+            let mut found = samples;
+            while next < samples && found == samples {
+                let slot = pricing::FirmQuotes::new(1, input.firms).offer(rotation.member(next));
+                let mut price = input.spatial[slot as usize];
+                if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
+                    price |= input.spatial[(slot + 1) as usize];
+                }
+                if price > 0 {
+                    found = next;
+                }
+                next = rotation.next(&input.spatial, next + 1, comptime!(input.source));
             }
-            if price > 0 {
-                found = next;
-            }
-            next = rotation.next(spatial, next + 1, comptime!(source));
+            input.results[start as usize] = found;
         }
-        results[start as usize] = found;
     }
 }
 
@@ -262,30 +290,31 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                 words[quotes + member * 2 + 1] = u32::from((member + 2) % stride == 0);
             }
             let spatial = device.tensor(&words);
-            let dim = CubeDim::new_1d(device.workgroup);
-            build_test_masks::launch(
-                &device.client,
-                device.count(firms.max(1)),
-                dim,
-                spatial.buffer_arg(),
-                firms as u32,
-                market,
+            BuildTestMasks::launch_elements(
+                &device,
+                firms.max(1),
+                BuildTestMasksInputLaunch {
+                    spatial: spatial.buffer_arg(),
+                    firms: firms as u32,
+                    market,
+                },
             );
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
                 for (source, output) in [
                     (QuoteSource::Masked, &masked),
                     (QuoteSource::Indexed, &scanned),
                 ] {
-                    sampled_offers::launch(
-                        &device.client,
-                        device.count(width),
-                        dim,
-                        spatial.buffer_arg(),
-                        output.buffer_arg(),
-                        firms as u32,
-                        origin,
-                        market,
-                        source,
+                    SampledOffers::launch_elements(
+                        &device,
+                        width,
+                        SampledOffersInputLaunch {
+                            spatial: spatial.buffer_arg(),
+                            results: output.buffer_arg(),
+                            firms: firms as u32,
+                            origin,
+                            market,
+                            source,
+                        },
                     );
                 }
                 assert_eq!(
@@ -375,11 +404,11 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
             let expected_proposals = probe
                 .simulation
                 .device
-                .read(&probe.simulation.work.proposals)?;
+                .read(&probe.simulation.market.work.proposals)?;
             let expected_successes = probe
                 .simulation
                 .device
-                .read(&probe.simulation.searches.successes)?;
+                .read(&probe.simulation.market.searches.successes)?;
             for workgroup in [32, 64, 128, 256] {
                 probe.simulation.device.workgroup = workgroup;
                 assert_eq!(
@@ -391,7 +420,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                     probe
                         .simulation
                         .device
-                        .read(&probe.simulation.work.proposals)?,
+                        .read(&probe.simulation.market.work.proposals)?,
                     expected_proposals,
                     "{good:?}, {case:?}, workgroup {workgroup}, proposals",
                 );
@@ -399,7 +428,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                     probe
                         .simulation
                         .device
-                        .read(&probe.simulation.searches.successes)?,
+                        .read(&probe.simulation.market.searches.successes)?,
                     expected_successes,
                     "{good:?}, {case:?}, workgroup {workgroup}, successes",
                 );
@@ -523,7 +552,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let initialize = || -> Result<Simulation> {
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             Ok(simulation)
@@ -532,8 +561,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let mut filtered = initialize()?;
         let mut removed = 0u32;
         for round in 0..4 {
-            full.matching_round = round;
-            filtered.matching_round = round;
+            full.clock.matching_round = round;
+            filtered.clock.matching_round = round;
             let mut full_evidence = crate::domain::PhaseEvidence::default();
             let mut filtered_evidence = crate::domain::PhaseEvidence::default();
             let reference = full
@@ -557,8 +586,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 reference.is_err(),
                 "{orders:?}, round {round}"
             );
-            let expected = device.read_range(&full.control, 0, 4)?;
-            let observed = device.read_range(&filtered.control, 0, 4)?;
+            let expected = device.read_range(&full.economy.control, 0, 4)?;
+            let observed = device.read_range(&filtered.economy.control, 0, 4)?;
             let faults = match orders {
                 Orders::BuyerOverflow | Orders::SellerOverflow => {
                     FaultFlags::ARITHMETIC_OVERFLOW.bits()
@@ -573,12 +602,12 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             assert_eq!(reference.is_err(), faults != 0, "{orders:?}, round {round}");
             assert_eq!(&observed[..3], &expected[..3], "{orders:?}, round {round}");
             assert_eq!(
-                device.read(&filtered.state)?,
-                device.read(&full.state)?,
+                device.read(&filtered.economy.state)?,
+                device.read(&full.economy.state)?,
                 "{orders:?}, round {round}"
             );
-            let expected_feedback = device.read(&full.work.feedback)?;
-            let actual_feedback = device.read(&filtered.work.feedback)?;
+            let expected_feedback = device.read(&full.market.work.feedback)?;
+            let actual_feedback = device.read(&filtered.market.work.feedback)?;
             assert_eq!(
                 actual_feedback[crate::simulation::storage::flags::FAULT_WORD],
                 expected_feedback[crate::simulation::storage::flags::FAULT_WORD]
@@ -591,7 +620,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             removed += expected[CONSTRUCTED_EVENTS_WORD] - observed[CONSTRUCTED_EVENTS_WORD];
             if let (Orders::Wide, 3) = (orders, round) {
                 assert_eq!(
-                    device.read_range(&filtered.control, orders::WIDE_ORDERS_WORD, 1)?,
+                    device.read_range(&filtered.economy.control, orders::WIDE_ORDERS_WORD, 1)?,
                     [1]
                 );
                 assert_eq!(

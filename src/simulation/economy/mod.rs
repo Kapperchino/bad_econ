@@ -29,21 +29,31 @@ use super::{
     },
     pass::GpuPass,
     storage::{
+        codes::{
+            Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
+            no_actor,
+        },
         flags::{
-            ActorKind, COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket,
-            EventStatus, FaultFlags, InputMarket, KernelActorKind, KernelAuthorization,
-            KernelEventStatus, KernelFaults, MarketFlag, PROGRESS_WORD,
+            COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
+            FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
+            KernelFaults, MarketFlag, PROGRESS_WORD,
         },
         layout::*,
+        movements::{fixed_good_column, indexed_good_column},
+        rows::{WordWindow, offset_word},
+        scratch::{ScratchRegion, SortedOrders, alternate_source, scratch_slot},
+        spatial::{QueryTiles, SegmentCells, SpatialView},
         state::*,
         words::*,
     },
     system::{AsBufferArg, System, gpu_passes},
 };
+#[cfg(test)]
+use crate::domain::USED_FIELDS;
 use crate::{
     domain::{
-        BASE_FIELDS, CONSUMPTION_FIELDS, Field, Good, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
-        USED_FIELDS,
+        ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
+        enterprise::EnterpriseState,
     },
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };
@@ -58,7 +68,9 @@ use policy::*;
 use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
 use settlement::scheduler::{Posting, apply};
-pub(super) use systems::{EconomyInputLaunch, EconomySystem, feedback_blocks, settle_blocks};
+pub(super) use systems::{
+    BlockInputLaunch, EconomyInputLaunch, EconomySystem, FeedbackBlocks, SettleBlocks,
+};
 
 #[enumflags2::bitflags]
 #[repr(u64)]
@@ -77,7 +89,6 @@ pub enum EconomyStage {
     Propose,
     MarketActivity,
     Construct,
-    Summarize,
     Inspect,
     GroupInitialize,
     GroupSort,
@@ -140,7 +151,7 @@ fn market_is_purchase_for_household(
 ) -> bool {
     match comptime!(market) {
         MarketFlag::Consumer(_) | MarketFlag::Household => true,
-        MarketFlag::Input(_) => actors.kind(buyer).is(comptime!(ActorKind::Household)),
+        MarketFlag::Input(_) => actors.kind(buyer).is_household(),
         _ => false,
     }
 }

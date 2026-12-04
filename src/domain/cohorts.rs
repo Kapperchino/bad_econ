@@ -62,6 +62,162 @@ pub(super) struct CohortLayout {
     pub rental_sites: BTreeMap<usize, Vec<usize>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cell {
+    x: u32,
+    y: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CohortKey {
+    role: Role,
+    region: usize,
+    cell: Cell,
+    employer: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MemberIndex {
+    Recorded,
+    Searched,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Group {
+    first: u32,
+    count: u32,
+}
+
+struct CohortPlan<'s> {
+    scenario: &'s Scenario,
+    sizes: CohortSizes,
+    settlement: InitialSettlement,
+    individuals: BTreeSet<u64>,
+    housing: BTreeSet<usize>,
+    grants: Option<BTreeSet<u64>>,
+    grant_ids: BTreeSet<u64>,
+    index: MemberIndex,
+}
+
+#[derive(Default)]
+struct CohortRows {
+    rows: Vec<Cohort>,
+    assignments: Vec<u32>,
+    open: BTreeMap<CohortKey, usize>,
+    rental_sites: BTreeMap<usize, Vec<usize>>,
+    tenants: BTreeMap<usize, usize>,
+    grants: BTreeMap<u32, usize>,
+}
+
+impl CohortRows {
+    fn insert(mut self, plan: &CohortPlan, source: u32, weight: u32) -> Result<Self> {
+        let scenario = plan.scenario;
+        let config = scenario.config();
+        let actor = scenario.source_actor(source as usize);
+        let farmer = match &plan.grants {
+            Some(grants) => grants.contains(&actor.identity),
+            None => {
+                config.population.is_none()
+                    && config.household_production != HouseholdProduction::Unavailable
+                    && plan.settlement.worker(source as usize).is_none()
+            }
+        };
+        let role = match farmer {
+            true => Role::Farmer,
+            false => Role::Worker,
+        };
+        let limit = match role {
+            Role::Farmer => plan.sizes.farmers,
+            Role::Worker => plan.sizes.workers,
+        }
+        .get();
+        let region = config
+            .property
+            .as_ref()
+            .map(|property| property.region(actor.position))
+            .transpose()?
+            .unwrap_or(0);
+        let tenant = self.tenants.entry(region).or_default();
+        let rental_site = config.rent.is_some()
+            && !plan.housing.contains(&region)
+            && (*tenant).is_multiple_of(super::landlords::HOUSEHOLDS_PER_BUILDING);
+        *tenant += 1;
+        let key = CohortKey {
+            role,
+            region,
+            cell: Cell {
+                x: actor.position.x / config.search_radius,
+                y: actor.position.y / config.search_radius,
+            },
+            employer: scenario.initial_employment().employer(source as usize),
+        };
+        let row = match rental_site || plan.individuals.contains(&actor.identity) || weight > 1 {
+            true => self.rows.len(),
+            false => *self.open.entry(key).or_insert(self.rows.len()),
+        };
+        if row == self.rows.len() {
+            self.rows.push(Cohort {
+                first: source,
+                count: 0,
+                farmers: 0,
+                cash: 0,
+                ages: [0; 5],
+                female: [0; 5],
+            });
+        }
+        let cohort = &mut self.rows[row];
+        cohort.count += weight;
+        let band = config
+            .demography
+            .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
+        cohort.ages[band] += weight;
+        cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source % 2 == 0);
+        cohort.farmers += weight * u32::from(plan.settlement.worker(source as usize).is_none());
+        if config.population.is_none() {
+            let cash = scenario
+                .initial_employment()
+                .cash(config, source as usize)?;
+            cohort.cash = crate::arithmetic::add(
+                cohort.cash,
+                cash.checked_mul(u64::from(weight))
+                    .context("cohort opening cash overflow")?,
+            )?;
+        }
+        if self.open.get(&key) == Some(&row) && self.rows[row].count == limit {
+            self.open.remove(&key);
+        }
+        if rental_site {
+            self.rental_sites.entry(region).or_default().push(row);
+        }
+        if plan.grant_ids.contains(&actor.identity) {
+            self.grants.insert(source, row);
+        }
+        if plan.index == MemberIndex::Recorded {
+            self.assignments.push(row as u32);
+        }
+        Ok(self)
+    }
+
+    fn insert_span(self, plan: &CohortPlan, span: Span) -> Result<Self> {
+        let grouped = generated_groups(plan.scenario, span.start, span.stop)
+            .into_iter()
+            .try_fold(self, |rows, group| {
+                rows.insert(plan, group.first, group.count)
+            })?;
+        match span.stop < span.population {
+            true => grouped.insert(plan, span.stop, 1),
+            false => Ok(grouped),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: u32,
+    stop: u32,
+    population: u32,
+}
+
 impl CohortLayout {
     pub fn new(scenario: &Scenario) -> Result<Self> {
         let config = scenario.config();
@@ -71,47 +227,56 @@ impl CohortLayout {
             false => Err(anyhow!("cohort sizes must be in 1..=16384"))?,
         }
         let count = config.population_size();
-        let mut individuals = BTreeSet::new();
-        let mut housing = BTreeSet::new();
-        for firm in count..count + config.firms {
-            let site = scenario.source_actor(firm as usize);
-            if site.kind == super::Good::Housing as u32 {
-                housing.insert(
-                    config
-                        .property
-                        .as_ref()
-                        .map(|property| property.region(site.position))
-                        .transpose()?
-                        .unwrap_or(0),
-                );
-            }
-            let owner = site.owner;
-            individuals.insert(scenario.source_actor(owner as usize).identity);
-        }
-        individuals.extend(
-            config
-                .ownership
-                .iter()
-                .flat_map(|entry| entry.shares.iter().map(|share| share.household)),
-        );
-        if let Some(research) = &config.research {
-            individuals.extend(research.labs.iter().map(|lab| lab.researcher));
-            individuals.extend(research.strikes.iter().map(|strike| strike.household));
-        }
-        if let Some(finance) = &config.finance {
-            individuals.extend(finance.loans.iter().map(|loan| loan.borrower));
-            individuals.extend(finance.support.iter().flat_map(|policy| {
-                policy
-                    .recipients
+        let sites = (count..count + config.firms)
+            .map(|firm| scenario.source_actor(firm as usize))
+            .collect::<Vec<_>>();
+        let housing = sites
+            .iter()
+            .filter(|site| site.kind == super::ActorKind::Firm(super::Good::Housing))
+            .map(|site| {
+                config
+                    .property
+                    .as_ref()
+                    .map(|property| property.region(site.position))
+                    .transpose()
+                    .map(|region| region.unwrap_or(0))
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        let individuals = sites
+            .iter()
+            .map(|site| scenario.source_actor(site.owner as usize).identity)
+            .chain(
+                config
+                    .ownership
                     .iter()
-                    .map(|recipient| recipient.household)
-            }));
-        }
-        if let Some(property) = &config.property {
-            individuals.extend(property.regions.iter().map(|region| region.landowner));
-            individuals.extend(property.buildings.iter().map(|building| building.site));
-            individuals.extend(property.orders.iter().map(|order| order.site));
-        }
+                    .flat_map(|entry| entry.shares.iter().map(|share| share.household)),
+            )
+            .chain(config.research.iter().flat_map(|research| {
+                research
+                    .labs
+                    .iter()
+                    .map(|lab| lab.researcher)
+                    .chain(research.strikes.iter().map(|strike| strike.household))
+            }))
+            .chain(config.finance.iter().flat_map(|finance| {
+                finance.loans.iter().map(|loan| loan.borrower).chain(
+                    finance.support.iter().flat_map(|policy| {
+                        policy
+                            .recipients
+                            .iter()
+                            .map(|recipient| recipient.household)
+                    }),
+                )
+            }))
+            .chain(config.property.iter().flat_map(|property| {
+                property
+                    .regions
+                    .iter()
+                    .map(|region| region.landowner)
+                    .chain(property.buildings.iter().map(|building| building.site))
+                    .chain(property.orders.iter().map(|order| order.site))
+            }))
+            .collect::<BTreeSet<_>>();
         let grants = config.land_access.as_ref().map(|land| {
             land.allocations
                 .iter()
@@ -120,21 +285,21 @@ impl CohortLayout {
                 .collect::<BTreeSet<_>>()
         });
         let settlement = InitialSettlement::new(config);
-        let indexed = config.population.is_some() || !config.demography.people.is_empty();
+        let index = match config.population.is_some() || !config.demography.people.is_empty() {
+            true => MemberIndex::Recorded,
+            false => MemberIndex::Searched,
+        };
         let grant_ids: BTreeSet<_> = config
             .land_access
             .iter()
             .flat_map(|land| land.allocations.iter().map(|grant| grant.household))
             .collect();
-        let mut grant_rows = BTreeMap::new();
-        let mut boundaries = individuals.clone();
-        boundaries.extend(&grant_ids);
-        let mut rows: Vec<Cohort> = Vec::new();
-        let mut assignments = Vec::new();
-        let mut open = BTreeMap::new();
-        let mut rental_sites = BTreeMap::<usize, Vec<usize>>::new();
-        let mut tenants = BTreeMap::<usize, usize>::new();
-        let stride = (super::BASE_FIELDS + 2 * scenario.ring() * super::Good::COUNT) * 2;
+        let boundaries = individuals
+            .iter()
+            .chain(&grant_ids)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let stride = super::StateColumn::ring_end(scenario.ring()) * 2;
         let farmers = match (config.household_production, &grants) {
             (_, Some(grants)) => grants.len() as u32,
             (HouseholdProduction::Unavailable, _) => 0,
@@ -144,116 +309,51 @@ impl CohortLayout {
         let minimum_rows = u64::from(farmers.div_ceil(sizes.farmers.get()))
             + u64::from((count - farmers.min(count)).div_ceil(sizes.workers.get()))
             + u64::from(config.firms);
-        if minimum_rows * stride as u64 > u64::from(u32::MAX) {
-            Err(anyhow!(
+        match minimum_rows * stride as u64 > u64::from(u32::MAX) {
+            true => Err(anyhow!(
                 "population exceeds GPU address space at these cohort sizes; increase worker and farmer cohort sizes"
-            ))?;
+            ))?,
+            false => (),
         }
-        let mut insert = |source: u32, weight: u32| -> Result<()> {
-            let actor = scenario.source_actor(source as usize);
-            let farmer = match &grants {
-                Some(grants) => grants.contains(&actor.identity),
-                None => {
-                    config.population.is_none()
-                        && config.household_production != HouseholdProduction::Unavailable
-                        && settlement.worker(source as usize).is_none()
-                }
-            };
-            let role = if farmer { Role::Farmer } else { Role::Worker };
-            let limit = match role {
-                Role::Farmer => sizes.farmers,
-                Role::Worker => sizes.workers,
-            }
-            .get();
-            let region = config
-                .property
-                .as_ref()
-                .map(|property| property.region(actor.position))
-                .transpose()?
-                .unwrap_or(0);
-            let tenant = tenants.entry(region).or_default();
-            let rental_site = config.rent.is_some()
-                && !housing.contains(&region)
-                && (*tenant).is_multiple_of(super::landlords::HOUSEHOLDS_PER_BUILDING);
-            *tenant += 1;
-            let cell = (
-                actor.position.x / config.search_radius,
-                actor.position.y / config.search_radius,
-            );
-            let employer = scenario.initial_employment().employer(source as usize);
-            let key = (role, region, cell, employer);
-            let row = match rental_site || individuals.contains(&actor.identity) || weight > 1 {
-                true => rows.len(),
-                false => *open.entry(key).or_insert(rows.len()),
-            };
-            if row == rows.len() {
-                rows.push(Cohort {
-                    first: source,
-                    count: 0,
-                    farmers: 0,
-                    cash: 0,
-                    ages: [0; 5],
-                    female: [0; 5],
-                });
-            }
-            rows[row].count += weight;
-            let band = config
-                .demography
-                .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
-            rows[row].ages[band] += weight;
-            rows[row].female[band] += weight / 2 + (weight % 2) * u32::from(source % 2 == 0);
-            rows[row].farmers += weight * u32::from(settlement.worker(source as usize).is_none());
-            if config.population.is_none() {
-                let cash = scenario
-                    .initial_employment()
-                    .cash(config, source as usize)?;
-                rows[row].cash = crate::arithmetic::add(
-                    rows[row].cash,
-                    cash.checked_mul(u64::from(weight))
-                        .context("cohort opening cash overflow")?,
-                )?;
-            }
-            if open.get(&key) == Some(&row) && rows[row].count == limit {
-                open.remove(&key);
-            }
-            if rental_site {
-                rental_sites.entry(region).or_default().push(row);
-            }
-            if grant_ids.contains(&actor.identity) {
-                grant_rows.insert(source, row);
-            }
-            if indexed {
-                assignments.push(row as u32);
-            }
-            Ok(())
+        let plan = CohortPlan {
+            scenario,
+            sizes,
+            settlement,
+            individuals,
+            housing,
+            grants,
+            grant_ids,
+            index,
         };
-        match (count, indexed) {
-            (0..=1_000_000, _) | (_, true) => {
-                (0..count).try_for_each(|source| insert(source, 1))?
-            }
-            _ => {
-                let mut start = 0;
-                for end in boundaries
-                    .iter()
-                    .filter_map(|id| u32::try_from(*id).ok())
-                    .filter(|&id| (1..=count).contains(&id))
-                    .chain(std::iter::once(count + 1))
-                {
-                    let stop = end - 1;
-                    generated_groups(scenario, start, stop, &mut insert)?;
-                    if stop < count {
-                        insert(stop, 1)?;
-                    }
-                    start = end;
-                }
-            }
-        }
+        let built = match (count, index) {
+            (0..=1_000_000, _) | (_, MemberIndex::Recorded) => (0..count)
+                .try_fold(CohortRows::default(), |rows, source| {
+                    rows.insert(&plan, source, 1)
+                })?,
+            _ => boundaries
+                .iter()
+                .filter_map(|id| u32::try_from(*id).ok())
+                .filter(|&id| (1..=count).contains(&id))
+                .chain(std::iter::once(count + 1))
+                .scan(0, |start, end| {
+                    let span = Span {
+                        start: *start,
+                        stop: end - 1,
+                        population: count,
+                    };
+                    *start = end;
+                    Some(span)
+                })
+                .try_fold(CohortRows::default(), |rows, span| {
+                    rows.insert_span(&plan, span)
+                })?,
+        };
         Ok(Self {
-            rows,
-            assignments,
-            grants: grant_rows,
+            rows: built.rows,
+            assignments: built.assignments,
+            grants: built.grants,
             population: count,
-            rental_sites,
+            rental_sites: built.rental_sites,
         })
     }
 
@@ -284,8 +384,8 @@ impl CohortLayout {
         let policy = &scenario.config().demography;
         let fields = super::demography::AGE_FIELDS;
         let female = super::demography::FEMALE_FIELDS;
-        match policy.people.is_empty() {
-            true => {
+        match policy.people.as_slice() {
+            [] => {
                 for (row, cohort) in self.rows.iter().enumerate() {
                     for (field, count) in fields
                         .into_iter()
@@ -296,7 +396,7 @@ impl CohortLayout {
                     }
                 }
             }
-            false => {
+            people => {
                 let mut identities = state
                     .actors
                     .identities()
@@ -304,7 +404,7 @@ impl CohortLayout {
                     .copied()
                     .collect::<BTreeSet<_>>();
                 let mut households = BTreeSet::new();
-                for seed in &policy.people {
+                for seed in people {
                     let row = scenario
                         .member_row(seed.household)
                         .filter(|&row| row < self.rows.len())
@@ -339,10 +439,9 @@ impl CohortLayout {
             state.set(
                 Field::Worker,
                 row,
-                if workers > 0 {
-                    row as u64
-                } else {
-                    u64::from(u32::MAX)
+                match workers {
+                    0 => u64::from(u32::MAX),
+                    _ => row as u64,
                 },
             );
         }
@@ -351,22 +450,18 @@ impl CohortLayout {
     }
 }
 
-fn generated_groups(
-    scenario: &Scenario,
-    start: u32,
-    end: u32,
-    insert: &mut impl FnMut(u32, u32) -> Result<()>,
-) -> Result<()> {
+fn generated_groups(scenario: &Scenario, start: u32, end: u32) -> Vec<Group> {
     let config = scenario.config();
     let sizes = config.cohort_sizes;
     let spacing = InitialSettlement::new(config).spacing() as u32;
-    let mut groups = Vec::new();
     match config.household_production {
-        HouseholdProduction::Unavailable => {
-            for first in (start..end).step_by(sizes.workers.get() as usize) {
-                groups.push((first, (end - first).min(sizes.workers.get())));
-            }
-        }
+        HouseholdProduction::Unavailable => (start..end)
+            .step_by(sizes.workers.get() as usize)
+            .map(|first| Group {
+                first,
+                count: (end - first).min(sizes.workers.get()),
+            })
+            .collect(),
         HouseholdProduction::Available { .. } => {
             let farmer_start = start - start / spacing;
             let farmer_end = end - end / spacing;
@@ -374,34 +469,63 @@ fn generated_groups(
                 Some(_) => sizes.workers.get(),
                 None => sizes.farmers.get(),
             };
-            for ordinal in (farmer_start..farmer_end).step_by(size as usize) {
-                let first = ordinal + ordinal / (spacing - 1);
-                groups.push((first, (farmer_end - ordinal).min(size)));
-            }
-            let mut ordinal = start / spacing;
-            while ordinal < end / spacing {
-                let source = |offset: u32| (ordinal + offset + 1) * spacing - 1;
-                let employer = scenario.initial_employment().employer(source(0) as usize);
-                let mut low = 1;
-                let mut high = (end / spacing - ordinal).min(sizes.workers.get());
-                while low < high {
-                    let middle = (low + high).div_ceil(2);
-                    match scenario
-                        .initial_employment()
-                        .employer(source(middle - 1) as usize)
-                        == employer
-                    {
-                        true => low = middle,
-                        false => high = middle - 1,
-                    }
-                }
-                groups.push((source(0), low));
-                ordinal += low;
-            }
-            groups.sort_unstable_by_key(|&(first, _)| first);
+            let farmers = (farmer_start..farmer_end)
+                .step_by(size as usize)
+                .map(|ordinal| Group {
+                    first: ordinal + ordinal / (spacing - 1),
+                    count: (farmer_end - ordinal).min(size),
+                });
+            let workers_end = end / spacing;
+            let source = move |ordinal: u32, offset: u32| (ordinal + offset + 1) * spacing - 1;
+            let worker_run = |ordinal: u32| {
+                let employer = scenario
+                    .initial_employment()
+                    .employer(source(ordinal, 0) as usize);
+                let count = last_matching(
+                    1,
+                    (workers_end - ordinal).min(sizes.workers.get()),
+                    &|length| {
+                        scenario
+                            .initial_employment()
+                            .employer(source(ordinal, length - 1) as usize)
+                            == employer
+                    },
+                );
+                WorkerRun { ordinal, count }
+            };
+            let workers = std::iter::successors(
+                (start / spacing < workers_end).then(|| worker_run(start / spacing)),
+                |run| {
+                    let next = run.ordinal + run.count;
+                    (next < workers_end).then(|| worker_run(next))
+                },
+            )
+            .map(|run| Group {
+                first: source(run.ordinal, 0),
+                count: run.count,
+            });
+            let mut groups = farmers.chain(workers).collect::<Vec<_>>();
+            groups.sort_unstable_by_key(|group| group.first);
+            groups
         }
     }
-    groups
-        .into_iter()
-        .try_for_each(|(first, count)| insert(first, count))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WorkerRun {
+    ordinal: u32,
+    count: u32,
+}
+
+fn last_matching(low: u32, high: u32, matches: &impl Fn(u32) -> bool) -> u32 {
+    match low < high {
+        false => low,
+        true => {
+            let middle = (low + high).div_ceil(2);
+            match matches(middle) {
+                true => last_matching(middle, high, matches),
+                false => last_matching(low, middle - 1, matches),
+            }
+        }
+    }
 }

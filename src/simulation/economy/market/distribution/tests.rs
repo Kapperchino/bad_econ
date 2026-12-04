@@ -106,7 +106,7 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
         handling_minutes: 1,
         units_per_shift: 1,
         reserve_days: 1,
-        margin_per_mille: 250,
+        margin_per_mille: crate::domain::PerMille::literal(250),
     };
     config.distributors = vec![merchant(WAREHOUSE, Good::Wood)];
     config.stores = [CUSTOMER, NEARBY_STORE]

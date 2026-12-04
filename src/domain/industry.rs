@@ -1,4 +1,6 @@
-use super::{Good, Technique};
+use super::codes::{StateCode, word_codes};
+use super::{Field, Good, Technique};
+use enumflags2::BitFlags;
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -10,7 +12,8 @@ pub enum Economy {
     Industrial,
 }
 
-#[repr(u32)]
+word_codes! {
+#[enumflags2::bitflags]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Technology {
     Mechanization = 1,
@@ -19,41 +22,39 @@ pub enum Technology {
     PowerLooms = 8,
     SewingMachines = 16,
 }
+}
 
 impl Technology {
-    pub const ALL: [Self; 5] = [
-        Self::Mechanization,
-        Self::SteamPower,
-        Self::Steelmaking,
-        Self::PowerLooms,
-        Self::SewingMachines,
-    ];
-
-    pub fn prerequisites(self) -> u32 {
+    pub fn prerequisites(self) -> BitFlags<Self> {
         match self {
-            Self::Mechanization => 0,
-            Self::SteamPower | Self::PowerLooms => Self::Mechanization as u32,
-            Self::Steelmaking => Self::SteamPower as u32,
-            Self::SewingMachines => Self::PowerLooms as u32 | Self::Steelmaking as u32,
+            Self::Mechanization => BitFlags::empty(),
+            Self::SteamPower | Self::PowerLooms => Self::Mechanization.into(),
+            Self::Steelmaking => Self::SteamPower.into(),
+            Self::SewingMachines => Self::PowerLooms | Self::Steelmaking,
         }
     }
 }
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProductionMethod {
     MechanicalHarvesting = 1,
-    SteamMilling,
-    MechanicalBaking,
-    SteamMining,
-    BessemerProcess,
-    PowerLooms,
-    SewingMachines,
-    Sawmills,
-    MachineTools,
-    FurnitureWorkshops,
-    Glassworks,
-    MechanizedConstruction,
+    SteamMilling = 2,
+    MechanicalBaking = 3,
+    SteamMining = 4,
+    BessemerProcess = 5,
+    PowerLooms = 6,
+    SewingMachines = 7,
+    Sawmills = 8,
+    MachineTools = 9,
+    FurnitureWorkshops = 10,
+    Glassworks = 11,
+    MechanizedConstruction = 12,
+}
+}
+
+impl StateCode for ProductionMethod {
+    const FIELD: Field = Field::ActiveMethod;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,32 +80,6 @@ impl ProductionScale {
 }
 
 impl ProductionMethod {
-    pub const ALL: [Self; 12] = [
-        Self::MechanicalHarvesting,
-        Self::SteamMilling,
-        Self::MechanicalBaking,
-        Self::SteamMining,
-        Self::BessemerProcess,
-        Self::PowerLooms,
-        Self::SewingMachines,
-        Self::Sawmills,
-        Self::MachineTools,
-        Self::FurnitureWorkshops,
-        Self::Glassworks,
-        Self::MechanizedConstruction,
-    ];
-
-    pub fn from_index(index: u64) -> anyhow::Result<Option<Self>> {
-        match index {
-            0 => Ok(None),
-            _ => Self::ALL
-                .into_iter()
-                .find(|method| *method as u64 == index)
-                .map(Some)
-                .ok_or_else(|| anyhow::anyhow!("unknown production method")),
-        }
-    }
-
     pub fn technology(self) -> Technology {
         match self {
             Self::MechanicalHarvesting
@@ -169,15 +144,5 @@ where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default + Copy,
 {
-    let values = Vec::<T>::deserialize(deserializer)?;
-    match values.len() {
-        3 | 16 | 17 | 18 | 19 | 20 | Good::COUNT => {
-            let mut result = [T::default(); Good::COUNT];
-            result[..values.len()].copy_from_slice(&values);
-            Ok(result)
-        }
-        _ => Err(serde::de::Error::custom(
-            "expected three legacy goods or the full goods catalogue",
-        )),
-    }
+    super::PerGood::legacy(deserializer).map(super::PerGood::into_array)
 }

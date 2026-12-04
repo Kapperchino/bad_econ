@@ -62,7 +62,8 @@ fn available<T>(value: Diagnostic<T>) -> Result<T> {
 fn lean_inverse_labor_coefficient_and_reproduction_derivatives() -> Result<()> {
     let device = support::device(64)?;
     let scale = 24_000;
-    let inverse = matrix(&device, 2, 2, &[2, 2, 0, 1], 1, scale)?;
+    let inverse = Square::try_from(matrix(&device, 2, 2, &[2, 2, 0, 1], 1, scale)?)?;
+    assert!(Square::try_from(matrix(&device, 1, 2, &[2, 3], 1, scale)?).is_err());
     let labor = matrix(&device, 1, 2, &[2, 3], 1, scale)?;
     let goods_change = direction(&device, 2, 2, &[0, 1, 0, 0], 4, scale)?;
     let direct_change = direction(&device, 1, 2, &[0, -1], 1, scale)?;
@@ -104,7 +105,7 @@ fn lean_inverse_labor_coefficient_and_reproduction_derivatives() -> Result<()> {
         },
     )?;
     estimates::assert_signed_ticks(&change.read(&device)?, &[29_000]);
-    let conversion_inverse = matrix(&device, 1, 1, &[4], 1, scale)?;
+    let conversion_inverse = Square::try_from(matrix(&device, 1, 1, &[4], 1, scale)?)?;
     let beta = DeviceVector::from_ticks(&device, &[96_000])?;
     estimates::assert_signed_ticks(
         &Sensitivity::conversion(&device, &conversion_inverse, &beta, &change)?.read(&device)?,

@@ -23,6 +23,18 @@ impl ShopKnowledge {
         }
     }
 
+    pub(in crate::simulation::economy) fn in_market(
+        ledger: &Ledger<'_>,
+        parameters: &EconomyParameters,
+        buyer: u32,
+    ) -> Self {
+        let mut regular = 0u32;
+        if comptime!(parameters.market == MarketFlag::Household) {
+            regular = ledger.number(Field::BreadShop, buyer);
+        }
+        ShopKnowledge::new(ledger.config, parameters, regular, buyer)
+    }
+
     pub(in crate::simulation::economy) fn knows(&self, seller: u32) -> bool {
         let draw = (u64::cast_from(mix(seller ^ self.salt)) * 1000u64) >> 32u64;
         seller + 1 == self.regular || draw < u64::cast_from(self.discovery)

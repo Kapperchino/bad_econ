@@ -1,6 +1,8 @@
+use super::layout::SummaryLayout;
+use super::rows::word_layout;
 use super::words::{Ticks, equal, lt};
 use crate::domain::{Good, Market};
-use crate::ledger::{AuthorizationFlags, Decision};
+use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
@@ -11,26 +13,69 @@ pub const CONTROL_WORDS: usize = size_of::<ControlLayout>() / size_of::<u32>();
 pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::<u32>();
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
-pub const DEPENDENCY_FLAGS_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const CONSTRUCTED_EVENTS_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize = CONTROL_WORDS + 5;
-pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize = CONTROL_WORDS + 6;
+pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
+pub const DEPENDENCY_FLAGS_WORD: usize = PHASE_DATA_WORD;
+pub const CONSTRUCTED_EVENTS_WORD: usize = PHASE_DATA_WORD;
+
+word_layout!(
+    pub(in crate::simulation) struct MarketControlLayout {
+        scheduler: ControlLayout => SCHEDULER,
+        latch: u32 => LATCH,
+        range_slots: u32 => RANGE_SLOTS,
+        searches: u32 => SEARCHES,
+        preparation_actors: u32 => PREPARATION_ACTORS,
+        wide_orders: u32 => WIDE_ORDERS,
+        claim_capacity: TickLayout => CLAIM_CAPACITY,
+        minimum_quote: u32 => MINIMUM_QUOTE,
+        grain_firms: u32 => GRAIN_FIRMS,
+        unmatched: u32 => UNMATCHED,
+        bread_filled: u32 => BREAD_FILLED,
+    }
+);
+pub(in crate::simulation) const LATCH_WORD: usize = MarketControlLayout::LATCH;
+pub(in crate::simulation) const RANGE_SLOTS_WORD: usize = MarketControlLayout::RANGE_SLOTS;
+pub(in crate::simulation) const SEARCHES_WORD: usize = MarketControlLayout::SEARCHES;
+pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize =
+    MarketControlLayout::PREPARATION_ACTORS;
+pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
+pub(in crate::simulation) const INPUT_RAIL_WORD: usize = WIDE_ORDERS_WORD;
+pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize =
+    MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
+pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize =
+    MarketControlLayout::CLAIM_CAPACITY + TickLayout::HIGH;
+pub(in crate::simulation) const MINIMUM_QUOTE_WORD: usize = MarketControlLayout::MINIMUM_QUOTE;
+pub(in crate::simulation) const GRAIN_FIRMS_WORD: usize = MarketControlLayout::GRAIN_FIRMS;
+pub(in crate::simulation) const UNMATCHED_WORD: usize = MarketControlLayout::UNMATCHED;
+pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
+pub(in crate::simulation) const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
+const _: () = assert!(
+    MarketControlLayout::SCHEDULER == 0
+        && LATCH_WORD == CONTROL_WORDS
+        && MarketControlLayout::WORDS <= SummaryLayout::WEALTH_START + SummaryLayout::WEALTH_BINS
+);
+
+word_layout!(
+    pub(in crate::simulation) struct FeedbackHeader {
+        events: u32 => EVENTS,
+        faults: u32 => FAULTS,
+        source: u32 => SOURCE,
+        latched_faults: u32 => LATCHED_FAULTS,
+    }
+);
+pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
+pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
+pub(in crate::simulation) const FEEDBACK_LATCHED_FAULTS_WORD: usize =
+    FeedbackHeader::LATCHED_FAULTS;
+const _: () =
+    assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct ControlLayout {
     pub progress: u32,
     pub faults: u32,
     pub completed: u32,
     pub phase_data: u32,
-}
-impl ControlLayout {
-    pub fn new(words: &[u32]) -> Result<&Self> {
-        let record = words
-            .get(..CONTROL_WORDS)
-            .context("incomplete scheduler control record")?;
-        Ok(bytemuck::from_bytes(bytemuck::cast_slice(record)))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,34 +119,6 @@ impl From<Market> for MarketFlag {
             Market::Payroll => Self::Payroll,
             Market::Distribution => Self::Distribution,
         }
-    }
-}
-
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActorKind {
-    Household = 0,
-}
-impl ActorKind {
-    pub const HOUSEHOLD_BITS: u32 = 0;
-}
-#[derive(CubeType, Clone, Copy)]
-pub struct KernelActorKind {
-    bits: u32,
-}
-#[cube]
-impl KernelActorKind {
-    pub fn load(bits: u32) -> KernelActorKind {
-        KernelActorKind { bits }
-    }
-    pub fn bits(&self) -> u32 {
-        self.bits
-    }
-    pub fn is(&self, #[comptime] kind: ActorKind) -> bool {
-        self.bits == comptime!(kind as u32)
-    }
-    pub fn output(&self) -> u32 {
-        self.bits
     }
 }
 
@@ -161,9 +178,10 @@ pub struct SchedulerControl {
     pub completed: usize,
     pub dependencies: BitFlags<DependencyFlag>,
 }
-impl SchedulerControl {
-    pub fn new(words: &[u32]) -> Result<Self> {
-        let record = ControlLayout::new(words)?;
+impl TryFrom<ControlLayout> for SchedulerControl {
+    type Error = anyhow::Error;
+
+    fn try_from(record: ControlLayout) -> Result<Self> {
         Ok(Self {
             progress: record.progress as usize,
             faults: FaultFlags::new(record.faults)?,
@@ -172,6 +190,9 @@ impl SchedulerControl {
                 .context("unknown dependency flags")?,
         })
     }
+}
+
+impl SchedulerControl {
     pub fn shape(&self) -> DependencyShape {
         match self.dependencies.is_empty() {
             true => DependencyShape::Chains,
@@ -212,6 +233,7 @@ impl EventStatus {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelEventStatus {
     bits: u32,
 }
@@ -242,6 +264,7 @@ impl KernelEventStatus {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelFaults {
     bits: u32,
 }
@@ -279,6 +302,7 @@ impl KernelFaults {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct KernelAuthorization {
     bits: u32,
 }
@@ -308,46 +332,96 @@ pub fn record_dependency(control: &[Atomic<u32>], #[comptime] flag: DependencyFl
     control[DEPENDENCY_FLAGS_WORD].fetch_or(comptime!(BitFlags::from_flag(flag).bits()));
 }
 
+#[cube]
+impl KernelEventStatus {
+    pub fn decide(valid: bool, faults: KernelFaults, control: &[Atomic<u32>]) -> KernelEventStatus {
+        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if valid {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
+
+    pub fn decide_after(
+        prior: &KernelEventStatus,
+        valid: bool,
+        faults: KernelFaults,
+        control: &[Atomic<u32>],
+    ) -> KernelEventStatus {
+        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if valid {
+            status.set(comptime!(EventStatus::Accepted));
+        }
+        if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
+            faults.record(control);
+            status.set(comptime!(EventStatus::Faulted));
+        }
+        status
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
-    use crate::simulation::{Device, gpu::device::TEST_WORKGROUP};
+    use crate::simulation::{
+        Device,
+        gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
+        system::{AsBufferArg, Kernel, LaunchShape, System},
+    };
 
-    #[cube(launch)]
-    fn concurrent_flags(control: &[Atomic<u32>]) {
-        let id = ABSOLUTE_POS as u32;
-        match id % 10 {
-            0 => KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control),
-            1 => KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control),
-            2 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control),
-            3 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_MISMATCH)).record(control),
-            4 => KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control),
-            5 => KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(control),
-            6 => KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control),
-            7 => KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(control),
-            8 => KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control),
-            _ => KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control),
-        }
-        match id % 2 {
-            0 => {
-                record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
+    #[derive(CubeType, CubeLaunch)]
+    struct FlagInput {
+        control: Box<[Atomic<u32>]>,
+    }
+
+    struct ConcurrentFlags;
+
+    #[cube]
+    impl Kernel for ConcurrentFlags {
+        type Input = FlagInput;
+
+        fn execute(input: FlagInput) {
+            let control: &[Atomic<u32>] = &input.control;
+            let id = ABSOLUTE_POS as u32;
+            match id % 10 {
+                0 => KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control),
+                1 => KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control),
+                2 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control),
+                3 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_MISMATCH)).record(control),
+                4 => {
+                    KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control)
+                }
+                5 => KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(control),
+                6 => KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control),
+                7 => KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(control),
+                8 => KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control),
+                _ => KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control),
             }
-            _ => {
-                record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
+            match id % 2 {
+                0 => {
+                    record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
+                }
+                _ => {
+                    record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
+                }
             }
         }
     }
 
     fn check_atomic_flags(device: Device) -> Result<()> {
-        let control = device.tensor(bytemuck::cast_slice(&[ControlLayout::zeroed()]));
-        concurrent_flags::launch(
-            &device.client,
-            CubeCount::Static(8, 1, 1),
-            CubeDim::new_1d(TEST_WORKGROUP),
-            control.buffer_arg(),
+        let control = ControlBuffer::new(&device);
+        ConcurrentFlags::launch(
+            &device,
+            LaunchShape::new(CubeCount::Static(8, 1, 1), CubeDim::new_1d(TEST_WORKGROUP)),
+            FlagInputLaunch {
+                control: control.tensor().buffer_arg(),
+            },
         );
-        let result = SchedulerControl::new(&device.read(&control)?)?;
+        let result = control.read(&device)?.scheduler()?;
         assert_eq!(result.faults, FaultFlags::all());
         assert_eq!(result.dependencies, BitFlags::all());
         assert_eq!(result.progress, 0);

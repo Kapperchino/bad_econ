@@ -9,6 +9,32 @@ use crate::{
         words::*,
     },
 };
+
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct ShardRange {
+    count: usize,
+    chunk: usize,
+    shard: usize,
+}
+
+#[cube]
+impl ShardRange {
+    pub fn new(count: usize, shards: usize, shard: usize) -> ShardRange {
+        ShardRange {
+            count,
+            chunk: ceildiv(count as u32, shards as u32) as usize,
+            shard,
+        }
+    }
+
+    pub fn start(&self) -> usize {
+        self.shard * self.chunk
+    }
+
+    pub fn end(&self) -> usize {
+        min((self.shard + 1) * self.chunk, self.count)
+    }
+}
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
@@ -76,30 +102,68 @@ impl ResearchRow {
 
 #[cube]
 impl ResearchParameters {
-    pub fn lab(&self, id: usize) -> ResearchRow {
-        ResearchRow::new(self.labs, self.lab_state, self.lab_count, id)
+    pub fn count(&self, #[comptime] table: ResearchTable) -> u32 {
+        match table {
+            ResearchTable::Lab => self.tables.lab_count,
+            ResearchTable::Project => self.tables.project_count,
+            ResearchTable::Machine => self.tables.machine_count,
+            ResearchTable::Stock => self.tables.stock_count,
+            ResearchTable::Strike => self.tables.strike_count,
+        }
     }
 
-    pub fn project(&self, id: usize) -> ResearchRow {
-        ResearchRow::new(self.projects, self.project_state, self.project_count, id)
+    pub fn contains(&self, #[comptime] table: ResearchTable, id: usize) -> bool {
+        id < self.count(table) as usize
     }
 
-    pub fn machine(&self, id: usize) -> ResearchRow {
-        ResearchRow::new(self.machines, self.machine_state, self.machine_count, id)
+    pub fn row(&self, #[comptime] table: ResearchTable, id: usize) -> ResearchRow {
+        match table {
+            ResearchTable::Lab => ResearchRow::new(
+                self.tables.labs,
+                self.tables.lab_state,
+                self.tables.lab_count,
+                id,
+            ),
+            ResearchTable::Project => ResearchRow::new(
+                self.tables.projects,
+                self.tables.project_state,
+                self.tables.project_count,
+                id,
+            ),
+            ResearchTable::Machine => ResearchRow::new(
+                self.tables.machines,
+                self.tables.machine_state,
+                self.tables.machine_count,
+                id,
+            ),
+            ResearchTable::Stock => ResearchRow::new(
+                self.tables.stocks,
+                self.tables.stock_state,
+                self.tables.stock_count,
+                id,
+            ),
+            ResearchTable::Strike => ResearchRow::new(
+                self.tables.strikes,
+                self.tables.strike_state,
+                self.tables.strike_count,
+                id,
+            ),
+        }
     }
 
-    pub fn stock(&self, id: usize) -> ResearchRow {
-        ResearchRow::new(self.stocks, self.stock_state, self.stock_count, id)
-    }
-
-    pub fn strike(&self, id: usize) -> ResearchRow {
-        ResearchRow::new(self.strikes, self.strike_state, self.strike_count, id)
+    pub fn shard(
+        &self,
+        #[comptime] table: ResearchTable,
+        shards: usize,
+        shard: usize,
+    ) -> ShardRange {
+        ShardRange::new(self.count(table) as usize, shards, shard)
     }
 
     pub fn method(&self, id: u32) -> RowIndex {
         RowIndex::new(
-            self.methods as usize,
-            self.method_count as usize,
+            self.tables.methods as usize,
+            self.tables.method_count as usize,
             id as usize,
         )
     }
@@ -117,11 +181,11 @@ impl<'a> ResearchRecords<'a> {
     }
 
     pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
-        self.words[row.field(field, 1usize)]
+        row.number(self.words, field)
     }
 
     pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
-        read_tick_words(self.words, row.field(field, TICK_WORDS))
+        row.amount(self.words, field)
     }
 
     pub fn project_input(&self, project: &RowIndex, good: usize) -> u32 {
@@ -141,19 +205,19 @@ impl<'a> ResearchState<'a> {
     }
 
     pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
-        self.words[row.field(field, 1usize)]
+        row.number(&*self.words, field)
     }
 
     pub fn set_number(&mut self, row: &RowIndex, #[comptime] field: usize, value: u32) {
-        self.words[row.field(field, 1usize)] = value;
+        row.set_number(self.words, field, value);
     }
 
     pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
-        read_tick_words(&*self.words, row.field(field, TICK_WORDS))
+        row.amount(&*self.words, field)
     }
 
     pub fn set_amount(&mut self, row: &RowIndex, #[comptime] field: usize, value: Ticks) {
-        write_tick_words(self.words, row.field(field, TICK_WORDS), value);
+        row.set_amount(self.words, field, value);
     }
 
     pub fn increase(

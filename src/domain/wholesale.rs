@@ -1,22 +1,48 @@
 use super::Good;
 use crate::arithmetic::PRICE_TABLE;
+use bytemuck::{Pod, Zeroable};
+use std::mem::offset_of;
 
 pub(crate) const SIDE: usize = 16;
 pub(crate) const REGIONS: usize = SIDE * SIDE;
-pub(crate) const LOWEST_ASKS: usize = Good::COUNT * REGIONS;
-pub(crate) const REGIONAL_ASKS: usize = LOWEST_ASKS + Good::COUNT;
-pub(crate) const LIVE_HEADS: usize = REGIONAL_ASKS + Good::COUNT * REGIONS;
-pub(crate) const WAREHOUSE_BOUNDS: usize = LIVE_HEADS + Good::COUNT * REGIONS;
 pub(crate) const BOUND_WORDS: usize = 8;
-pub(crate) const OFFER_COUNTS: usize = WAREHOUSE_BOUNDS + BOUND_WORDS * Good::COUNT * REGIONS;
-pub(crate) const OFFER_REGIONS: usize = OFFER_COUNTS + Good::COUNT;
-pub(crate) const ORIGIN_FLAGS: usize = OFFER_REGIONS + Good::COUNT * REGIONS;
-pub(crate) const ORIGIN_IDS: usize = ORIGIN_FLAGS + REGIONS;
-pub(crate) const ORIGINS: usize = ORIGIN_IDS + REGIONS;
-pub(crate) const ORIGIN_COUNT: usize = ORIGINS + REGIONS;
-pub(crate) const CSR_COUNTS: usize = ORIGIN_COUNT + 1;
-pub(crate) const CSR_STARTS: usize = CSR_COUNTS + LOWEST_ASKS;
-pub(crate) const FIRM_REGIONS: usize = CSR_STARTS + LOWEST_ASKS;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RegionDirectory {
+    listing_heads: [[u32; REGIONS]; Good::COUNT],
+    lowest_asks: [u32; Good::COUNT],
+    regional_asks: [[u32; REGIONS]; Good::COUNT],
+    live_heads: [[u32; REGIONS]; Good::COUNT],
+    warehouse_bounds: [[[u32; BOUND_WORDS]; REGIONS]; Good::COUNT],
+    offer_counts: [u32; Good::COUNT],
+    offer_regions: [[u32; REGIONS]; Good::COUNT],
+    origin_flags: [u32; REGIONS],
+    origin_ids: [u32; REGIONS],
+    origins: [u32; REGIONS],
+    origin_count: u32,
+    csr_counts: [[u32; REGIONS]; Good::COUNT],
+    csr_starts: [[u32; REGIONS]; Good::COUNT],
+}
+
+const fn directory_word(bytes: usize) -> usize {
+    bytes / size_of::<u32>()
+}
+
+pub(crate) const LOWEST_ASKS: usize = directory_word(offset_of!(RegionDirectory, lowest_asks));
+pub(crate) const REGIONAL_ASKS: usize = directory_word(offset_of!(RegionDirectory, regional_asks));
+pub(crate) const LIVE_HEADS: usize = directory_word(offset_of!(RegionDirectory, live_heads));
+pub(crate) const WAREHOUSE_BOUNDS: usize =
+    directory_word(offset_of!(RegionDirectory, warehouse_bounds));
+pub(crate) const OFFER_COUNTS: usize = directory_word(offset_of!(RegionDirectory, offer_counts));
+pub(crate) const OFFER_REGIONS: usize = directory_word(offset_of!(RegionDirectory, offer_regions));
+pub(crate) const ORIGIN_FLAGS: usize = directory_word(offset_of!(RegionDirectory, origin_flags));
+pub(crate) const ORIGIN_IDS: usize = directory_word(offset_of!(RegionDirectory, origin_ids));
+pub(crate) const ORIGINS: usize = directory_word(offset_of!(RegionDirectory, origins));
+pub(crate) const ORIGIN_COUNT: usize = directory_word(offset_of!(RegionDirectory, origin_count));
+pub(crate) const CSR_COUNTS: usize = directory_word(offset_of!(RegionDirectory, csr_counts));
+pub(crate) const CSR_STARTS: usize = directory_word(offset_of!(RegionDirectory, csr_starts));
+pub(crate) const FIRM_REGIONS: usize = directory_word(size_of::<RegionDirectory>());
 pub(crate) const REGIONS_PER_WORD: usize = size_of::<u32>();
 pub(crate) const ROW_HEADER: usize = 3;
 pub(crate) const QUOTE_WORDS: usize = 4;
@@ -70,4 +96,27 @@ pub(crate) fn price_table(config: &super::ScenarioConfig) -> Vec<u32> {
         }
     }
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_directory_matches_its_word_chain() {
+        let cells = Good::COUNT * REGIONS;
+        assert_eq!(LOWEST_ASKS, cells);
+        assert_eq!(REGIONAL_ASKS, LOWEST_ASKS + Good::COUNT);
+        assert_eq!(LIVE_HEADS, REGIONAL_ASKS + cells);
+        assert_eq!(WAREHOUSE_BOUNDS, LIVE_HEADS + cells);
+        assert_eq!(OFFER_COUNTS, WAREHOUSE_BOUNDS + BOUND_WORDS * cells);
+        assert_eq!(OFFER_REGIONS, OFFER_COUNTS + Good::COUNT);
+        assert_eq!(ORIGIN_FLAGS, OFFER_REGIONS + cells);
+        assert_eq!(ORIGIN_IDS, ORIGIN_FLAGS + REGIONS);
+        assert_eq!(ORIGINS, ORIGIN_IDS + REGIONS);
+        assert_eq!(ORIGIN_COUNT, ORIGINS + REGIONS);
+        assert_eq!(CSR_COUNTS, ORIGIN_COUNT + 1);
+        assert_eq!(CSR_STARTS, CSR_COUNTS + cells);
+        assert_eq!(FIRM_REGIONS, CSR_STARTS + cells);
+    }
 }

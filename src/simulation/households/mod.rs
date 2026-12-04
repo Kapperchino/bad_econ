@@ -1,28 +1,26 @@
 mod kernels;
 use super::{
     Device,
-    storage::{flags::FaultFlags, layout::WORD_BYTES},
+    gpu::batch::GpuBatch,
+    storage::{rows::word_layout, segments::Segmented},
     system::{AsBufferArg, System},
 };
+use crate::domain::codes::{WordCode, word_codes};
 use crate::ledger::TickLayout;
-use anyhow::{Result, anyhow};
-use bytemuck::{Pod, Zeroable};
-pub use kernels::{
-    KernelCapacity, KernelDeficit, KernelFatigue, KernelObservation, available_minutes,
-    next_fatigue, observed_blend, service_deficit,
-};
+use anyhow::{Context, Result, anyhow};
+pub use kernels::{KernelCapacity, KernelDeficit, KernelFatigue, KernelObservation};
 use serde::{Deserialize, Serialize};
-use std::mem::offset_of;
 
 pub const HOUSEHOLD_SCALE: u32 = 1000;
 pub const DAY_MINUTES: u32 = 1440;
 pub const NORMAL_WORK_MINUTES: u32 = 480;
 
-#[repr(u32)]
+word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Participation {
-    Unavailable,
-    Available,
+    Unavailable = 0,
+    Available = 1,
+}
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,11 +29,28 @@ pub enum Observation {
     Observed(u64),
 }
 
-#[repr(u32)]
+impl Observation {
+    fn kind(self) -> ObservationKind {
+        match self {
+            Self::Missing => ObservationKind::Missing,
+            Self::Observed(_) => ObservationKind::Observed,
+        }
+    }
+
+    fn signal(self) -> u64 {
+        match self {
+            Self::Missing => 0,
+            Self::Observed(signal) => signal,
+        }
+    }
+}
+
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObservationKind {
-    Missing,
-    Observed,
+    Missing = 0,
+    Observed = 1,
+}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,40 +77,25 @@ pub struct HouseholdObservation {
     pub observation_weight: u32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct RequestLayout {
-    forecast: TickLayout,
-    signal: TickLayout,
-    service_offset: u32,
-    service_count: u32,
-    participation: u32,
-    capacity: u32,
-    fatigue: u32,
-    reserved: u32,
-    fatigue_response: u32,
-    exertion: u32,
-    rest: u32,
-    observation: u32,
-    weight: u32,
-}
+word_layout!(
+    struct RequestLayout {
+        forecast: TickLayout => FORECAST,
+        signal: TickLayout => SIGNAL,
+        service_offset: u32 => SERVICE_OFFSET,
+        service_count: u32 => SERVICE_COUNT,
+        participation: u32 => PARTICIPATION,
+        capacity: u32 => CAPACITY,
+        fatigue: u32 => FATIGUE,
+        reserved: u32 => RESERVED,
+        fatigue_response: u32 => FATIGUE_RESPONSE,
+        exertion: u32 => EXERTION,
+        rest: u32 => REST,
+        observation: u32 => OBSERVATION,
+        weight: u32 => WEIGHT,
+    }
+);
 
 impl RequestLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const FORECAST: usize = offset_of!(Self, forecast) / WORD_BYTES;
-    const SIGNAL: usize = offset_of!(Self, signal) / WORD_BYTES;
-    const SERVICE_OFFSET: usize = offset_of!(Self, service_offset) / WORD_BYTES;
-    const SERVICE_COUNT: usize = offset_of!(Self, service_count) / WORD_BYTES;
-    const PARTICIPATION: usize = offset_of!(Self, participation) / WORD_BYTES;
-    const CAPACITY: usize = offset_of!(Self, capacity) / WORD_BYTES;
-    const FATIGUE: usize = offset_of!(Self, fatigue) / WORD_BYTES;
-    const RESERVED: usize = offset_of!(Self, reserved) / WORD_BYTES;
-    const FATIGUE_RESPONSE: usize = offset_of!(Self, fatigue_response) / WORD_BYTES;
-    const EXERTION: usize = offset_of!(Self, exertion) / WORD_BYTES;
-    const REST: usize = offset_of!(Self, rest) / WORD_BYTES;
-    const OBSERVATION: usize = offset_of!(Self, observation) / WORD_BYTES;
-    const WEIGHT: usize = offset_of!(Self, weight) / WORD_BYTES;
-
     fn new(request: &HouseholdObservation, service_offset: u32) -> Result<Self> {
         let fractions = [
             request.fatigue,
@@ -122,61 +122,50 @@ impl RequestLayout {
             )),
             true => Ok(Self {
                 forecast: request.prior_forecast.into(),
-                signal: match request.observation {
-                    Observation::Missing => 0,
-                    Observation::Observed(signal) => signal,
-                }
-                .into(),
+                signal: request.observation.signal().into(),
                 service_offset,
                 service_count: request.services.len() as u32,
-                participation: request.participation as u32,
+                participation: request.participation.word(),
                 capacity: request.capacity_minutes,
                 fatigue: request.fatigue,
                 reserved: request.reserved_minutes,
                 fatigue_response: request.fatigue_response,
                 exertion: request.exertion_minutes,
                 rest: request.rest_minutes,
-                observation: match request.observation {
-                    Observation::Missing => ObservationKind::Missing,
-                    Observation::Observed(_) => ObservationKind::Observed,
-                } as u32,
+                observation: request.observation.kind().word(),
                 weight: request.observation_weight,
             }),
         }
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ServiceLayout {
-    need: TickLayout,
-    delivered: TickLayout,
-    weight: u32,
-}
-impl ServiceLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const NEED: usize = offset_of!(Self, need) / WORD_BYTES;
-    const DELIVERED: usize = offset_of!(Self, delivered) / WORD_BYTES;
-    const WEIGHT: usize = offset_of!(Self, weight) / WORD_BYTES;
+word_layout!(
+    struct ServiceLayout {
+        need: TickLayout => NEED,
+        delivered: TickLayout => DELIVERED,
+        weight: u32 => WEIGHT,
+    }
+);
+
+impl From<&DeliveredService> for ServiceLayout {
+    fn from(service: &DeliveredService) -> Self {
+        Self {
+            need: service.need.into(),
+            delivered: service.delivered.into(),
+            weight: service.weight,
+        }
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ResultLayout {
-    forecast: TickLayout,
-    deficit_lower: u32,
-    deficit_upper: u32,
-    available: u32,
-    fatigue: u32,
-}
-impl ResultLayout {
-    const WORDS: usize = size_of::<Self>() / WORD_BYTES;
-    const FORECAST: usize = offset_of!(Self, forecast) / WORD_BYTES;
-    const DEFICIT_LOWER: usize = offset_of!(Self, deficit_lower) / WORD_BYTES;
-    const DEFICIT_UPPER: usize = offset_of!(Self, deficit_upper) / WORD_BYTES;
-    const AVAILABLE: usize = offset_of!(Self, available) / WORD_BYTES;
-    const FATIGUE: usize = offset_of!(Self, fatigue) / WORD_BYTES;
-}
+word_layout!(
+    struct ResultLayout {
+        forecast: TickLayout => FORECAST,
+        deficit_lower: u32 => DEFICIT_LOWER,
+        deficit_upper: u32 => DEFICIT_UPPER,
+        available: u32 => AVAILABLE,
+        fatigue: u32 => FATIGUE,
+    }
+);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HouseholdPolicyResult {
@@ -187,47 +176,64 @@ pub struct HouseholdPolicyResult {
     pub forecast: u64,
 }
 
-pub fn evaluate(
-    device: &Device,
-    requests: &[HouseholdObservation],
-) -> Result<Vec<HouseholdPolicyResult>> {
-    let mut services = Vec::new();
-    let mut encoded = Vec::with_capacity(requests.len());
-    for request in requests {
-        encoded.push(RequestLayout::new(request, u32::try_from(services.len())?)?);
-        services.extend(request.services.iter().map(|service| ServiceLayout {
-            need: service.need.into(),
-            delivered: service.delivered.into(),
-            weight: service.weight,
-        }));
-    }
-    let count = u32::try_from(requests.len())?;
-    let _ = u32::try_from(services.len())?;
-    let input = device.record_tensor(&encoded);
-    let services = device.record_tensor(&services);
-    let output = device.empty(requests.len().max(1) * ResultLayout::WORDS);
-    let control = device.tensor(&[0; 4]);
-    kernels::HouseholdPolicy::launch_elements(
-        device,
-        count as usize,
-        kernels::HouseholdInputLaunch {
-            requests: input.buffer_arg(),
-            services: services.buffer_arg(),
-            output: output.buffer_arg(),
-            control: control.buffer_arg(),
-            count,
-        },
-    );
-    FaultFlags::read(&device.read(&control)?)?.into_result()?;
-    let output = device.read_range(&output, 0, requests.len() * ResultLayout::WORDS)?;
-    Ok(bytemuck::cast_slice::<u32, ResultLayout>(&output)
-        .iter()
-        .map(|result| HouseholdPolicyResult {
+impl From<ResultLayout> for HouseholdPolicyResult {
+    fn from(result: ResultLayout) -> Self {
+        Self {
             deficit_lower: result.deficit_lower,
             deficit_upper: result.deficit_upper,
             available_minutes: result.available,
             fatigue: result.fatigue,
             forecast: result.forecast.into(),
-        })
+        }
+    }
+}
+
+struct EncodedObservations {
+    requests: Vec<RequestLayout>,
+    services: Vec<ServiceLayout>,
+}
+
+impl EncodedObservations {
+    fn new(observations: &[HouseholdObservation]) -> Result<Self> {
+        let services = Segmented::new(observations, |observation| {
+            observation.services.iter().map(ServiceLayout::from)
+        });
+        let requests = observations
+            .iter()
+            .zip(&services.segments)
+            .map(|(observation, segment)| RequestLayout::new(observation, segment.first))
+            .collect::<Result<Vec<_>>>()?;
+        u32::try_from(services.entries.len())
+            .map(|_| Self {
+                requests,
+                services: services.entries,
+            })
+            .context("household services exceed the service index range")
+    }
+}
+
+pub fn evaluate(
+    device: &Device,
+    requests: &[HouseholdObservation],
+) -> Result<Vec<HouseholdPolicyResult>> {
+    let encoded = EncodedObservations::new(requests)?;
+    let input = device.record_tensor(&encoded.requests);
+    let services = device.record_tensor(&encoded.services);
+    let batch = GpuBatch::<ResultLayout>::new(device, requests.len());
+    kernels::HouseholdPolicy::launch_elements(
+        device,
+        requests.len(),
+        kernels::HouseholdInputLaunch {
+            requests: input.buffer_arg(),
+            services: services.buffer_arg(),
+            output: batch.output().buffer_arg(),
+            control: batch.control().buffer_arg(),
+            count: batch.count(),
+        },
+    );
+    Ok(batch
+        .results(device)?
+        .into_iter()
+        .map(HouseholdPolicyResult::from)
         .collect())
 }
