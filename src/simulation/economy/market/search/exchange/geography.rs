@@ -74,10 +74,8 @@ fn market_salt(input: &SearchInput, broker: u32) -> u32 {
 #[cube]
 pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, demand: u32) {
     let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
-    let at = broker_row(&input.config, broker)
-        + comptime!(BrokerRow::CUSTOMERS)
-        + comptime!(CustomerZone::WORDS)
-            * (zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
+    let at = CustomerZones::of(broker_row(&input.config, broker))
+        .zone(zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
     let customers = &input.config.commercial().brokers;
     let low = customers[at].fetch_add(demand);
     if low > u32::MAX - demand {
@@ -104,15 +102,10 @@ pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, de
 
 #[cube]
 pub(super) fn merge(config: &EconomyConfig, searches: &[u32], broker: u32, good: u32, day: u32) {
-    let zones = broker_row(config, broker) + comptime!(BrokerRow::CUSTOMERS);
+    let zones = CustomerZones::of(broker_row(config, broker));
     let salt = salt(broker, good, config.checkout_seed, day);
     for zone in 0..comptime!(CUSTOMER_ZONES) {
-        merge_shards(
-            config,
-            searches,
-            zones + zone * comptime!(CustomerZone::WORDS),
-            salt,
-        );
+        merge_shards(config, searches, zones.zone(zone), salt);
     }
 }
 
@@ -125,9 +118,7 @@ pub(super) fn merge_zone(
     day: u32,
     zone: u32,
 ) {
-    let at = broker_row(config, broker)
-        + comptime!(BrokerRow::CUSTOMERS)
-        + zone as usize * comptime!(CustomerZone::WORDS);
+    let at = CustomerZones::of(broker_row(config, broker)).zone(zone as usize);
     merge_shards(
         config,
         searches,

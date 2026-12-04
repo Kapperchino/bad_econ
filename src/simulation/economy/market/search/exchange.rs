@@ -97,6 +97,37 @@ fn broker_value(config: &EconomyConfig, actor: u32, #[comptime] field: BrokerFie
     config.commercial().brokers[broker_field(config, actor, comptime!(field))].load()
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct CustomerZones {
+    start: usize,
+}
+
+#[cube]
+impl CustomerZones {
+    fn of(row: usize) -> CustomerZones {
+        CustomerZones {
+            start: row + comptime!(BrokerRow::CUSTOMERS),
+        }
+    }
+
+    fn zone(&self, zone: usize) -> usize {
+        self.start + zone * comptime!(CustomerZone::WORDS)
+    }
+}
+
+#[cube]
+fn opening_units(ledger: &Ledger<'_>, broker: u32) -> u32 {
+    minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD)
+}
+
+#[cube]
+fn record_listings(config: &EconomyConfig, broker: u32, dirty: bool, count: u32) {
+    config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::LocalDirty))]
+        .store(u32::cast_from(dirty));
+    config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::Listings))]
+        .store((1u32 << count) - 1);
+}
+
 #[cube]
 fn read(config: &EconomyConfig, firm: u32, #[comptime] column: Column) -> u32 {
     config.price_table[firm_field(config, firm, comptime!(column as usize))].load()
@@ -385,6 +416,48 @@ fn eligible_listings(all: u32, distributors: u32, factories: u32, farms: u32) ->
     all | (distributors << code_word::<ListingClass>(ListingClass::Distributors))
         | ((distributors | factories) << code_word::<ListingClass>(ListingClass::Factories))
         | ((distributors | farms) << code_word::<ListingClass>(ListingClass::Farms))
+}
+
+#[derive(CubeType)]
+struct ListingClasses {
+    distributors: u32,
+    factories: u32,
+    farms: u32,
+}
+
+#[cube]
+impl ListingClasses {
+    fn none() -> ListingClasses {
+        ListingClasses {
+            distributors: 0u32,
+            factories: 0u32,
+            farms: 0u32,
+        }
+    }
+
+    fn include(&mut self, economy: &EconomyView<'_>, seller: u32, good: u32, slot: u32) {
+        let output = economy.actors.kind(seller).output();
+        self.distributors |= u32::cast_from(pricing::distributor(&economy.ledger, seller)) << slot;
+        self.factories |=
+            u32::cast_from(output > 0 && !pricing::merchant(&economy.ledger, seller)) << slot;
+        if good == good_word(Good::Grain) {
+            self.farms |= u32::cast_from(
+                farming::FarmSite::new(seller, output).sells_direct(&economy.ledger),
+            ) << slot;
+        }
+    }
+
+    fn across_plane(&self) -> ListingClasses {
+        ListingClasses {
+            distributors: plane_sum(self.distributors),
+            factories: plane_sum(self.factories),
+            farms: plane_sum(self.farms),
+        }
+    }
+
+    fn eligible(&self, all: u32) -> u32 {
+        eligible_listings(all, self.distributors, self.factories, self.farms)
+    }
 }
 
 #[cube]
@@ -903,13 +976,13 @@ impl Listing {
         income: Ticks,
     ) -> u64 {
         let config = economy.ledger.config;
-        let zones = broker_row(config, broker) + comptime!(BrokerRow::CUSTOMERS);
+        let zones = CustomerZones::of(broker_row(config, broker));
         let mut costs = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
         let mut weights = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
         let mut demand = 0u64;
         let mut greatest = 0u64;
         for zone in 0..comptime!(CUSTOMER_ZONES) {
-            let at = zones + comptime!(CustomerZone::WORDS) * zone;
+            let at = zones.zone(zone);
             let weight = native(load_tick_pair(
                 &config.commercial().brokers,
                 at,
@@ -1116,10 +1189,10 @@ pub(super) fn list(input: &mut SearchInput) {
         .store(NO_ACTOR);
         if input.parameters.matching_round == 0 {
             for zone in 0..comptime!(CUSTOMER_ZONES * CUSTOMER_SHARDS) {
-                let at = broker_row(config, broker)
-                    + comptime!(BrokerRow::CUSTOMERS)
-                    + comptime!(CustomerZone::WORDS) * zone;
-                clear_customers(config, at);
+                clear_customers(
+                    config,
+                    CustomerZones::of(broker_row(config, broker)).zone(zone),
+                );
             }
         }
         let good = input.parameters.traded_good();
@@ -1141,8 +1214,7 @@ pub(super) fn list(input: &mut SearchInput) {
                 .store(ledger.number(Field::BasicLaborMinutes, broker));
             config.commercial().brokers[row + comptime!(BrokerField::Output as usize)]
                 .store(ledger.number(Field::BasicOutputTicks, broker));
-            let opening =
-                minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD);
+            let opening = opening_units(ledger, broker);
             config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
                 .store(opening);
             let labor = BrokerLabor::load(config, broker);
@@ -1247,11 +1319,7 @@ pub(super) fn list(input: &mut SearchInput) {
             let removed = book.track_partner_vacancy(config, i);
             dirty |= removed;
         }
-        config.commercial().brokers
-            [broker_field(config, broker, comptime!(BrokerField::LocalDirty))]
-        .store(u32::cast_from(dirty));
-        config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::Listings))]
-            .store((1u32 << count) - 1);
+        record_listings(config, broker, dirty, count);
     }
 }
 
@@ -1276,10 +1344,7 @@ pub(super) fn list_plane(input: &mut SearchInput) {
         if input.parameters.matching_round == 0
             && lane < comptime!((CUSTOMER_ZONES * CUSTOMER_SHARDS) as u32)
         {
-            let at = row
-                + comptime!(BrokerRow::CUSTOMERS)
-                + comptime!(CustomerZone::WORDS) * lane as usize;
-            clear_customers(config, at);
+            clear_customers(config, CustomerZones::of(row).zone(lane as usize));
         }
         sync_plane_storage();
         let good = input.parameters.traded_good();
@@ -1299,8 +1364,7 @@ pub(super) fn list_plane(input: &mut SearchInput) {
                 config.commercial().portfolios[relationships::portfolio(config, broker) + 2].load();
             let minutes = ledger.number(Field::BasicLaborMinutes, broker);
             let produced = ledger.number(Field::BasicOutputTicks, broker);
-            let opening =
-                minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD);
+            let opening = opening_units(ledger, broker);
             if lane == 0 {
                 config.commercial().brokers[row + comptime!(BrokerField::SettledBefore as usize)]
                     .store(settled);
@@ -1419,12 +1483,7 @@ pub(super) fn list_plane(input: &mut SearchInput) {
         }
         let rebuilt = plane_any(dirty);
         if lane == 0 {
-            config.commercial().brokers
-                [broker_field(config, broker, comptime!(BrokerField::LocalDirty))]
-            .store(u32::cast_from(rebuilt));
-            config.commercial().brokers
-                [broker_field(config, broker, comptime!(BrokerField::Listings))]
-            .store((1u32 << count) - 1);
+            record_listings(config, broker, rebuilt, count);
         }
     }
 }
@@ -1487,9 +1546,7 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
         {
             geography::merge(config, &input.searches, broker, good, input.parameters.day);
             for i in 0..comptime!(CUSTOMER_ZONES) {
-                let from = broker_row(config, broker)
-                    + comptime!(BrokerRow::CUSTOMERS)
-                    + i * comptime!(CustomerZone::WORDS);
+                let from = CustomerZones::of(broker_row(config, broker)).zone(i);
                 let modified = book.track_zone(config, &economy, from, i);
                 dirty |= modified;
             }
@@ -1618,28 +1675,15 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
                 config.commercial().brokers[active_brokers(config) + (index / 32) as usize]
                     .fetch_or(1u32 << (index % 32));
             }
-            let mut distributors = 0u32;
-            let mut factories = 0u32;
-            let mut farms = 0u32;
+            let mut classes = ListingClasses::none();
             while listings.any() {
                 let slot = listings.next();
                 let mut listing = Listing::at(config, broker, good, slot);
                 listing.resolve(&economy, good);
                 listing.publish_terms(config, row, slot);
-                let seller = listing.seller;
-                let output = economy.actors.kind(seller).output();
-                distributors |=
-                    u32::cast_from(pricing::distributor(&economy.ledger, seller)) << slot;
-                factories |=
-                    u32::cast_from(output > 0 && !pricing::merchant(&economy.ledger, seller))
-                        << slot;
-                if good == good_word(Good::Grain) {
-                    farms |= u32::cast_from(
-                        farming::FarmSite::new(seller, output).sells_direct(&economy.ledger),
-                    ) << slot;
-                }
+                classes.include(&economy, listing.seller, good, slot);
             }
-            let eligible = eligible_listings(all, distributors, factories, farms);
+            let eligible = classes.eligible(all);
             config.commercial().brokers[row + comptime!(BrokerField::EligibleListings as usize)]
                 .store(eligible);
         }
@@ -1674,9 +1718,7 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
                     input.parameters.day,
                     lane,
                 );
-                let from = broker_row(config, broker)
-                    + comptime!(BrokerRow::CUSTOMERS)
-                    + lane as usize * comptime!(CustomerZone::WORDS);
+                let from = CustomerZones::of(broker_row(config, broker)).zone(lane as usize);
                 let modified = book.track_zone(config, &economy, from, lane as usize);
                 dirty |= modified;
             }
@@ -1865,31 +1907,16 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
             let all = plane_broadcast(all, 0u32);
             sync_plane_storage();
             let row = broker_row(config, broker);
-            let mut distributors = 0u32;
-            let mut factories = 0u32;
-            let mut farms = 0u32;
+            let mut classes = ListingClasses::none();
             if (all >> lane) & 1 != 0 {
                 let mut listing = Listing::at(config, broker, good, lane);
                 listing.resolve(&economy, good);
                 listing.publish_terms(config, row, lane);
-                let seller = listing.seller;
-                let output = economy.actors.kind(seller).output();
-                distributors =
-                    u32::cast_from(pricing::distributor(&economy.ledger, seller)) << lane;
-                factories =
-                    u32::cast_from(output > 0 && !pricing::merchant(&economy.ledger, seller))
-                        << lane;
-                if good == good_word(Good::Grain) {
-                    farms = u32::cast_from(
-                        farming::FarmSite::new(seller, output).sells_direct(&economy.ledger),
-                    ) << lane;
-                }
+                classes.include(&economy, listing.seller, good, lane);
             }
-            let distributors = plane_sum(distributors);
-            let factories = plane_sum(factories);
-            let farms = plane_sum(farms);
+            let totals = classes.across_plane();
             if lane == 0 {
-                let eligible = eligible_listings(all, distributors, factories, farms);
+                let eligible = totals.eligible(all);
                 config.commercial().brokers
                     [row + comptime!(BrokerField::EligibleListings as usize)]
                 .store(eligible);
