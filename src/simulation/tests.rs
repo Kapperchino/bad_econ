@@ -151,6 +151,7 @@ fn grouped_markets_match_coordinate_scheduler_at_every_phase() -> Result<()> {
 fn cooperative_consumer_markets_preserve_trades_and_accounting_at_every_phase() -> Result<()> {
     for experiment in [Experiment::Baseline, Experiment::Concentrated] {
         let mut config = Scenario::industrial(97, 42, experiment)?.config().clone();
+        config.commercial_networks = crate::domain::enterprise::CommercialNetworks::Disabled;
         config.household_cash = 50_000;
         config.household_liquidity = crate::domain::HouseholdLiquidity::Uniform;
         config.buffer_days = 30;
@@ -1285,12 +1286,13 @@ fn device_markets_and_checkpoint_replay_match_original_gpu_phases() -> Result<()
     }
 
     let device = device(64)?;
-    let mut generated = Scenario::industrial(193, 42, Experiment::Baseline)?
+    let mut original = Scenario::industrial(193, 42, Experiment::Baseline)?
         .config()
         .clone();
-    generated.demography.annual_births_per_million_fertile_women = 1_000_000;
+    original.commercial_networks = crate::domain::enterprise::CommercialNetworks::Disabled;
+    original.demography.annual_births_per_million_fertile_women = 1_000_000;
     for (case, scenario) in [
-        (Comparison::OriginalReplay, Scenario::new(generated)?),
+        (Comparison::OriginalReplay, Scenario::new(original)?),
         (Comparison::SparseTrace, sparse_market_scenario()?),
     ] {
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
@@ -1306,7 +1308,7 @@ fn device_markets_and_checkpoint_replay_match_original_gpu_phases() -> Result<()
         };
         let mut purchases = 0;
         for (day, trace) in traces.into_iter().enumerate() {
-            if let (Comparison::OriginalReplay, 1) = (case, day) {
+            if day == 1 {
                 actual = Simulation::from_checkpoint(expected.checkpoint()?, device.clone())?;
             }
             for phase in Phase::ALL {
