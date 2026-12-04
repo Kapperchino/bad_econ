@@ -9,7 +9,7 @@ pub(super) mod scope;
 mod settlement;
 mod submission;
 
-use crate::runtime::ProfileChannel;
+use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
 use crate::{
@@ -182,6 +182,37 @@ struct MarketRound<'a> {
 enum StageTiming {
     Disabled,
     Synchronized,
+}
+
+impl StageTiming {
+    fn of(timer: StageTimer) -> Self {
+        match timer {
+            StageTimer::Running { .. } => Self::Synchronized,
+            StageTimer::Silent => Self::Disabled,
+        }
+    }
+
+    fn since(self, started: Instant) -> StageTimer {
+        match self {
+            Self::Synchronized => StageTimer::Running { started },
+            Self::Disabled => StageTimer::Silent,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CheckoutBatch {
+    Pooled,
+    Single,
+}
+
+impl CheckoutBatch {
+    fn first_word(self) -> usize {
+        match self {
+            Self::Pooled => flags::SEARCHES_WORD,
+            Self::Single => flags::BREAD_FILLED_WORD,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -504,10 +535,7 @@ impl<'a> MarketRound<'a> {
             count,
             index: simulation.matching_round,
             resources: crate::simulation::settlement::ResourceSelection::MarketSuppliers,
-            timing: match simulation.profiling(ProfileChannel::Stages) {
-                true => StageTiming::Synchronized,
-                false => StageTiming::Disabled,
-            },
+            timing: StageTiming::of(simulation.stage_timer(ProfileChannel::Stages)),
             parameters,
             profile,
         })
@@ -670,18 +698,14 @@ impl<'a> MarketRound<'a> {
         stage: impl std::fmt::Debug,
         started: Instant,
     ) {
-        if let StageTiming::Synchronized = self.timing {
-            simulation
-                .device
-                .sync()
-                .expect("stage profiling synchronization");
-            eprintln!(
-                "{family} {:?} {} {stage:?} {:.3}",
-                self.market,
-                self.index,
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        self.timing
+            .since(started)
+            .synced(&simulation.device)
+            .expect("stage profiling synchronization")
+            .report(format_args!(
+                "{family} {:?} {} {stage:?}",
+                self.market, self.index
+            ));
     }
 
     fn complete_matching(
@@ -705,20 +729,18 @@ impl<'a> MarketRound<'a> {
             self.index + 1 < simulation.matching_rounds(self.market),
         ) {
             (_, Market::Household, _) => {
-                let batched =
-                    self.pools_checkout(simulation) && self.parameters.clock == MarketClock::Device;
-                let first_word = match batched {
-                    true => flags::SEARCHES_WORD,
-                    false => flags::BREAD_FILLED_WORD,
+                let batch = match (self.pools_checkout(simulation), self.parameters.clock) {
+                    (true, MarketClock::Device) => CheckoutBatch::Pooled,
+                    _ => CheckoutBatch::Single,
                 };
                 let words = ControlWords::read(
                     &simulation.device,
                     &simulation.control,
-                    first_word..=flags::BREAD_FILLED_WORD,
+                    batch.first_word()..=flags::BREAD_FILLED_WORD,
                 )?;
-                Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batched) {
+                Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
                     (0, _) => MatchingState::Exhausted,
-                    (_, true) => {
+                    (_, CheckoutBatch::Pooled) => {
                         let orders = words.word(flags::SEARCHES_WORD)? as usize;
                         MatchingState::BreadOrders {
                             queue: match (

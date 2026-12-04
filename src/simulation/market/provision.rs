@@ -158,17 +158,18 @@ impl Simulation {
     }
 
     fn publish_staple_observations(&self) {
-        use crate::simulation::system::AsBufferArg;
-        use economy::market::staple_feedback::publish_staple_observations;
+        use crate::simulation::system::{AsBufferArg, LaunchShape, System};
+        use economy::market::staple_feedback::{ObservationInputLaunch, PublishStapleObservations};
         let groups = (self.config.actors as usize)
             .div_ceil(self.device.workgroup as usize)
             .min(256);
-        publish_staple_observations::launch(
-            &self.device.client,
-            cubecl::CubeCount::Static(groups as u32, 1, 1),
-            cubecl::CubeDim::new_1d(self.device.workgroup),
-            self.work.feedback.buffer_arg(),
-            self.config.actors,
+        PublishStapleObservations::launch(
+            &self.device,
+            LaunchShape::groups(&self.device, groups as u32),
+            ObservationInputLaunch {
+                feedback: self.work.feedback.buffer_arg(),
+                actors: self.config.actors,
+            },
         );
     }
 
@@ -341,13 +342,9 @@ impl Simulation {
     fn measure_freight_activity(&mut self) -> Result<FreightActivity> {
         match self.scenario.config().railway.companies.len() {
             0 => Ok(FreightActivity::Dormant),
-            _ => {
-                let words = self.config.railway.operating_counts(&self.device)?;
-                Ok(match words.into_iter().any(|word| word != 0) {
-                    true => FreightActivity::Active,
-                    false => FreightActivity::Dormant,
-                })
-            }
+            _ => Ok(FreightActivity::observed(
+                self.config.railway.operating_counts(&self.device)?,
+            )),
         }
     }
 }

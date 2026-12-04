@@ -1,9 +1,27 @@
+use crate::ledger::TickLayout;
 use crate::simulation::{
     economy::*,
-    storage::flags::{FAULT_WORD, FeedbackHeader},
+    storage::{
+        flags::{FAULT_WORD, FeedbackHeader},
+        rows::word_layout,
+    },
+    system::Kernel,
 };
 
-pub(in crate::simulation) const RECORD_WORDS: usize = 4;
+word_layout!(
+    struct StapleRecord {
+        next: u32 => NEXT,
+        seller: u32 => SELLER,
+        unmet: TickLayout => UNMET,
+    }
+);
+
+impl StapleRecord {
+    const UNMET_LOW: usize = Self::UNMET + TickLayout::LOW;
+    const UNMET_HIGH: usize = Self::UNMET + TickLayout::HIGH;
+}
+
+pub(in crate::simulation) const RECORD_WORDS: usize = StapleRecord::WORDS;
 
 pub(in crate::simulation) fn fixed_words(actors: usize) -> usize {
     FeedbackHeader::WORDS + 6 * actors
@@ -16,6 +34,39 @@ pub(in crate::simulation) fn unfilled_offset(firm: u32) -> u32 {
 
 pub(in crate::simulation) fn initial_words(actors: usize) -> usize {
     fixed_words(actors) + actors + 1 + 2 * actors * RECORD_WORDS
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct FeedbackRecord {
+    at: u32,
+}
+
+#[cube]
+impl FeedbackRecord {
+    pub(super) fn at(at: u32) -> FeedbackRecord {
+        FeedbackRecord { at }
+    }
+
+    pub(super) fn word(&self, #[comptime] offset: usize) -> usize {
+        match offset {
+            0 => self.at as usize,
+            _ => (self.at + comptime!(offset as u32)) as usize,
+        }
+    }
+
+    pub(super) fn count(&self, feedback: &[Atomic<u32>]) -> Ticks {
+        ticks(
+            feedback[self.word(LOW_WORD)].load(),
+            feedback[self.word(HIGH_WORD)].load(),
+        )
+    }
+
+    fn take_count(&self, feedback: &[Atomic<u32>]) -> Ticks {
+        ticks(
+            feedback[self.word(LOW_WORD)].exchange(0),
+            feedback[self.word(HIGH_WORD)].exchange(0),
+        )
+    }
 }
 
 #[derive(CubeType)]
@@ -55,8 +106,12 @@ impl StapleJournal {
         self.terminal + 2 * seller
     }
 
-    fn record_offset(&self, record: u32) -> u32 {
-        self.records + record * comptime!(RECORD_WORDS as u32)
+    fn observation_offset(&self, seller: u32) -> u32 {
+        self.observations + 2 * seller
+    }
+
+    fn entry(&self, record: u32) -> FeedbackRecord {
+        FeedbackRecord::at(self.records + record * comptime!(RECORD_WORDS as u32))
     }
 
     pub fn observe(&self, feedback: &[Atomic<u32>], order: &StapleOrder) {
@@ -65,21 +120,21 @@ impl StapleJournal {
         let mut link = feedback[head as usize].load();
         let mut record = 0;
         while link > 0 && record == 0 {
-            let at = self.record_offset(link - 1);
-            if feedback[(at + 1) as usize].load() == order.seller {
+            let entry = self.entry(link - 1);
+            if feedback[entry.word(StapleRecord::SELLER)].load() == order.seller {
                 record = link;
             }
-            link = feedback[at as usize].load();
+            link = feedback[entry.word(StapleRecord::NEXT)].load();
         }
         if record == 0 && !equal(shortage, zero()) {
             let next = feedback[self.cursor as usize].fetch_add(1);
             let capacity = (feedback.len() as u32 - self.records) / comptime!(RECORD_WORDS as u32);
             if next < capacity {
-                let at = self.record_offset(next);
-                feedback[(at + 1) as usize].store(order.seller);
-                feedback[(at + 2) as usize].store(0);
-                feedback[(at + 3) as usize].store(0);
-                feedback[at as usize].store(feedback[head as usize].load());
+                let entry = self.entry(next);
+                feedback[entry.word(StapleRecord::SELLER)].store(order.seller);
+                feedback[entry.word(StapleRecord::UNMET_LOW)].store(0);
+                feedback[entry.word(StapleRecord::UNMET_HIGH)].store(0);
+                feedback[entry.word(StapleRecord::NEXT)].store(feedback[head as usize].load());
                 feedback[head as usize].store(next + 1);
                 record = next + 1;
             } else {
@@ -88,47 +143,54 @@ impl StapleJournal {
             }
         }
         if record > 0 {
-            let at = self.record_offset(record - 1);
+            let entry = self.entry(record - 1);
             let previous = ticks(
-                feedback[(at + 2) as usize].load(),
-                feedback[(at + 3) as usize].load(),
+                feedback[entry.word(StapleRecord::UNMET_LOW)].load(),
+                feedback[entry.word(StapleRecord::UNMET_HIGH)].load(),
             );
             let visible = maximum(positive(previous, order.filled), shortage);
-            feedback[(at + 2) as usize].store(visible.extract(LOW_WORD));
-            feedback[(at + 3) as usize].store(visible.extract(HIGH_WORD));
+            feedback[entry.word(StapleRecord::UNMET_LOW)].store(visible.extract(LOW_WORD));
+            feedback[entry.word(StapleRecord::UNMET_HIGH)].store(visible.extract(HIGH_WORD));
         }
     }
 
     pub fn corrected(&self, feedback: &[Atomic<u32>], seller: u32, legacy: Ticks) -> Ticks {
-        let terminal = self.terminal_offset(seller);
-        let observed = self.observations + 2 * seller;
-        let exclude = ticks(
-            feedback[terminal as usize].exchange(0),
-            feedback[(terminal + 1) as usize].exchange(0),
-        );
-        let include = ticks(
-            feedback[observed as usize].exchange(0),
-            feedback[(observed + 1) as usize].exchange(0),
-        );
+        let terminal = FeedbackRecord::at(self.terminal_offset(seller));
+        let observed = FeedbackRecord::at(self.observation_offset(seller));
+        let exclude = terminal.take_count(feedback);
+        let include = observed.take_count(feedback);
         plus(positive(legacy, exclude), include).record(feedback)
     }
 }
 
-#[cube(launch)]
-pub(in crate::simulation) fn publish_staple_observations(feedback: &[Atomic<u32>], actors: u32) {
-    let journal = StapleJournal::new(actors);
-    let count = feedback[journal.cursor as usize].load();
-    let mut record = grid_position();
-    while record < count as usize && feedback[FAULT_WORD].load() == 0 {
-        let at = journal.record_offset(record as u32);
-        let seller = feedback[(at + 1) as usize].load();
-        let quantity = ticks(
-            feedback[(at + 2) as usize].load(),
-            feedback[(at + 3) as usize].load(),
-        );
-        if !equal(quantity, zero()) {
-            market::feedback::add_count(feedback, journal.observations + 2 * seller, quantity);
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct ObservationInput {
+    pub feedback: Box<[Atomic<u32>]>,
+    pub actors: u32,
+}
+
+pub(in crate::simulation) struct PublishStapleObservations;
+
+#[cube]
+impl Kernel for PublishStapleObservations {
+    type Input = ObservationInput;
+
+    fn execute(input: ObservationInput) {
+        let feedback = &input.feedback;
+        let journal = StapleJournal::new(input.actors);
+        let count = feedback[journal.cursor as usize].load();
+        let mut record = grid_position();
+        while record < count as usize && feedback[FAULT_WORD].load() == 0 {
+            let entry = journal.entry(record as u32);
+            let seller = feedback[entry.word(StapleRecord::SELLER)].load();
+            let quantity = ticks(
+                feedback[entry.word(StapleRecord::UNMET_LOW)].load(),
+                feedback[entry.word(StapleRecord::UNMET_HIGH)].load(),
+            );
+            if !equal(quantity, zero()) {
+                market::feedback::add_count(feedback, journal.observation_offset(seller), quantity);
+            }
+            record += grid_cubes() as usize * CUBE_DIM as usize;
         }
-        record += grid_cubes() as usize * CUBE_DIM as usize;
     }
 }

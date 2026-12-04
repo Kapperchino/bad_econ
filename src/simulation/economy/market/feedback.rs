@@ -1,7 +1,7 @@
-use super::staple_feedback::{StapleJournal, StapleOrder, unfilled_offset};
+use super::staple_feedback::{FeedbackRecord, StapleJournal, StapleOrder, unfilled_offset};
 use crate::domain::enterprise::FoodAccess;
-use crate::simulation::economy::*;
-use crate::simulation::storage::codes::code_word;
+use crate::simulation::economy::{search::SearchColumn, settlement::SortedOrders, *};
+use crate::simulation::storage::{codes::code_word, rows::Columns};
 
 #[allow(
     clippy::collapsible_if,
@@ -29,7 +29,7 @@ pub(in crate::simulation::economy) fn record_feedback(
                 if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
                     requests[id as usize]
                 } else {
-                    outcomes[(parameters.sort_source + parameters.count + id) as usize]
+                    outcomes[SortedOrders::of(parameters).buyer(id)]
                 }
             }
             #[cfg(test)]
@@ -118,13 +118,14 @@ fn observe_staple(
             parameters.traded_good(),
         );
         let price = economy.ledger.number_at(terms.price, seller);
+        let demand = Columns::<SearchColumn>::new(requests, actors);
         let wanted = ticks(
-            requests[(actors + actor) as usize],
-            requests[(2 * actors + actor) as usize],
+            demand.get(SearchColumn::WantedLow, actor),
+            demand.get(SearchColumn::WantedHigh, actor),
         );
         let budget = ticks(
-            requests[(3 * actors + actor) as usize],
-            requests[(4 * actors + actor) as usize],
+            demand.get(SearchColumn::PowerLow, actor),
+            demand.get(SearchColumn::PowerHigh, actor),
         );
         let at = actor as usize * ProposalLayout::WORDS;
         let filled = select(
@@ -154,11 +155,12 @@ fn observe_staple(
 
 #[cube]
 pub(super) fn add_count(feedback: &[Atomic<u32>], base: u32, amount: Ticks) {
+    let count = FeedbackRecord::at(base);
     let quantity = amount.extract(LOW_WORD);
-    let old = feedback[base as usize].fetch_add(quantity);
+    let old = feedback[count.word(LOW_WORD)].fetch_add(quantity);
     let carry = u32::cast_from(quantity > u32::MAX - old);
     let high = amount.extract(HIGH_WORD);
-    let prior = feedback[(base + 1) as usize].fetch_add(high + carry);
+    let prior = feedback[count.word(HIGH_WORD)].fetch_add(high + carry);
     if high > u32::MAX - carry || high + carry > u32::MAX - prior {
         KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(feedback);
     }
@@ -172,14 +174,7 @@ pub(in crate::simulation::economy) fn apply_feedback(
 ) {
     let config = ledger.config;
     if id < config.actors {
-        let base = unfilled_offset(id);
-        ledger.set(
-            Field::Unfilled,
-            id,
-            ticks(
-                feedback[base as usize].load(),
-                feedback[(base + 1) as usize].load(),
-            ),
-        );
+        let unfilled = FeedbackRecord::at(unfilled_offset(id)).count(feedback);
+        ledger.set(Field::Unfilled, id, unfilled);
     }
 }

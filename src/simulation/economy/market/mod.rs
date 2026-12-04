@@ -14,6 +14,7 @@ mod staple_procurement;
 
 use super::parameters::MarketClockLayout;
 use crate::simulation::economy::*;
+use crate::simulation::system::{Kernel, LaunchShape};
 
 pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
     MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
@@ -35,7 +36,6 @@ impl MarketStart {
         parameters: &EconomyParameters,
     ) {
         let crate::simulation::DeviceEconomy { device, config, .. } = buffers.economy;
-        let width = device.workgroup;
         let count = match self {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
                 device.count(parameters.count as usize)
@@ -45,26 +45,56 @@ impl MarketStart {
             | Self::ContinueInput
             | Self::ContinueCheckout => CubeCount::Static(1, 1, 1),
         };
-        start_market::launch(
-            &device.client,
-            count,
-            CubeDim::new_1d(width),
-            buffers.control.buffer_arg(),
-            buffers.events.buffer_arg(),
-            config.market_table.buffer_arg(),
-            parameters.launch(),
-            config.heating_per_person,
-            self,
+        StartMarket::launch(
+            device,
+            LaunchShape::dispatched(device, count),
+            MarketStartInputLaunch {
+                control: buffers.control.buffer_arg(),
+                outcomes: buffers.events.buffer_arg(),
+                clock: config.market_table.buffer_arg(),
+                parameters: parameters.launch(),
+                heating: config.heating_per_person,
+                start: self,
+            },
         );
     }
 }
 
-#[cube(launch)]
+#[derive(CubeType, CubeLaunch)]
+struct MarketStartInput {
+    control: Box<[Atomic<u32>]>,
+    outcomes: Box<[u32]>,
+    clock: Box<[u32]>,
+    parameters: EconomyParameters,
+    heating: u32,
+    #[cube(comptime)]
+    start: MarketStart,
+}
+
+struct StartMarket;
+
+#[cube]
+impl Kernel for StartMarket {
+    type Input = MarketStartInput;
+
+    fn execute(mut input: MarketStartInput) {
+        start_market(
+            &input.control,
+            &mut input.outcomes,
+            &mut input.clock,
+            &input.parameters,
+            input.heating,
+            comptime!(input.start),
+        );
+    }
+}
+
+#[cube]
 fn start_market(
     control: &[Atomic<u32>],
     outcomes: &mut [u32],
     clock: &mut [u32],
-    parameters: EconomyParameters,
+    parameters: &EconomyParameters,
     heating: u32,
     #[comptime] start: MarketStart,
 ) {

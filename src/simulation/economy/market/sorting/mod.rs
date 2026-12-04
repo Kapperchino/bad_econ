@@ -7,9 +7,14 @@ use crate::simulation::parallel::search::{
 };
 use crate::simulation::{
     Device,
-    economy::parameters::EconomyParameters,
+    economy::{market::search::INPUT_BUYERS_FIELD, parameters::EconomyParameters},
     parallel,
-    storage::words::ceildiv,
+    storage::{
+        flags::{CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
+        layout::ProposalLayout,
+        rows::Columns,
+        words::ceildiv,
+    },
     system::{AsBufferArg, Kernel, LaunchShape, System},
 };
 use burn_wgpu::CubeTensor;
@@ -128,16 +133,17 @@ pub(in crate::simulation) fn sort_input_tile(
     clock: &CubeTensor,
     actors: u32,
 ) {
-    input_tile::launch(
-        &device.client,
-        CubeCount::Static(1, 1, 1),
-        CubeDim::new_1d(128),
-        searches.buffer_arg(),
-        proposals.buffer_arg(),
-        scratch.buffer_arg(),
-        control.buffer_arg(),
-        clock.buffer_arg(),
-        actors,
+    InputTile::launch(
+        device,
+        LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(128)),
+        InputTileInputLaunch {
+            searches: searches.buffer_arg(),
+            proposals: proposals.buffer_arg(),
+            scratch: scratch.buffer_arg(),
+            control: control.buffer_arg(),
+            clock: clock.buffer_arg(),
+            count: actors,
+        },
     );
 }
 
@@ -199,17 +205,10 @@ impl<'a> TileOrders for InputTileOrders<'a> {
     fn key(&self, scratch: &mut [u32], slot: u32) -> u64 {
         let count = self.count;
         let rotation = self.rotation;
-        let actor = self.searches[(comptime!(
-            crate::simulation::economy::market::search::INPUT_BUYERS_FIELD
-        ) * count
-            + slot) as usize];
-        let peer = self.proposals[actor as usize
-            * crate::simulation::storage::layout::ProposalLayout::WORDS
-            + crate::simulation::storage::layout::ProposalLayout::ACTOR];
-        crate::simulation::storage::flags::KernelEventStatus::new(comptime!(
-            crate::simulation::storage::flags::EventStatus::Inactive
-        ))
-        .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
+        let actor = Columns::<u32>::new(self.searches, count).get(INPUT_BUYERS_FIELD, slot);
+        let peer = self.proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+        KernelEventStatus::new(comptime!(EventStatus::Inactive))
+            .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));
         let priority = select(
             actor >= rotation,
             actor - rotation,
@@ -237,20 +236,30 @@ impl<'a> TileOrders for InputTileOrders<'a> {
     }
 }
 
-#[cube(launch)]
-fn input_tile(
-    searches: &[u32],
-    proposals: &[u32],
-    scratch: &mut [u32],
-    control: &[Atomic<u32>],
-    clock: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct InputTileInput {
+    searches: Box<[u32]>,
+    proposals: Box<[u32]>,
+    scratch: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
+    clock: Box<[u32]>,
     count: u32,
-) {
-    let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let tile = InputTileOrders::new(searches, proposals, clock, count);
-    sort_tile::<InputTileOrders<'_>>(&tile, scratch, orders, INPUT_TILE);
-    if UNIT_POS == 0 {
-        control[orders::RANGE_SLOTS_WORD].store(orders);
+}
+
+struct InputTile;
+
+#[cube]
+impl Kernel for InputTile {
+    type Input = InputTileInput;
+
+    fn execute(mut input: InputTileInput) {
+        let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+        let tile =
+            InputTileOrders::new(&input.searches, &input.proposals, &input.clock, input.count);
+        sort_tile::<InputTileOrders<'_>>(&tile, &mut input.scratch, orders, INPUT_TILE);
+        if UNIT_POS == 0 {
+            input.control[orders::RANGE_SLOTS_WORD].store(orders);
+        }
     }
 }
 
@@ -262,13 +271,14 @@ pub(in crate::simulation) fn sort_checkout(
     control: &CubeTensor,
     count: u32,
 ) {
-    checkout_tile::launch(
-        &device.client,
-        CubeCount::Static(1, 1, 1),
-        CubeDim::new_1d(256),
-        scratch.buffer_arg(),
-        control.buffer_arg(),
-        count,
+    CheckoutTile::launch(
+        device,
+        LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(256)),
+        CheckoutTileInputLaunch {
+            scratch: scratch.buffer_arg(),
+            control: control.buffer_arg(),
+            count,
+        },
     );
 }
 
@@ -295,11 +305,24 @@ impl TileOrders for CheckoutTileOrders {
     }
 }
 
-#[cube(launch)]
-fn checkout_tile(scratch: &mut [u32], control: &[Atomic<u32>], count: u32) {
-    let orders = control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
-    let tile = CheckoutTileOrders { count };
-    sort_tile::<CheckoutTileOrders>(&tile, scratch, orders, CHECKOUT_TILE);
+#[derive(CubeType, CubeLaunch)]
+struct CheckoutTileInput {
+    scratch: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
+    count: u32,
+}
+
+struct CheckoutTile;
+
+#[cube]
+impl Kernel for CheckoutTile {
+    type Input = CheckoutTileInput;
+
+    fn execute(mut input: CheckoutTileInput) {
+        let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+        let tile = CheckoutTileOrders { count: input.count };
+        sort_tile::<CheckoutTileOrders>(&tile, &mut input.scratch, orders, CHECKOUT_TILE);
+    }
 }
 
 #[derive(CubeType)]
@@ -583,8 +606,7 @@ impl Kernel for SortDispatch {
     type Input = SortDispatchInput;
 
     fn execute(mut input: SortDispatchInput) {
-        let active =
-            input.control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
+        let active = input.control[CONSTRUCTED_EVENTS_WORD].load();
         let groups = ceildiv(active, comptime!(input.source_workgroup));
         orders::store_dispatch(
             &mut input.dispatches,
