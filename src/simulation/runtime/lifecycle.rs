@@ -211,9 +211,11 @@ impl Simulation {
     ) -> Result<PhaseEvidence> {
         self.config.heating_per_person =
             crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
-        self.demography.before(self.gpu(), phase, self.clock.day)?;
+        self.runtimes
+            .demography
+            .before(self.gpu(), phase, self.clock.day)?;
         if let Phase::Observation = phase {
-            self.management.assign(
+            self.runtimes.management.assign(
                 &self.device,
                 &self.state,
                 &self.config,
@@ -226,7 +228,7 @@ impl Simulation {
         } else {
             self.clear_control();
         }
-        if let Some(research) = &self.research {
+        if let Some(research) = &self.runtimes.research {
             research.enqueue_before_phase(
                 &self.device,
                 &self.state,
@@ -255,7 +257,7 @@ impl Simulation {
             Phase::ProvisionPurchase => self.provision(trace, &mut evidence),
             Phase::AccountsDecisions => {
                 self.local(phase)?;
-                match &self.ownership {
+                match &self.runtimes.ownership {
                     Some(ownership) => {
                         ownership.distribute(self.gpu(), &self.control);
                         self.fault_check()
@@ -273,12 +275,14 @@ impl Simulation {
         if phase == Phase::PhysicalClose {
             self.profile_staple_household_nutrition()?;
         }
-        self.demography.after(self.gpu(), phase, self.clock.day)?;
+        self.runtimes
+            .demography
+            .after(self.gpu(), phase, self.clock.day)?;
         if matches!(
             phase,
             Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose
         ) {
-            if let Some(research) = &self.research {
+            if let Some(research) = &self.runtimes.research {
                 research.enqueue_phase(
                     &self.device,
                     &self.state,
@@ -300,7 +304,7 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        if let Some(finance) = &self.finance {
+        if let Some(finance) = &self.runtimes.finance {
             match phase {
                 Phase::Opening | Phase::Proposal => {
                     let stage = match phase {
@@ -330,7 +334,7 @@ impl Simulation {
     fn audit_day(&mut self) -> Result<()> {
         let timer = self.stage_timer(ProfileChannel::Stages);
         self.railways(economy::transport::railway::RailStage::Close);
-        if let Some(research) = &self.research {
+        if let Some(research) = &self.runtimes.research {
             research.enqueue_phase(
                 &self.device,
                 &self.state,
@@ -528,7 +532,7 @@ impl Simulation {
         let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
         let mut phase_hashes = Vec::new();
         let checks = match (
-            &self.finance,
+            &self.runtimes.finance,
             self.modes.freight_execution,
             self.modes.market_execution,
         ) {

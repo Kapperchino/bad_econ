@@ -52,6 +52,7 @@ impl Simulation {
     ) -> Result<State> {
         let values = self.read_state(direction)?;
         let research = self
+            .runtimes
             .research
             .as_ref()
             .map(|research| match direction {
@@ -61,6 +62,7 @@ impl Simulation {
             .transpose()?;
         Ok(State {
             people: self
+                .runtimes
                 .demography
                 .download(&self.device, &self.metadata, direction)?,
             day: match direction {
@@ -115,7 +117,7 @@ impl Simulation {
         }
         started.synced(&self.device)?.report("COPYSTATE");
         let research_started = started.restarted();
-        if let Some(research) = &self.research {
+        if let Some(research) = &self.runtimes.research {
             match direction {
                 CopyDirection::Save => research.save_audited(&self.device)?,
                 CopyDirection::Restore => research.restore_audited(&self.device)?,
@@ -125,7 +127,7 @@ impl Simulation {
             .synced(&self.device)?
             .report("COPYRESEARCH");
         let demography_started = started.restarted();
-        self.demography.copy(&self.device, direction);
+        self.runtimes.demography.copy(&self.device, direction);
         self.device.sync()?;
         demography_started.report("COPYDEMOGRAPHY");
         started.report(format_args!("AUDIT {} Copy", self.clock.day));

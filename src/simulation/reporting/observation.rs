@@ -101,12 +101,13 @@ impl Simulation {
         #[cfg(not(test))]
         self.audit.summarize(input)?;
         let population_buffer =
-            self.demography
+            self.runtimes
+                .demography
                 .observation_totals(&self.device, &self.state, &self.config)?;
         let population = (&population_buffer, population_buffer.meta.num_elements());
         let totals = (&self.summary, SummaryLayout::WORDS);
         let control = (&self.control, SummaryLayout::CONTROL_WORDS);
-        let (totals, control, population, research_summary) = match &self.research {
+        let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {
                 let buffer = research.observation_buffer(&self.device, &self.control)?;
                 let [totals, control, population, summary] = self.device.read_prefixes([
@@ -132,6 +133,7 @@ impl Simulation {
         let control = ObservationControlLayout::new(&control)?;
         FaultFlags::new(control.scheduler.faults)?.into_result()?;
         let financial = self
+            .runtimes
             .finance
             .as_ref()
             .map(|finance| finance.observe(&self.device, &self.state, self.clock.day as u32))
@@ -186,7 +188,10 @@ impl Simulation {
             firm_closures: totals.closures.into(),
             distributors: totals.distributors.into(),
             household_production: totals.household_production.map(u64::from),
-            population: self.demography.observation_from_words(&population)?,
+            population: self
+                .runtimes
+                .demography
+                .observation_from_words(&population)?,
             inventories: totals.inventories.map(u64::from),
             transit: totals.transit.map(u64::from),
             produced: totals.produced.map(u64::from),

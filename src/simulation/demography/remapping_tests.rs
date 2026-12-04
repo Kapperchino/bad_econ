@@ -46,7 +46,7 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
     let mut simulation = fixture()?;
     let previous = simulation.download()?;
     let checkpoint = simulation.checkpoint()?;
-    let before = simulation.demography.observation(
+    let before = simulation.runtimes.demography.observation(
         &simulation.device,
         &simulation.state,
         &simulation.config,
@@ -56,12 +56,12 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
     births[3] = 2;
     simulation
         .device
-        .write(simulation.demography.birth_buffer(), &births);
+        .write(simulation.runtimes.demography.birth_buffer(), &births);
     let records = crate::simulation::registry::records::PendingRecords::from_dense(
         &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
         &births,
     )?;
-    let grown = simulation.demography.grow_births(
+    let grown = simulation.runtimes.demography.grow_births(
         &simulation.device,
         &records.records,
         previous.next_identity,
@@ -71,7 +71,7 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
         &simulation.device,
         &simulation.state,
         simulation.config.state_stride,
-        &simulation.demography,
+        &simulation.runtimes.demography,
     );
     let mut actual = previous.clone();
     actual.people = grown.download(&simulation.device, &actual, CopyDirection::Save)?;
@@ -136,12 +136,12 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
         let mut expected = original.clone();
         let mut births = vec![0; original.actors.len()];
         let grown = match growth {
-            Growth::Formation => simulation.demography.clone(),
+            Growth::Formation => simulation.runtimes.demography.clone(),
             Growth::BirthsAndFormation => {
                 births[0] = 1;
                 simulation
                     .device
-                    .write(simulation.demography.birth_buffer(), &births);
+                    .write(simulation.runtimes.demography.birth_buffer(), &births);
                 let records = crate::simulation::registry::records::PendingRecords::from_dense(
                     &vec![crate::simulation::registry::request::RequestWord::NONE; births.len()],
                     &births,
@@ -160,7 +160,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                     birth_cooldown: 0,
                 });
                 expected.next_identity += 1;
-                simulation.demography.grow_births(
+                simulation.runtimes.demography.grow_births(
                     &simulation.device,
                     &records.records,
                     original.next_identity,
@@ -192,7 +192,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
             &simulation.device,
             &target,
             expected.actors.len() as u32,
-            &simulation.demography,
+            &simulation.runtimes.demography,
         );
         let mut actual = expected.clone();
         actual.values = decode(&simulation.device.read(&target)?);

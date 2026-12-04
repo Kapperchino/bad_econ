@@ -4,7 +4,7 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
-        Device, DeviceEconomy, Simulation, economy,
+        Device, DeviceEconomy, Runtimes, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
         runtime::{checkpoint::Recovery, profiling},
@@ -186,7 +186,7 @@ impl Simulation {
         };
         checkpoint("Spatial");
         let mut demography = match newborns {
-            0 => self.demography.clone(),
+            0 => self.runtimes.demography.clone(),
             _ => self.grow_births(births)?,
         };
         match batch.formations.as_slice() {
@@ -197,6 +197,7 @@ impl Simulation {
         }
         checkpoint("Demography");
         let research = self
+            .runtimes
             .research
             .as_ref()
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
@@ -235,13 +236,15 @@ impl Simulation {
             control: self.control.clone(),
             summary: self.summary.clone(),
             audit,
-            finance: None,
-            research,
-            demography,
-            enterprise_requests,
-            ownership,
-            management,
-            migrations: plan.migrations,
+            runtimes: Runtimes {
+                demography,
+                research,
+                finance: None,
+                ownership,
+                management,
+                migrations: plan.migrations,
+                enterprise_requests,
+            },
             procurement_profile: None,
             lanes: std::mem::take(&mut self.lanes),
         };
@@ -253,18 +256,18 @@ impl Simulation {
                 ..next.gpu()
             },
             settlement.as_ref(),
-            &next.enterprise_requests,
+            &next.runtimes.enterprise_requests,
             &next.work.scratch,
             &next.control,
             next.clock.day as u32,
         );
         checkpoint("Apply");
         let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
-        next.demography.remap_workers_from(
+        next.runtimes.demography.remap_workers_from(
             &next.device,
             &next.state,
             next.config.state_stride,
-            &self.demography,
+            &self.runtimes.demography,
         );
         next.snapshot = next.observe_with_control(rings)?;
         checkpoint("Observe");

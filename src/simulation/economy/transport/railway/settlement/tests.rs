@@ -79,7 +79,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     let plan = registry::RegistryPlan::new(
         &scenario,
         &reused.metadata,
-        &reused.migrations,
+        &reused.runtimes.migrations,
         &entries.transitions,
     )?
     .expect("entry transition");
@@ -1549,7 +1549,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         let plan = registry::RegistryPlan::new(
             &simulation.scenario,
             &simulation.metadata,
-            &simulation.migrations,
+            &simulation.runtimes.migrations,
             &entries.transitions,
         )?
         .expect("bakery registry plan");

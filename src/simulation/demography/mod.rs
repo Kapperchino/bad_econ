@@ -934,21 +934,21 @@ mod tests {
                 .collect::<Vec<_>>();
             simulation
                 .device
-                .write(simulation.demography.birth_buffer(), &births);
-            let fused = simulation.demography.grow_births(
+                .write(simulation.runtimes.demography.birth_buffer(), &births);
+            let fused = simulation.runtimes.demography.grow_births(
                 &simulation.device,
                 &records,
                 simulation.metadata.next_identity,
                 &simulation.work.scratch,
             )?;
-            let reference = simulation.demography.reference_births(
+            let reference = simulation.runtimes.demography.reference_births(
                 &simulation.device,
                 &births,
                 simulation.metadata.next_identity,
             )?;
             reference.copy(&simulation.device, CopyDirection::Save);
             assert!(!Arc::ptr_eq(
-                &simulation.demography.snapshot,
+                &simulation.runtimes.demography.snapshot,
                 &fused.snapshot
             ));
             assert_eq!(
@@ -979,6 +979,7 @@ mod tests {
             );
             assert_eq!(
                 *simulation
+                    .runtimes
                     .demography
                     .snapshot
                     .lock()

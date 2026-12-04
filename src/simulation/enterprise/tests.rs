@@ -131,8 +131,8 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                     ))),
                 );
                 let records = RecordBuffers {
-                    requests: &simulation.enterprise_requests,
-                    births: simulation.demography.birth_buffer(),
+                    requests: &simulation.runtimes.enterprise_requests,
+                    births: simulation.runtimes.demography.birth_buffer(),
                     scratch: &simulation.work.scratch,
                 };
                 propose_quotes(
@@ -175,8 +175,8 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                 crate::simulation::registry::records::PendingRecords::read(
                     &device,
                     RecordBuffers {
-                        requests: &simulation.enterprise_requests,
-                        births: simulation.demography.birth_buffer(),
+                        requests: &simulation.runtimes.enterprise_requests,
+                        births: simulation.runtimes.demography.birth_buffer(),
                         scratch: &simulation.work.scratch,
                     },
                     &simulation.searches.requests,
@@ -270,8 +270,8 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                 },
                 &simulation.spatial,
                 RecordBuffers {
-                    requests: &simulation.enterprise_requests,
-                    births: simulation.demography.birth_buffer(),
+                    requests: &simulation.runtimes.enterprise_requests,
+                    births: simulation.runtimes.demography.birth_buffer(),
                     scratch: &simulation.work.scratch,
                 },
                 day,
@@ -285,8 +285,8 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
             "day {day}, {inputs:?}"
         );
         assert_eq!(
-            device.read(&actual.enterprise_requests)?,
-            device.read(&expected.enterprise_requests)?,
+            device.read(&actual.runtimes.enterprise_requests)?,
+            device.read(&expected.runtimes.enterprise_requests)?,
             "day {day}, {inputs:?}"
         );
         let values = decode(&state);

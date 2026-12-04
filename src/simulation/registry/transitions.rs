@@ -117,10 +117,10 @@ impl SettlementRuntimes {
 
     fn commit(self, simulation: &mut Simulation) {
         if let Some(ownership) = self.ownership {
-            simulation.ownership = Some(ownership);
+            simulation.runtimes.ownership = Some(ownership);
         }
         if let Some(management) = self.management {
-            simulation.management = management;
+            simulation.runtimes.management = management;
         }
         if let Some(railway) = self.railway {
             simulation.config.railway = railway;
@@ -194,7 +194,7 @@ impl Simulation {
                 self,
                 &self.actors,
                 rows,
-                &self.enterprise_requests,
+                &self.runtimes.enterprise_requests,
                 settlement.as_ref(),
             ),
             spatial,
@@ -206,7 +206,7 @@ impl Simulation {
         apply_records(
             self.gpu(),
             settlement.as_ref(),
-            &self.enterprise_requests,
+            &self.runtimes.enterprise_requests,
             &self.work.scratch,
             &self.control,
             self.clock.day as u32,
@@ -295,10 +295,10 @@ impl Simulation {
                     self.metadata.ownership = ownership;
                 }
                 if let Some(grown) = grown {
-                    self.demography = grown;
+                    self.runtimes.demography = grown;
                 }
                 self.metadata.next_identity = next_identity;
-                self.migrations = plan.migrations;
+                self.runtimes.migrations = plan.migrations;
                 self.snapshot = snapshot;
                 bindings.commit(self);
                 Ok(())

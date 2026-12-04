@@ -70,15 +70,19 @@ pub struct Simulation {
     control: CubeTensor,
     summary: CubeTensor,
     audit: economy::accounting::audit::AuditBuffers,
-    finance: Option<finance::FinanceRuntime>,
-    research: Option<research::ResearchRuntime>,
-    demography: demography::DemographyRuntime,
-    enterprise_requests: CubeTensor,
-    ownership: Option<ownership::OwnershipRuntime>,
-    management: management::EnterpriseManagement,
-    migrations: registry::MigrationRegistry,
+    runtimes: Runtimes,
     procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
     lanes: market::LaneStore,
+}
+
+pub(in crate::simulation) struct Runtimes {
+    pub(in crate::simulation) demography: demography::DemographyRuntime,
+    pub(in crate::simulation) research: Option<research::ResearchRuntime>,
+    pub(in crate::simulation) finance: Option<finance::FinanceRuntime>,
+    pub(in crate::simulation) ownership: Option<ownership::OwnershipRuntime>,
+    pub(in crate::simulation) management: management::EnterpriseManagement,
+    pub(in crate::simulation) migrations: registry::MigrationRegistry,
+    pub(in crate::simulation) enterprise_requests: CubeTensor,
 }
 
 #[derive(Clone, Copy)]

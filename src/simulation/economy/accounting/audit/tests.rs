@@ -223,7 +223,7 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
     let mut requests = vec![RequestWord::NONE; state.actors.len()];
     requests[firm] = RequestWord::new(RequestKind::Expand, 1);
     simulation.device.write(
-        &simulation.enterprise_requests,
+        &simulation.runtimes.enterprise_requests,
         bytemuck::cast_slice(&requests),
     );
     let pending =
@@ -231,7 +231,7 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
     let plan = registry::RegistryPlan::new(
         &scenario,
         &simulation.metadata,
-        &simulation.migrations,
+        &simulation.runtimes.migrations,
         &pending.records,
     )?
     .expect("capacity registry plan");
@@ -294,18 +294,18 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
             simulation.device.write(
-                &simulation.enterprise_requests,
+                &simulation.runtimes.enterprise_requests,
                 bytemuck::cast_slice(&requests),
             );
             simulation
                 .device
-                .write(simulation.demography.birth_buffer(), &births);
+                .write(simulation.runtimes.demography.birth_buffer(), &births);
             simulation.snapshot = simulation.observe()?;
             let before = simulation.snapshot.economy.household_cash;
             let plan = registry::RegistryPlan::new(
                 &scenario,
                 &simulation.metadata,
-                &simulation.migrations,
+                &simulation.runtimes.migrations,
                 &records.records,
             )?
             .expect("supported registry changes");
@@ -337,7 +337,7 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
     let firm = scenario.config().households as usize;
     requests[firm] = RequestWord::new(RequestKind::Expand, 1);
     simulation.device.write(
-        &simulation.enterprise_requests,
+        &simulation.runtimes.enterprise_requests,
         bytemuck::cast_slice(&requests),
     );
     let records =
@@ -345,7 +345,7 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
     let plan = registry::RegistryPlan::new(
         &scenario,
         &simulation.metadata,
-        &simulation.migrations,
+        &simulation.runtimes.migrations,
         &records.records,
     )?
     .expect("capacity registry plan");
