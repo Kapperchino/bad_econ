@@ -207,11 +207,10 @@ fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
 
 #[test]
 fn a_farm_servant_can_work_elsewhere_until_planting_resumes_on_gpu() -> Result<()> {
-    let mut config = farming_scenario(HouseholdProduction::Unavailable)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::of(&farming_scenario(HouseholdProduction::Unavailable)?)
+        .fixed_wages()
+        .config();
     config.search_radius = 50;
-    config.behavior.wage_increment = 0;
     let population = config.population.as_mut().unwrap();
     for household in &mut population.households[1..] {
         household.position.x = 100;
@@ -327,11 +326,10 @@ fn wrapped_household_harvest_runs_once_across_new_year_on_gpu() -> Result<()> {
 
 #[test]
 fn wheat_farms_keep_enough_payroll_to_reap_what_they_plant_on_gpu() -> Result<()> {
-    let mut config = farming_scenario(HouseholdProduction::Unavailable)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::of(&farming_scenario(HouseholdProduction::Unavailable)?)
+        .fixed_wages()
+        .config();
     config.food = Some(FoodPolicy::industrial());
-    config.behavior.wage_increment = 0;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].cash = 60;
     firms[1].good = Good::Grain;
@@ -1128,10 +1126,11 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
 }
 
 fn grain_review_market(wage: u32) -> Result<Scenario> {
-    let mut config = household_wheat_market(1000, 0, wage)?.config().clone();
+    let mut config = ScenarioFixture::of(&household_wheat_market(1000, 0, wage)?)
+        .fixed_wages()
+        .config();
     config.wage = 100;
     config.behavior.price_response = PerMille::WHOLE;
-    config.behavior.wage_increment = 0;
     config.population.as_mut().unwrap().households[0].cash = 0;
     Scenario::new(config)
 }

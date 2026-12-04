@@ -112,10 +112,11 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
 #[test]
 fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<()> {
     use bad_econ::simulation::{MemoryBudget, Trace};
-    let mut config = ScenarioFixture::baseline(3000, 19, Experiment::Concentrated)?.config();
+    let mut config = ScenarioFixture::baseline(3000, 19, Experiment::Concentrated)?
+        .without_background_deaths()
+        .without_cold()
+        .config();
     config.demography.annual_births_per_million_fertile_women = 1_000_000;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
     let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
     let initial = simulation.download()?;
     for phase in Phase::ALL
