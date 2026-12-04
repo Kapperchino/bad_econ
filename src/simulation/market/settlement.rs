@@ -11,7 +11,7 @@ use crate::{
                 orders,
                 sorting::{self, INPUT_TILE, SortKeys},
             },
-            parameters::{EconomyParameters, MarketClock},
+            parameters::{Discovery, EconomyParameters, MarketClock},
             settlement::batch::{
                 labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
                 payroll::{PayrollInputLaunch, PayrollSettlement},
@@ -88,10 +88,8 @@ impl MarketRound<'_> {
             (true, Backend::Metal, PlaneWidth::Fixed(32)) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
-        if self.market == Market::Household
-            || (self.market == Market::Input(Good::Flour)
-                && self.parameters.discovery
-                    == crate::simulation::economy::parameters::Discovery::Indexed)
+        if let (Market::Household, _) | (Market::Input(Good::Flour), Discovery::Indexed) =
+            (self.market, self.parameters.discovery)
         {
             self.launch_stage(simulation, GroupRemainder, limit);
         }
@@ -125,12 +123,16 @@ impl MarketRound<'_> {
             simulation.scenario.population_rows() as u32,
             simulation.config.home_mode,
         );
-        match (observed, self.parameters.clock, self.profile) {
-            _ if self.pools_checkout(simulation)
-                && self.index > 0
-                && limit <= sorting::CHECKOUT_TILE
-                && simulation.device.capabilities.metal() =>
-            {
+        match (
+            self.pools_checkout(simulation),
+            self.index,
+            limit,
+            simulation.device.capabilities.backend,
+            observed,
+            self.parameters.clock,
+            self.profile,
+        ) {
+            (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _, _, _) => {
                 sorting::sort_checkout(
                     &simulation.device,
                     &simulation.work.scratch,
@@ -139,11 +141,11 @@ impl MarketRound<'_> {
                 );
                 orders::ScratchRegion::AlternatePeers.start(self.count) as u32
             }
-            (Some(1..=INPUT_TILE), _, _) => {
+            (_, _, _, _, Some(1..=INPUT_TILE), _, _) => {
                 self.sort_input_tile(simulation);
                 0
             }
-            (_, MarketClock::Device, _) | (_, _, MarketProfile::Enabled(_)) => sorting::sort_keys(
+            (.., MarketClock::Device, _) | (.., MarketProfile::Enabled(_)) => sorting::sort_keys(
                 &simulation.device,
                 &simulation.work.scratch,
                 &simulation.control,
@@ -154,7 +156,7 @@ impl MarketRound<'_> {
                 },
                 sort_keys,
             ),
-            (_, MarketClock::Scalars, _) => sorting::sort_keys(
+            (.., MarketClock::Scalars, _) => sorting::sort_keys(
                 &simulation.device,
                 &simulation.work.scratch,
                 &simulation.control,

@@ -26,7 +26,11 @@ impl ProvisionMarket {
     ) -> Result<()> {
         simulation.modes.provisioning = self.provisioning;
         let market = self.market;
-        if simulation.observes_staple_requests(market) && self.provisioning != Provisioning::Choice
+        let observes = simulation.observes_staple_requests(market);
+        if let (
+            true,
+            Provisioning::Standard | Provisioning::Minimum | Provisioning::Nonfuel { .. },
+        ) = (observes, self.provisioning)
         {
             simulation.clear_staple_observations();
         }
@@ -34,7 +38,10 @@ impl ProvisionMarket {
             Market::Household => simulation.clear_bread_orders(trace, evidence)?,
             _ => self.clear_rounds(simulation, trace, evidence)?,
         }
-        if simulation.observes_staple_requests(market) && self.provisioning != Provisioning::Minimum
+        if let (
+            true,
+            Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
+        ) = (observes, self.provisioning)
         {
             simulation.publish_staple_observations();
         }
@@ -68,9 +75,10 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
-        if market == Market::Input(Good::Flour)
-            && simulation.profiling(ProfileChannel::StapleProcurement)
-        {
+        if let (Market::Input(Good::Flour), true) = (
+            market,
+            simulation.profiling(ProfileChannel::StapleProcurement),
+        ) {
             simulation.report_bakery_flour_demand()?;
         }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
@@ -100,11 +108,8 @@ impl ProvisionMarket {
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
-        if self.provisioning == Provisioning::Standard
-            && matches!(
-                simulation.modes.market_execution,
-                super::MarketExecution::Grouped
-            )
+        if let (Provisioning::Standard, super::MarketExecution::Grouped) =
+            (self.provisioning, simulation.modes.market_execution)
         {
             let recovery = economy::market::search::exchange::SellerRecovery::for_market(
                 simulation.config.commercial_networks,
@@ -210,8 +215,8 @@ impl Simulation {
     ) -> Result<MatchingState> {
         use crate::simulation::{
             economy::{
-                configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
-                market::orders,
+                configuration::CHECKOUT_CLOCK_START,
+                market::{CheckoutClock, orders},
                 parameters::MarketClock,
             },
             runtime::profiling::MarketProfile,
@@ -225,8 +230,11 @@ impl Simulation {
         )?;
         round.parameters.sort_count = capacity as u32;
         round.parameters.clock = MarketClock::Device;
-        let mut clock = [0u32; CHECKOUT_BATCH_ROUNDS + 1];
-        for rotation in &mut clock[1..] {
+        let mut clock = CheckoutClock {
+            cursor: 0,
+            rotations: Default::default(),
+        };
+        for rotation in &mut clock.rotations {
             *rotation = self
                 .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
                 .settlement_rotation;
@@ -235,9 +243,9 @@ impl Simulation {
         let table = crate::simulation::gpu::tensor::word_slice(
             &self.config.market_table,
             CHECKOUT_CLOCK_START,
-            clock.len(),
+            CheckoutClock::WORDS,
         );
-        self.device.write(&table, &clock);
+        self.device.write(&table, bytemuck::cast_slice(&[clock]));
         round.submit_checkout_continuation(self, queue)?;
         Ok(
             match ControlWords::single(&self.device, &self.control, orders::BREAD_FILLED_WORD)? {

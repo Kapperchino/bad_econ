@@ -1,3 +1,4 @@
+use super::offset_word;
 use crate::ledger::TickLayout;
 use crate::simulation::{
     economy::*,
@@ -48,10 +49,7 @@ impl FeedbackRecord {
     }
 
     pub(super) fn word(&self, #[comptime] offset: usize) -> usize {
-        match offset {
-            0 => self.at as usize,
-            _ => (self.at + comptime!(offset as u32)) as usize,
-        }
+        offset_word(self.at, offset)
     }
 
     pub(super) fn count(&self, feedback: &[Atomic<u32>]) -> Ticks {

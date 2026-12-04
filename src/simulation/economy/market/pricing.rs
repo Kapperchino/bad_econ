@@ -1,7 +1,11 @@
+use super::offset_word;
 use crate::domain::codes::word_codes;
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
 use crate::simulation::economy::*;
-use crate::simulation::storage::codes::{code_word, field_word};
+use crate::simulation::storage::{
+    codes::{code_word, field_word},
+    rows::word_layout,
+};
 
 #[cube]
 pub(in crate::simulation::economy) fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
@@ -654,6 +658,13 @@ pub(in crate::simulation::economy) fn offer_price(
 
 pub(in crate::simulation) const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
 
+word_layout!(
+    struct QuotePair {
+        primary: u32 => PRIMARY,
+        secondary: u32 => SECONDARY,
+    }
+);
+
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct FirmQuotes {
     offers: u32,
@@ -666,12 +677,12 @@ impl FirmQuotes {
         let offers = cells + 1 + firms;
         FirmQuotes {
             offers,
-            masks: offers + 2 * firms,
+            masks: offers + comptime!(QuotePair::WORDS as u32) * firms,
         }
     }
 
     pub(in crate::simulation::economy) fn offer(&self, member: u32) -> u32 {
-        self.offers + 2 * member
+        self.offers + comptime!(QuotePair::WORDS as u32) * member
     }
 
     fn mask(&self, rotation: u32, word: u32) -> u32 {
@@ -702,10 +713,15 @@ pub(in crate::simulation::economy) fn index_offer_prices(
         let quote = FirmQuotes::new(cells, firms).offer(member);
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                spatial[quote as usize] = offer_price(economy, seller, good_word(Good::Coal));
-                spatial[(quote + 1) as usize] = offer_price(economy, seller, good_word(Good::Wood));
+                spatial[offset_word(quote, QuotePair::PRIMARY)] =
+                    offer_price(economy, seller, good_word(Good::Coal));
+                spatial[offset_word(quote, QuotePair::SECONDARY)] =
+                    offer_price(economy, seller, good_word(Good::Wood));
             }
-            _ => spatial[quote as usize] = offer_price(economy, seller, parameters.traded_good()),
+            _ => {
+                spatial[offset_word(quote, QuotePair::PRIMARY)] =
+                    offer_price(economy, seller, parameters.traded_good())
+            }
         }
         member += CUBE_DIM;
     }
@@ -728,9 +744,9 @@ pub(in crate::simulation::economy) fn index_quote_masks(
                 let shifted = rotation + offset;
                 let member = select(shifted < firms, shifted, shifted - firms);
                 let quote = quotes.offer(member);
-                let mut available = spatial[quote as usize];
+                let mut available = spatial[offset_word(quote, QuotePair::PRIMARY)];
                 if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
-                    available |= spatial[(quote + 1) as usize];
+                    available |= spatial[offset_word(quote, QuotePair::SECONDARY)];
                 }
                 mask |= u32::cast_from(available > 0) << (sample % 32);
             }

@@ -13,11 +13,33 @@ pub(in crate::simulation) mod staple_households;
 mod staple_procurement;
 
 use super::parameters::MarketClockLayout;
-use crate::simulation::economy::*;
+use crate::simulation::economy::{
+    configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
+    *,
+};
+use crate::simulation::storage::rows::word_layout;
 use crate::simulation::system::{Kernel, LaunchShape};
 
 pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
     MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
+
+word_layout!(
+    pub(in crate::simulation) struct CheckoutClock {
+        cursor: u32 => CURSOR,
+        rotations: [u32; CHECKOUT_BATCH_ROUNDS] => ROTATIONS,
+    }
+);
+
+const CHECKOUT_CURSOR_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::CURSOR;
+
+#[cube]
+pub(in crate::simulation::economy) fn offset_word(base: u32, #[comptime] offset: usize) -> usize {
+    match offset {
+        0 => base as usize,
+        _ => (base + comptime!(offset as u32)) as usize,
+    }
+}
+const CHECKOUT_ROTATIONS_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::ROTATIONS;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum MarketStart {
@@ -101,10 +123,9 @@ fn start_market(
     let id = grid_position() as u32;
     if id == 0 {
         if comptime!(start == MarketStart::ContinueCheckout) {
-            let batch = comptime!(configuration::CHECKOUT_CLOCK_START);
-            let slot = clock[batch] as usize;
-            clock[ROTATION_CLOCK_WORD] = clock[batch + 1 + slot];
-            clock[batch] = slot as u32 + 1;
+            let slot = clock[CHECKOUT_CURSOR_WORD] as usize;
+            clock[ROTATION_CLOCK_WORD] = clock[CHECKOUT_ROTATIONS_WORD + slot];
+            clock[CHECKOUT_CURSOR_WORD] = slot as u32 + 1;
         } else {
             parameters.write_clock(clock, heating);
         }
