@@ -680,10 +680,9 @@ impl CohortPopulation {
                                 < u64::from(super::enterprise::EnterpriseState::Closed)
                         }),
             );
-            let farmers = if value(LandPlots) > 0 {
-                adults - owner
-            } else {
-                0
+            let farmers = match value(LandPlots) {
+                0 => 0,
+                _ => adults - owner,
             };
             let paid = value(Employed).min(adults - owner - farmers);
             let counts = [

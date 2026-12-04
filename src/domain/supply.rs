@@ -263,10 +263,9 @@ impl StartingProduction {
             store_ids: config.stores.iter().map(|site| site.firm).collect(),
             store_shelves: shelves(config.stores.len()),
             general_warehouses,
-            warehouse_shelves: shelves(if general_warehouses > 0 {
-                general_warehouses
-            } else {
-                config.distributors.len()
+            warehouse_shelves: shelves(match general_warehouses {
+                0 => config.distributors.len(),
+                count => count,
             }),
             capacities,
             daily,

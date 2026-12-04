@@ -154,9 +154,9 @@ impl Scenario {
         }
     }
     fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
-        match self.merchants.contains_key(&actor.identity) {
-            true => actor.capacity,
-            false => match self.production_site(good, actor.position) {
+        match self.merchants.get(&actor.identity) {
+            Some(_) => actor.capacity,
+            None => match self.production_site(good, actor.position) {
                 ProductionSite::ResourceMissing => 0,
                 ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
                     actor.capacity

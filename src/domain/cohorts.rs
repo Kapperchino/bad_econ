@@ -439,10 +439,9 @@ impl CohortLayout {
             state.set(
                 Field::Worker,
                 row,
-                if workers > 0 {
-                    row as u64
-                } else {
-                    u64::from(u32::MAX)
+                match workers {
+                    0 => u64::from(u32::MAX),
+                    _ => row as u64,
                 },
             );
         }

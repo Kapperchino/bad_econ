@@ -141,10 +141,9 @@ fn generated_totals(
     initial_employment: &employment::InitialEmployment,
     merchants: &BTreeMap<u64, enterprise::MerchantSite>,
 ) -> Result<InitialTotals> {
-    let cash_sources = if config.people.is_some() {
-        0
-    } else {
-        config.population_size()
+    let cash_sources = match config.people {
+        Some(_) => 0,
+        None => config.population_size(),
     };
     let household_cash =
         (1..=u64::from(cash_sources)).try_fold(0u128, |total, household| -> Result<u128> {

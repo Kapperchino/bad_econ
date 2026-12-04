@@ -62,13 +62,16 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                 .map(|good| {
                     let sold = opening.get(Field::inventory(good), index)
                         - trading.get(Field::inventory(good), index);
-                    let quotes = scenario.fields() - RetailAccount::FIELDS;
                     let price = match ActorKind::Firm(good) == actor.kind {
                         true => trading.get(Field::Price, index),
-                        false => {
-                            trading.values
-                                [(quotes + good as usize - 1) * trading.actors.len() + index]
-                        }
+                        false => trading.get(
+                            StateColumn::Retail {
+                                account: RetailAccount::Quote,
+                                good,
+                                fields: scenario.fields(),
+                            },
+                            index,
+                        ),
                     };
                     sold * price
                 })

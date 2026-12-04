@@ -56,7 +56,10 @@ impl Scenario {
             Experiment::Transport => 50,
             _ => 100,
         } * transport_scale;
-        config.demography.initial_household_members = if cohorts.is_some() { 1 } else { 3 };
+        config.demography.initial_household_members = match cohorts {
+            Some(_) => 1,
+            None => 3,
+        };
         config.household_production = enterprise::HouseholdProduction::industrial();
         config.firms = config.firms.max(3 * Good::COUNT as u32);
         config.capacity = 1000u32.max(households.div_ceil(100_000)).min(10_000);
