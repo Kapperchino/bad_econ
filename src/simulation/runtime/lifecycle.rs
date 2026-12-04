@@ -192,6 +192,7 @@ impl Simulation {
     ) -> Result<PhaseEvidence> {
         self.config.heating_per_person =
             crate::domain::calendar::Weather::on_day(self.day).heating_units_per_person;
+        economy::market::construction::refresh(self.gpu());
         self.demography.before(self.gpu(), phase, self.day)?;
         if let Phase::Observation = phase {
             self.management

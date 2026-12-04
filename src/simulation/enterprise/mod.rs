@@ -28,11 +28,62 @@ use crate::domain::{
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
+use crate::simulation::gpu::random::mix;
 use burn_wgpu::CubeTensor;
 use cubecl::{CubeDim, prelude::*};
 
 const FORM_HOUSEHOLD: u32 = 0x0100_0001;
 const SEPARATE_OWNER: u32 = 0x0100_0002;
+const FOUNDING_REVIEW_DAYS: u32 = 30;
+const FOUNDING_STREAM: u32 = 0x464f_554e;
+
+#[derive(CubeType)]
+struct FoundingInterest {
+    founders: u32,
+}
+
+#[cube]
+impl FoundingInterest {
+    fn new(economy: &EconomyView<'_>, household: u32, day: u32, per_mille: u32) -> Self {
+        let config = economy.ledger.config;
+        let pooled =
+            comptime!(config.cohorts == Feature::Enabled) && economy.actors.capacity(household) > 1;
+        let adults = select(
+            pooled,
+            economy.ledger.number(Field::YoungAdults, household)
+                + economy.ledger.number(Field::OlderAdults, household),
+            0u32,
+        );
+        let cycle = (day + household) / comptime!(FOUNDING_REVIEW_DAYS);
+        let salt =
+            mix(household ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
+        let mut drawn = 0u32;
+        for adult in 0..adults {
+            let draw = (u64::cast_from(mix(adult ^ salt)) * 1000u64) >> 32u64;
+            drawn += u32::cast_from(draw < u64::cast_from(per_mille));
+        }
+        let individual = u32::cast_from(
+            economy.actors.entrepreneurial_interest(household)
+                == comptime!(EntrepreneurialInterest::Interested as u32),
+        );
+        FoundingInterest {
+            founders: min(
+                select(pooled, drawn, individual),
+                comptime!(FOUNDING_REVIEW_DAYS),
+            ),
+        }
+    }
+
+    fn interested(&self) -> bool {
+        self.founders > 0
+    }
+
+    fn reviews(&self, household: u32, day: u32) -> bool {
+        (day + household) % comptime!(FOUNDING_REVIEW_DAYS) * self.founders
+            % comptime!(FOUNDING_REVIEW_DAYS)
+            < self.founders
+    }
+}
 
 #[cube]
 pub(in crate::simulation) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
@@ -52,6 +103,7 @@ struct ProposalInput {
     output: Box<[u32]>,
     records: RecordCountBuffers,
     day: u32,
+    entrepreneurship: u32,
     #[cube(comptime)]
     quote_mode: opportunities::EntryQuoteMode,
 }
@@ -104,6 +156,7 @@ impl GpuPass<ProposalInput> for ProposeEnterprises {
             &input.records.scratch,
             &mut input.output,
             input.day,
+            input.entrepreneurship,
             comptime!(input.quote_mode),
         );
         ProposedRecord {
@@ -124,6 +177,7 @@ fn requests(
     quotes: &[u32],
     output: &mut [u32],
     day: u32,
+    entrepreneurship: u32,
     #[comptime] quote_mode: opportunities::EntryQuoteMode,
 ) -> u32 {
     let config = economy.ledger.config;
@@ -143,21 +197,21 @@ fn requests(
         let invested = economy.ledger.value(Field::InvestmentFirm, actor);
         let living = economy.ledger.value(Field::LivingMembers, actor);
         let people = founder_shares(&*economy, actor);
+        let interest = FoundingInterest::new(&*economy, actor, day, entrepreneurship);
         let capital = divide(cash, people);
         let pending_investment =
             comptime!(config.cohorts == Feature::Enabled) && target.extract(0usize) >> 24 == 7;
         let eligible = !pending_investment
             && comptime!(config.home_mode == Feature::Enabled)
             && household
-            && (economy.actors.entrepreneurial_interest(actor)
-                == comptime!(EntrepreneurialInterest::Interested as u32)
+            && (interest.interested()
                 || (comptime!(config.cohorts == Feature::Enabled) && !equal(target, zero())))
             && !equal(living, zero())
             && equal(invested, zero())
             && equal(arrears, zero())
             && !lt(capital, ticks(10_000, 0));
         let mut proposal = 0;
-        let review = !equal(target, zero()) || (day + actor) % 30 == 0;
+        let review = !equal(target, zero()) || interest.reviews(actor, day);
         if eligible && review {
             proposal = opportunities::discover(economy, spatial, quotes, actor, day, quote_mode);
             let source = select(proposal >> 24 == 8, (proposal & 0x00ffffff) - 1, actor);
@@ -334,6 +388,12 @@ fn propose_quotes(
     day: u32,
     quote_mode: opportunities::EntryQuoteMode,
 ) {
+    crate::simulation::economy::market::construction::refresh(DeviceEconomy {
+        device,
+        state,
+        actors,
+        config,
+    });
     let cube_count = device.count(records.requests.meta.num_elements());
     let input = || ProposalInputLaunch {
         state: state.buffer_arg(),
@@ -347,6 +407,7 @@ fn propose_quotes(
             scan: super::parallel::ScanMode::new(device),
         },
         day,
+        entrepreneurship: config.entrepreneurship,
         quote_mode,
     };
     EntryQuotes::launch(

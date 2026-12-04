@@ -286,12 +286,9 @@ pub(in crate::simulation) fn discover(
     let members = crate::simulation::enterprise::founder_shares(&*economy, owner);
     let investment = divide(divide(cash, members), 2);
     let wage = config.starting_wage;
-    let construction = ticks(
-        comptime!(
-            crate::domain::property::CONSTRUCTION_WORK_PER_PLOT
-                * Good::Construction.initial_price()
-        ),
-        0,
+    let construction = crate::simulation::economy::market::construction::cost(
+        config,
+        comptime!(crate::domain::property::CONSTRUCTION_WORK_PER_PLOT),
     );
     let mut selected = 0;
     let mut best = zero();
@@ -342,7 +339,12 @@ pub(in crate::simulation) fn discover(
                         ticks(config.firm_rent, 0),
                     )
                     .value;
-                    let revenue = times32(output, price);
+                    let supply = times32(
+                        economy.actors.capacity(source),
+                        economy.ledger.number(Field::OutputTicks, source),
+                    );
+                    let unserved = positive(economy.ledger.value(Field::Demand, source), supply);
+                    let revenue = times(minimum(unserved, ticks(output, 0)), price).value;
                     let margin = minus(revenue, minimum(revenue, cost));
                     let needed = plus(
                         times(cost, config.coverage + config.ring).value,

@@ -293,9 +293,12 @@ impl Network {
             routes: tables.routes,
             route_index: tables.index as u32,
             route_rows: tables.rows as u32,
-            quotes: device.empty(
-                (4 * stations.len() * stations.len() * scenario.ring() + stations.len()).max(1),
-            ),
+            quotes: device.tensor(&vec![
+                0;
+                (4 * stations.len() * stations.len() * scenario.ring()
+                    + stations.len())
+                .max(1)
+            ]),
             regions: device.tensor(&topology.regions),
             segment_regions: device.tensor(&topology.segment_regions),
             region_count: geography.regions.len() as u32,

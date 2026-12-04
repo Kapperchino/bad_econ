@@ -81,6 +81,42 @@ fn pricing_config() -> Result<ScenarioConfig> {
 }
 
 #[test]
+fn sold_out_sellers_keep_their_demand_forecast_while_unsold_stock_lowers_it_on_gpu() -> Result<()> {
+    #[derive(Clone, Copy, Debug)]
+    enum Shelf {
+        SoldOut,
+        Unsold,
+    }
+
+    for shelf in [Shelf::SoldOut, Shelf::Unsold] {
+        let mut config = pricing_config()?;
+        config.forecast_weight = Scenario::baseline(1, 42, Experiment::Concentrated)?
+            .config()
+            .forecast_weight;
+        config.population.as_mut().unwrap().firms[2].inventories = match shelf {
+            Shelf::SoldOut => [0; Good::COUNT],
+            Shelf::Unsold => Good::food([0, 0, 1000]),
+        };
+        let scenario = Scenario::new(config)?;
+        let bakery = scenario.index_of(4).unwrap();
+        let mut initial = scenario.initial()?;
+        initial.set(Field::Demand, bakery, 100);
+        let mut simulation = Simulation::from_checkpoint(
+            Checkpoint::new(&scenario, &initial)?,
+            support::device(64)?,
+        )?;
+        simulation.advance()?;
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::Sales, bakery), 0, "{shelf:?}");
+        match shelf {
+            Shelf::SoldOut => assert_eq!(state.get(Field::Demand, bakery), 100),
+            Shelf::Unsold => assert!(state.get(Field::Demand, bakery) < 100),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.search_radius = 100;

@@ -179,13 +179,21 @@ fn proposal_and_decision_kernels_match_independent_policy_formulas() -> Result<(
         simulation.phase(Phase::AccountsDecisions, Trace::Record)?;
         let after = simulation.download()?;
         for firm in scenario.config().households as usize..scenario.actors() {
-            let demand = arithmetic::forecast(
+            let forecast = arithmetic::forecast(
                 before.get(Field::Demand, firm),
                 before.get(Field::Sales, firm),
                 before.get(Field::Unfilled, firm),
                 u64::from(scenario.config().forecast_weight),
             )?;
             let good = Good::from_index(before.actors.at(firm).kind)?;
+            let unsold = before
+                .get(Field::inventory(good), firm)
+                .saturating_sub(before.get(Field::FinishedToday, firm));
+            let demand = match (good, unsold) {
+                (Good::Construction, _) => forecast,
+                (_, 0) => forecast.max(before.get(Field::Demand, firm)),
+                _ => forecast,
+            };
             let daily = match good {
                 Good::Grain | Good::Flour | Good::Bread => (u128::from(demand) * 5).div_ceil(4),
                 _ => u128::from(demand),

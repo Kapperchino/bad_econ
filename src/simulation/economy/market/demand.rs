@@ -179,8 +179,13 @@ impl PurchaseRequest {
             }
             order.search = order.search && !equal(order.wanted, zero());
             if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
-                order.purchasing_power =
-                    enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
+                let policy = enterprises::FirmPolicy::new(id, control);
+                order.purchasing_power = match comptime!(parameters.market) {
+                    MarketFlag::Input(InputMarket::Construction) => {
+                        policy.construction_budget(&*economy)
+                    }
+                    _ => policy.purchasing_power(&*economy),
+                };
             }
             if !kind.is(comptime!(ActorKind::Household)) {
                 order.purchasing_power = positive(

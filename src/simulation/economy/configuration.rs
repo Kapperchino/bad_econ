@@ -7,7 +7,8 @@ use crate::simulation::{
 use cubecl::prelude::*;
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
-const OPENING_PRICE_WORDS: usize = Good::COUNT.next_multiple_of(4);
+const CONSTRUCTION_QUOTE_WORD: usize = Good::COUNT;
+const OPENING_PRICE_WORDS: usize = (CONSTRUCTION_QUOTE_WORD + 1).next_multiple_of(4);
 pub(in crate::simulation) const CHECKOUT_BATCH_ROUNDS: usize = 8;
 pub(in crate::simulation) const CHECKOUT_CLOCK_START: usize = Good::COUNT + 5;
 pub(super) const HARVEST_CALENDAR_START: usize = CHECKOUT_CLOCK_START + 1 + CHECKOUT_BATCH_ROUNDS;
@@ -173,7 +174,7 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub cohorts: Feature,
     pub home: HomeProduction,
-    opening_prices_and_rings: Box<[Atomic<u32>]>,
+    prices_and_rings: Box<[Atomic<u32>]>,
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
@@ -290,7 +291,19 @@ impl EconomyConfig {
     }
 
     pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
-        self.opening_prices_and_rings[good as usize].load()
+        self.prices_and_rings[good as usize].load()
+    }
+
+    pub(in crate::simulation::economy) fn construction_quote(&self) -> u32 {
+        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].load()
+    }
+
+    pub(in crate::simulation::economy) fn clear_construction_quote(&self) {
+        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].store(u32::MAX);
+    }
+
+    pub(in crate::simulation::economy) fn post_construction_quote(&self, price: u32) {
+        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].fetch_min(price);
     }
 
     pub(in crate::simulation::economy) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
@@ -299,9 +312,9 @@ impl EconomyConfig {
 
     pub(in crate::simulation::economy) fn ring_goods(&self, actor: u32) -> u32 {
         match comptime!(self.ring_occupancy_mode) {
-            Feature::Enabled => self.opening_prices_and_rings
-                [comptime!(OPENING_PRICE_WORDS) + actor as usize]
-                .load(),
+            Feature::Enabled => {
+                self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize].load()
+            }
             Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
         }
     }
@@ -309,8 +322,7 @@ impl EconomyConfig {
     pub(in crate::simulation::economy) fn mark_ring_occupancy(&self, actor: u32, good: u32) {
         if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
             let bit = 1u32 << good;
-            let mask =
-                &self.opening_prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize];
+            let mask = &self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize];
             if mask.load() & bit == 0 {
                 mask.fetch_or(bit);
             }
@@ -330,6 +342,7 @@ impl MarketOpening {
         for (price, good) in prices.iter_mut().zip(Good::ALL) {
             *price = scenario.initial_price(good);
         }
+        prices[CONSTRUCTION_QUOTE_WORD] = u32::MAX;
         Self::Prices(device.tensor(&prices))
     }
 
@@ -381,6 +394,7 @@ pub struct Configuration {
     pub search_radius: u32,
     pub map_size: u32,
     pub checkout_seed: u32,
+    pub entrepreneurship: u32,
     pub commute_speed: u32,
     pub shipment_speed: u32,
     pub railway: railway::Network,
@@ -901,6 +915,7 @@ impl Configuration {
             search_radius: config.search_radius,
             map_size: config.map_size,
             checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
+            entrepreneurship: config.entrepreneurship.interested_per_mille,
             commute_speed: config.commute_speed,
             shipment_speed: config.shipment_speed,
             railway,
@@ -1089,7 +1104,7 @@ impl Configuration {
             economy: self.economy,
             cohorts: self.cohorts,
             home: self.home.launch(),
-            opening_prices_and_rings: self.market_opening.buffer().buffer_arg(),
+            prices_and_rings: self.market_opening.buffer().buffer_arg(),
             market_table: self.market_table.buffer_arg(),
             commercial_networks: self.commercial_networks,
             wholesale_layout: self.wholesale_layout,

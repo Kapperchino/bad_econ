@@ -150,6 +150,19 @@ fn base(config: &EconomyConfig) -> usize {
         + (ceildiv(firms, 256) * 256) as usize * comptime!(crate::domain::wholesale::QUOTE_WORDS)
 }
 
+#[cfg(test)]
+pub(in crate::simulation) fn market_good_word(
+    config: &crate::simulation::economy::configuration::Configuration,
+) -> usize {
+    let firms = (config.actors - config.first_firm) as usize;
+    crate::domain::wholesale::TRIP_FARES
+        + 1
+        + REGIONS * REGIONS
+        + config.search_radius as usize
+        + firms.next_multiple_of(256) * crate::domain::wholesale::QUOTE_WORDS
+        + MARKET_GOOD
+}
+
 pub(in crate::simulation) fn applies(
     networks: CommercialNetworks,
     market: crate::domain::Market,

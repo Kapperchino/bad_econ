@@ -120,10 +120,7 @@ pub(in crate::simulation::economy) fn expand(
             economy.ledger.value(Field::Cash, firm),
             plus(
                 economy.ledger.value(Field::OperatingReserve, firm),
-                ticks(
-                    comptime!(CONSTRUCTION_WORK_PER_PLOT * Good::Construction.initial_price()),
-                    0,
-                ),
+                market::construction::cost(config, comptime!(CONSTRUCTION_WORK_PER_PLOT)),
             )
             .record(control),
         );
@@ -330,15 +327,31 @@ impl<'a> FirmPolicy<'a> {
         let arrears = economy.ledger.value(Field::RentArrears, firm);
         let current = equal(arrears, zero());
         let funded = current && !lt(cash, plus(payroll, ticks(config.firm_rent, 0)).value);
+        let financed = current
+            && !lt(
+                cash,
+                plus(
+                    market::construction::cost(
+                        config,
+                        economy.ledger.number(Field::ConstructionRemaining, firm),
+                    ),
+                    ticks(config.firm_rent, 0),
+                )
+                .value,
+            );
         let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
-        let viable = match u32::cast_from(pricing::merchant(&economy.ledger, firm)) {
+        let established = match u32::cast_from(pricing::merchant(&economy.ledger, firm)) {
             1 => {
-                status == comptime!(EnterpriseState::Forming as u32)
-                    || (good == comptime!(Good::Grain as u32) && funded)
+                (good == comptime!(Good::Grain as u32) && funded)
                     || self.retail_viable(&economy.ledger)
             }
             _ => sales || funded || carrying,
         };
+        let viable = select(
+            status == comptime!(EnterpriseState::Forming as u32),
+            financed,
+            established,
+        );
         let inactive = economy.ledger.number(Field::IdleDays, firm);
         let days = select(viable && current, 0, min(inactive + 1, 365));
         let funded_state = select(
@@ -493,9 +506,9 @@ impl<'a> FirmPolicy<'a> {
                 packets.extract(LOW_WORD),
             )
             .record(control);
-            let construction = times32(
+            let construction = market::construction::cost(
+                config,
                 economy.ledger.number(Field::ConstructionRemaining, firm),
-                comptime!(Good::Construction.initial_price()),
             );
             let reserve = plus(
                 plus(reserve, construction).record(control),
@@ -507,6 +520,18 @@ impl<'a> FirmPolicy<'a> {
     }
 
     pub fn purchasing_power(&self, economy: &EconomyView<'_>) -> Ticks {
+        positive(
+            self.construction_budget(economy),
+            market::construction::cost(
+                economy.ledger.config,
+                economy
+                    .ledger
+                    .number(Field::ConstructionRemaining, self.firm),
+            ),
+        )
+    }
+
+    pub fn construction_budget(&self, economy: &EconomyView<'_>) -> Ticks {
         let control = self.control;
         let firm = self.firm;
         let config = economy.ledger.config;
