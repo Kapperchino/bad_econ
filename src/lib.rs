@@ -3,12 +3,12 @@ macro_rules! enumerated {
     (
         $(#[$meta:meta])*
         $vis:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident),+ $(,)?
+            $($(#[$variant_meta:meta])* $variant:ident $(= $value:expr)?),+ $(,)?
         }
     ) => {
         $(#[$meta])*
         $vis enum $name {
-            $($(#[$variant_meta])* $variant),+
+            $($(#[$variant_meta])* $variant $(= $value)?),+
         }
 
         impl $name {

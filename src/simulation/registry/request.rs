@@ -2,41 +2,27 @@ use crate::domain::Good;
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::simulation) enum RequestKind {
-    Produce = 0,
-    Household = 1,
-    Move = 2,
-    Arrive = 3,
-    Close = 4,
-    Estate = 5,
-    Expand = 6,
-    Invest = 7,
-    ProducerEntry = 8,
-    DistributorEntry = 9,
-    WageDependency = 10,
-    Purchase = 11,
-    StoreEntry = 12,
+enumerated! {
+    #[repr(u32)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(in crate::simulation) enum RequestKind {
+        Produce = 0,
+        Household = 1,
+        Move = 2,
+        Arrive = 3,
+        Close = 4,
+        Estate = 5,
+        Expand = 6,
+        Invest = 7,
+        ProducerEntry = 8,
+        DistributorEntry = 9,
+        WageDependency = 10,
+        Purchase = 11,
+        StoreEntry = 12,
+    }
 }
 
 impl RequestKind {
-    pub const ALL: [Self; 13] = [
-        Self::Produce,
-        Self::Household,
-        Self::Move,
-        Self::Arrive,
-        Self::Close,
-        Self::Estate,
-        Self::Expand,
-        Self::Invest,
-        Self::ProducerEntry,
-        Self::DistributorEntry,
-        Self::WageDependency,
-        Self::Purchase,
-        Self::StoreEntry,
-    ];
-
     pub const fn code(self) -> u32 {
         self as u32
     }

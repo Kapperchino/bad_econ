@@ -77,16 +77,14 @@ impl SpatialGrid {
     }
 }
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SpatialSegment {
-    Sellers = 0,
-    Actors = 1,
-    Firms = 2,
-}
-
-impl SpatialSegment {
-    pub const ALL: [Self; 3] = [Self::Sellers, Self::Actors, Self::Firms];
+enumerated! {
+    #[repr(u32)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum SpatialSegment {
+        Sellers = 0,
+        Actors = 1,
+        Firms = 2,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

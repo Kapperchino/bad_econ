@@ -13,16 +13,16 @@ const ROLES: [EnterpriseModel; 3] = EnterpriseModel::ALL;
 const STATES: usize = EnterpriseState::ALL.len();
 const PRIMARY_GOODS: [&str; 4] = ["Other", "Grain", "Flour", "Bread"];
 
-#[derive(Debug, Clone, Copy)]
-enum HouseholdStockGroup {
-    LivingLanded,
-    LivingLandless,
-    Empty,
+enumerated! {
+    #[derive(Debug, Clone, Copy)]
+    enum HouseholdStockGroup {
+        LivingLanded,
+        LivingLandless,
+        Empty,
+    }
 }
 
 impl HouseholdStockGroup {
-    const ALL: [Self; 3] = [Self::LivingLanded, Self::LivingLandless, Self::Empty];
-
     fn new(members: u64, plots: u64) -> Self {
         match (members, plots) {
             (0, _) => Self::Empty,

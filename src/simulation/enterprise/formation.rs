@@ -202,15 +202,15 @@ pub(in crate::simulation) fn form_households(
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AdultCohort {
-    Young,
-    Older,
+enumerated! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AdultCohort {
+        Young,
+        Older,
+    }
 }
 
 impl AdultCohort {
-    const ALL: [Self; 2] = [Self::Young, Self::Older];
-
     fn members(self) -> Field {
         match self {
             Self::Young => Field::YoungAdults,

@@ -94,17 +94,17 @@ enum BatchRole {
     Outside,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BatchPlan {
-    Input,
-    Rounds,
-    Consumer,
-    Fuel,
+enumerated! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BatchPlan {
+        Input,
+        Rounds,
+        Consumer,
+        Fuel,
+    }
 }
 
 impl BatchPlan {
-    const ALL: [Self; 4] = [Self::Input, Self::Rounds, Self::Consumer, Self::Fuel];
-
     fn market(self, good: Good) -> Market {
         match self {
             Self::Input | Self::Rounds => Market::Input(good),

@@ -65,30 +65,22 @@ const _: () = assert!(
         && DispatchSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_DISPATCH_WORDS
 );
 
-#[derive(Clone, Copy)]
-enum DispatchSlot {
-    Resource,
-    Initialize,
-    Booking,
-    BlockSort,
-    RetryResource,
-    ClaimActive,
-    ClaimResource,
-    MergeSort,
+enumerated! {
+    #[derive(Clone, Copy)]
+    enum DispatchSlot {
+        Resource,
+        Initialize,
+        Booking,
+        BlockSort,
+        RetryResource,
+        ClaimActive,
+        ClaimResource,
+        MergeSort,
+    }
 }
 
 impl DispatchSlot {
     const WORDS: usize = 3;
-    const ALL: [Self; 8] = [
-        Self::Resource,
-        Self::Initialize,
-        Self::Booking,
-        Self::BlockSort,
-        Self::RetryResource,
-        Self::ClaimActive,
-        Self::ClaimResource,
-        Self::MergeSort,
-    ];
 
     const fn word(self) -> usize {
         self as usize * Self::WORDS
