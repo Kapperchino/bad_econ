@@ -116,11 +116,57 @@ pub(super) fn list_offers(input: &mut SearchInput, #[comptime] listing: OfferLis
     }
 }
 
-#[derive(CubeType)]
-struct Pickup {
+#[derive(CubeType, Clone, Copy)]
+struct Choice {
     member: u32,
     trip: u32,
+    best: u32,
+    rank: u32,
+}
+
+#[cube]
+impl Choice {
+    fn new(stores: u32) -> Self {
+        Choice {
+            member: NO_ACTOR,
+            trip: 0,
+            best: max_word(),
+            rank: stores,
+        }
+    }
+
+    fn consider(&mut self, member: u32, trip: u32, quote: u32, rotated: u32) {
+        if quote < self.best || (quote == self.best && rotated < self.rank) {
+            self.member = member;
+            self.trip = trip;
+            self.best = quote;
+            self.rank = rotated;
+        }
+    }
+
+    fn settled(&self, cursor: u32, quote: u32) -> bool {
+        (self.member != NO_ACTOR && self.member >= cursor) || quote > self.best
+    }
+}
+
+#[derive(CubeType)]
+struct Pickup {
+    known: Choice,
+    any: Choice,
     seen: bool,
+}
+
+#[cube]
+impl Pickup {
+    fn preferred(&self) -> Choice {
+        let known = self.known.member != NO_ACTOR;
+        Choice {
+            member: select(known, self.known.member, self.any.member),
+            trip: select(known, self.known.trip, self.any.trip),
+            best: select(known, self.known.best, self.any.best),
+            rank: select(known, self.known.rank, self.any.rank),
+        }
+    }
 }
 
 #[cube]
@@ -129,6 +175,7 @@ fn cheapest(
     location: &BuyerLocation,
     buyer: u32,
     budget: Ticks,
+    knowledge: &ShopKnowledge,
     #[comptime] list: BreadList,
 ) -> Pickup {
     let actors = input.config.actors;
@@ -137,16 +184,15 @@ fn cheapest(
     let shops = Columns::<ShopColumn>::new(&input.searches, actors);
     let count = lists.get(BreadColumn::Counts, comptime!(list.count().row()));
     let cursor = (input.parameters.settlement_rotation + buyer) % max(stores, 1);
-    let mut best = max_word();
-    let mut rank = stores;
     let mut pickup = Pickup {
-        member: NO_ACTOR,
-        trip: 0,
+        known: Choice::new(stores),
+        any: Choice::new(stores),
         seen: false,
     };
     let mut i = 0u32;
     while i < count {
         let member = lists.get(comptime!(list.column()), i);
+        let seller = input.spatial[(2 + member) as usize];
         let quote = index::Supply::load(&input.scratch, member).quote;
         let x = shops.get(ShopColumn::X, member);
         let y = shops.get(ShopColumn::Y, member);
@@ -155,21 +201,18 @@ fn cheapest(
         pickup.seen |= reachable;
         let affordable = !lt(budget, ticks(quote, 0));
         let rotated = select(member >= cursor, member - cursor, member + stores - cursor);
-        if reachable
-            && affordable
-            && quote > 0
-            && input.spatial[(2 + member) as usize] != buyer
-            && (quote < best || (quote == best && rotated < rank))
-        {
-            pickup.member = member;
-            pickup.trip = trip;
-            best = quote;
-            rank = rotated;
+        let eligible = reachable && affordable && quote > 0 && seller != buyer;
+        if eligible {
+            pickup.any.consider(member, trip, quote, rotated);
         }
-        let tie_settled = pickup.member != NO_ACTOR && pickup.member >= cursor;
-        let done = tie_settled
-            || quote > best
-            || (!affordable && (pickup.seen || comptime!(list == BreadList::Empty)));
+        if eligible && comptime!(list == BreadList::Stocked) && knowledge.knows(seller) {
+            pickup.known.consider(member, trip, quote, rotated);
+        }
+        let settled = match comptime!(list) {
+            BreadList::Stocked => pickup.known.settled(cursor, quote),
+            BreadList::Empty => pickup.any.settled(cursor, quote),
+        };
+        let done = settled || (!affordable && (pickup.seen || comptime!(list == BreadList::Empty)));
         i = select(done, count, i + 1);
     }
     pickup
@@ -196,14 +239,18 @@ pub(super) fn search(input: &mut SearchInput) {
 #[cube]
 fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketProposal {
     let location = BuyerLocation::new(&ActorTable::new(&input.actors), &input.config, buyer);
-    let mut pickup = cheapest(
+    let regular = Ledger::new(&mut input.state, &input.config).number(Field::BreadShop, buyer);
+    let knowledge = ShopKnowledge::new(&input.config, &input.parameters, regular, buyer);
+    let found = cheapest(
         &*input,
         &location,
         buyer,
         demand.purchasing_power,
+        &knowledge,
         comptime!(BreadList::Stocked),
     );
-    let seen_supply = pickup.seen;
+    let seen_supply = found.seen;
+    let mut pickup = found.preferred();
     let mut proposal = MarketProposal::none();
     let stocked = pickup.member != NO_ACTOR;
     if !stocked {
@@ -212,10 +259,11 @@ fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketPr
             &location,
             buyer,
             demand.purchasing_power,
+            &knowledge,
             comptime!(BreadList::Empty),
         );
-        pickup.member = empty.member;
-        pickup.trip = empty.trip;
+        pickup.member = empty.any.member;
+        pickup.trip = empty.any.trip;
     }
     if pickup.member != NO_ACTOR {
         let supply = index::Supply::load(&input.scratch, pickup.member);

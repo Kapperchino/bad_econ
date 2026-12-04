@@ -1,5 +1,10 @@
 use super::*;
 
+#[cube]
+fn row_cell(row: u32, node: u32) -> usize {
+    (row + node * RouteCell::WORDS as u32) as usize
+}
+
 #[derive(CubeType, Clone, Copy)]
 struct RouteCandidate {
     node: u32,
@@ -56,8 +61,7 @@ impl RailNetwork {
             let firm = self.company(owner, CompanyRecord::FIRM);
             let operating = levels.number(firm);
             let cached = self.companies[cache.operating(owner)];
-            affected = cached != operating
-                && self.access_rights[(carrier * companies + owner) as usize] > 0;
+            affected = cached != operating && self.shares_track(carrier, owner);
             owner += CUBE_DIM;
         }
         let changed =
@@ -116,9 +120,7 @@ impl RailNetwork {
         match comptime!(self.indexing) {
             RouteIndexing::Indexed => {
                 if invocation < self.route_rows {
-                    pair = self.station_companies[(self.route_index
-                        + self.nodes * self.company_count
-                        + invocation) as usize];
+                    pair = self.indexed_pair(invocation);
                 }
             }
             RouteIndexing::Dense => (),
@@ -134,7 +136,7 @@ impl RailNetwork {
     }
 
     fn reset_route(&mut self, row: u32, node: u32, origin: u32) {
-        let cell = (row + node * RouteCell::WORDS as u32) as usize;
+        let cell = row_cell(row, node);
         self.routes[cell + RouteCell::DISTANCE] = select(node == origin, 0, UNREACHABLE);
         self.routes[cell + RouteCell::EDGE] = u32::MAX;
         self.routes[cell + RouteCell::CARRIER] = ROAD;
@@ -144,8 +146,7 @@ impl RailNetwork {
     }
 
     fn settle_route(&mut self, row: u32, node: u32) {
-        self.routes[(row + node * RouteCell::WORDS as u32 + RouteCell::SETTLED as u32) as usize] =
-            1;
+        self.routes[row_cell(row, node) + RouteCell::SETTLED] = 1;
     }
 
     fn relax_route(
@@ -162,12 +163,12 @@ impl RailNetwork {
         let owner = self.segment(edge, SegmentRecord::OWNER);
         let firm = self.company(owner, CompanyRecord::FIRM);
         let operating = levels.number(firm);
-        let connected = self.access_rights[(carrier * self.company_count + owner) as usize] > 0
+        let connected = self.shares_track(carrier, owner)
             && (from == nearest.node || to == nearest.node)
             && self.segment(edge, SegmentRecord::ORDINAL) < operating
             && (nearest.node != origin || owner == carrier);
         let target = select(from == nearest.node, to, from);
-        let destination = (row + target * RouteCell::WORDS as u32) as usize;
+        let destination = row_cell(row, target);
         let distance = nearest.distance + self.segment(edge, SegmentRecord::LENGTH);
         let foreign_owner = self.foreign_owner(owner, carrier);
         let foreign =
@@ -185,7 +186,7 @@ impl RailNetwork {
     }
 
     fn finish_route(&mut self, row: u32, node: u32, origin: u32, carrier: u32) {
-        let cell = (row + node * RouteCell::WORDS as u32) as usize;
+        let cell = row_cell(row, node);
         if self.routes[cell + RouteCell::CARRIER] < self.company_count {
             let traversal = FreightRoute {
                 days: 0,
@@ -219,11 +220,7 @@ impl RailNetwork {
             while remaining > 0 {
                 let mut nearest = RouteCandidate::none(nodes);
                 for node in 0..nodes {
-                    nearest.consider(
-                        &self.routes,
-                        (row + node * RouteCell::WORDS as u32) as usize,
-                        node,
-                    );
+                    nearest.consider(&self.routes, row_cell(row, node), node);
                 }
                 remaining = select(nearest.node < nodes, remaining - 1, 0);
                 if nearest.node < nodes {
@@ -264,11 +261,7 @@ impl RailNetwork {
                 let mut candidate = RouteCandidate::none(nodes);
                 let mut node = lane;
                 while node < nodes {
-                    candidate.consider(
-                        &self.routes,
-                        (row + node * RouteCell::WORDS as u32) as usize,
-                        node,
-                    );
+                    candidate.consider(&self.routes, row_cell(row, node), node);
                     node += comptime!(ROUTE_PLANE);
                 }
                 let nearest = candidate.plane_nearest();

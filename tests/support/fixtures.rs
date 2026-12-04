@@ -91,6 +91,7 @@ impl ScenarioFixture {
             rest_recovery: PerMille::ZERO,
             wage_increment: 0,
             price_response: PerMille::ZERO,
+            ..BehaviorPolicy::default()
         };
         self
     }

@@ -1,4 +1,7 @@
-use super::{ScratchRegion, scratch_slot};
+use super::{ScratchRegion, parameters::EconomyParameters, scratch_slot};
+use crate::domain::Field;
+use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -13,12 +16,53 @@ pub(in crate::simulation::economy) const INPUT_SLOTS: u32 = 2;
 
 #[cube]
 pub(in crate::simulation::economy) fn input_good_field(slot: u32) -> u32 {
-    comptime!(crate::domain::Field::FirstInput as u32) + slot
+    field_word(Field::FirstInput) + slot
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn input_cost_field(slot: u32) -> u32 {
-    comptime!(crate::domain::Field::FirstInputCost as u32) + slot
+    field_word(Field::FirstInputCost) + slot
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct InputGoods {
+    pub first: u32,
+    pub second: u32,
+}
+
+#[cube]
+impl InputGoods {
+    pub(in crate::simulation::economy) fn load(ledger: &Ledger<'_>, peer: u32) -> InputGoods {
+        InputGoods {
+            first: ledger.number(Field::FirstInput, peer),
+            second: ledger.number(Field::SecondInput, peer),
+        }
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct SortedOrders {
+    source: u32,
+    count: u32,
+}
+
+#[cube]
+impl SortedOrders {
+    pub(in crate::simulation::economy) fn new(source: u32, count: u32) -> SortedOrders {
+        SortedOrders { source, count }
+    }
+
+    pub(in crate::simulation::economy) fn of(parameters: &EconomyParameters) -> SortedOrders {
+        SortedOrders::new(parameters.sort_source, parameters.count)
+    }
+
+    pub(in crate::simulation::economy) fn peer(&self, position: u32) -> usize {
+        (self.source + position) as usize
+    }
+
+    pub(in crate::simulation::economy) fn buyer(&self, position: u32) -> usize {
+        (self.source + self.count + position) as usize
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -41,7 +85,7 @@ impl JobRange {
         JobRange {
             start,
             length,
-            peer: scratch[(source + start) as usize],
+            peer: scratch[SortedOrders::new(source, count).peer(start)],
         }
     }
 

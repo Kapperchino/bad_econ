@@ -51,25 +51,47 @@ impl FreightRequest {
         let mut destination = 0u32;
         let mut access_days = 0u32;
         if config.railway.has_routes() {
-            origin = config
-                .railway
-                .station_access(seller, StationAccess::STATION);
-            destination = config.railway.station_access(buyer, StationAccess::STATION);
-            access_days = ceildiv(
+            let stations = FreightRequest::between_stations(
+                config,
+                animal_days,
+                buyer,
+                seller,
                 config
                     .railway
-                    .station_access(seller, StationAccess::DISTANCE)
-                    + config
-                        .railway
-                        .station_access(buyer, StationAccess::DISTANCE),
-                config.shipment_speed,
+                    .station_access(buyer, StationAccess::DISTANCE),
             );
+            origin = stations.origin;
+            destination = stations.destination;
+            access_days = stations.access_days;
         }
         FreightRequest {
             animal_days,
             origin,
             destination,
             access_days,
+        }
+    }
+
+    fn between_stations(
+        config: &EconomyConfig,
+        animal_days: u32,
+        buyer: u32,
+        seller: u32,
+        buyer_access: u32,
+    ) -> Self {
+        FreightRequest {
+            animal_days,
+            origin: config
+                .railway
+                .station_access(seller, StationAccess::STATION),
+            destination: config.railway.station_access(buyer, StationAccess::STATION),
+            access_days: ceildiv(
+                config
+                    .railway
+                    .station_access(seller, StationAccess::DISTANCE)
+                    + buyer_access,
+                config.shipment_speed,
+            ),
         }
     }
 
@@ -212,7 +234,7 @@ impl RouteCursor {
 
     pub(super) fn record(&self, network: &RailNetwork, entry: u32) -> u32 {
         let offset = select(self.reverse, self.length - entry - 1, entry);
-        network.segment_regions[(self.start + offset) as usize]
+        network.segment_region(self.start + offset)
     }
 }
 
@@ -338,22 +360,13 @@ impl DeliveryRequest {
     }
 
     fn freight(&self, config: &EconomyConfig, road_days: u32) -> FreightRequest {
-        FreightRequest {
-            animal_days: road_days,
-            origin: config
-                .railway
-                .station_access(self.seller, StationAccess::STATION),
-            destination: config
-                .railway
-                .station_access(self.buyer, StationAccess::STATION),
-            access_days: ceildiv(
-                config
-                    .railway
-                    .station_access(self.seller, StationAccess::DISTANCE)
-                    + self.buyer_access,
-                config.shipment_speed,
-            ),
-        }
+        FreightRequest::between_stations(
+            config,
+            road_days,
+            self.buyer,
+            self.seller,
+            self.buyer_access,
+        )
     }
 
     pub(in crate::simulation::economy) fn may_book(&self, config: &EconomyConfig) -> bool {
@@ -420,7 +433,6 @@ impl RailNetwork {
     pub(super) fn refresh_inbound(&mut self, ring: u32) {
         let destination = ABSOLUTE_POS as u32;
         let nodes = self.nodes;
-        let table = nodes * nodes * ring;
         if destination < nodes && self.quotes_stale() {
             let mut origin = 0u32;
             let mut connected = false;
@@ -429,7 +441,8 @@ impl RailNetwork {
                 connected = self.quotes[last as usize] < self.company_count;
                 origin += 1;
             }
-            self.quotes[(table + destination) as usize] = u32::cast_from(connected);
+            self.quotes[QuoteTable::new(nodes, ring).inbound(destination)] =
+                u32::cast_from(connected);
         }
     }
 
@@ -440,8 +453,7 @@ impl RailNetwork {
             match comptime!(self.indexing) {
                 RouteIndexing::Indexed => {
                     let node = self.station_access(buyer, StationAccess::STATION);
-                    let table = self.nodes * self.nodes * ring;
-                    available = self.quotes[(table + node) as usize] != 0;
+                    available = self.quotes[QuoteTable::new(self.nodes, ring).inbound(node)] != 0;
                 }
                 RouteIndexing::Dense => (),
             }

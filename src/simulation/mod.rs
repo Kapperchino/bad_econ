@@ -133,4 +133,11 @@ impl Simulation {
     pub fn readback_bytes(&self) -> u64 {
         self.device.readbacks.bytes()
     }
+    pub fn shop_discovery(&self) -> crate::domain::ShopDiscovery {
+        self.metadata.shop_discovery
+    }
+    pub fn set_shop_discovery(&mut self, discovery: crate::domain::ShopDiscovery) {
+        self.metadata.shop_discovery = discovery;
+        self.config.shop_discovery = discovery.per_mille();
+    }
 }

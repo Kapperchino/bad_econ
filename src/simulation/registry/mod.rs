@@ -207,6 +207,7 @@ fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State 
         initial_population: metadata.initial_population,
         people: Vec::new(),
         research: None,
+        shop_discovery: metadata.shop_discovery,
     }
 }
 

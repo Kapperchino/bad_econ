@@ -184,7 +184,7 @@ impl Kernel for QuantitySettlement {
                 let mut quantity = zero();
                 let mut prior = KernelEventStatus::new(comptime!(EventStatus::Accepted));
                 if index < end {
-                    actor = input.scratch[(source + count + index) as usize];
+                    actor = input.scratch[SortedOrders::new(source, count).buyer(index)];
                     let base = (actor + input.parameters.offset) as usize * ProposalLayout::WORDS;
                     quantity = ticks(
                         input.proposals[base + ProposalLayout::QUANTITY_LOW],
@@ -224,8 +224,8 @@ impl Kernel for QuantitySettlement {
                     _ => {
                         if UNIT_POS == 0 {
                             for offset in 0..min(CUBE_DIM, end - cursor) {
-                                let actor =
-                                    input.scratch[(source + count + cursor + offset) as usize];
+                                let actor = input.scratch
+                                    [SortedOrders::new(source, count).buyer(cursor + offset)];
                                 let base = (actor + input.parameters.offset) as usize
                                     * ProposalLayout::WORDS;
                                 let quantity = ticks(

@@ -135,6 +135,13 @@ pub(in crate::simulation::economy) fn propose(
             score: ticks(u32::MAX, u32::MAX),
         };
         let mut missing_supply = false;
+        let knowledge = search::ShopKnowledge::in_market(&economy.ledger, parameters, id);
+        let mut known = Candidate {
+            seller: no_actor(),
+            quantity: zero(),
+            trip: 0u32,
+            score: ticks(u32::MAX, u32::MAX),
+        };
         let mut purchasing_power = economy.ledger.value(Field::Cash, id);
         match market {
             MarketFlag::Labor => {
@@ -410,6 +417,16 @@ pub(in crate::simulation::economy) fn propose(
                                         trip = dist;
                                         best = score;
                                     }
+                                    if comptime!(market == MarketFlag::Household)
+                                        && eligible
+                                        && knowledge.knows(firm)
+                                        && (known.seller == NO_ACTOR || lt(score, known.score))
+                                    {
+                                        known.seller = firm;
+                                        known.quantity = amount;
+                                        known.trip = dist;
+                                        known.score = score;
+                                    }
                                 }
                             }
                             j += 1;
@@ -425,6 +442,11 @@ pub(in crate::simulation::economy) fn propose(
                 }
                 y += 1;
             }
+        }
+        if comptime!(market == MarketFlag::Household) && known.seller != NO_ACTOR {
+            chosen = known.seller;
+            quantity = known.quantity;
+            trip = known.trip;
         }
         if chosen == NO_ACTOR && empty.seller != NO_ACTOR {
             chosen = empty.seller;

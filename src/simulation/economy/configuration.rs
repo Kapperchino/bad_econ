@@ -244,6 +244,7 @@ pub struct EconomyConfig {
     pub wage_increment: u32,
     pub starting_wage: u32,
     pub price_response: u32,
+    pub shop_discovery: u32,
     #[cube(comptime)]
     pub payroll: Feature,
     pub tax_base_rate: u32,
@@ -467,6 +468,7 @@ pub struct Configuration {
     pub wage_increment: u32,
     pub starting_wage: u32,
     pub price_response: u32,
+    pub shop_discovery: u32,
     pub payroll: Feature,
     pub tax_base_rate: u32,
     pub employee_charge: u32,
@@ -1023,6 +1025,7 @@ impl Configuration {
             wage_increment: config.behavior.wage_increment,
             starting_wage: config.wage,
             price_response: config.behavior.price_response.get(),
+            shop_discovery: state.shop_discovery.per_mille(),
             household_policy: Feature::from(config.household_policy.as_ref()),
             fatigue_response: config
                 .household_policy
@@ -1119,6 +1122,7 @@ impl Configuration {
             wage_increment,
             starting_wage,
             price_response,
+            shop_discovery,
             payroll,
             tax_base_rate,
             employee_charge,

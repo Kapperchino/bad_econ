@@ -1501,6 +1501,9 @@ fn previous_commercial_checkpoints_restore_relationships_and_open_empty_cost_acc
     let document = serde_json::to_value(Checkpoint::new(&scenario, &initial)?)?;
     for (version, stride) in [(36, 5), (37, 7), (38, 7), (39, 7)] {
         let mut previous = initial.clone();
+        let rows = previous.actors.len();
+        let bread_shops = Field::BreadShop as usize * rows;
+        previous.values.drain(bread_shops..bread_shops + rows);
         let words = match version {
             38 => crate::domain::commerce::V38_PORTFOLIO_WORDS,
             39 => crate::domain::commerce::V39_PORTFOLIO_WORDS,

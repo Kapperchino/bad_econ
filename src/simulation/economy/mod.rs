@@ -46,10 +46,12 @@ use super::{
     },
     system::{AsBufferArg, System, gpu_passes},
 };
+#[cfg(test)]
+use crate::domain::USED_FIELDS;
 use crate::{
     domain::{
         ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
-        USED_FIELDS, enterprise::EnterpriseState,
+        enterprise::EnterpriseState,
     },
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };
