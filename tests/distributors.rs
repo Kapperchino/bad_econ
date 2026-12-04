@@ -81,9 +81,8 @@ fn economy() -> Result<Scenario> {
 
 #[test]
 fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.household_production = HouseholdProduction::industrial();
-    config.behavior.wage_increment = 0;
     let scenario = Scenario::new(config)?;
     let bakery = scenario.index_of(4).unwrap();
     let dealer = scenario.index_of(5).unwrap();
@@ -346,10 +345,9 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
 
 #[test]
 fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.version = ScenarioVersion::try_from(8)?;
     config.wage = 1;
-    config.behavior.wage_increment = 0;
     config.behavior.price_response = PerMille::WHOLE;
     config
         .stores
@@ -390,9 +388,8 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
 
 #[test]
 fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.behavior.price_response = PerMille::WHOLE;
-    config.behavior.wage_increment = 0;
     let dealer_seed = &mut config.population.as_mut().unwrap().firms[1];
     dealer_seed.inventories[Good::Steel as usize - 1] = 5;
     dealer_seed.inventories[Good::Bread as usize - 1] = 50;
@@ -416,11 +413,10 @@ fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gp
 
 #[test]
 fn orders_restore_a_discounted_secondary_shelf_to_its_delivered_cost_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
     config.economy = Economy::Industrial;
     config.household_production = HouseholdProduction::industrial();
     config.behavior.price_response = PerMille::literal(250);
-    config.behavior.wage_increment = 0;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].good = Good::Locomotives;
     firms[0].position = firms[1].position;
@@ -521,15 +517,16 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
 
 #[test]
 fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = ScenarioFixture::of(&economy()?)
+        .fixed_wages()
+        .without_entrepreneurs()
+        .config();
     config.household_production = HouseholdProduction::industrial();
     config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
     config.search_radius = 500;
     config.shipment_speed = 500;
     config.behavior.price_response = PerMille::literal(400);
-    config.behavior.wage_increment = 0;
-    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     let terms = config.distributors[0].clone();
     config.distributors = (4..=6)
         .map(|firm| Distributor {

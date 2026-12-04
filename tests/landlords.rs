@@ -109,7 +109,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         small_business_per_mille: PerMille::ZERO,
         industrial_per_mille: PerMille::ZERO,
     };
-    config.distribution_rate = 1000;
+    config.distribution_rate = PerMille::WHOLE;
     config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
     config.rent = Some(RentPolicy {
         household_daily: 1,

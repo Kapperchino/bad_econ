@@ -456,7 +456,7 @@ mod tests {
         for increment in [1, 0, 3] {
             let mut config = generated.config().clone();
             config.behavior.wage_increment = increment;
-            config.forecast_weight = 0;
+            config.forecast_weight = crate::domain::PerMille::ZERO;
             let scenario = Scenario::new(config)?;
             let opening = scenario.initial()?;
             let mut sim =

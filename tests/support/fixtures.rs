@@ -13,20 +13,20 @@ pub(crate) struct ScenarioFixture {
 }
 
 impl ScenarioFixture {
+    pub(crate) fn of(scenario: &Scenario) -> Self {
+        Self {
+            config: scenario.config().clone(),
+        }
+    }
+
     pub(crate) fn baseline(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
-        Ok(Self {
-            config: Scenario::baseline(households, seed, experiment)?
-                .config()
-                .clone(),
-        })
+        Ok(Self::of(&Scenario::baseline(households, seed, experiment)?))
     }
 
     pub(crate) fn industrial(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
-        Ok(Self {
-            config: Scenario::industrial(households, seed, experiment)?
-                .config()
-                .clone(),
-        })
+        Ok(Self::of(&Scenario::industrial(
+            households, seed, experiment,
+        )?))
     }
 
     pub(crate) fn without_births(mut self) -> Self {
@@ -36,11 +36,14 @@ impl ScenarioFixture {
         self
     }
 
+    pub(crate) fn without_background_deaths(mut self) -> Self {
+        self.config.demography.mortality.background_annual_ppm = [0; 5];
+        self
+    }
+
     pub(crate) fn stable_population(self) -> Self {
-        let mut fixture = self.without_births();
-        let mortality = &mut fixture.config.demography.mortality;
-        mortality.background_annual_ppm = [0; 5];
-        mortality.occupational_annual_ppm = [0; Good::COUNT];
+        let mut fixture = self.without_births().without_background_deaths();
+        fixture.config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
         fixture
     }
 
@@ -61,12 +64,12 @@ impl ScenarioFixture {
     }
 
     pub(crate) fn retained_profits(mut self) -> Self {
-        self.config.distribution_rate = 0;
+        self.config.distribution_rate = PerMille::ZERO;
         self
     }
 
     pub(crate) fn fixed_forecasts(mut self) -> Self {
-        self.config.forecast_weight = 0;
+        self.config.forecast_weight = PerMille::ZERO;
         self
     }
 

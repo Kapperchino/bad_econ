@@ -117,7 +117,7 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
 fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()> {
     let mut config = heating_scenario(3)?.config().clone();
     config.economy = Economy::Industrial;
-    config.distribution_rate = 0;
+    config.distribution_rate = PerMille::ZERO;
     config.behavior.price_response = PerMille::ZERO;
     config.search_radius = 400;
     config.shipment_speed = 50;

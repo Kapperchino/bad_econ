@@ -152,7 +152,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
 #[test]
 fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
     let mut config = ScenarioFixture::baseline(3, 7, Experiment::Concentrated)?.config();
-    config.distribution_rate = 1000;
+    config.distribution_rate = PerMille::WHOLE;
     config.reserve = config.firm_cash - 1000;
     config.ownership = vec![Ownership::new(Ownership {
         firm: 4,

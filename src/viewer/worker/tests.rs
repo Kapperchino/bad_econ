@@ -49,7 +49,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         .config()
         .clone();
     config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
-    config.distribution_rate = 0;
+    config.distribution_rate = crate::domain::PerMille::ZERO;
     config.household_production = enterprise::HouseholdProduction::industrial();
     config.population = Some(Population {
         households: (1..=3)

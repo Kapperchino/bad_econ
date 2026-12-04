@@ -279,7 +279,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     let mut config: ScenarioConfig =
         serde_json::from_str(include_str!("../../scenarios/property.json"))?;
     config.reserve = 0;
-    config.distribution_rate = 1000;
+    config.distribution_rate = PerMille::WHOLE;
     config.shipment_speed = 500;
     let population = config.population.as_mut().context("property households")?;
     for (household, x) in population
