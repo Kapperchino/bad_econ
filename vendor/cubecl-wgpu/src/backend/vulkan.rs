@@ -140,7 +140,7 @@ fn request_device(
         .queue_priorities(&[1.0]);
     let family_infos = [family_info];
 
-    let enabled_extensions = extended_feat.extensions.clone();
+    let enabled_extensions = std::mem::take(&mut extended_feat.extensions);
     let str_pointers = enabled_extensions
         .iter()
         .map(|&s| {

@@ -219,18 +219,11 @@ impl MetalArtifactCompiler {
 
 fn identifier_counts(source: &str) -> std::collections::HashMap<&str, usize> {
     let mut counts = std::collections::HashMap::new();
-    let bytes = source.as_bytes();
-    let mut start = None;
-    for (index, byte) in bytes.iter().enumerate() {
-        let word = byte.is_ascii_alphanumeric() || *byte == b'_';
-        match (word, start) {
-            (true, None) => start = Some(index),
-            (false, Some(begin)) => {
-                *counts.entry(&source[begin..index]).or_insert(0) += 1;
-                start = None;
-            }
-            _ => {}
-        }
+    for word in source
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| !word.is_empty())
+    {
+        *counts.entry(word).or_default() += 1;
     }
     counts
 }
@@ -243,17 +236,13 @@ fn rewrite_atomics(source: &str) -> String {
             .trim_start()
             .strip_prefix("uint32_t const ")
             .and_then(|rest| {
-                let name = rest.split(' ').next()?;
-                let call = rest.find(" = atomic_exchange_explicit(")?;
-                (counts.get(name) == Some(&1)).then(|| &rest[call + 3..])
+                let (name, arguments) = rest.split_once(" = atomic_exchange_explicit(")?;
+                (counts.get(name) == Some(&1)).then_some(arguments)
             });
         match store {
-            Some(call) => {
-                output.push_str(&call.trim_end().replacen(
-                    "atomic_exchange_explicit(",
-                    "atomic_store_explicit(",
-                    1,
-                ));
+            Some(arguments) => {
+                output.push_str("atomic_store_explicit(");
+                output.push_str(arguments.trim_end());
                 output.push('\n');
             }
             None => output.push_str(line),

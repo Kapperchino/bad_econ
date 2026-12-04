@@ -250,9 +250,6 @@ pub struct MetalQueue {
     /// Max submitted ops before we wait on the GPU to drain.
     max_submitted_ops: usize,
     in_flight: std::collections::VecDeque<(u64, usize)>,
-    idle_ops_per_batch: usize,
-    shallow_ops_per_batch: usize,
-    deep_ops_per_batch: usize,
     /// The profile windows open on this stream, and the command buffers they measure.
     pub profile_windows: ProfileWindows,
     /// The first GPU-time fault a completed command buffer reported, sticky
@@ -366,11 +363,13 @@ impl MetalQueue {
     pub fn encoded(&mut self, ops: usize, bytes: usize) {
         self.batch_ops += ops;
         self.batch_bytes += bytes;
-        let pending = self.event_counter - self.shared_event.signaledValue().min(self.event_counter);
+        let pending = self
+            .event_counter
+            .saturating_sub(self.shared_event.signaledValue());
         let threshold = match pending {
-            0 => self.idle_ops_per_batch,
-            1 => self.shallow_ops_per_batch,
-            2 => self.deep_ops_per_batch,
+            0 => 2,
+            1 => 8,
+            2 => 24,
             _ => self.max_ops_per_batch,
         };
         if self.batch_ops >= threshold {
@@ -378,43 +377,25 @@ impl MetalQueue {
         }
     }
 
-    /// Commit the open batch — or an empty command buffer when none is open —
-    /// signalling an event once everything submitted so far has run.
     pub fn flush(&mut self) -> MetalEvent {
-        if self.batch.is_none() {
-            return MetalEvent::new(
-                self.shared_event.clone(),
-                self.event_counter,
-                self.fault.clone(),
-            );
+        if let Some(batch) = self.batch.take() {
+            self.event_counter += 1;
+            let signal = (self.shared_event.clone(), self.event_counter);
+            let command_buffer = batch.commit(signal, self.fault.clone());
+            ACTIVITY.store(activity_clock(), std::sync::atomic::Ordering::Relaxed);
+
+            let ops = std::mem::take(&mut self.batch_ops);
+            if ops > 0 {
+                self.profile_windows.committed(&command_buffer);
+            }
+            self.batch_bytes = 0;
+            self.regulate(self.event_counter, ops);
         }
-        self.event_counter += 1;
-        let signal_value = self.event_counter;
-        let signal = (self.shared_event.clone(), signal_value);
-
-        let batch = match self.batch.take() {
-            Some(batch) => batch,
-            None => Batch::open(&self.queue),
-        };
-        let command_buffer = batch.commit(signal, self.fault.clone());
-        ACTIVITY.store(activity_clock(), std::sync::atomic::Ordering::Relaxed);
-
-        let ops_in_batch = self.batch_ops;
-
-        // Empty signal-only buffers (ops_in_batch == 0) carry no work, so they don't widen a
-        // measured span.
-        if ops_in_batch > 0 {
-            self.profile_windows.committed(&command_buffer);
-        }
-
-        drop(command_buffer);
-
-        self.batch_ops = 0;
-        self.batch_bytes = 0;
-
-        self.regulate(signal_value, ops_in_batch);
-
-        MetalEvent::new(self.shared_event.clone(), signal_value, self.fault.clone())
+        MetalEvent::new(
+            self.shared_event.clone(),
+            self.event_counter,
+            self.fault.clone(),
+        )
     }
 
     /// Count `ops` dispatches touching `bytes` of memory toward the open
@@ -431,19 +412,7 @@ impl MetalQueue {
     ///
     /// The fault the wait reveals, when the stream failed at execution time.
     pub fn drain(&mut self) -> Result<(), ServerError> {
-        // Every command buffer the queue commits signals, so with no batch
-        // open the last signal covers them all: an idle stream is drained
-        // without an empty command buffer's round trip to the GPU — each of
-        // a write's copies drains the stream.
-        let event = match self.batch {
-            Some(_) => self.flush(),
-            None => MetalEvent::new(
-                self.shared_event.clone(),
-                self.event_counter,
-                self.fault.clone(),
-            ),
-        };
-        event.wait_sync()
+        self.flush().wait_sync()
     }
 
     /// Waits on a previously submitted command buffer if total queued ops
@@ -803,9 +772,6 @@ impl EventStreamBackend for MetalStreamBackend {
                 submitted_ops: 0,
                 max_submitted_ops,
                 in_flight: std::collections::VecDeque::new(),
-                idle_ops_per_batch: 2,
-                shallow_ops_per_batch: 8,
-                deep_ops_per_batch: 24,
                 profile_windows: ProfileWindows::default(),
                 fault: Arc::new(Mutex::new(None)),
             })),

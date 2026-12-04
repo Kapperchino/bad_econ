@@ -1227,14 +1227,13 @@ mod custom_channel {
                     continue;
                 }
 
-                match (queue_size > 0, queue_size == pending) {
-                    (true, true) => stalled = stalled.saturating_add(1),
-                    _ => {
-                        stalled = 0;
-                        pending = queue_size;
-                    }
-                }
-                if queue_size > 0 && stalled >= PARTIAL_SPIN_SERVER {
+                stalled = match queue_size {
+                    0 => 0,
+                    size if size == pending => stalled + 1,
+                    _ => 0,
+                };
+                pending = queue_size;
+                if stalled == PARTIAL_SPIN_SERVER {
                     self.state.pad_with_noops();
                     stalled = 0;
                     continue;
