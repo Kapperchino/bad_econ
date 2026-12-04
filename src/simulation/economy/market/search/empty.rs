@@ -1,11 +1,13 @@
 use super::*;
 use crate::domain::SupplierCacheLayout;
 use crate::simulation::parallel::bits::next_power_of_two;
+use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
+use spatial::{Bounds, SpatialView};
 
 pub(super) const BLOCK: u32 = 8;
 pub(super) const LIMIT: u32 = SupplierCacheLayout::SUPPLIER_LIMIT as u32;
 const INLINE_WORDS: u32 = SupplierCacheLayout::INLINE_WORDS as u32;
-const FIELDS: u32 = 7;
+const FIELDS: u32 = BoundRecord::WORDS as u32;
 const CACHE_STATE_BITS: u32 = 4;
 const CACHE_STATE_MASK: u32 = (1 << CACHE_STATE_BITS) - 1;
 const CACHE_STOCKED_MASK: u32 = (1 << 12) - 1;
@@ -28,15 +30,19 @@ impl CacheEntries {
     const SINGLE_WORD: u32 = Self::SingleWord as u32;
 }
 
-#[derive(Clone, Copy)]
-enum Bound {
-    Price,
-    MinX,
-    MaxX,
-    MinY,
-    MaxY,
-    Stocked,
-    MinimumQuote,
+word_layout!(struct BoundRecord {
+    price: u32 => PRICE,
+    min_x: u32 => MIN_X,
+    max_x: u32 => MAX_X,
+    min_y: u32 => MIN_Y,
+    max_y: u32 => MAX_Y,
+    stocked: u32 => STOCKED,
+    minimum_quote: u32 => MINIMUM_QUOTE,
+});
+
+#[cube]
+fn bound_record(config: &EconomyConfig, node: u32) -> usize {
+    scratch_slot(ScratchRegion::BoundsTree, config.actors, node * FIELDS) as usize
 }
 
 word_codes! {
@@ -181,7 +187,7 @@ pub(super) fn sort(
     #[comptime] mode: parallel::ScanMode,
     #[comptime] directory: ShopDirectory,
 ) {
-    let count = spatial[(config.spatial_side * config.spatial_side) as usize];
+    let count = SpatialView::new(spatial, config).seller_count();
     if grid_cube() == 0 && count > 0 && count <= LIMIT {
         let chunk = LIMIT / CUBE_DIM;
         let start = UNIT_POS * chunk;
@@ -287,7 +293,7 @@ pub(super) fn sort_scalar(
     scratch: &mut [u32],
     searches: &mut [u32],
 ) {
-    let count = spatial[(config.spatial_side * config.spatial_side) as usize];
+    let count = SpatialView::new(spatial, config).seller_count();
     let member = grid_position() as u32;
     if member < count && count <= LIMIT {
         let keys = Columns::<ScratchRegion>::new(&*scratch, config.actors);
@@ -337,12 +343,9 @@ fn write_bound(
     end: u32,
     #[comptime] mode: parallel::ScanMode,
 ) {
-    let cells = config.spatial_side * config.spatial_side;
+    let sellers = SpatialView::new(spatial, config);
     let mut price = max_word();
-    let mut min_x = max_word();
-    let mut max_x = 0u32;
-    let mut min_y = max_word();
-    let mut max_y = 0u32;
+    let mut bounds = Bounds::starting(max_word());
     let mut stocked = 0u32;
     let mut minimum_quote = max_word();
     let mut position = start;
@@ -362,35 +365,32 @@ fn write_bound(
             minimum_quote = min(minimum_quote, supply.quote);
         }
         if supply.empty_listing() {
-            let actor = spatial[(cells + 1 + member) as usize];
+            let actor = sellers.seller(member);
             let x = actors.x(actor);
             let y = actors.y(actor);
             price = min(price, supply.quote);
-            min_x = min(min_x, x);
-            max_x = max(max_x, x);
-            min_y = min(min_y, y);
-            max_y = max(max_y, y);
+            bounds.include(x, y);
         }
         position += stride;
     }
     if comptime!(mode == parallel::ScanMode::Plane) && PLANE_DIM == 32 {
         price = plane_min(price);
-        min_x = plane_min(min_x);
-        max_x = plane_max(max_x);
-        min_y = plane_min(min_y);
-        max_y = plane_max(max_y);
+        bounds.min_x = plane_min(bounds.min_x);
+        bounds.max_x = plane_max(bounds.max_x);
+        bounds.min_y = plane_min(bounds.min_y);
+        bounds.max_y = plane_max(bounds.max_y);
         stocked = plane_sum(stocked);
         minimum_quote = plane_min(minimum_quote);
     }
     if writer {
-        let base = scratch_slot(ScratchRegion::BoundsTree, config.actors, node * FIELDS);
-        scratch[(base + comptime!(Bound::Price as u32)) as usize] = price;
-        scratch[(base + comptime!(Bound::MinX as u32)) as usize] = min_x;
-        scratch[(base + comptime!(Bound::MaxX as u32)) as usize] = max_x;
-        scratch[(base + comptime!(Bound::MinY as u32)) as usize] = min_y;
-        scratch[(base + comptime!(Bound::MaxY as u32)) as usize] = max_y;
-        scratch[(base + comptime!(Bound::Stocked as u32)) as usize] = stocked;
-        scratch[(base + comptime!(Bound::MinimumQuote as u32)) as usize] = minimum_quote;
+        let mut record = RecordViewMut::at(scratch, bound_record(config, node));
+        record.set_number(BoundRecord::PRICE, price);
+        record.set_number(BoundRecord::MIN_X, bounds.min_x);
+        record.set_number(BoundRecord::MAX_X, bounds.max_x);
+        record.set_number(BoundRecord::MIN_Y, bounds.min_y);
+        record.set_number(BoundRecord::MAX_Y, bounds.max_y);
+        record.set_number(BoundRecord::STOCKED, stocked);
+        record.set_number(BoundRecord::MINIMUM_QUOTE, minimum_quote);
     }
 }
 
@@ -402,7 +402,7 @@ pub(super) fn bounds(
     scratch: &mut [u32],
     #[comptime] mode: parallel::ScanMode,
 ) {
-    let count = spatial[(config.spatial_side * config.spatial_side) as usize];
+    let count = SpatialView::new(spatial, config).seller_count();
     if count <= LIMIT {
         let mut invocation = grid_position() as u32;
         if comptime!(mode == parallel::ScanMode::Plane) && PLANE_DIM == 32 {
@@ -487,11 +487,8 @@ impl<'a> EmptySuppliers<'a> {
     pub(super) fn affordable(&self, cash: Ticks) -> bool {
         let mut affordable = true;
         if tree(self.config, self.count) {
-            let quote = self.scratch[scratch_slot(
-                ScratchRegion::BoundsTree,
-                self.config.actors,
-                FIELDS + comptime!(Bound::MinimumQuote as u32),
-            ) as usize];
+            let quote = RecordView::at(self.scratch, bound_record(self.config, 1u32))
+                .number(BoundRecord::MINIMUM_QUOTE);
             affordable = !lt(cash, ticks(quote, 0));
         }
         affordable
@@ -531,18 +528,16 @@ impl<'a> EmptySuppliers<'a> {
 
     fn possible(&self, node: u32, buyer: &Buyer, winner: &Winner) -> bool {
         let config = self.config;
-        let scratch = self.scratch;
-        let base = scratch_slot(ScratchRegion::BoundsTree, config.actors, node * FIELDS);
-        let price = scratch[(base + comptime!(Bound::Price as u32)) as usize];
+        let record = RecordView::at(self.scratch, bound_record(config, node));
+        let price = record.number(BoundRecord::PRICE);
         let mut possible = false;
         if price != u32::MAX && !lt(buyer.cash, ticks(price, 0)) {
-            let min_x = scratch[(base + comptime!(Bound::MinX as u32)) as usize];
-            let max_x = scratch[(base + comptime!(Bound::MaxX as u32)) as usize];
-            let min_y = scratch[(base + comptime!(Bound::MinY as u32)) as usize];
-            let max_y = scratch[(base + comptime!(Bound::MaxY as u32)) as usize];
-            let distance = buyer
-                .location
-                .distance_to_bounds(min_x, max_x, min_y, max_y);
+            let distance = buyer.location.distance_to_bounds(&Bounds {
+                min_x: record.number(BoundRecord::MIN_X),
+                max_x: record.number(BoundRecord::MAX_X),
+                min_y: record.number(BoundRecord::MIN_Y),
+                max_y: record.number(BoundRecord::MAX_Y),
+            });
             possible = distance <= config.search_radius && price <= winner.score;
         }
         possible
@@ -558,7 +553,7 @@ impl<'a> EmptySuppliers<'a> {
         #[comptime] cache_mode: CacheMode,
     ) {
         let config = self.config;
-        let spatial = self.spatial;
+        let sellers = SpatialView::new(self.spatial, config);
         let scratch = self.scratch;
         let cells = config.spatial_side * config.spatial_side;
         let count = self.count;
@@ -567,7 +562,7 @@ impl<'a> EmptySuppliers<'a> {
             let member = Columns::<ScratchRegion>::new(scratch, config.actors)
                 .get(ScratchRegion::SORTED_MEMBERS, position);
             let supply = index::Supply::load(scratch, member);
-            let seller = spatial[(cells + 1 + member) as usize];
+            let seller = sellers.seller(member);
             let empty_listing = supply.empty_listing();
             if empty_listing && seller != buyer.actor && !lt(buyer.cash, ticks(supply.quote, 0)) {
                 let sx = actors.x(seller);
@@ -580,8 +575,8 @@ impl<'a> EmptySuppliers<'a> {
                 if cells > 1 {
                     cell =
                         sy / config.search_radius * config.spatial_side + sx / config.search_radius;
-                    let begin = spatial[cell as usize];
-                    length = spatial[(cell + 1) as usize] - begin;
+                    let begin = sellers.cell_start(cell);
+                    length = sellers.cell_end(cell) - begin;
                     relative = member - begin;
                     cell_rotation = buyer.rotation % max(length, 1);
                 }
@@ -716,8 +711,8 @@ impl<'a> EmptySuppliers<'a> {
         captured: u32,
     ) -> Offer {
         let config = self.config;
-        let spatial = self.spatial;
-        let count = spatial[1usize];
+        let stores = SpatialView::single_cell(self.spatial, config);
+        let count = stores.seller_count();
         let entries = Code::<CacheEntries>::load(captured >> CACHE_ENTRIES_SHIFT);
         let mut chosen = no_actor();
         match entries.bits() {
@@ -760,7 +755,7 @@ impl<'a> EmptySuppliers<'a> {
         let mut actor = no_actor();
         let mut trip = 0u32;
         if chosen < count {
-            actor = spatial[(2 + chosen) as usize];
+            actor = stores.seller(chosen);
             trip = actors.distance(buyer.actor, actor);
         }
         Offer { actor, trip }
@@ -780,7 +775,7 @@ impl<'a> EmptySuppliers<'a> {
             column_word::<ConsumerColumn>(ConsumerColumn::CashLow, config.actors, buyer.actor);
         let cash_high =
             column_word::<ConsumerColumn>(ConsumerColumn::CashHigh, config.actors, buyer.actor);
-        let count = self.spatial[1usize];
+        let count = SpatialView::single_cell(self.spatial, config).seller_count();
         let stocked = self.stocked_count();
         let captured = cache[valid as usize];
         let prior_stocked = (captured >> CACHE_STATE_BITS) & CACHE_STOCKED_MASK;

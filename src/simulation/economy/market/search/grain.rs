@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
+use spatial::SpatialView;
 
 #[cube]
 pub(super) fn collect_firms(
@@ -13,8 +14,9 @@ pub(super) fn collect_firms(
     let member = grid_position() as u32;
     let mut firm = no_actor();
     let mut household_quote = max_word();
-    if member < spatial[1usize] {
-        let actor = spatial[(2 + member) as usize];
+    let sellers = SpatialView::single_cell(spatial, config);
+    if member < sellers.seller_count() {
+        let actor = sellers.seller(member);
         index::Supply::new(economy, actor, good_word(Good::Grain)).store(cache, member);
         if !economy.actors.kind(actor).is_household() {
             firm = actor;
@@ -46,8 +48,9 @@ pub(super) fn collect_firms(
 #[cube]
 pub(super) fn refresh_supply(economy: &EconomyView<'_>, spatial: &[u32], cache: &mut [u32]) {
     let member = grid_position() as u32;
-    if member < spatial[1usize] {
-        let seller = spatial[(2 + member) as usize];
+    let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
+    if member < sellers.seller_count() {
+        let seller = sellers.seller(member);
         index::Supply::new(economy, seller, good_word(Good::Grain)).store(cache, member);
     }
 }
@@ -96,7 +99,8 @@ pub(super) fn search(
     access: u32,
 ) -> Trade {
     let config = economy.ledger.config;
-    let length = max(spatial[1usize], 1);
+    let sellers = SpatialView::single_cell(spatial, config);
+    let length = max(sellers.seller_count(), 1);
     let stride = supplier_stride(&economy.actors, parameters, buyer, length);
     let inverse = inverse_stride(length, stride);
     let start = (parameters.settlement_rotation + buyer) % length;
@@ -113,7 +117,7 @@ pub(super) fn search(
     while slot < count {
         let member =
             Columns::<InputColumn>::new(searches, config.actors).get(InputColumn::GrainFirms, slot);
-        let seller = spatial[(2 + member) as usize];
+        let seller = sellers.seller(member);
         let supply = index::Supply::load(cache, member);
         if !lt(cash, ticks(max(supply.quote, 1), 0)) {
             let distance = economy.actors.distance(buyer, seller);
@@ -122,10 +126,7 @@ pub(super) fn search(
                 seller,
                 trip: distance,
                 buyer_access: access,
-                demand: BuyerDemand {
-                    wanted,
-                    purchasing_power: cash,
-                },
+                demand: BuyerDemand::new(wanted, cash),
             }
             .with_supply(economy, control, parameters, &supply);
             if offer.empty || offer.eligible {
@@ -204,7 +205,7 @@ pub(super) fn search(
             (u64::cast_from(start) + u64::cast_from(stride) * u64::cast_from(rank))
                 % u64::cast_from(length),
         );
-        let seller = spatial[(2 + member) as usize];
+        let seller = sellers.seller(member);
         let supply = index::Supply::load(cache, member);
         let trip = economy.actors.distance(buyer, seller);
         let offer = OfferRequest {
@@ -212,10 +213,7 @@ pub(super) fn search(
             seller,
             trip,
             buyer_access: access,
-            demand: BuyerDemand {
-                wanted,
-                purchasing_power: cash,
-            },
+            demand: BuyerDemand::new(wanted, cash),
         }
         .with_supply(economy, control, parameters, &supply);
         trade.seller = seller;

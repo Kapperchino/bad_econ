@@ -1,4 +1,4 @@
-use super::{ranking::MatchSelection, *};
+use super::{ranking::MatchSelection, spatial::SpatialView, *};
 
 #[cube]
 impl SearchInput {
@@ -43,6 +43,7 @@ impl SearchInput {
             let columns = SearchAxis::for_suppliers(location.x, config, suppliers);
             let rows = SearchAxis::for_suppliers(location.y, config, suppliers);
             let side = config.spatial_side;
+            let sellers = SpatialView::new(&*spatial, config);
             let buyer = MatchingBuyer {
                 id,
                 demand,
@@ -180,7 +181,7 @@ impl SearchInput {
                 while x <= columns.last && selection.considered < selection.limit {
                     let cell = y * side + x;
                     let begin = supplier_start(&*economy, &*spatial, parameters, cell);
-                    let end = spatial[(cell + 1) as usize];
+                    let end = sellers.cell_end(cell);
                     let length = end - begin;
                     let limit = begin + supplier_samples(config, parameters, length);
                     let stride = supplier_stride(&economy.actors, parameters, id, length);
@@ -264,8 +265,7 @@ impl SearchInput {
                         if parameters.traded_good() == good_word(Good::Bread) && stride == 1 {
                             let rotated = scan.rotated(cursor);
                             let block = rotated / DISCOVERY_BLOCK;
-                            let quote =
-                                spatial[(3 * (side * side + 1 + config.actors) + block) as usize];
+                            let quote = sellers.discovery_quote(block);
                             let unaffordable = select(
                                 lt(purchasing_power, ticks(quote, 0)),
                                 scan.block_tail(rotated, block, j, DISCOVERY_BLOCK, SkipBound::End),
@@ -277,8 +277,7 @@ impl SearchInput {
                             while offset < visibility && !selection.seen_supply {
                                 let mut offered = 0u32;
                                 if offset + UNIT_POS < visibility {
-                                    let seller = spatial
-                                        [(side * side + 1 + rotated + offset + UNIT_POS) as usize];
+                                    let seller = sellers.seller(rotated + offset + UNIT_POS);
                                     let supply = index::Supply::for_search(
                                         &*economy,
                                         scratch,
@@ -318,7 +317,7 @@ impl SearchInput {
                             let mut firm = no_actor();
                             if window.includes_lane() {
                                 let rotated = scan.strided(cursor, UNIT_POS);
-                                firm = spatial[(side * side + 1 + rotated) as usize];
+                                firm = sellers.seller(rotated);
                                 let supply = index::Supply::for_search(
                                     &*economy, scratch, parameters, rotated, firm, source,
                                 );

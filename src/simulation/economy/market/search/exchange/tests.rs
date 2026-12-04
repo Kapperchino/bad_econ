@@ -1279,13 +1279,14 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     for broker in brokers {
         assert_eq!(reserved.get(Field::RetailOpen, broker as usize), 49);
     }
-    post_commissions::launch(
-        &device.client,
-        device.count(simulation.config.broker_directory.actors.len()),
-        CubeDim::new_1d(device.workgroup),
-        simulation.state.buffer_arg(),
-        simulation.config.commercial_launch(),
-        simulation.control.buffer_arg(),
+    PostCommissions::launch_elements(
+        &device,
+        simulation.config.broker_directory.actors.len(),
+        PostCommissionsInputLaunch {
+            state: simulation.state.buffer_arg(),
+            config: simulation.config.commercial_launch(),
+            control: simulation.control.buffer_arg(),
+        },
     );
     let refunded = simulation.download()?;
     for broker in brokers {

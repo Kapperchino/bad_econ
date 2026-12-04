@@ -10,6 +10,13 @@ pub(super) struct BuyerDemand {
 
 #[cube]
 impl BuyerDemand {
+    pub fn new(wanted: Ticks, purchasing_power: Ticks) -> Self {
+        BuyerDemand {
+            wanted,
+            purchasing_power,
+        }
+    }
+
     pub fn load(requests: &[u32], count: u32, buyer: u32) -> Self {
         let columns = Columns::<SearchColumn>::new(requests, count);
         BuyerDemand {

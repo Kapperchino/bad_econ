@@ -1,4 +1,8 @@
-use super::{ranking::MatchSelection, *};
+use super::{
+    ranking::MatchSelection,
+    spatial::{Bounds, SpatialView},
+    *,
+};
 use crate::simulation::economy::proposals::MarketProposalExpand;
 
 #[derive(CubeType, Clone, Copy)]
@@ -187,13 +191,7 @@ impl CandidateTile {
             }
         }
         if relevant {
-            let request = OfferRequest {
-                buyer: buyer.id,
-                seller: firm,
-                trip,
-                buyer_access: buyer.access,
-                demand: buyer.demand,
-            };
+            let request = buyer.request(firm, trip);
             offer.replace(match comptime!(parameters.market) {
                 MarketFlag::Consumer(_) => request.consumer(economy, supply),
                 _ => request.with_scored_supply(
@@ -309,18 +307,18 @@ pub(in crate::simulation::economy) fn supplier_start(
     cell: u32,
 ) -> u32 {
     let config = economy.ledger.config;
-    let mut start = spatial[cell as usize];
-    let mut end = spatial[(cell + 1) as usize];
+    let sellers = SpatialView::new(spatial, config);
+    let mut start = sellers.cell_start(cell);
+    let mut end = sellers.cell_end(cell);
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
             && config.economy == crate::domain::Economy::Industrial
             && config.home_mode == Feature::Enabled
     ) && end - start > HOUSEHOLD_SEARCH_SAMPLES
     {
-        let base = config.spatial_side * config.spatial_side + 1;
         while start < end {
             let middle = start + (end - start) / 2;
-            let seller = spatial[(base + middle) as usize];
+            let seller = sellers.seller(middle);
             if seller < config.first_firm {
                 start = middle + 1;
             } else {
@@ -569,10 +567,23 @@ impl OfferRequest {
             seller,
             trip,
             buyer_access,
-            demand: BuyerDemand {
-                wanted: zero(),
-                purchasing_power: zero(),
-            },
+            demand: BuyerDemand::new(zero(), zero()),
+        }
+    }
+
+    pub(super) fn located(
+        economy: &EconomyView<'_>,
+        buyer: u32,
+        seller: u32,
+        trip: u32,
+        demand: BuyerDemand,
+    ) -> Self {
+        OfferRequest {
+            buyer,
+            seller,
+            trip,
+            buyer_access: BuyerLocation::new(&economy.actors, economy.ledger.config, buyer).access,
+            demand,
         }
     }
 
@@ -905,8 +916,8 @@ impl BuyerLocation {
         max(self.x, x) - min(self.x, x) + max(self.y, y) - min(self.y, y)
     }
 
-    pub(super) fn distance_to_bounds(&self, min_x: u32, max_x: u32, min_y: u32, max_y: u32) -> u32 {
-        max(self.x, min_x) - min(self.x, max_x) + max(self.y, min_y) - min(self.y, max_y)
+    pub(super) fn distance_to_bounds(&self, bounds: &Bounds) -> u32 {
+        bounds.distance_from(self.x, self.y)
     }
 }
 
@@ -917,6 +928,19 @@ pub(super) struct MatchingBuyer {
     pub input_target: Ticks,
     pub access: u32,
     pub maximum_delivery_cost: Ticks,
+}
+
+#[cube]
+impl MatchingBuyer {
+    pub(super) fn request(&self, seller: u32, trip: u32) -> OfferRequest {
+        OfferRequest {
+            buyer: self.id,
+            seller,
+            trip,
+            buyer_access: self.access,
+            demand: self.demand,
+        }
+    }
 }
 
 #[derive(CubeType)]
