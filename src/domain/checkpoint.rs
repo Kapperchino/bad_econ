@@ -25,27 +25,17 @@ pub struct Checkpoint {
     checksum: String,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RestoreInvariant {
-    Version,
-    Profile,
-    TableHash,
-    StateLength,
-    ActorCount,
-    CommercialHistory,
-    Checksum,
-}
-
-impl RestoreInvariant {
-    const ALL: [Self; 7] = [
-        Self::Version,
-        Self::Profile,
-        Self::TableHash,
-        Self::StateLength,
-        Self::ActorCount,
-        Self::CommercialHistory,
-        Self::Checksum,
-    ];
+enumerated! {
+    #[derive(Clone, Copy, Debug)]
+    enum RestoreInvariant {
+        Version,
+        Profile,
+        TableHash,
+        StateLength,
+        ActorCount,
+        CommercialHistory,
+        Checksum,
+    }
 }
 
 impl Checkpoint {

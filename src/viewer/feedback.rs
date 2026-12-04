@@ -269,12 +269,9 @@ fn animate(
     let color = theme
         .color(Tone::Panel)
         .mix(&theme.color(cue.tone()), 0.04 + flash * 0.20);
-    banners
-        .iter_mut()
-        .for_each(|mut banner| match banner.0 == color {
-            true => (),
-            false => banner.0 = color,
-        });
+    banners.iter_mut().for_each(|mut banner| {
+        banner.set_if_neq(BackgroundColor(color));
+    });
     cadence.set_if_neq(match flash > 0.0 {
         true => super::pacing::Cadence::Animating,
         false => super::pacing::Cadence::Idle,

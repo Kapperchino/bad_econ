@@ -1,3 +1,22 @@
+#[macro_export]
+macro_rules! enumerated {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $($(#[$variant_meta])* $variant),+
+        }
+
+        impl $name {
+            pub const ALL: [Self; [$($name::$variant),+].len()] = [$($name::$variant),+];
+        }
+    };
+}
+
 pub mod arithmetic;
 pub mod cli;
 pub mod domain;

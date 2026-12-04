@@ -33,25 +33,19 @@ struct Arguments {
     research: ResearchPolicy,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[repr(usize)]
-enum HouseholdClass {
-    Landless,
-    LandlessOwner,
-    Farming,
-    FarmingOwner,
-    Formed,
+bad_econ::enumerated! {
+    #[derive(Clone, Copy, Serialize)]
+    #[repr(usize)]
+    enum HouseholdClass {
+        Landless,
+        LandlessOwner,
+        Farming,
+        FarmingOwner,
+        Formed,
+    }
 }
 
 impl HouseholdClass {
-    const ALL: [Self; 5] = [
-        Self::Landless,
-        Self::LandlessOwner,
-        Self::Farming,
-        Self::FarmingOwner,
-        Self::Formed,
-    ];
-
     fn new(state: &State, index: usize, owners: &BTreeSet<u64>) -> Self {
         match (
             state.get(Field::LandPlots, index),

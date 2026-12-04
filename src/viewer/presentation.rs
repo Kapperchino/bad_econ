@@ -5,6 +5,7 @@ use super::{
         PLOT_MARGIN,
     },
     model::{ChartRange, Menu, Period, Reading, SeriesName, SeriesSelection, ValueFormat},
+    reveal,
     theme::{Theme, Tone},
     ui::{
         self, ActorSelection, ChartTab, ChartTooltip, Crosshair, FirmMarker, Label, Legend,
@@ -209,14 +210,12 @@ fn draw(
                 label.0 = value;
             }
         });
-        tabs.iter_mut().for_each(|(tab, mut node)| {
+        tabs.iter_mut().for_each(|(tab, node)| {
             let visibility = match tab.0.spec().menu == menu {
                 true => bevy::ui::Display::Flex,
                 false => bevy::ui::Display::None,
             };
-            if node.display != visibility {
-                node.display = visibility;
-            };
+            reveal(node, visibility);
         });
     }
 }
