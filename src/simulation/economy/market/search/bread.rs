@@ -208,10 +208,9 @@ fn cheapest(
         if eligible && comptime!(list == BreadList::Stocked) && knowledge.knows(seller) {
             pickup.known.consider(member, trip, quote, rotated);
         }
-        let settled = if comptime!(list == BreadList::Stocked) {
-            pickup.known.settled(cursor, quote)
-        } else {
-            pickup.any.settled(cursor, quote)
+        let settled = match comptime!(list) {
+            BreadList::Stocked => pickup.known.settled(cursor, quote),
+            BreadList::Empty => pickup.any.settled(cursor, quote),
         };
         let done = settled || (!affordable && (pickup.seen || comptime!(list == BreadList::Empty)));
         i = select(done, count, i + 1);

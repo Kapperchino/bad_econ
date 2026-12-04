@@ -70,11 +70,7 @@ impl SearchInput {
                 let mut empty_trip = 0u32;
                 let mut empty_price = 0u32;
                 let mut empty_score = max_word();
-                let mut regular = 0u32;
-                if comptime!(parameters.market == MarketFlag::Household) {
-                    regular = economy.ledger.number(Field::BreadShop, id);
-                }
-                let knowledge = ShopKnowledge::new(config, parameters, regular, id);
+                let knowledge = ShopKnowledge::in_market(&economy.ledger, parameters, id);
                 let mut known_seller = no_actor();
                 let mut known_trip = 0u32;
                 let mut known_price = 0u32;

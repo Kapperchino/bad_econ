@@ -135,15 +135,13 @@ pub(in crate::simulation::economy) fn propose(
             score: ticks(u32::MAX, u32::MAX),
         };
         let mut missing_supply = false;
-        let mut regular = 0u32;
-        if comptime!(market == MarketFlag::Household) {
-            regular = economy.ledger.number(Field::BreadShop, id);
-        }
-        let knowledge = search::ShopKnowledge::new(config, parameters, regular, id);
-        let mut known_seller = no_actor();
-        let mut known_quantity = zero();
-        let mut known_trip = 0u32;
-        let mut known_best = ticks(u32::MAX, u32::MAX);
+        let knowledge = search::ShopKnowledge::in_market(&economy.ledger, parameters, id);
+        let mut known = Candidate {
+            seller: no_actor(),
+            quantity: zero(),
+            trip: 0u32,
+            score: ticks(u32::MAX, u32::MAX),
+        };
         let mut purchasing_power = economy.ledger.value(Field::Cash, id);
         match market {
             MarketFlag::Labor => {
@@ -422,12 +420,12 @@ pub(in crate::simulation::economy) fn propose(
                                     if comptime!(market == MarketFlag::Household)
                                         && eligible
                                         && knowledge.knows(firm)
-                                        && (known_seller == NO_ACTOR || lt(score, known_best))
+                                        && (known.seller == NO_ACTOR || lt(score, known.score))
                                     {
-                                        known_seller = firm;
-                                        known_quantity = amount;
-                                        known_trip = dist;
-                                        known_best = score;
+                                        known.seller = firm;
+                                        known.quantity = amount;
+                                        known.trip = dist;
+                                        known.score = score;
                                     }
                                 }
                             }
@@ -445,10 +443,10 @@ pub(in crate::simulation::economy) fn propose(
                 y += 1;
             }
         }
-        if comptime!(market == MarketFlag::Household) && known_seller != NO_ACTOR {
-            chosen = known_seller;
-            quantity = known_quantity;
-            trip = known_trip;
+        if comptime!(market == MarketFlag::Household) && known.seller != NO_ACTOR {
+            chosen = known.seller;
+            quantity = known.quantity;
+            trip = known.trip;
         }
         if chosen == NO_ACTOR && empty.seller != NO_ACTOR {
             chosen = empty.seller;
