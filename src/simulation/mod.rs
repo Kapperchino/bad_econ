@@ -18,7 +18,7 @@ mod tests;
 
 #[cfg(test)]
 use crate::domain::Market;
-use crate::domain::{ActorRows, ObservationSnapshot, Phase, Scenario, State};
+use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
 pub use bargaining::negotiation;
 use burn_wgpu::CubeTensor;
@@ -38,6 +38,7 @@ use registry::RegistryExecution;
 #[cfg(test)]
 use reporting::observation::AuditExecution;
 use runtime::checkpoint::CopyDirection;
+use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
 use storage::buffers::{self, DeviceEconomy};
@@ -56,9 +57,7 @@ pub struct Simulation {
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
     metadata: State,
-    day: u64,
-    audited_day: u64,
-    next_phase: Phase,
+    clock: Clock,
     state: CubeTensor,
     audited: tensor::AuditedBuffer,
     snapshot_copy: tensor::SnapshotCopy,
@@ -79,7 +78,6 @@ pub struct Simulation {
     management: management::EnterpriseManagement,
     migrations: registry::MigrationRegistry,
     procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
-    matching_round: usize,
     lanes: market::LaneStore,
 }
 

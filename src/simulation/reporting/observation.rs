@@ -134,7 +134,7 @@ impl Simulation {
         let financial = self
             .finance
             .as_ref()
-            .map(|finance| finance.observe(&self.device, &self.state, self.day as u32))
+            .map(|finance| finance.observe(&self.device, &self.state, self.clock.day as u32))
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {
@@ -158,8 +158,8 @@ impl Simulation {
                     revenue: totals.business_revenue[good].into(),
                 }),
             },
-            day: self.day,
-            weather: self.scenario.weather(self.day),
+            day: self.clock.day,
+            weather: self.scenario.weather(self.clock.day),
             cash: add(totals.cash.into(), financial.cash()?)?,
             payroll_reserves: totals.payroll_reserves.into(),
             income_tax: totals.income_tax.into(),

@@ -127,7 +127,7 @@ impl HouseholdMarketOpen {
         };
         eprintln!(
             "STAPLE_HOUSEHOLDS day={} stage={stage} households={} residents={} minimum={} immediate_minimum_gap={} bread_stock={} zero_budget_gap={} positive_budget_gap={} searching_gap={} searching_budget={} searchers={} bought={} buyers={}",
-            sim.day + 1,
+            sim.clock.day + 1,
             totals.households,
             totals.residents,
             totals.minimum,
@@ -200,7 +200,7 @@ impl Simulation {
                 })?;
             eprintln!(
                 "STAPLE_NUTRITION day={} minimum={} desired={} eaten={} nutritional_shortfall={} short_households={} short_residents={}",
-                self.day + 1,
+                self.clock.day + 1,
                 totals.minimum,
                 totals.desired,
                 totals.eaten,

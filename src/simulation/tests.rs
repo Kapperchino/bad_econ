@@ -318,7 +318,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         EstateStatus::Transferred as u64
     );
     for simulation in [&mut original, &mut replay] {
-        simulation.day = 30;
+        simulation.clock.day = 30;
         simulation.commit_enterprises(RegistryAudit::Full)?;
     }
     let settled = original.download()?;
@@ -529,7 +529,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     );
     assert!(waiting.get(Field::Cash, 0) > cash);
     assert_eq!(waiting.ownership, initial.ownership);
-    gpu.day = 60;
+    gpu.clock.day = 60;
     gpu.finance.as_ref().context("finance runtime")?.phase(
         &gpu.device,
         &gpu.state,

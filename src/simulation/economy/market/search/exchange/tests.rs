@@ -453,7 +453,7 @@ fn direct_purchase_leaves_the_broker_free_for_a_new_customer_in_the_same_round_o
     }
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
-    simulation.day = (known % 2) as u64;
+    simulation.clock.day = (known % 2) as u64;
     simulation.device_market(
         Market::Input(Good::Tools),
         Phase::ProvisionPurchase,
@@ -643,7 +643,7 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
     assert_eq!(missing, [15, 0]);
     let retry = SellerRecovery::Collect.prepare(&mut simulation)?;
     assert_eq!(retry, 1);
-    simulation.matching_round = 1;
+    simulation.clock.matching_round = 1;
     simulation.device_market(
         Market::Input(Good::Tools),
         Phase::ProvisionPurchase,
@@ -697,7 +697,7 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
         }
         let mut simulation =
             Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
-        simulation.day = 1 + (buyer % 2) as u64;
+        simulation.clock.day = 1 + (buyer % 2) as u64;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -1057,13 +1057,13 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [14]);
     assert!(device.read_range(&history, row, 1)?[0] < 25);
     let at = broker_offset(&simulation.config, broker as u32) + BrokerField::QuotedUnits as usize;
-    simulation.day = ((broker + 1) % 7) as u64;
+    simulation.clock.day = ((broker + 1) % 7) as u64;
     profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
     assert_eq!(
         device.read_range(&simulation.config.broker_table, at, 1)?,
         [0]
     );
-    simulation.day = (broker % 7) as u64;
+    simulation.clock.day = (broker % 7) as u64;
     profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
     assert!(device.read_range(&simulation.config.broker_table, at, 1)?[0] > 0);
     device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
@@ -1125,7 +1125,7 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
         .copy_from_slice(&[0, 40, 0, 20, 0]);
     let device = crate::simulation::tests::device(64)?;
     let mut sim = Simulation::from_state(scenario, opening.clone(), device.clone())?;
-    sim.day = 1;
+    sim.clock.day = 1;
     profile_good(&sim, SearchStage::ResetExchangeQuotes, Good::Bread)?;
     let updated = sim.download()?.commercial_history;
     assert_eq!(&updated[tail + FLOW_WORDS..], &[1, 20, 0, 10, 0]);

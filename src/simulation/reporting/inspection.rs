@@ -32,7 +32,7 @@ impl Simulation {
         Inspection::from_fields(
             &self.scenario,
             &self.metadata,
-            self.day,
+            self.clock.day,
             self.metadata.actors.at(index),
             |field| values[field as usize],
         )

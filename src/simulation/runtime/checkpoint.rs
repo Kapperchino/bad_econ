@@ -47,8 +47,8 @@ impl Simulation {
                 .demography
                 .download(&self.device, &self.metadata, direction)?,
             day: match direction {
-                CopyDirection::Save => self.day,
-                CopyDirection::Restore => self.audited_day,
+                CopyDirection::Save => self.clock.day,
+                CopyDirection::Restore => self.clock.audited_day,
             },
             values,
             research,
@@ -60,7 +60,7 @@ impl Simulation {
         self.state_snapshot(CopyDirection::Save)
     }
     pub(in crate::simulation) fn copy_audited(&mut self, direction: CopyDirection) -> Result<()> {
-        let started = StageTimer::on_day(ProfileChannel::Stages, self.day);
+        let started = StageTimer::on_day(ProfileChannel::Stages, self.clock.day);
         if started.is_running() {
             eprintln!(
                 "COPYSHAPE words={} modulo={}",
@@ -111,7 +111,7 @@ impl Simulation {
         self.demography.copy(&self.device, direction);
         self.device.sync()?;
         demography_started.report("COPYDEMOGRAPHY");
-        started.report(format_args!("AUDIT {} Copy", self.day));
+        started.report(format_args!("AUDIT {} Copy", self.clock.day));
         Ok(())
     }
 

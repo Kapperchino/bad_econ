@@ -339,7 +339,7 @@ impl LaneBatch {
     fn profiles(&self, simulation: &Simulation, lanes: &[usize]) -> Vec<MarketProfile> {
         self.markets(lanes)
             .into_iter()
-            .map(|market| MarketProfile::new(&simulation.device, simulation.day + 1, market))
+            .map(|market| MarketProfile::new(&simulation.device, simulation.clock.day + 1, market))
             .collect()
     }
 
@@ -370,7 +370,7 @@ impl LaneBatch {
         if let BatchPlan::Consumer = self.plan {
             simulation.modes.provisioning = Provisioning::Standard;
         }
-        simulation.matching_round = MATCHING_ROUNDS - 1;
+        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
         let markets = self.markets(&self.everyone());
         resolve_profiles(
             simulation,
@@ -576,7 +576,7 @@ fn resolve_profiles(
     markets.zip(profiles).try_for_each(|(market, profile)| {
         profile.resolve(
             market,
-            simulation.matching_round,
+            simulation.clock.matching_round,
             &simulation.config,
             &simulation.control,
         )
@@ -1247,7 +1247,7 @@ fn recover_input<'p>(
     retries: usize,
 ) -> Result<LaneSearch<'p>> {
     exchange::schedule_seller_retries(simulation, retries);
-    simulation.matching_round = 1;
+    simulation.clock.matching_round = 1;
     let round = MarketRound::open(
         simulation,
         Market::Input(good),

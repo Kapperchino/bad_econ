@@ -162,7 +162,7 @@ impl Simulation {
                 supply.flour += u128::from(flour[row]);
                 supply.bread += u128::from(bread[row]);
             }
-            let day = self.day + 1;
+            let day = self.clock.day + 1;
             for (group, supply) in HouseholdStockGroup::ALL.into_iter().zip(households) {
                 supply.report(day, "Household", format_args!("{group:?}"), "Other");
             }

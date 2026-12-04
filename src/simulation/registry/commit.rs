@@ -197,13 +197,13 @@ impl Simulation {
         grown
     }
     pub(in crate::simulation) fn commit_enterprises(&mut self, audit: RegistryAudit) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let records = registry::records::RecordBuffers {
             requests: &self.enterprise_requests,
             births: self.demography.birth_buffer(),
             scratch: &self.work.scratch,
         };
-        enterprise::propose(self.gpu(), &self.spatial, records, self.day as u32);
+        enterprise::propose(self.gpu(), &self.spatial, records, self.clock.day as u32);
         let pending = registry::records::PendingRecords::read(
             &self.device,
             records,
@@ -230,7 +230,7 @@ impl Simulation {
                         counts
                     },
                 );
-            eprintln!("REGISTRY {} Requests {requests:?}", self.day);
+            eprintln!("REGISTRY {} Requests {requests:?}", self.clock.day);
         }
         let count = records
             .iter()

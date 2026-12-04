@@ -46,7 +46,7 @@ impl ProvisionMarket {
             simulation.publish_staple_observations();
         }
         simulation.retail_feedback(market)?;
-        simulation.matching_round = MATCHING_ROUNDS - 1;
+        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
         if let (Market::Household, Some(_), Provisioning::Standard | Provisioning::Choice) =
             (market, simulation.scenario.config().rent, self.provisioning)
         {
@@ -98,11 +98,11 @@ impl ProvisionMarket {
                     Market::Consumer(Good::Coal | Good::Wood),
                     true,
                 ) => {
-                    simulation.matching_round = round;
+                    simulation.clock.matching_round = round;
                     simulation.market(market, Phase::ProvisionPurchase, trace, evidence)
                 }
                 (MatchingState::DeviceInput { capacity }, _, _, _) => {
-                    simulation.matching_round = round;
+                    simulation.clock.matching_round = round;
                     simulation.continue_input(market, capacity)
                 }
                 _ => Ok(MatchingState::Exhausted),
@@ -121,7 +121,7 @@ impl ProvisionMarket {
             let buyers = recovery.prepare(simulation)?;
             let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
-                simulation.matching_round = rounds;
+                simulation.clock.matching_round = rounds;
                 simulation.clear_device_market(
                     market,
                     Phase::ProvisionPurchase,
@@ -133,7 +133,7 @@ impl ProvisionMarket {
             if let Some(start) = start {
                 eprintln!(
                     "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={}",
-                    simulation.day + 1,
+                    simulation.clock.day + 1,
                     match buyers {
                         0 => 0,
                         _ => start.elapsed().as_nanos(),
@@ -179,7 +179,7 @@ impl Simulation {
     }
 
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
-        self.matching_round = 0;
+        self.clock.matching_round = 0;
         let profile = self
             .profiling(ProfileChannel::StapleHouseholds)
             .then(|| HouseholdMarketOpen::capture(self))
@@ -197,7 +197,7 @@ impl Simulation {
                         trace,
                         evidence,
                     )?;
-                    self.matching_round += 1;
+                    self.clock.matching_round += 1;
                     state
                 }
             };
@@ -238,7 +238,7 @@ impl Simulation {
             *rotation = self
                 .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
                 .settlement_rotation;
-            self.matching_round += 1;
+            self.clock.matching_round += 1;
         }
         let table = crate::simulation::gpu::tensor::word_slice(
             &self.config.market_table,
@@ -276,7 +276,7 @@ impl Simulation {
         if ProfileChannel::Graphs.enabled() {
             eprintln!(
                 "FREIGHT_ACTIVITY {} {:?}",
-                self.day + 1,
+                self.clock.day + 1,
                 self.modes.freight_activity
             );
         }
@@ -324,7 +324,7 @@ impl Simulation {
         economy::transport::cartage::dispatch(
             self.gpu(),
             &self.control,
-            self.day as u32,
+            self.clock.day as u32,
             self.scenario.config().seed,
             &self.searches.requests,
             &self.work.proposals,
@@ -461,7 +461,7 @@ mod tests {
             simulation.config.state_stride as usize,
         ));
         device.write(&simulation.state, bytemuck::cast_slice(&ledger));
-        simulation.day = 31 - buyer as u64;
+        simulation.clock.day = 31 - buyer as u64;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -621,7 +621,7 @@ mod tests {
             simulation.config.state_stride as usize,
         ));
         device.write(&simulation.state, bytemuck::cast_slice(&ledger));
-        simulation.day = 2;
+        simulation.clock.day = 2;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
@@ -1144,7 +1144,7 @@ mod continuation {
         let feedback = vec![0; simulation.work.feedback.meta.num_elements()];
         device.write(&simulation.work.feedback, &feedback);
         for round in 1..simulation.config.grain_rounds {
-            simulation.matching_round = round as usize;
+            simulation.clock.matching_round = round as usize;
             simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
         }
         let control = device.read(&simulation.control)?;

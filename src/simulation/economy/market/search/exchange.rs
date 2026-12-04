@@ -3316,7 +3316,7 @@ pub(in crate::simulation) fn pending_seller_retries(
     if let Some(elapsed) = timer.elapsed() {
         eprintln!(
             "RECOVERY_READ day={} ns={}",
-            simulation.day + 1,
+            simulation.clock.day + 1,
             elapsed.as_nanos()
         );
     }

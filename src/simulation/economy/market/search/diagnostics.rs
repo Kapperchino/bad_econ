@@ -274,7 +274,7 @@ impl Procurement {
             scarcity_lower_bound: missing.saturating_sub(stocked.physical),
             sampled_alternative_units: alternatives,
         };
-        let day = sim.day + 1;
+        let day = sim.clock.day + 1;
         eprintln!(
             "{}",
             ProcurementLine {

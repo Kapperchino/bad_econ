@@ -32,7 +32,7 @@ impl Simulation {
         offset: usize,
         count: usize,
     ) -> Result<EconomyParameters> {
-        let day = u32::try_from(self.day).context("day identity capacity exhausted")?;
+        let day = u32::try_from(self.clock.day).context("day identity capacity exhausted")?;
         match phase {
             Phase::Audit => (),
             _ => {
@@ -48,24 +48,28 @@ impl Simulation {
             empty_orders: parameters::EmptyOrderMode::Settle,
             day,
             matching_round: match self.modes.provisioning {
-                Provisioning::Standard | Provisioning::Nonfuel { .. } => self.matching_round as u32,
+                Provisioning::Standard | Provisioning::Nonfuel { .. } => {
+                    self.clock.matching_round as u32
+                }
                 Provisioning::Minimum => 0,
                 Provisioning::Choice => MATCHING_ROUNDS as u32 - 1,
             },
             settlement_rotation: (crate::arithmetic::DrawKey {
                 seed: self.scenario.config().seed,
-                day: self.day,
+                day: self.clock.day,
                 phase: phase as u32,
                 actor: 0,
                 purpose: crate::arithmetic::DrawPurpose::SettlementRotation.word(),
                 index: match market != Market::Input(crate::domain::Good::Grain)
-                    || self.matching_round < MATCHING_ROUNDS
+                    || self.clock.matching_round < MATCHING_ROUNDS
                 {
                     true => {
                         u64::from(market.code()) * MATCHING_ROUNDS as u64
-                            + self.matching_round as u64
+                            + self.clock.matching_round as u64
                     }
-                    false => ((u64::from(market.code()) + 1) << 32) | self.matching_round as u64,
+                    false => {
+                        ((u64::from(market.code()) + 1) << 32) | self.clock.matching_round as u64
+                    }
                 },
             }
             .draw()

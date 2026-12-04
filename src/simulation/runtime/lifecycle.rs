@@ -168,13 +168,7 @@ impl Simulation {
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
         self.status.operational()?;
-        match self.next_phase == phase {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "expected {:?}, received {phase:?}",
-                self.next_phase
-            )),
-        }?;
+        self.clock.expect(phase)?;
         let previous = (phase == Phase::Audit).then(|| self.snapshot.clone());
         self.status = RuntimeState::Advancing(phase);
         let result = self
@@ -190,20 +184,18 @@ impl Simulation {
             Ok(evidence) => {
                 if let Phase::Audit = phase {
                     self.copy_audited(CopyDirection::Save)?;
-                    self.audited_day = self.day;
                     self.status = RuntimeState::Running;
                 }
-                self.next_phase = phase.next();
+                self.clock.complete(phase);
                 Ok(evidence)
             }
             Err(error) => {
-                self.day = self.audited_day;
+                self.clock.rewind();
                 if let Some(snapshot) = previous {
                     self.snapshot = snapshot;
                 }
-                self.next_phase = Phase::Opening;
                 self.status = RuntimeState::Fault {
-                    last_audited_day: self.audited_day,
+                    last_audited_day: self.clock.audited_day,
                     message: error.to_string(),
                 };
                 self.copy_audited(CopyDirection::Restore)?;
@@ -218,11 +210,15 @@ impl Simulation {
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
         self.config.heating_per_person =
-            crate::domain::calendar::Weather::on_day(self.day).heating_units_per_person;
-        self.demography.before(self.gpu(), phase, self.day)?;
+            crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
+        self.demography.before(self.gpu(), phase, self.clock.day)?;
         if let Phase::Observation = phase {
-            self.management
-                .assign(&self.device, &self.state, &self.config, self.day as u32);
+            self.management.assign(
+                &self.device,
+                &self.state,
+                &self.config,
+                self.clock.day as u32,
+            );
         }
         let mut evidence = PhaseEvidence::default();
         if checks.carries_faults(phase) {
@@ -236,7 +232,7 @@ impl Simulation {
                 &self.state,
                 &self.control,
                 phase,
-                self.day,
+                self.clock.day,
             )?;
         }
         self.finance_phase(phase, trace, &mut evidence)?;
@@ -245,7 +241,7 @@ impl Simulation {
                 std::iter::once(policy::RETAINED_LABOR_ROUND)
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
-                        self.matching_round = round;
+                        self.clock.matching_round = round;
                         self.market(Market::Labor, phase, trace, &mut evidence)
                             .map(|_| ())
                     })?;
@@ -277,7 +273,7 @@ impl Simulation {
         if phase == Phase::PhysicalClose {
             self.profile_staple_household_nutrition()?;
         }
-        self.demography.after(self.gpu(), phase, self.day)?;
+        self.demography.after(self.gpu(), phase, self.clock.day)?;
         if matches!(
             phase,
             Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose
@@ -288,7 +284,7 @@ impl Simulation {
                     &self.state,
                     &self.control,
                     phase,
-                    self.day,
+                    self.clock.day,
                 )?;
             }
             if checks == PhaseChecks::Immediate {
@@ -311,7 +307,7 @@ impl Simulation {
                         Phase::Opening => finance::FinanceStage::Opening,
                         _ => finance::FinanceStage::Lending,
                     };
-                    finance.phase(&self.device, &self.state, self.day as u32, stage)?;
+                    finance.phase(&self.device, &self.state, self.clock.day as u32, stage)?;
                     evidence.events += finance.last_event_count();
                     if let Trace::Record = trace {
                         let decisions = finance.decisions(&self.device)?;
@@ -340,13 +336,16 @@ impl Simulation {
                 &self.state,
                 &self.control,
                 Phase::Audit,
-                self.day,
+                self.clock.day,
             )?;
         }
         let previous_output = self.snapshot.produced;
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        timer.report(format_args!("AUDIT {} InitialObservation", self.day + 1));
+        timer.report(format_args!(
+            "AUDIT {} InitialObservation",
+            self.clock.day + 1
+        ));
         if self.profiling(ProfileChannel::Commercial) {
             for good in crate::domain::Good::ALL {
                 let i = good as usize - 1;
@@ -355,15 +354,15 @@ impl Simulation {
                     .ok_or_else(|| anyhow::anyhow!("cumulative output decreased for {good:?}"))?;
                 eprintln!(
                     "OUTPUT day={} good={good:?} produced={produced} reference_price={}",
-                    self.day + 1,
+                    self.clock.day + 1,
                     self.scenario.initial_price(good)
                 );
             }
         }
         self.report_staple_supply()?;
-        self.day = add(self.day, 1)?;
-        self.snapshot.day = self.day;
-        self.snapshot.weather = self.scenario.weather(self.day);
+        self.clock.day = add(self.clock.day, 1)?;
+        self.snapshot.day = self.clock.day;
+        self.snapshot.weather = self.scenario.weather(self.clock.day);
         self.commit_enterprises(RegistryAudit::Validated)?;
         Ok(())
     }
@@ -471,7 +470,7 @@ impl Simulation {
 
     pub fn advance(&mut self) -> Result<()> {
         self.status.operational()?;
-        match self.next_phase {
+        match self.clock.next_phase {
             Phase::Opening => Ok(()),
             _ => Err(anyhow!(
                 "finish the current diagnostic day before advancing"
@@ -499,7 +498,7 @@ impl Simulation {
             }
             .inspect_err(|error| {
                 self.status = RuntimeState::Fault {
-                    last_audited_day: self.audited_day,
+                    last_audited_day: self.clock.audited_day,
                     message: error.to_string(),
                 };
             })?;
@@ -525,7 +524,7 @@ impl Simulation {
 
     fn run_day(&mut self) -> Result<()> {
         self.timings.clear();
-        let day = self.day + 1;
+        let day = self.clock.day + 1;
         let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
         let mut phase_hashes = Vec::new();
         let checks = match (

@@ -143,14 +143,14 @@ impl Simulation {
         births: &[PendingRecord],
         audit: RegistryAudit,
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
             &self.scenario,
             &self.metadata,
             &self.state,
             births,
-            self.day,
+            self.clock.day,
             &plan.migrations,
         )?;
         checkpoint("RegistrySettlement");
@@ -209,7 +209,7 @@ impl Simulation {
             &self.enterprise_requests,
             &self.work.scratch,
             &self.control,
-            self.day as u32,
+            self.clock.day as u32,
         );
         checkpoint("RegistryApply");
         let population = grown
@@ -225,7 +225,10 @@ impl Simulation {
             settlement.as_ref(),
         );
         if ProfileChannel::Registry.enabled() {
-            eprintln!("REGISTRY {} Observation {registry_observation:?}", self.day);
+            eprintln!(
+                "REGISTRY {} Observation {registry_observation:?}",
+                self.clock.day
+            );
         }
         let observation = population
             .and_then(|population| {
@@ -273,7 +276,7 @@ impl Simulation {
                             &self.metadata,
                             plan.changed_rentals(settlement.as_ref()),
                         );
-                        timer.report(format_args!("CONFIG {}", self.day));
+                        timer.report(format_args!("CONFIG {}", self.clock.day));
                     }
                     _ => (),
                 }

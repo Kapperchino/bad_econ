@@ -1,7 +1,7 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
 use crate::simulation::{
-    CopyDirection, Device, ExecutionModes, Simulation, demography,
+    Clock, CopyDirection, Device, ExecutionModes, Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
@@ -132,7 +132,6 @@ impl Simulation {
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
         let ownership = Some(ownership::OwnershipRuntime::new(&device, &initial)?);
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
-        let day = initial.day;
         let audit = economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);
         let mut simulation = Self {
@@ -141,10 +140,8 @@ impl Simulation {
             status: RuntimeState::Paused,
             snapshot,
             timings: Vec::new(),
+            clock: Clock::opening(initial.day),
             metadata: initial,
-            day,
-            audited_day: day,
-            next_phase: Phase::Opening,
             state,
             audited,
             snapshot_copy,
@@ -165,7 +162,6 @@ impl Simulation {
             management,
             migrations,
             procurement_profile: None,
-            matching_round: 0,
             lanes: Default::default(),
         };
         simulation.snapshot = simulation.observe()?;

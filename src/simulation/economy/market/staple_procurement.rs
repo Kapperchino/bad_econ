@@ -83,7 +83,7 @@ impl Simulation {
             ] = totals;
             eprintln!(
                 "STAPLE_PROCUREMENT day={} bakeries={bakeries} cash={cash} purchasing_power={purchasing_power} flour={flour} flour_in_transit={flour_in_transit} gap_before_margin={gap_before_margin} gap_after_margin={gap_after_margin} bakeries_blocked_by_margin={bakeries_blocked_by_margin} gap_with_no_budget={gap_with_no_budget} requested_with_budget={requested_with_budget} bakeries_below_batch_budget={bakeries_below_batch_budget}",
-                self.day + 1
+                self.clock.day + 1
             );
         }
         Ok(())

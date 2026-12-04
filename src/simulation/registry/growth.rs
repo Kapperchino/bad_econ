@@ -75,7 +75,7 @@ impl Simulation {
         births: &[PendingRecord],
         registry_audit: RegistryAudit,
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
@@ -100,7 +100,7 @@ impl Simulation {
             &batch.metadata,
             &state,
             &entries.transitions,
-            self.day,
+            self.clock.day,
             &plan.migrations,
         )?;
         checkpoint("SettlementBatch");
@@ -142,7 +142,7 @@ impl Simulation {
             scenario,
         } = runtimes?;
         config.set_state_stride(&self.device, stride as u32);
-        timer.report(format_args!("CONFIG {}", self.day));
+        timer.report(format_args!("CONFIG {}", self.clock.day));
         checkpoint("Configuration");
         let additions = metadata
             .actors
@@ -206,9 +206,7 @@ impl Simulation {
             snapshot: self.snapshot.clone(),
             timings: self.timings.clone(),
             metadata,
-            day: self.day,
-            audited_day: self.audited_day,
-            next_phase: self.next_phase,
+            clock: self.clock,
             state,
             audited: self
                 .audited
@@ -239,7 +237,6 @@ impl Simulation {
             management,
             migrations: plan.migrations,
             procurement_profile: None,
-            matching_round: self.matching_round,
             lanes: std::mem::take(&mut self.lanes),
         };
         checkpoint("Buffers");
@@ -253,7 +250,7 @@ impl Simulation {
             &next.enterprise_requests,
             &next.work.scratch,
             &next.control,
-            next.day as u32,
+            next.clock.day as u32,
         );
         checkpoint("Apply");
         let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());

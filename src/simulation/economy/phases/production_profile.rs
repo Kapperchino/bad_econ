@@ -110,7 +110,7 @@ impl Simulation {
     ) -> Result<()> {
         let words = self.device.read(buffer)?;
         let rows: &[ProducerPlanRecord] = bytemuck::cast_slice(&words);
-        let day = self.day + 1;
+        let day = self.clock.day + 1;
         if self.profiling(ProfileChannel::Commercial) {
             let mut totals = [0u128; Good::COUNT];
             let actors = self.actors().iter_from(self.config.first_firm as usize);
@@ -182,7 +182,7 @@ impl Simulation {
             }
             eprintln!(
                 "STAPLE_PRODUCTION day={} stage=PhysicalClose planned={planned} labor_unfilled={vacant} finished={finished_units}",
-                self.day + 1,
+                self.clock.day + 1,
             );
         }
         Ok(())

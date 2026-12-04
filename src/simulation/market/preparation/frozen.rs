@@ -58,7 +58,7 @@ impl OrderSearch<'_> {
                 if trial > 0 {
                     eprintln!(
                         "ALLOCATION day={} market={:?} round={} trial={trial} stage={stage:?} ns={}",
-                        simulation.day + 1,
+                        simulation.clock.day + 1,
                         self.round.market,
                         self.round.index,
                         elapsed.duration().as_nanos()
@@ -123,7 +123,7 @@ impl OrderSearch<'_> {
                     if trial > 0 {
                         eprintln!(
                             "FROZEN day={} market={:?} round={} trial={trial} stage={stage:?} ns={}",
-                            simulation.day + 1,
+                            simulation.clock.day + 1,
                             self.round.market,
                             self.round.index,
                             elapsed.duration().as_nanos()

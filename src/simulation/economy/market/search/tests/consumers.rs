@@ -562,8 +562,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let mut filtered = initialize()?;
         let mut removed = 0u32;
         for round in 0..4 {
-            full.matching_round = round;
-            filtered.matching_round = round;
+            full.clock.matching_round = round;
+            filtered.clock.matching_round = round;
             let mut full_evidence = crate::domain::PhaseEvidence::default();
             let mut filtered_evidence = crate::domain::PhaseEvidence::default();
             let reference = full

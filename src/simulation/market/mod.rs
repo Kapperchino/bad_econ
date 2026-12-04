@@ -230,7 +230,7 @@ pub(super) struct RoundContext {
 impl RoundContext {
     pub(super) fn enter(self, simulation: &mut Simulation) {
         simulation.modes.provisioning = self.provisioning;
-        simulation.matching_round = self.round;
+        simulation.clock.matching_round = self.round;
     }
 }
 
@@ -322,7 +322,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         self.fault_result(counters.faults)?;
-        let execution = match self.next_phase {
+        let execution = match self.clock.next_phase {
             Phase::ProvisionPurchase => MarketExecution::Grouped,
             _ => self.modes.market_execution,
         };
@@ -382,7 +382,7 @@ impl Simulation {
         buyers: submission::MarketBuyers,
     ) -> Result<MatchingState> {
         let timer = self.stage_timer(ProfileChannel::Submission);
-        let profile = MarketProfile::new(&self.device, self.day + 1, market);
+        let profile = MarketProfile::new(&self.device, self.clock.day + 1, market);
         let mut round = MarketRound::open(self, market, phase, trace, &profile)?;
         let submission = round.submit(self, buyers)?;
         round.parameters.sort_source = submission.sort_source;
@@ -399,17 +399,27 @@ impl Simulation {
             self.record_market_decisions(round.count, evidence)?;
         }
         timer.report(format_args!("SUBMISSION {market:?} {}", round.index));
-        profile.resolve(market, self.matching_round, &self.config, &self.control)?;
+        profile.resolve(
+            market,
+            self.clock.matching_round,
+            &self.config,
+            &self.control,
+        )?;
         Ok(matching)
     }
 
     fn continue_input(&mut self, market: Market, capacity: usize) -> Result<MatchingState> {
-        let profile = MarketProfile::new(&self.device, self.day + 1, market);
+        let profile = MarketProfile::new(&self.device, self.clock.day + 1, market);
         let mut round = MarketRound::reopen_input(self, market, &profile)?;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
         round.finish_commercial(self)?;
         round.record_feedback(self, FeedbackTiming::Terminal);
-        profile.resolve(market, self.matching_round, &self.config, &self.control)?;
+        profile.resolve(
+            market,
+            self.clock.matching_round,
+            &self.config,
+            &self.control,
+        )?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 
@@ -447,7 +457,7 @@ impl Simulation {
             (Market::Labor | Market::Payroll | Market::Distribution, _)
             | (_, Provisioning::Minimum) => false,
             (Market::Household, _) | (_, Provisioning::Choice) => true,
-            _ => self.matching_round + 1 >= self.matching_rounds(market),
+            _ => self.clock.matching_round + 1 >= self.matching_rounds(market),
         }
     }
 
@@ -533,7 +543,7 @@ impl<'a> MarketRound<'a> {
             market,
             trace,
             count,
-            index: simulation.matching_round,
+            index: simulation.clock.matching_round,
             resources: crate::simulation::settlement::ResourceSelection::MarketSuppliers,
             timing: StageTiming::of(simulation.stage_timer(ProfileChannel::Stages)),
             parameters,
