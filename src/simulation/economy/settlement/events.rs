@@ -1,5 +1,7 @@
 use super::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::simulation::economy::*;
+use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::state::good_column;
 
 #[derive(CubeType, Clone, Copy)]
 struct KernelLeg {
@@ -121,16 +123,11 @@ pub(in crate::simulation::economy) fn construct(
                         offered_wage = quantity.extract(LOW_WORD);
                     }
                     let wage = times32(offered_wage, labor * shifts);
-                    event.transfer(comptime!(Field::Cash as u32), other, wage, zero);
-                    event.transfer(comptime!(Field::Escrow as u32), other, zero, wage);
+                    event.transfer(field_word(Field::Cash), other, wage, zero);
+                    event.transfer(field_word(Field::Escrow), other, zero, wage);
+                    event.transfer(field_word(Field::Slots), other, ticks(shifts, 0u32), zero);
                     event.transfer(
-                        comptime!(Field::Slots as u32),
-                        other,
-                        ticks(shifts, 0u32),
-                        zero,
-                    );
-                    event.transfer(
-                        comptime!(Field::Time as u32),
+                        field_word(Field::Time),
                         actor,
                         ticks(
                             (labor + ceildiv(trip, config.commute_speed) * COMMUTE_LEGS) * shifts,
@@ -139,14 +136,14 @@ pub(in crate::simulation::economy) fn construct(
                         zero,
                     );
                     event.transfer(
-                        comptime!(Field::Employer as u32),
+                        field_word(Field::Employer),
                         actor,
                         zero,
                         ticks(other + 1u32, 0u32),
                     );
-                    event.transfer(comptime!(Field::Due as u32), actor, zero, wage);
+                    event.transfer(field_word(Field::Due), actor, zero, wage);
                     event.guarded(
-                        comptime!(Field::Employed as u32),
+                        field_word(Field::Employed),
                         actor,
                         zero,
                         ticks(shifts, 0u32),
@@ -154,13 +151,13 @@ pub(in crate::simulation::economy) fn construct(
                         comptime!(AuthorizationFlags::EQUAL),
                     );
                     event.transfer(
-                        comptime!(Field::Hours as u32),
+                        field_word(Field::Hours),
                         actor,
                         zero,
                         ticks(labor * shifts, 0u32),
                     );
                     event.transfer(
-                        comptime!(Field::Pipeline as u32),
+                        field_word(Field::Pipeline),
                         other,
                         zero,
                         ticks(
@@ -169,7 +166,7 @@ pub(in crate::simulation::economy) fn construct(
                         ),
                     );
                     event.guarded(
-                        comptime!(Field::Wage as u32),
+                        field_word(Field::Wage),
                         other,
                         zero,
                         zero,
@@ -184,17 +181,22 @@ pub(in crate::simulation::economy) fn construct(
                                 times(economy.ledger.value(Field::InputTicks, other), shifts)
                                     .record(control);
                             event.transfer(good, other, amount, zero);
-                            event.transfer(USED_FIELDS as u32 + good - 1, other, zero, amount);
+                            event.transfer(
+                                good_column(GoodAccount::Used, good),
+                                other,
+                                zero,
+                                amount,
+                            );
                             total_used = plus(total_used, amount).record(control);
                         }
                     }
-                    event.transfer(comptime!(Field::Used as u32), other, zero, total_used);
+                    event.transfer(field_word(Field::Used), other, zero, total_used);
                 }
                 MarketFlag::Payroll => {
                     let mut net = quantity;
                     let prior = economy.ledger.value(Field::GrossIncome, actor);
                     event.guarded(
-                        comptime!(Field::GrossIncome as u32),
+                        field_word(Field::GrossIncome),
                         actor,
                         zero,
                         quantity,
@@ -208,7 +210,7 @@ pub(in crate::simulation::economy) fn construct(
                         let after = PayrollAccrual::new(accrued, members, config, control);
                         net = minus(after.net, before.net);
                         event.guarded(
-                            comptime!(Field::PayrollReserve as u32),
+                            field_word(Field::PayrollReserve),
                             actor,
                             before.reserve,
                             after.reserve,
@@ -216,23 +218,23 @@ pub(in crate::simulation::economy) fn construct(
                             comptime!(AuthorizationFlags::EQUAL),
                         );
                         event.transfer(
-                            comptime!(Field::TaxTreasury as u32),
+                            field_word(Field::TaxTreasury),
                             actor,
                             zero,
                             minus(after.tax, before.tax),
                         );
                         event.transfer(
-                            comptime!(Field::ChargeTreasury as u32),
+                            field_word(Field::ChargeTreasury),
                             actor,
                             zero,
                             minus(after.charge, before.charge),
                         );
                     }
-                    event.transfer(comptime!(Field::Escrow as u32), other, quantity, zero);
-                    event.transfer(comptime!(Field::Due as u32), actor, quantity, zero);
-                    event.transfer(comptime!(Field::Cash as u32), actor, zero, net);
+                    event.transfer(field_word(Field::Escrow), other, quantity, zero);
+                    event.transfer(field_word(Field::Due), actor, quantity, zero);
+                    event.transfer(field_word(Field::Cash), actor, zero, net);
                     event.guarded(
-                        comptime!(Field::Employer as u32),
+                        field_word(Field::Employer),
                         actor,
                         zero,
                         zero,
@@ -241,21 +243,21 @@ pub(in crate::simulation::economy) fn construct(
                     );
                 }
                 MarketFlag::Distribution => {
-                    event.transfer(comptime!(Field::Cash as u32), actor, quantity, zero);
-                    event.transfer(comptime!(Field::Cash as u32), other, zero, quantity);
+                    event.transfer(field_word(Field::Cash), actor, quantity, zero);
+                    event.transfer(field_word(Field::Cash), other, zero, quantity);
                 }
                 MarketFlag::Input(InputMarket::Construction) => {
                     let price = economy.ledger.number(Field::Price, other);
                     let cost = times(quantity, price).record(control);
-                    event.transfer(comptime!(Field::Cash as u32), actor, cost, zero);
-                    event.transfer(comptime!(Field::Cash as u32), other, zero, cost);
-                    event.transfer(comptime!(Field::Pipeline as u32), other, quantity, zero);
-                    event.transfer(comptime!(Field::Construction as u32), actor, zero, quantity);
-                    event.transfer(comptime!(Field::Sales as u32), other, zero, quantity);
-                    event.transfer(comptime!(Field::Purchased as u32), actor, zero, quantity);
+                    event.transfer(field_word(Field::Cash), actor, cost, zero);
+                    event.transfer(field_word(Field::Cash), other, zero, cost);
+                    event.transfer(field_word(Field::Pipeline), other, quantity, zero);
+                    event.transfer(field_word(Field::Construction), actor, zero, quantity);
+                    event.transfer(field_word(Field::Sales), other, zero, quantity);
+                    event.transfer(field_word(Field::Purchased), actor, zero, quantity);
                     if economy.actors.kind(actor).produces(Good::Housing) {
                         event.transfer(
-                            comptime!(Field::FirstInputCost as u32),
+                            field_word(Field::FirstInputCost),
                             actor,
                             economy.ledger.value(Field::FirstInputCost, actor),
                             ticks(price, 0),
@@ -286,12 +288,12 @@ pub(in crate::simulation::economy) fn construct(
                         actor,
                         comptime!(parameters.market),
                     ) {
-                        event.transfer(comptime!(Field::Cash as u32), actor, cost, zero);
-                        event.transfer(comptime!(Field::Cash as u32), other, zero, cost);
+                        event.transfer(field_word(Field::Cash), actor, cost, zero);
+                        event.transfer(field_word(Field::Cash), other, zero, cost);
                         event.transfer(good, actor, zero, quantity);
                         if good == good_word(Good::Bread) {
                             event.transfer(
-                                comptime!(Field::FoodPrice as u32),
+                                field_word(Field::FoodPrice),
                                 actor,
                                 economy.ledger.value(Field::FoodPrice, actor),
                                 price,
@@ -315,24 +317,19 @@ pub(in crate::simulation::economy) fn construct(
                                 zero,
                                 times(quantity, cartage::rate(config, route.days)).record(control),
                             );
-                            event.transfer(
-                                comptime!(Field::RoadFreight as u32),
-                                actor,
-                                zero,
-                                quantity,
-                            );
+                            event.transfer(field_word(Field::RoadFreight), actor, zero, quantity);
                         }
                         if payment.seller_rate > 0 {
                             event.transfer(
-                                comptime!(Field::OutboundFreight as u32),
+                                field_word(Field::OutboundFreight),
                                 other,
                                 zero,
                                 freight,
                             );
                         }
-                        event.transfer(comptime!(Field::Cash as u32), actor, payment_due, zero);
+                        event.transfer(field_word(Field::Cash), actor, payment_due, zero);
                         event.transfer(
-                            comptime!(Field::Cash as u32),
+                            field_word(Field::Cash),
                             other,
                             positive(freight, cost),
                             positive(cost, freight),
@@ -375,11 +372,16 @@ pub(in crate::simulation::economy) fn construct(
                                 delivered,
                             );
                         }
-                        event.transfer(TRANSIT_FIELDS as u32 + good - 1, actor, zero, quantity);
-                        event.transfer(comptime!(Field::Transit as u32), actor, zero, quantity);
+                        event.transfer(
+                            good_column(GoodAccount::Transit, good),
+                            actor,
+                            zero,
+                            quantity,
+                        );
+                        event.transfer(field_word(Field::Transit), actor, zero, quantity);
                     }
                     event.transfer(terms.sales, other, zero, quantity);
-                    event.transfer(comptime!(Field::Purchased as u32), actor, zero, quantity);
+                    event.transfer(field_word(Field::Purchased), actor, zero, quantity);
                     event.guarded(
                         terms.price,
                         other,

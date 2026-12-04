@@ -1,4 +1,4 @@
-use super::{INPUT_SLOTS, input_cost_field, input_good_field};
+use super::{INPUT_SLOTS, InputGoods, SortedOrders, input_cost_field, input_good_field};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;
@@ -20,7 +20,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
     if comptime!(parameters.discovery == Discovery::Indexed) {
         invocation = parameters.count;
         if id < control[CONSTRUCTED_EVENTS_WORD].load() {
-            invocation = scratch[(parameters.sort_source + parameters.count + id) as usize];
+            invocation = scratch[SortedOrders::of(parameters).buyer(id)];
         }
     }
     let id = invocation;
@@ -177,9 +177,7 @@ fn receive_shipment(
     let cash = economy.ledger.value(Field::Cash, actor);
     let incoming = plus(economy.ledger.value_at(slot, actor), quantity);
     let transit_good = plus(
-        economy
-            .ledger
-            .value_at(TRANSIT_FIELDS as u32 + good - 1, actor),
+        economy.ledger.good_value(GoodAccount::Transit, good, actor),
         quantity,
     );
     let transit = plus(economy.ledger.value(Field::Transit, actor), quantity);
@@ -228,7 +226,7 @@ fn receive_shipment(
         }
         economy
             .ledger
-            .set_at(TRANSIT_FIELDS as u32 + good - 1, actor, transit_good.value);
+            .set_good(GoodAccount::Transit, good, actor, transit_good.value);
         economy.ledger.set(Field::Transit, actor, transit.value);
         economy.ledger.set(Field::Purchased, actor, purchased.value);
     }
@@ -391,19 +389,17 @@ impl PeerBalances {
                 balances.pipeline = economy.ledger.value(Field::Pipeline, peer);
                 balances.quote = economy.ledger.number(Field::Wage, peer);
                 balances.used = economy.ledger.value(Field::Used, peer);
-                let first = economy.ledger.number(Field::FirstInput, peer);
-                let second = economy.ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(&economy.ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 if first > 0 {
                     balances.stock = economy.ledger.value_at(first, peer);
-                    balances.first_used = economy
-                        .ledger
-                        .value_at(USED_FIELDS as u32 + first - 1, peer);
+                    balances.first_used = economy.ledger.good_value(GoodAccount::Used, first, peer);
                 }
                 if second > 0 {
                     balances.second_stock = economy.ledger.value_at(second, peer);
-                    balances.second_used = economy
-                        .ledger
-                        .value_at(USED_FIELDS as u32 + second - 1, peer);
+                    balances.second_used =
+                        economy.ledger.good_value(GoodAccount::Used, second, peer);
                 }
             }
             MarketFlag::Payroll | MarketFlag::Distribution => (),
@@ -523,8 +519,9 @@ impl PeerBalances {
                     rate = quantity.extract(LOW_WORD);
                 }
                 let labor = ledger.number(Field::LaborMinutes, peer);
-                let first = ledger.number(Field::FirstInput, peer);
-                let second = ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 let unit_input = ledger.value(Field::InputTicks, peer);
                 if comptime!(config.cohorts == Feature::Enabled) {
                     shifts = minimum(ticks(shifts, 0), self.slots).extract(LOW_WORD);
@@ -671,20 +668,21 @@ impl PeerBalances {
                 economy.ledger.set(Field::Escrow, peer, self.escrow);
                 economy.ledger.set(Field::Slots, peer, self.slots);
                 economy.ledger.set(Field::Pipeline, peer, self.pipeline);
-                let first = economy.ledger.number(Field::FirstInput, peer);
-                let second = economy.ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(&economy.ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 economy.ledger.set(Field::Used, peer, self.used);
                 if first > 0 {
                     economy.ledger.set_at(first, peer, self.stock);
                     economy
                         .ledger
-                        .set_at(USED_FIELDS as u32 + first - 1, peer, self.first_used);
+                        .set_good(GoodAccount::Used, first, peer, self.first_used);
                 }
                 if second > 0 {
                     economy.ledger.set_at(second, peer, self.second_stock);
                     economy
                         .ledger
-                        .set_at(USED_FIELDS as u32 + second - 1, peer, self.second_used);
+                        .set_good(GoodAccount::Used, second, peer, self.second_used);
                 }
             }
             MarketFlag::Payroll | MarketFlag::Distribution => (),

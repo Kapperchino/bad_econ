@@ -1,4 +1,6 @@
 use super::*;
+use crate::simulation::economy::settlement::SortedOrders;
+use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::system::{Kernel, LaunchShape};
 
 #[derive(CubeType, CubeLaunch)]
@@ -207,14 +209,17 @@ pub fn launch_buffered(
                     offset,
                     max_groups,
                 } => {
-                    let groups = max_groups.clamp(1, 32);
-                    strided_freight::launch(
-                        &device.client,
-                        CubeCount::Static(groups, 1, 1),
-                        dimensions,
-                        input,
-                        counts,
-                        offset,
+                    StridedFreight::launch(
+                        device,
+                        LaunchShape::new(
+                            CubeCount::Static(max_groups.clamp(1, 32), 1, 1),
+                            dimensions,
+                        ),
+                        StridedFreightInputLaunch {
+                            settlement: input,
+                            counts,
+                            offset,
+                        },
                     );
                 }
                 grid => SettleFreight::launch(device, LaunchShape::new(grid, dimensions), input),
@@ -290,11 +295,11 @@ impl FreightParticipants {
         active: u32,
         #[comptime] selection: ResourceSelection,
     ) -> Self {
-        let cells = config.spatial_side * config.spatial_side;
-        let base = 2 * (cells + 1 + config.actors);
-        let firms = spatial[(base + cells) as usize];
+        let segments =
+            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+        let firms = spatial[segments.total(SpatialSegment::Firms) as usize];
         let home = good == comptime!(Good::Bread as u32) || good == comptime!(Good::Grain as u32);
-        let suppliers = spatial[cells as usize];
+        let suppliers = spatial[segments.total(SpatialSegment::Sellers) as usize];
         let indexed = comptime!(selection != ResourceSelection::AllFirms)
             && !home
             && good != comptime!(Good::Railway as u32)
@@ -393,15 +398,33 @@ impl Kernel for FreightAdmission {
     }
 }
 
-#[cube(launch)]
-fn strided_freight(mut input: FreightSettlementInput, counts: &[u32], offset: u32) {
-    input.parameters.refresh(&input.config);
-    let groups = counts[offset as usize] * counts[offset as usize + 1];
-    let mut group = CUBE_POS as u32;
-    if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-        while group < groups {
-            input.settle_freight(group * CUBE_DIM + UNIT_POS);
-            group += CUBE_COUNT as u32;
+#[derive(CubeType, CubeLaunch)]
+struct StridedFreightInput {
+    settlement: FreightSettlementInput,
+    counts: Box<[u32]>,
+    offset: u32,
+}
+
+struct StridedFreight;
+
+#[cube]
+impl Kernel for StridedFreight {
+    type Input = StridedFreightInput;
+
+    fn execute(mut input: StridedFreightInput) {
+        let settlement = &mut input.settlement;
+        settlement.parameters.refresh(&settlement.config);
+        let groups = input.counts[input.offset as usize] * input.counts[input.offset as usize + 1];
+        let mut group = CUBE_POS as u32;
+        if execution_enabled(
+            &settlement.progress,
+            &settlement.control,
+            comptime!(settlement.execution),
+        ) {
+            while group < groups {
+                settlement.settle_freight(group * CUBE_DIM + UNIT_POS);
+                group += CUBE_COUNT as u32;
+            }
         }
     }
 }
@@ -410,8 +433,10 @@ fn strided_freight(mut input: FreightSettlementInput, counts: &[u32], offset: u3
 impl FreightSettlementInput {
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = ActorTable::new(&self.actors);
-        let cells = self.config.spatial_side * self.config.spatial_side;
-        let base = 2 * (cells + 1 + self.config.actors);
+        let segments = SpatialSegments::new(
+            self.config.spatial_side * self.config.spatial_side,
+            self.config.actors,
+        );
         let active = self.parameters.active(&self.control);
         let layout = FreightParticipants::new(
             &self.config,
@@ -422,17 +447,22 @@ impl FreightSettlementInput {
         );
         let mut resource = u32::new(comptime!(i64::from(u32::MAX)));
         if index < layout.sellers {
-            resource = self.spatial[(select(layout.indexed, 0, base) + cells + 1 + index) as usize];
+            let members = select(
+                layout.indexed,
+                segments.members(SpatialSegment::Sellers),
+                segments.members(SpatialSegment::Firms),
+            );
+            resource = self.spatial[(members + index) as usize];
         } else if index < layout.sellers + layout.carriers {
             let slot = index - layout.sellers;
             if layout.indexed {
                 resource = self.config.railway.company(slot, CompanyRecord::FIRM);
             } else {
-                let seller = self.scratch[(self.parameters.sort_source + slot) as usize];
+                let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
+                let seller = self.scratch[sorted.peer(slot)];
                 let mut first = true;
                 if slot > 0 {
-                    first =
-                        self.scratch[(self.parameters.sort_source + slot - 1) as usize] != seller;
+                    first = self.scratch[sorted.peer(slot - 1)] != seller;
                 }
                 if first && actors.kind(seller).is_household() {
                     resource = seller;

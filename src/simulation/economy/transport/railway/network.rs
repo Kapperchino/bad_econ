@@ -219,17 +219,17 @@ impl CompanyBuffers {
     }
 }
 
+fn freight_actors(companies: usize, actors: usize) -> usize {
+    match companies {
+        0 => 0,
+        _ => actors,
+    }
+}
+
 impl Network {
     fn station_access(device: &Device, actors: usize) -> CubeTensor {
         let capacity = crate::simulation::registry::entries::state_capacity(actors);
         device.tensor(&vec![0; 2 * StationAccess::WORDS * capacity])
-    }
-
-    fn freight_actors(&self, actors: usize) -> usize {
-        match self.topology.company_count {
-            0 => 0,
-            _ => actors,
-        }
     }
 
     pub(in crate::simulation) fn operating_counts(
@@ -279,10 +279,7 @@ impl Network {
         let tables = topology.route_tables(device, config.companies.len(), storage);
         let freight = settlement::Buffers::new(
             device,
-            match config.companies.is_empty() {
-                true => 0,
-                false => state.actors.len(),
-            },
+            freight_actors(config.companies.len(), state.actors.len()),
             geography.regions.len(),
         );
         let station_positions = device.tensor(
@@ -347,15 +344,11 @@ impl Network {
                 scenario,
                 CompanyRecords::new(scenario, state),
             ),
-            access: match self.access.meta.num_elements()
-                >= state.actors.len() * StationAccess::WORDS * 2
-            {
-                true => self.access.clone(),
-                false => Self::station_access(device, state.actors.len()),
-            },
+            access: retained(&self.access, state.actors.len() * StationAccess::WORDS * 2)
+                .unwrap_or_else(|| Self::station_access(device, state.actors.len())),
             freight: self.freight.updated(
                 device,
-                self.freight_actors(state.actors.len()),
+                freight_actors(self.topology.company_count as usize, state.actors.len()),
                 self.topology.region_count as usize,
             ),
             topology: self.topology.clone(),

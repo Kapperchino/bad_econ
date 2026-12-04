@@ -45,7 +45,7 @@ impl Kernel for PayrollSettlement {
                 let mut event = Array::<u32>::new(EVENT_WORDS);
                 let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
                 if index < start + length {
-                    actor = input.scratch[(source + count + index) as usize];
+                    actor = input.scratch[SortedOrders::new(source, count).buyer(index)];
                     construct(
                         &mut economy,
                         &mut input.proposals,

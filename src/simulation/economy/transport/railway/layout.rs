@@ -146,6 +146,10 @@ impl QuoteTable {
     pub(super) fn foreign(&self, index: usize) -> usize {
         self.cells + self.nodes + 2 * self.cells + index
     }
+
+    pub(super) fn inbound(&self, node: u32) -> usize {
+        self.cells + node as usize
+    }
 }
 
 #[cube]
@@ -187,6 +191,14 @@ impl RailNetwork {
         }
     }
 
+    pub(super) fn segment_region(&self, entry: u32) -> u32 {
+        self.segment_regions[entry as usize]
+    }
+
+    pub(super) fn shares_track(&self, carrier: u32, owner: u32) -> bool {
+        self.access_rights[(carrier * self.company_count + owner) as usize] > 0
+    }
+
     pub(super) fn station_access(&self, actor: u32, #[comptime] word: usize) -> u32 {
         self.access[actor as usize * StationAccess::WORDS + word]
     }
@@ -215,6 +227,10 @@ impl RailNetwork {
 
     pub(super) fn table_entry(&self, entry: u32) -> u32 {
         self.station_companies[entry as usize]
+    }
+
+    pub(super) fn indexed_pair(&self, row: u32) -> u32 {
+        self.station_companies[(self.route_index + self.nodes * self.company_count + row) as usize]
     }
 
     pub(super) fn route_row(&self, carrier: u32, origin: u32) -> u32 {
