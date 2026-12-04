@@ -110,10 +110,12 @@ impl Simulation {
     ) -> Result<()> {
         let words = self.device.read(buffer)?;
         let rows: &[ProducerPlanRecord] = bytemuck::cast_slice(&words);
-        let day = self.day + 1;
+        let day = self.clock.day + 1;
         if self.profiling(ProfileChannel::Commercial) {
             let mut totals = [0u128; Good::COUNT];
-            let actors = self.actors().iter_from(self.config.first_firm as usize);
+            let actors = self
+                .actors()
+                .iter_from(self.economy.config.first_firm as usize);
             for (row, good) in rows
                 .iter()
                 .zip(actors)
@@ -144,10 +146,10 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn report_bakery_production(&mut self) -> Result<()> {
-        let first_firm = self.config.first_firm as usize;
+        let first_firm = self.economy.config.first_firm as usize;
         let count = self.metadata.actors.len() - first_firm;
         if self.profiling(ProfileChannel::StapleProduction) && count > 0 {
-            let stride = self.config.state_stride as usize;
+            let stride = self.economy.config.state_stride as usize;
             let [models, plans, slots, per_shift, finished] = self.device.read_ranges(
                 [
                     Field::EnterpriseModel,
@@ -158,7 +160,7 @@ impl Simulation {
                 ]
                 .map(|field| {
                     (
-                        &self.state,
+                        &self.economy.state,
                         (field as usize * stride + first_firm) * TICK_WORDS,
                         count * TICK_WORDS,
                     )
@@ -182,7 +184,7 @@ impl Simulation {
             }
             eprintln!(
                 "STAPLE_PRODUCTION day={} stage=PhysicalClose planned={planned} labor_unfilled={vacant} finished={finished_units}",
-                self.day + 1,
+                self.clock.day + 1,
             );
         }
         Ok(())

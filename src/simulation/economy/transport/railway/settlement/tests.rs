@@ -79,13 +79,22 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
     let plan = registry::RegistryPlan::new(
         &scenario,
         &reused.metadata,
-        &reused.migrations,
+        &reused.runtimes.migrations,
         &entries.transitions,
     )?
     .expect("entry transition");
-    let buffers = reused.config.railway.freight.buffers().map(Clone::clone);
+    let buffers = reused
+        .economy
+        .config
+        .railway
+        .freight
+        .buffers()
+        .map(Clone::clone);
     reused.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)?;
-    for (before, after) in buffers.iter().zip(reused.config.railway.freight.buffers()) {
+    for (before, after) in buffers
+        .iter()
+        .zip(reused.economy.config.railway.freight.buffers())
+    {
         assert!(crate::simulation::gpu::tensor::same_buffer(before, after));
     }
     reused.copy_audited(crate::simulation::CopyDirection::Save)?;
@@ -365,7 +374,7 @@ impl FitFixture {
             state.set(Field::RailOperating, firm, built);
         }
         device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&state.values)),
         );
         for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
@@ -388,38 +397,38 @@ impl FitFixture {
     fn budgets(&self, case: FitBudget) {
         let simulation = &self.simulation;
         let device = &simulation.device;
-        let buffers = &simulation.config.railway.freight;
+        let buffers = &simulation.economy.config.railway.freight;
         let mut resources = vec![0; buffers.resources.meta.num_elements()];
         for resource in resources.chunks_exact_mut(RESOURCE_WORDS) {
             resource[0] = case.regional_budget as u32;
             resource[1] = (case.regional_budget >> 32) as u32;
         }
-        let seller = simulation.config.actors as usize - 9;
+        let seller = simulation.economy.config.actors as usize - 9;
         resources[seller * RESOURCE_WORDS] = case.sender_budget as u32;
         resources[seller * RESOURCE_WORDS + 1] = (case.sender_budget >> 32) as u32;
         device.write(&buffers.resources, &resources);
         device.write(
-            &simulation.control,
-            &vec![0; simulation.control.meta.num_elements()],
+            &simulation.economy.control,
+            &vec![0; simulation.economy.control.meta.num_elements()],
         );
     }
 
     fn launch(&self, quantity: u64, method: FitMethod) {
         let simulation = &self.simulation;
         let device = &simulation.device;
-        let buffers = &simulation.config.railway.freight;
+        let buffers = &simulation.economy.config.railway.freight;
         FitCheck::launch_elements(
             device,
             self.workers as usize,
             FitCheckInputLaunch {
                 freight: FreightSettlementInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    spatial: simulation.spatial.buffer_arg(),
-                    config: simulation.config.launch(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     resources: buffers.resources.buffer_arg(),
                     accounts: buffers.accounts.buffer_arg(),
                     bookings: self.output.buffer_arg(),
@@ -536,7 +545,7 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
                     _ => assert_eq!(values[2], 2),
                 }
                 values.push(
-                    device.read(&fixture.simulation.control)?
+                    device.read(&fixture.simulation.economy.control)?
                         [crate::simulation::storage::flags::FAULT_WORD],
                 );
                 observations.push(values);
@@ -573,17 +582,17 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
         let failures = device.tensor(&[0]);
         for check in [GeometryCheck::Segments, GeometryCheck::Routes] {
             let count = match check {
-                GeometryCheck::Segments => simulation.config.railway.topology.segment_count,
+                GeometryCheck::Segments => simulation.economy.config.railway.topology.segment_count,
                 GeometryCheck::Routes => {
-                    simulation.config.railway.topology.company_count
-                        * simulation.config.railway.topology.nodes.pow(2)
+                    simulation.economy.config.railway.topology.company_count
+                        * simulation.economy.config.railway.topology.nodes.pow(2)
                 }
             };
             RouteGeometry::launch_elements(
                 device,
                 count as usize,
                 GeometryInputLaunch {
-                    config: simulation.config.launch(),
+                    config: simulation.economy.config.launch(),
                     failures: failures.buffer_arg(),
                     check,
                 },
@@ -612,52 +621,63 @@ fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu
     let mut fixture = FitFixture::new(FitRoute::Repeated, 64, 1)?;
     let simulation = &fixture.simulation;
     let device = &simulation.device;
-    let access = device.read(&simulation.config.railway.access)?;
-    let seller = simulation.config.actors as usize - 9;
-    let nodes = simulation.config.railway.topology.nodes as usize;
+    let access = device.read(&simulation.economy.config.railway.access)?;
+    let seller = simulation.economy.config.actors as usize - 9;
+    let nodes = simulation.economy.config.railway.topology.nodes as usize;
     let origin = access[2 * seller] as usize;
     let destination = access[0] as usize;
     let base = (origin * nodes + destination) * RouteCell::WORDS;
-    let original = device.read(&simulation.config.railway.topology.routes)?;
+    let original = device.read(&simulation.economy.config.railway.topology.routes)?;
     assert_eq!(original[base + 4], 2);
     for _ in 0..2 {
         simulation.railways(RailStage::Routes);
         assert_eq!(
-            device.read(&simulation.config.railway.topology.routes)?,
+            device.read(&simulation.economy.config.railway.topology.routes)?,
             original
         );
     }
-    let companies = device.read(&simulation.config.railway.companies.companies)?;
+    let companies = device.read(&simulation.economy.config.railway.companies.companies)?;
     let operator = companies[0] as usize;
-    let operating =
-        (Field::RailOperating as usize * simulation.config.state_stride as usize + operator) * 2;
-    let state = device.read(&simulation.state)?;
+    let operating = (Field::RailOperating as usize
+        * simulation.economy.config.state_stride as usize
+        + operator)
+        * 2;
+    let state = device.read(&simulation.economy.state)?;
     let mut suspended = state.clone();
     suspended[operating] = 0;
     suspended[operating + 1] = 0;
-    device.write(&simulation.state, &suspended);
+    device.write(&simulation.economy.state, &suspended);
     simulation.railways(RailStage::Routes);
-    let stopped = device.read(&simulation.config.railway.topology.routes)?;
+    let stopped = device.read(&simulation.economy.config.railway.topology.routes)?;
     assert_eq!(stopped[base + 2], u32::MAX);
     assert_eq!(stopped[base + 4], 0);
-    device.write(&simulation.state, &state);
+    device.write(&simulation.economy.state, &state);
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
     assert_eq!(
-        device.read(&simulation.config.railway.topology.routes)?,
+        device.read(&simulation.economy.config.railway.topology.routes)?,
         original
     );
-    fixture.simulation.config.railway.topology.region_count = 0;
+    fixture
+        .simulation
+        .economy
+        .config
+        .railway
+        .topology
+        .region_count = 0;
     let simulation = &fixture.simulation;
     let device = &simulation.device;
-    let mut companies = device.read(&simulation.config.railway.companies.companies)?;
-    companies[simulation.config.railway.topology.company_count as usize * CompanyRecord::WORDS] =
-        u32::from(RouteCacheState::Unknown);
-    device.write(&simulation.config.railway.companies.companies, &companies);
+    let mut companies = device.read(&simulation.economy.config.railway.companies.companies)?;
+    companies[simulation.economy.config.railway.topology.company_count as usize
+        * CompanyRecord::WORDS] = u32::from(RouteCacheState::Unknown);
+    device.write(
+        &simulation.economy.config.railway.companies.companies,
+        &companies,
+    );
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
     assert_eq!(
-        device.read(&simulation.config.railway.topology.routes)?[base + 4],
+        device.read(&simulation.economy.config.railway.topology.routes)?[base + 4],
         1
     );
     for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
@@ -672,7 +692,8 @@ fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu
             let mut values = device.read_range(&fixture.output, 0, 4)?;
             assert_eq!(values[1..], [0, 1, 0]);
             values.push(
-                device.read(&simulation.control)?[crate::simulation::storage::flags::FAULT_WORD],
+                device.read(&simulation.economy.control)?
+                    [crate::simulation::storage::flags::FAULT_WORD],
             );
             observations.push(values);
         }
@@ -792,6 +813,7 @@ fn freight_execution(
     let device = crate::simulation::tests::device(workgroup)?;
     let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
     let capacity = simulation
+        .economy
         .config
         .railway
         .freight
@@ -799,7 +821,11 @@ fn freight_execution(
         .meta
         .num_elements()
         / ACCOUNT_WORDS;
-    claim_work(&device, &mut simulation.config, (2 * capacity) as u64)?;
+    claim_work(
+        &device,
+        &mut simulation.economy.config,
+        (2 * capacity) as u64,
+    )?;
     let mut state = scenario.initial()?;
     state.set(Field::Cash, seller, load.budget());
     if let FreightLoad::Cascading = load {
@@ -807,10 +833,10 @@ fn freight_execution(
         state.set(Field::Cash, seller + 4, load.budget());
     }
     let count = state.actors.len();
-    let mut actors = device.read(&simulation.actors)?;
+    let mut actors = device.read(&simulation.economy.actors)?;
     let kind = crate::simulation::storage::layout::ActorLayout::KIND * count;
     actors[kind..kind + shipments].fill(Good::Flour as u32);
-    device.write(&simulation.actors, &actors);
+    device.write(&simulation.economy.actors, &actors);
     for firm in [buyers + 1, buyers + 2] {
         state.set(Field::RailBuilt, firm, 1);
         state.set(Field::RailOperating, firm, 1);
@@ -865,20 +891,21 @@ fn freight_execution(
         };
     }
     device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    device.write(&simulation.work.proposals, &proposals);
-    device.write(&simulation.work.scratch, &scratch);
-    device.write(&simulation.control, &control);
+    device.write(&simulation.market.work.proposals, &proposals);
+    device.write(&simulation.market.work.scratch, &scratch);
+    device.write(&simulation.economy.control, &control);
     for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
         simulation.railways(stage);
     }
     device.write(
-        &simulation.config.railway.freight.resources,
+        &simulation.economy.config.railway.freight.resources,
         &vec![
             0;
             simulation
+                .economy
                 .config
                 .railway
                 .freight
@@ -895,10 +922,10 @@ fn freight_execution(
                 ..simulation.gpu()
             },
             FreightLaunch {
-                spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
-                control: &simulation.control,
+                spatial: &simulation.economy.spatial,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
+                control: &simulation.economy.control,
                 parameters: &parameters,
             },
             stage,
@@ -908,7 +935,7 @@ fn freight_execution(
     };
     advance(Stage::Snapshot);
     advance(Stage::Initialize);
-    let buffers = &simulation.config.railway.freight;
+    let buffers = &simulation.economy.config.railway.freight;
     assert_eq!(
         device.read(&buffers.progress)?[Wave::Initial as usize] as usize,
         accepted.len()
@@ -928,11 +955,11 @@ fn freight_execution(
         }
         let bookings = device.read(&buffers.bookings)?;
         let resources = device.read(&buffers.resources)?;
-        let previous_control = device.read(&simulation.control)?;
+        let previous_control = device.read(&simulation.economy.control)?;
         advance(Stage::Propose);
         let expected_bookings = device.read(&buffers.bookings)?;
         let expected_resources = device.read(&buffers.resources)?;
-        let expected_control = device.read(&simulation.control)?;
+        let expected_control = device.read(&simulation.economy.control)?;
         let mut fresh = bookings;
         for booking in fresh
             .chunks_exact_mut(FREIGHT_BOOKING_WORDS)
@@ -944,18 +971,18 @@ fn freight_execution(
         }
         device.write(&buffers.bookings, &fresh);
         device.write(&buffers.resources, &resources);
-        device.write(&simulation.control, &previous_control);
+        device.write(&simulation.economy.control, &previous_control);
         advance(Stage::Propose);
         assert_eq!(device.read(&buffers.bookings)?, expected_bookings);
         assert_eq!(device.read(&buffers.resources)?, expected_resources);
-        assert_eq!(device.read(&simulation.control)?, expected_control);
+        assert_eq!(device.read(&simulation.economy.control)?, expected_control);
         match waves {
             0 => {
                 let active =
                     device.read_range(&buffers.progress, Wave::Initial as usize, 1)?[0] as usize;
                 let queued = device.read_range(&buffers.queue, 0, active)?;
                 let buyers = device.read_range(
-                    &simulation.work.scratch,
+                    &simulation.market.work.scratch,
                     parameters.sort_source as usize + count,
                     count,
                 )?;
@@ -967,11 +994,11 @@ fn freight_execution(
                 }
                 device.write(&buffers.bookings, &fresh);
                 device.write(&buffers.resources, &resources);
-                device.write(&simulation.control, &previous_control);
+                device.write(&simulation.economy.control, &previous_control);
                 advance(Stage::Propose);
                 assert_eq!(device.read(&buffers.bookings)?, expected_bookings);
                 assert_eq!(device.read(&buffers.resources)?, expected_resources);
-                assert_eq!(device.read(&simulation.control)?, expected_control);
+                assert_eq!(device.read(&simulation.economy.control)?, expected_control);
             }
             _ => (),
         }
@@ -1040,7 +1067,7 @@ fn freight_execution(
         waves += 1;
         assert!(waves <= 2);
     }
-    let settled = device.read(&simulation.state)?;
+    let settled = device.read(&simulation.economy.state)?;
     let accounts = device.read(&buffers.accounts)?;
     for _ in 0..8 {
         for stage in [
@@ -1059,7 +1086,7 @@ fn freight_execution(
             advance(stage);
         }
     }
-    assert_eq!(device.read(&simulation.state)?, settled);
+    assert_eq!(device.read(&simulation.economy.state)?, settled);
     assert_eq!(device.read(&buffers.accounts)?, accounts);
     assert_eq!(
         device.read(&buffers.progress)?[Wave::Initial as usize] as usize,
@@ -1075,11 +1102,11 @@ fn freight_execution(
         _ => assert_eq!(waves, 1),
     }
     assert_eq!(
-        device.read(&simulation.control)?[crate::simulation::storage::flags::FAULT_WORD],
+        device.read(&simulation.economy.control)?[crate::simulation::storage::flags::FAULT_WORD],
         0
     );
     let mut actual = state.clone();
-    actual.values = decode(&device.read(&simulation.state)?);
+    actual.values = decode(&device.read(&simulation.economy.state)?);
     assert_eq!(
         actual.get(Field::Cash, seller),
         state.get(Field::Cash, seller)
@@ -1118,7 +1145,7 @@ fn freight_execution(
         assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * 27);
         assert_eq!(actual.values[animal.0 as usize], waiting);
     }
-    device.read(&simulation.state)
+    device.read(&simulation.economy.state)
 }
 
 #[test]
@@ -1183,24 +1210,36 @@ fn market_claim_preparation_reads_gpu_searches_and_propagates_prior_faults() -> 
     let mut simulation = Simulation::new(scenario, device.clone())?;
     let mut control = vec![0; CONTROL_WORDS + 4];
     control[orders::SEARCHES_WORD] = 17;
-    device.write(&simulation.control, &control);
-    let preparation = prepare_market_claims(&device, &mut simulation.config, &simulation.control)?;
+    device.write(&simulation.economy.control, &control);
+    let preparation = prepare_market_claims(
+        &device,
+        &mut simulation.economy.config,
+        &simulation.economy.control,
+    )?;
     assert!(matches!(preparation.claims, ClaimWork::Empty));
     assert_eq!(preparation.searches, 17);
     device.write(
-        &simulation.config.railway.freight.progress,
+        &simulation.economy.config.railway.freight.progress,
         &[0, 0, 1, 0, 0],
     );
     control[orders::SEARCHES_WORD] = 0;
-    device.write(&simulation.control, &control);
-    let preparation = prepare_market_claims(&device, &mut simulation.config, &simulation.control)?;
+    device.write(&simulation.economy.control, &control);
+    let preparation = prepare_market_claims(
+        &device,
+        &mut simulation.economy.config,
+        &simulation.economy.control,
+    )?;
     assert!(matches!(preparation.claims, ClaimWork::Ready));
     assert_eq!(preparation.searches, 0);
     control[crate::simulation::storage::flags::FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
-    device.write(&simulation.control, &control);
-    let error = prepare_market_claims(&device, &mut simulation.config, &simulation.control)
-        .err()
-        .expect("the prior GPU fault must propagate");
+    device.write(&simulation.economy.control, &control);
+    let error = prepare_market_claims(
+        &device,
+        &mut simulation.economy.config,
+        &simulation.economy.control,
+    )
+    .err()
+    .expect("the prior GPU fault must propagate");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     Ok(())
 }
@@ -1224,14 +1263,14 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     ))?)?;
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
-    claim_work(&device, &mut simulation.config, 17)?;
-    let buffers = &simulation.config.railway.freight;
+    claim_work(&device, &mut simulation.economy.config, 17)?;
+    let buffers = &simulation.economy.config.railway.freight;
     let capacity = buffers.claim_capacity as u64;
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         0,
-        simulation.config.actors as usize,
+        simulation.economy.config.actors as usize,
     )?;
     for case in [
         AdmissionCase {
@@ -1271,7 +1310,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         let mut dispatches = vec![37; FREIGHT_DISPATCH_WORDS];
         dispatches[..3].copy_from_slice(&[3, 2, 1]);
         dispatches[BOOKING_DISPATCH..BOOKING_DISPATCH + 3].copy_from_slice(&[5, 7, 1]);
-        device.write(&simulation.control, &control);
+        device.write(&simulation.economy.control, &control);
         device.write(&buffers.progress, &progress);
         device.write(&buffers.dispatches, &dispatches);
         launch_buffered(
@@ -1280,17 +1319,17 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
                 ..simulation.gpu()
             },
             FreightLaunch {
-                spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
-                control: &simulation.control,
+                spatial: &simulation.economy.spatial,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
+                control: &simulation.economy.control,
                 parameters: &parameters,
             },
             Stage::AdmitClaims,
             Execution::Buffered(Wave::Initial),
             ResourceSelection::AllFirms,
         );
-        let actual_control = device.read(&simulation.control)?;
+        let actual_control = device.read(&simulation.economy.control)?;
         let actual_progress = device.read(&buffers.progress)?;
         let mut expected_progress = progress;
         match case.faults.is_empty() {
@@ -1352,14 +1391,14 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     ))?)?;
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
-    claim_work(&device, &mut simulation.config, 17)?;
-    let buffers = &simulation.config.railway.freight;
+    claim_work(&device, &mut simulation.economy.config, 17)?;
+    let buffers = &simulation.economy.config.railway.freight;
     device.write(&buffers.dispatches, &vec![0; FREIGHT_DISPATCH_WORDS]);
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         0,
-        simulation.config.actors as usize,
+        simulation.economy.config.actors as usize,
     )?;
     launch(
         DeviceEconomy {
@@ -1367,19 +1406,19 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             ..simulation.gpu()
         },
         FreightLaunch {
-            spatial: &simulation.spatial,
-            proposals: &simulation.work.proposals,
-            scratch: &simulation.work.scratch,
-            control: &simulation.control,
+            spatial: &simulation.economy.spatial,
+            proposals: &simulation.market.work.proposals,
+            scratch: &simulation.market.work.scratch,
+            control: &simulation.economy.control,
             parameters: &parameters,
         },
         Stage::Snapshot,
     );
     let initial_dispatches = device.read(&buffers.dispatches)?;
     let tensors = [
-        simulation.state.clone(),
-        simulation.work.scratch.clone(),
-        simulation.work.proposals.clone(),
+        simulation.economy.state.clone(),
+        simulation.market.work.scratch.clone(),
+        simulation.market.work.proposals.clone(),
         buffers.resources.clone(),
         buffers.accounts.clone(),
         buffers.bookings.clone(),
@@ -1398,7 +1437,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             .copy_from_slice(&[11, 13, 1]);
         stale_dispatches[CLAIM_RESOURCE_DISPATCH..CLAIM_RESOURCE_DISPATCH + 3]
             .copy_from_slice(&[17, 19, 1]);
-        device.write(&simulation.control, &control);
+        device.write(&simulation.economy.control, &control);
         device.write(&buffers.progress, &progress);
         device.write(&buffers.dispatches, &stale_dispatches);
         let expected = tensors
@@ -1425,10 +1464,10 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
                     ..simulation.gpu()
                 },
                 FreightLaunch {
-                    spatial: &simulation.spatial,
-                    proposals: &simulation.work.proposals,
-                    scratch: &simulation.work.scratch,
-                    control: &simulation.control,
+                    spatial: &simulation.economy.spatial,
+                    proposals: &simulation.market.work.proposals,
+                    scratch: &simulation.market.work.scratch,
+                    control: &simulation.economy.control,
                     parameters: &parameters,
                 },
                 stage,
@@ -1440,7 +1479,10 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             assert_eq!(device.read(tensor)?, expected);
         }
         assert_eq!(device.read(&buffers.progress)?, progress);
-        assert_eq!(device.read(&simulation.control)?[..control.len()], control);
+        assert_eq!(
+            device.read(&simulation.economy.control)?[..control.len()],
+            control
+        );
         let dispatches = device.read(&buffers.dispatches)?;
         assert_eq!(dispatches[BOOKING_DISPATCH], 0);
         assert_eq!(dispatches[BLOCK_SORT_DISPATCH], 0);
@@ -1465,8 +1507,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     dispatches[..3].copy_from_slice(&[2, 3, 1]);
     device.write(&buffers.dispatches, &dispatches);
     device.write(
-        &simulation.control,
-        &vec![0; simulation.control.meta.num_elements()],
+        &simulation.economy.control,
+        &vec![0; simulation.economy.control.meta.num_elements()],
     );
     device.write(&buffers.progress, &[7, 11, 17, 0, 13]);
     launch_buffered(
@@ -1475,10 +1517,10 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             ..simulation.gpu()
         },
         FreightLaunch {
-            spatial: &simulation.spatial,
-            proposals: &simulation.work.proposals,
-            scratch: &simulation.work.scratch,
-            control: &simulation.control,
+            spatial: &simulation.economy.spatial,
+            proposals: &simulation.market.work.proposals,
+            scratch: &simulation.market.work.scratch,
+            control: &simulation.economy.control,
             parameters: &parameters,
         },
         Stage::Queue,
@@ -1492,19 +1534,19 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         dispatches[..3],
     );
     assert_eq!(device.read(&buffers.progress)?, [7, 11, 0, 0, 0]);
-    let mut control = vec![0; simulation.control.meta.num_elements()];
+    let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     let routed = crate::simulation::economy::market::search::INPUT_RAIL_WORD;
     for rail in [1, 0] {
         control[routed] = rail;
-        device.write(&simulation.control, &control);
+        device.write(&simulation.economy.control, &control);
         device.write(&buffers.progress, &[7, 3]);
         launch_buffered(
             simulation.gpu(),
             FreightLaunch {
-                spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
-                control: &simulation.control,
+                spatial: &simulation.economy.spatial,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
+                control: &simulation.economy.control,
                 parameters: &parameters,
             },
             Stage::Snapshot,
@@ -1549,7 +1591,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         let plan = registry::RegistryPlan::new(
             &simulation.scenario,
             &simulation.metadata,
-            &simulation.migrations,
+            &simulation.runtimes.migrations,
             &entries.transitions,
         )?
         .expect("bakery registry plan");
@@ -1606,13 +1648,17 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     let mut buffered = Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
     let mut synchronous = Simulation::from_state(scenario, state, device.clone())?;
     let mut limited = device.clone();
-    let requested = ClaimAllocation::new(initial_capacity as u64, &buffered.config)?;
+    let requested = ClaimAllocation::new(initial_capacity as u64, &buffered.economy.config)?;
     limited.memory_budget = crate::simulation::MemoryBudget::Dedicated {
         available_bytes: device.memory_usage().bytes_reserved + requested.bytes(),
     };
-    reserve_claims_for_replay(&limited, &mut buffered.config, initial_capacity as u64)?;
+    reserve_claims_for_replay(
+        &limited,
+        &mut buffered.economy.config,
+        initial_capacity as u64,
+    )?;
     assert_eq!(
-        buffered.config.railway.freight.claim_capacity,
+        buffered.economy.config.railway.freight.claim_capacity,
         initial_capacity
     );
     buffered.advance()?;
@@ -1621,7 +1667,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     }
     assert_eq!(buffered.download()?, synchronous.download()?);
     assert_eq!(buffered.snapshot, synchronous.snapshot);
-    let grown_capacity = buffered.config.railway.freight.claim_capacity;
+    let grown_capacity = buffered.economy.config.railway.freight.claim_capacity;
     let recovered = buffered.download()?;
     match contention {
         ClaimContention::Absent => {
@@ -1630,7 +1676,15 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         }
         ClaimContention::Present => {
             assert!(
-                grown_capacity >= buffered.config.railway.freight.sorting.tile().max(2),
+                grown_capacity
+                    >= buffered
+                        .economy
+                        .config
+                        .railway
+                        .freight
+                        .sorting
+                        .tile()
+                        .max(2),
                 "claim capacity {grown_capacity}, day {}, activity {:?}, purchased {}, rail used {}, rail operating {:?}, rail stocks {:?}",
                 recovered.day,
                 buffered.modes.freight_activity,
@@ -1651,7 +1705,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     }
     enter_bakery(&mut buffered)?;
     enter_bakery(&mut synchronous)?;
-    assert!(buffered.config.railway.freight.claim_capacity >= grown_capacity);
+    assert!(buffered.economy.config.railway.freight.claim_capacity >= grown_capacity);
     assert_eq!(buffered.download()?, synchronous.download()?);
     for _ in 0..2 {
         buffered.advance()?;
@@ -1660,7 +1714,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
         }
         assert_eq!(buffered.download()?, synchronous.download()?);
         assert_eq!(buffered.snapshot, synchronous.snapshot);
-        assert!(buffered.config.railway.freight.claim_capacity >= grown_capacity);
+        assert!(buffered.economy.config.railway.freight.claim_capacity >= grown_capacity);
     }
     assert_eq!(buffered.checkpoint()?, synchronous.checkpoint()?);
     Ok(())

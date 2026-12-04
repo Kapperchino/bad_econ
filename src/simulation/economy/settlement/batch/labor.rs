@@ -395,7 +395,7 @@ mod tests {
                 words[first_used] = case.first_used.into();
                 words[second_used] = case.second_used.into();
                 let mut proposals = vec![0; count * ProposalLayout::WORDS];
-                let mut scratch = vec![0; actual.work.scratch.meta.num_elements()];
+                let mut scratch = vec![0; actual.market.work.scratch.meta.num_elements()];
                 let first_length = match case_index {
                     0 => case.length / 2,
                     _ => case.length,
@@ -414,7 +414,7 @@ mod tests {
                 }
                 scratch[5 * count] = 0;
                 scratch[6 * count] = first_length as u32;
-                let mut control = vec![0; actual.control.meta.num_elements()];
+                let mut control = vec![0; actual.economy.control.meta.num_elements()];
                 control[CONSTRUCTED_EVENTS_WORD] = case.length as u32;
                 control[RANGE_SLOTS_WORD] = 1;
                 if first_length < case.length {
@@ -423,10 +423,16 @@ mod tests {
                     control[RANGE_SLOTS_WORD] = 2;
                 }
                 for simulation in [&actual, &expected] {
-                    device.write(&simulation.state, bytemuck::cast_slice(&words));
-                    device.write(&simulation.work.proposals, bytemuck::cast_slice(&proposals));
-                    device.write(&simulation.work.scratch, bytemuck::cast_slice(&scratch));
-                    device.write(&simulation.control, bytemuck::cast_slice(&control));
+                    device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
+                    device.write(
+                        &simulation.market.work.proposals,
+                        bytemuck::cast_slice(&proposals),
+                    );
+                    device.write(
+                        &simulation.market.work.scratch,
+                        bytemuck::cast_slice(&scratch),
+                    );
+                    device.write(&simulation.economy.control, bytemuck::cast_slice(&control));
                 }
                 let mut original =
                     expected.parameters(Phase::Commitment, Market::Labor, 0, count)?;
@@ -435,13 +441,13 @@ mod tests {
                     &device,
                     LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
-                        state: expected.state.buffer_arg(),
-                        actors: expected.actors.buffer_arg(),
-                        config: expected.config.launch(),
-                        spatial: expected.spatial.buffer_arg(),
-                        proposals: expected.work.proposals.buffer_arg(),
-                        bundles: expected.work.scratch.buffer_arg(),
-                        control: expected.control.buffer_arg(),
+                        state: expected.economy.state.buffer_arg(),
+                        actors: expected.economy.actors.buffer_arg(),
+                        config: expected.economy.config.launch(),
+                        spatial: expected.economy.spatial.buffer_arg(),
+                        proposals: expected.market.work.proposals.buffer_arg(),
+                        bundles: expected.market.work.scratch.buffer_arg(),
+                        control: expected.economy.control.buffer_arg(),
                         parameters: original.launch(),
                         stage: EconomyStage::GroupExecute,
                     },
@@ -453,19 +459,23 @@ mod tests {
                     &device,
                     LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     LaborInputLaunch {
-                        proposals: actual.work.proposals.buffer_arg(),
-                        state: actual.state.buffer_arg(),
-                        config: actual.config.launch(),
-                        scratch: actual.work.scratch.buffer_arg(),
-                        control: actual.control.buffer_arg(),
+                        proposals: actual.market.work.proposals.buffer_arg(),
+                        state: actual.economy.state.buffer_arg(),
+                        config: actual.economy.config.launch(),
+                        scratch: actual.market.work.scratch.buffer_arg(),
+                        control: actual.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         execution: LaborExecution::Complete,
                     },
                 );
                 for (name, actual, expected) in [
-                    ("state", &actual.state, &expected.state),
-                    ("statuses", &actual.work.scratch, &expected.work.scratch),
-                    ("faults", &actual.control, &expected.control),
+                    ("state", &actual.economy.state, &expected.economy.state),
+                    (
+                        "statuses",
+                        &actual.market.work.scratch,
+                        &expected.market.work.scratch,
+                    ),
+                    ("faults", &actual.economy.control, &expected.economy.control),
                 ] {
                     let actual = device.read(actual)?;
                     let expected = device.read(expected)?;

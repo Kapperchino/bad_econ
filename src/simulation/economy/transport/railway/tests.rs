@@ -68,7 +68,7 @@ fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()
         let route = target * RouteCell::WORDS;
         let routes = simulation
             .device
-            .read(&simulation.config.railway.topology.routes)?;
+            .read(&simulation.economy.config.railway.topology.routes)?;
         assert_eq!(routes[route], 900);
         assert_eq!(routes[route + 1], 1);
         assert_eq!(routes[route + 2], 0);
@@ -168,7 +168,7 @@ impl RailTables {
                     config: &config,
                     ..simulation.gpu()
                 },
-                &simulation.control,
+                &simulation.economy.control,
                 stage,
             );
         }
@@ -178,8 +178,8 @@ impl RailTables {
 
 fn route_cache_states(simulation: &Simulation) -> Result<Vec<u32>> {
     simulation.device.read_range(
-        &simulation.config.railway.companies.companies,
-        simulation.config.railway.topology.company_count as usize * CompanyRecord::WORDS,
+        &simulation.economy.config.railway.companies.companies,
+        simulation.economy.config.railway.topology.company_count as usize * CompanyRecord::WORDS,
         2,
     )
 }
@@ -222,41 +222,45 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
     assert_eq!(route_cache_states(&simulation)?, [dirty, dirty]);
     simulation.railways(RailStage::Quotes);
     assert_eq!(route_cache_states(&simulation)?, [dirty, clean]);
-    let original = RailTables::read(&simulation.device, &simulation.config.railway)?;
+    let original = RailTables::read(&simulation.device, &simulation.economy.config.railway)?;
     let mut marked = RailTables {
         routes: original.routes.clone(),
         quotes: original.quotes.clone(),
     };
     marked.routes[0] = 0x1234_5678;
     marked.quotes[0] = 0x8765_4321;
-    simulation
-        .device
-        .write(&simulation.config.railway.topology.routes, &marked.routes);
-    simulation
-        .device
-        .write(&simulation.config.railway.topology.quotes, &marked.quotes);
+    simulation.device.write(
+        &simulation.economy.config.railway.topology.routes,
+        &marked.routes,
+    );
+    simulation.device.write(
+        &simulation.economy.config.railway.topology.quotes,
+        &marked.quotes,
+    );
     for stage in [RailStage::Routes, RailStage::Routes, RailStage::Quotes] {
         simulation.railways(stage);
     }
     assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
     assert_eq!(
-        RailTables::read(&simulation.device, &simulation.config.railway)?,
+        RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
         marked
     );
-    simulation
-        .device
-        .write(&simulation.config.railway.topology.routes, &original.routes);
-    simulation
-        .device
-        .write(&simulation.config.railway.topology.quotes, &original.quotes);
+    simulation.device.write(
+        &simulation.economy.config.railway.topology.routes,
+        &original.routes,
+    );
+    simulation.device.write(
+        &simulation.economy.config.railway.topology.quotes,
+        &original.quotes,
+    );
     state.set(Field::RailOperating, operators[1], 0);
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     simulation.railways(RailStage::Quotes);
     assert_eq!(
-        RailTables::read(&simulation.device, &simulation.config.railway)?,
+        RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
         original
     );
     simulation.railways(RailStage::Routes);
@@ -265,22 +269,22 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
     assert_eq!(route_cache_states(&simulation)?, [clean, dirty]);
     simulation.railways(RailStage::Quotes);
     assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
-    let suspended = RailTables::read(&simulation.device, &simulation.config.railway)?;
+    let suspended = RailTables::read(&simulation.device, &simulation.economy.config.railway)?;
     assert_eq!(suspended, RailTables::rebuilt(&simulation, &state)?);
     assert_ne!(suspended, original);
     state.set(Field::RailOperating, operators[1], 1);
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
     assert_eq!(
-        RailTables::read(&simulation.device, &simulation.config.railway)?,
+        RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
         original
     );
     assert_eq!(
-        RailTables::read(&simulation.device, &simulation.config.railway)?,
+        RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
         RailTables::rebuilt(&simulation, &state)?
     );
     Ok(())
@@ -306,7 +310,7 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
     assert_eq!(
-        RailTables::read(&simulation.device, &simulation.config.railway)?,
+        RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
         RailTables::rebuilt(&simulation, &state)?
     );
     for company in &scenario.config().railway.companies {
@@ -319,13 +323,13 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
         state.set(Field::RailOperating, firm, 1);
     }
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
     simulation.railways(RailStage::Routes);
-    let private = RailTables::read(&simulation.device, &simulation.config.railway)?;
+    let private = RailTables::read(&simulation.device, &simulation.economy.config.railway)?;
     let previous = state.actors.clone();
     let company = Company::new(Company {
         identity: scenario.config().railway.companies[0].firm,
@@ -339,10 +343,12 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     })?;
     company.initialize(&mut state)?;
     state.companies.push(company);
-    let updated = simulation
-        .config
-        .updated(&simulation.device, &scenario, &previous, &state);
-    let before = &simulation.config.railway;
+    let updated =
+        simulation
+            .economy
+            .config
+            .updated(&simulation.device, &scenario, &previous, &state);
+    let before = &simulation.economy.config.railway;
     let after = &updated.railway;
     for (original, retained) in [
         (&before.topology.stations, &after.topology.stations),
@@ -366,7 +372,7 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
         ));
     }
     assert_eq!(RailTables::read(&simulation.device, after)?, private);
-    simulation.config = updated;
+    simulation.economy.config = updated;
     assert_eq!(
         route_cache_states(&simulation)?,
         [u32::from(RouteCacheState::Unknown); 2]
@@ -375,7 +381,7 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     assert_eq!(
         simulation
             .device
-            .read(&simulation.config.railway.companies.companies)?,
+            .read(&simulation.economy.config.railway.companies.companies)?,
         simulation
             .device
             .read(&rebuilt.railway.companies.companies)?
@@ -383,14 +389,14 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     assert_eq!(
         simulation
             .device
-            .read(&simulation.config.railway.companies.access_rights)?,
+            .read(&simulation.economy.config.railway.companies.access_rights)?,
         simulation
             .device
             .read(&rebuilt.railway.companies.access_rights)?
     );
     simulation.railways(RailStage::Routes);
     simulation.railways(RailStage::Quotes);
-    let shared = RailTables::read(&simulation.device, &simulation.config.railway)?;
+    let shared = RailTables::read(&simulation.device, &simulation.economy.config.railway)?;
     assert_eq!(shared, RailTables::rebuilt(&simulation, &state)?);
     assert_ne!(shared, private);
     Ok(())
@@ -489,24 +495,24 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
             let cache = companies * CompanyRecord::WORDS + 2 + companies;
             assert_eq!(
                 simulation.device.read_range(
-                    &simulation.config.railway.companies.companies,
+                    &simulation.economy.config.railway.companies.companies,
                     cache,
                     companies
                 )?,
                 [dirty, dirty],
             );
-            let row_words =
-                (simulation.config.railway.topology.nodes as usize).pow(2) * RouteCell::WORDS;
+            let row_words = (simulation.economy.config.railway.topology.nodes as usize).pow(2)
+                * RouteCell::WORDS;
             for owner in [1usize, 0, 1] {
                 let mut marked = simulation
                     .device
-                    .read(&simulation.config.railway.topology.routes)?;
+                    .read(&simulation.economy.config.railway.topology.routes)?;
                 for carrier in 0..companies {
                     marked[carrier * row_words] = 0x1234_5678 + carrier as u32;
                 }
                 simulation
                     .device
-                    .write(&simulation.config.railway.topology.routes, &marked);
+                    .write(&simulation.economy.config.railway.topology.routes, &marked);
                 let firm = operators[owner];
                 state.set(
                     Field::RailOperating,
@@ -514,7 +520,7 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
                     1 - state.get(Field::RailOperating, firm),
                 );
                 simulation.device.write(
-                    &simulation.state,
+                    &simulation.economy.state,
                     bytemuck::cast_slice(&encode(&state.values)),
                 );
                 let expected = RailTables::rebuilt(&simulation, &state)?;
@@ -532,7 +538,7 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
                 };
                 assert_eq!(
                     simulation.device.read_range(
-                        &simulation.config.railway.companies.companies,
+                        &simulation.economy.config.railway.companies.companies,
                         cache,
                         companies
                     )?,
@@ -541,7 +547,7 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
                 );
                 let mut actual = simulation
                     .device
-                    .read(&simulation.config.railway.topology.routes)?;
+                    .read(&simulation.economy.config.railway.topology.routes)?;
                 for carrier in 0..companies {
                     let rows = carrier * row_words..(carrier + 1) * row_words;
                     let reference = match flags[carrier] == dirty {
@@ -553,16 +559,16 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
                 }
                 simulation
                     .device
-                    .write(&simulation.config.railway.topology.routes, &actual);
+                    .write(&simulation.economy.config.railway.topology.routes, &actual);
                 simulation.railways(RailStage::Quotes);
                 assert_eq!(
-                    RailTables::read(&simulation.device, &simulation.config.railway)?,
+                    RailTables::read(&simulation.device, &simulation.economy.config.railway)?,
                     expected
                 );
                 simulation.railways(RailStage::Routes);
                 assert_eq!(
                     simulation.device.read_range(
-                        &simulation.config.railway.companies.companies,
+                        &simulation.economy.config.railway.companies.companies,
                         cache,
                         companies
                     )?,
@@ -653,8 +659,8 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
                 &device,
                 count * count,
                 QuoteCheckInputLaunch {
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     mismatches: mismatches.buffer_arg(),
                 },
             );
@@ -691,16 +697,18 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
             count,
         )?;
         device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&initial.values)),
         );
-        let mut control = vec![0; simulation.control.meta.num_elements()];
-        device.write(&simulation.control, &control);
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
+        device.write(&simulation.economy.control, &control);
         market::MarketStart::ResetCandidatesAndOrders
             .launch(simulation.market_buffers(), &parameters);
-        let clean_statuses = device.read_range(&simulation.work.scratch, 4 * count, count)?;
-        let cells = (simulation.config.spatial_side * simulation.config.spatial_side) as usize;
-        let mut spatial = vec![0; simulation.spatial.meta.num_elements()];
+        let clean_statuses =
+            device.read_range(&simulation.market.work.scratch, 4 * count, count)?;
+        let cells = (simulation.economy.config.spatial_side
+            * simulation.economy.config.spatial_side) as usize;
+        let mut spatial = vec![0; simulation.economy.spatial.meta.num_elements()];
         match case {
             ResetCase::Suppliers | ResetCase::Fault => {
                 let suppliers = [0, 67, 68];
@@ -716,11 +724,11 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
             _ => 0,
         };
         let sentinel = 0x1234_5678;
-        device.write(&simulation.control, &control);
-        device.write(&simulation.spatial, &spatial);
+        device.write(&simulation.economy.control, &control);
+        device.write(&simulation.economy.spatial, &spatial);
         device.write(
-            &simulation.work.scratch,
-            &vec![sentinel; simulation.work.scratch.meta.num_elements()],
+            &simulation.market.work.scratch,
+            &vec![sentinel; simulation.market.work.scratch.meta.num_elements()],
         );
         market::MarketStart::ResetOrders.launch(simulation.market_buffers(), &parameters);
         let expected_statuses = match case {
@@ -728,11 +736,11 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
             _ => clean_statuses,
         };
         assert_eq!(
-            device.read_range(&simulation.work.scratch, 4 * count, count)?,
+            device.read_range(&simulation.market.work.scratch, 4 * count, count)?,
             expected_statuses,
             "{case:?}, workgroup {workgroup}, statuses"
         );
-        let actual_control = device.read(&simulation.control)?;
+        let actual_control = device.read(&simulation.economy.control)?;
         assert_eq!(actual_control[FAULT_WORD], control[FAULT_WORD]);
         assert_eq!(actual_control[LATCH_WORD], control[FAULT_WORD]);
     }
@@ -761,7 +769,7 @@ fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> R
     let stations = network.stations();
     let tables = |storage| {
         let mut config = Configuration::new(&device, &scenario, &state);
-        config.state_stride = simulation.config.state_stride;
+        config.state_stride = simulation.economy.config.state_stride;
         config.railway = Network::with_stations(&device, &scenario, &state, &stations, storage);
         for stage in [RailStage::Routes, RailStage::Quotes] {
             launch(
@@ -770,7 +778,7 @@ fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> R
                     config: &config,
                     ..simulation.gpu()
                 },
-                &simulation.control,
+                &simulation.economy.control,
                 stage,
             );
         }

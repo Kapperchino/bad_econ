@@ -95,8 +95,8 @@ impl BrokerOrders {
             &simulation.device,
             LaunchShape::groups(&simulation.device, 1),
             FulfilledOrdersInputLaunch {
-                scratch: simulation.work.scratch.buffer_arg(),
-                control: simulation.control.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
+                control: simulation.economy.control.buffer_arg(),
                 result: self.scratch.buffer_arg(),
                 count: parameters.count,
                 source: parameters.sort_source,
@@ -948,7 +948,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let firms = scenario.actors() - first;
     assert!(firms > 128);
     let simulation = Simulation::new(scenario, device.clone())?;
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let table = PriceTable::of(config);
     let region = crate::simulation::gpu::tensor::word_slice(
         &config.price_table,

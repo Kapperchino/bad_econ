@@ -178,7 +178,7 @@ impl Procurement {
         Self {
             buyers: sim
                 .device
-                .tensor(&vec![0; BUYER_WORDS * sim.config.actors as usize]),
+                .tensor(&vec![0; BUYER_WORDS * sim.economy.config.actors as usize]),
         }
     }
 
@@ -189,8 +189,8 @@ impl Procurement {
             device,
             buyers,
             DemandRecordInputLaunch {
-                requests: sim.searches.requests.buffer_arg(),
-                control: sim.control.buffer_arg(),
+                requests: sim.market.searches.requests.buffer_arg(),
+                control: sim.economy.control.buffer_arg(),
                 buyers: self.buyers.buffer_arg(),
                 actors: parameters.count,
             },
@@ -199,9 +199,9 @@ impl Procurement {
             device,
             buyers,
             DeliveryRecordInputLaunch {
-                proposals: sim.work.proposals.buffer_arg(),
-                scratch: sim.work.scratch.buffer_arg(),
-                control: sim.control.buffer_arg(),
+                proposals: sim.market.work.proposals.buffer_arg(),
+                scratch: sim.market.work.scratch.buffer_arg(),
+                control: sim.economy.control.buffer_arg(),
                 buyers: self.buyers.buffer_arg(),
                 count: parameters.count,
                 source: parameters.sort_source,
@@ -215,15 +215,15 @@ impl Procurement {
         good: Good,
     ) -> anyhow::Result<ProcurementReport> {
         let device = &sim.device;
-        let actors = sim.config.actors as usize;
+        let actors = sim.economy.config.actors as usize;
         let supply = device.empty(STOCK_WORDS * actors);
         MeasureClosingStock::launch_elements(
             device,
             actors,
             ClosingStockInputLaunch {
-                state: sim.state.buffer_arg(),
-                actors: sim.actors.buffer_arg(),
-                config: sim.config.commercial_launch(),
+                state: sim.economy.state.buffer_arg(),
+                actors: sim.economy.actors.buffer_arg(),
+                config: sim.economy.config.commercial_launch(),
                 stock: supply.buffer_arg(),
                 good: good as u32,
             },
@@ -273,7 +273,7 @@ impl Procurement {
             scarcity_lower_bound: missing.saturating_sub(stocked.physical),
             sampled_alternative_units: alternatives,
         };
-        let day = sim.day + 1;
+        let day = sim.clock.day + 1;
         eprintln!(
             "{}",
             ProcurementLine {
@@ -297,7 +297,7 @@ impl Procurement {
         sellers: &[u32],
     ) -> anyhow::Result<Vec<Alternative>> {
         let device = &sim.device;
-        let actors = sim.config.actors as usize;
+        let actors = sim.economy.config.actors as usize;
         let candidates = device.tensor(sellers);
         let result = device.empty(Alternative::WORDS * actors);
         let faults = device.tensor(&[0; CONTROL_WORDS]);
@@ -311,9 +311,9 @@ impl Procurement {
             device,
             actors,
             AlternativeProbeInputLaunch {
-                state: sim.state.buffer_arg(),
-                actors: sim.actors.buffer_arg(),
-                config: sim.config.commercial_launch(),
+                state: sim.economy.state.buffer_arg(),
+                actors: sim.economy.actors.buffer_arg(),
+                config: sim.economy.config.commercial_launch(),
                 buyers: self.buyers.buffer_arg(),
                 sellers: candidates.buffer_arg(),
                 faults: faults.buffer_arg(),
@@ -332,11 +332,11 @@ impl Procurement {
 
 fn bakery_rows(sim: &Simulation) -> anyhow::Result<Vec<usize>> {
     use crate::domain::enterprise::EnterpriseModel;
-    let first = sim.config.first_firm as usize;
-    let actors = sim.config.actors as usize;
+    let first = sim.economy.config.first_firm as usize;
+    let actors = sim.economy.config.actors as usize;
     let models = sim.device.read_range(
-        &sim.state,
-        2 * (Field::EnterpriseModel as usize * sim.config.state_stride as usize + first),
+        &sim.economy.state,
+        2 * (Field::EnterpriseModel as usize * sim.economy.config.state_stride as usize + first),
         2 * (actors - first),
     )?;
     Ok(models

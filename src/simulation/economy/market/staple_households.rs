@@ -64,12 +64,12 @@ impl HouseholdMarketOpen {
             &sim.device,
             LaunchShape::elements(&sim.device, count),
             CaptureInputLaunch {
-                state: sim.state.buffer_arg(),
-                actors: sim.actors.buffer_arg(),
-                spatial: sim.spatial.buffer_arg(),
+                state: sim.economy.state.buffer_arg(),
+                actors: sim.economy.actors.buffer_arg(),
+                spatial: sim.economy.spatial.buffer_arg(),
                 faults: faults.tensor().buffer_arg(),
                 output: orders.buffer_arg(),
-                config: sim.config.launch(),
+                config: sim.economy.config.launch(),
                 parameters: parameters.launch(),
             },
         );
@@ -127,7 +127,7 @@ impl HouseholdMarketOpen {
         };
         eprintln!(
             "STAPLE_HOUSEHOLDS day={} stage={stage} households={} residents={} minimum={} immediate_minimum_gap={} bread_stock={} zero_budget_gap={} positive_budget_gap={} searching_gap={} searching_budget={} searchers={} bought={} buyers={}",
-            sim.day + 1,
+            sim.clock.day + 1,
             totals.households,
             totals.residents,
             totals.minimum,
@@ -158,8 +158,8 @@ struct NutritionTotals {
 impl Simulation {
     fn state_field_range(&self, field: Field) -> (&CubeTensor, usize, usize) {
         (
-            &self.state,
-            field as usize * self.config.state_stride as usize * TICK_WORDS,
+            &self.economy.state,
+            field as usize * self.economy.config.state_stride as usize * TICK_WORDS,
             self.actors().len() * TICK_WORDS,
         )
     }
@@ -200,7 +200,7 @@ impl Simulation {
                 })?;
             eprintln!(
                 "STAPLE_NUTRITION day={} minimum={} desired={} eaten={} nutritional_shortfall={} short_households={} short_residents={}",
-                self.day + 1,
+                self.clock.day + 1,
                 totals.minimum,
                 totals.desired,
                 totals.eaten,

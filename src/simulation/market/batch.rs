@@ -120,7 +120,7 @@ impl BatchPlan {
                 .filter_map(|market| match market {
                     Market::Input(good)
                         if exchange::SellerRecovery::for_market(
-                            simulation.config.commercial_networks,
+                            simulation.economy.config.commercial_networks,
                             market,
                             simulation.matching_rounds(market),
                         ) == exchange::SellerRecovery::Collect =>
@@ -187,11 +187,11 @@ impl BatchPlan {
 
     fn settle(self, simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<MatchingState> {
         if let Self::Fuel = self {
-            simulation.economy(
+            simulation.run_stage(
                 EconomyStage::CapFuelOrders,
-                simulation.config.first_firm as usize,
+                simulation.economy.config.first_firm as usize,
                 &search.round.parameters,
-                &simulation.work.proposals,
+                &simulation.market.work.proposals,
             );
         }
         settle(simulation, search)
@@ -339,7 +339,7 @@ impl LaneBatch {
     fn profiles(&self, simulation: &Simulation, lanes: &[usize]) -> Vec<MarketProfile> {
         self.markets(lanes)
             .into_iter()
-            .map(|market| MarketProfile::new(&simulation.device, simulation.day + 1, market))
+            .map(|market| MarketProfile::new(&simulation.device, simulation.clock.day + 1, market))
             .collect()
     }
 
@@ -370,7 +370,7 @@ impl LaneBatch {
         if let BatchPlan::Consumer = self.plan {
             simulation.modes.provisioning = Provisioning::Standard;
         }
-        simulation.matching_round = MATCHING_ROUNDS - 1;
+        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
         let markets = self.markets(&self.everyone());
         resolve_profiles(
             simulation,
@@ -576,9 +576,9 @@ fn resolve_profiles(
     markets.zip(profiles).try_for_each(|(market, profile)| {
         profile.resolve(
             market,
-            simulation.matching_round,
-            &simulation.config,
-            &simulation.control,
+            simulation.clock.matching_round,
+            &simulation.economy.config,
+            &simulation.economy.control,
         )
     })
 }
@@ -677,19 +677,19 @@ impl Simulation {
         &mut self,
         mut operation: impl FnMut(&mut Simulation) -> Result<()>,
     ) -> Result<()> {
-        match self.lanes.installed.take() {
+        match self.market.lanes.installed.take() {
             None => operation(self),
             Some(mut lanes) => {
-                let batched = self.config.lanes.clone();
-                self.config.lanes = LaneTable {
+                let batched = self.economy.config.lanes.clone();
+                self.economy.config.lanes = LaneTable {
                     mode: LaneMode::Single,
                     ..batched.clone()
                 };
                 let result = lanes.iter_mut().try_for_each(|lane| {
                     lane.within(self, SwapScope::Search, |simulation| operation(simulation))
                 });
-                self.config.lanes = batched;
-                self.lanes.installed = Some(lanes);
+                self.economy.config.lanes = batched;
+                self.market.lanes.installed = Some(lanes);
                 result
             }
         }
@@ -818,19 +818,19 @@ fn broadcast(device: &Device, source: &CubeTensor, backing: &LaneBacking, lanes:
 
 fn sources(simulation: &Simulation) -> Vec<&CubeTensor> {
     let mut tensors = vec![
-        &simulation.control,
-        &simulation.work.proposals,
-        &simulation.work.scratch,
-        &simulation.searches.requests,
-        &simulation.searches.successes,
-        &simulation.searches.dispatches,
-        &simulation.spatial,
-        &simulation.config.price_table,
-        &simulation.config.market_table,
-        &simulation.config.broker_table,
+        &simulation.economy.control,
+        &simulation.market.work.proposals,
+        &simulation.market.work.scratch,
+        &simulation.market.searches.requests,
+        &simulation.market.searches.successes,
+        &simulation.market.searches.dispatches,
+        &simulation.economy.spatial,
+        &simulation.economy.config.price_table,
+        &simulation.economy.config.market_table,
+        &simulation.economy.config.broker_table,
     ];
-    tensors.extend(simulation.config.commercial_orders.tensors());
-    tensors.extend(simulation.config.producer_orders.tensors());
+    tensors.extend(simulation.economy.config.commercial_orders.tensors());
+    tensors.extend(simulation.economy.config.producer_orders.tensors());
     tensors
 }
 
@@ -900,7 +900,7 @@ impl LaneBuffers {
                 commercial_dispatches,
                 commercial_amounts,
             ]),
-            producer_orders: simulation.config.producer_orders.with_tensors([
+            producer_orders: simulation.economy.config.producer_orders.with_tensors([
                 producer_firms,
                 producer_bids,
                 producer_sellers,
@@ -916,26 +916,35 @@ impl LaneBuffers {
     }
 
     fn swap_market(&mut self, simulation: &mut Simulation) {
-        std::mem::swap(&mut self.proposals, &mut simulation.work.proposals);
-        std::mem::swap(&mut self.scratch, &mut simulation.work.scratch);
-        std::mem::swap(&mut self.searches, &mut simulation.searches);
-        std::mem::swap(&mut self.spatial, &mut simulation.spatial);
-        std::mem::swap(&mut self.price_table, &mut simulation.config.price_table);
-        std::mem::swap(&mut self.market_table, &mut simulation.config.market_table);
-        std::mem::swap(&mut self.broker_table, &mut simulation.config.broker_table);
+        std::mem::swap(&mut self.proposals, &mut simulation.market.work.proposals);
+        std::mem::swap(&mut self.scratch, &mut simulation.market.work.scratch);
+        std::mem::swap(&mut self.searches, &mut simulation.market.searches);
+        std::mem::swap(&mut self.spatial, &mut simulation.economy.spatial);
+        std::mem::swap(
+            &mut self.price_table,
+            &mut simulation.economy.config.price_table,
+        );
+        std::mem::swap(
+            &mut self.market_table,
+            &mut simulation.economy.config.market_table,
+        );
+        std::mem::swap(
+            &mut self.broker_table,
+            &mut simulation.economy.config.broker_table,
+        );
         std::mem::swap(
             &mut self.commercial_orders,
-            &mut simulation.config.commercial_orders,
+            &mut simulation.economy.config.commercial_orders,
         );
         std::mem::swap(
             &mut self.producer_orders,
-            &mut simulation.config.producer_orders,
+            &mut simulation.economy.config.producer_orders,
         );
     }
 
     fn swap_search(&mut self, simulation: &mut Simulation) {
         self.swap_market(simulation);
-        std::mem::swap(&mut self.control, &mut simulation.control);
+        std::mem::swap(&mut self.control, &mut simulation.economy.control);
     }
 
     fn enter(&mut self, simulation: &mut Simulation, scope: SwapScope) {
@@ -944,7 +953,7 @@ impl LaneBuffers {
             SwapScope::Market => self.swap_market(simulation),
             SwapScope::Settlement => {
                 self.swap_market(simulation);
-                install(simulation, &simulation.control, &self.control);
+                install(simulation, &simulation.economy.control, &self.control);
             }
         }
     }
@@ -954,7 +963,7 @@ impl LaneBuffers {
             SwapScope::Search => self.swap_search(simulation),
             SwapScope::Market => self.swap_market(simulation),
             SwapScope::Settlement => {
-                install(simulation, &self.control, &simulation.control);
+                install(simulation, &self.control, &simulation.economy.control);
                 self.swap_market(simulation);
             }
         }
@@ -974,8 +983,8 @@ impl LaneBuffers {
 }
 
 fn own_brokers(simulation: &Simulation, good: Good, target: CubeTensor) -> CubeTensor {
-    let source = &simulation.config.broker_table;
-    let own = exchange::route_books(&simulation.config, good);
+    let source = &simulation.economy.config.broker_table;
+    let own = exchange::route_books(&simulation.economy.config, good);
     tensor::copy_contiguous(
         &simulation.device,
         &tensor::word_slice(source, own.start, own.end - own.start),
@@ -988,7 +997,7 @@ impl LaneTables {
     fn broadcast(&self, simulation: &Simulation) {
         let device = &simulation.device;
         let sources = sources(simulation);
-        let prefix = exchange::route_books(&simulation.config, Good::Grain).start;
+        let prefix = exchange::route_books(&simulation.economy.config, Good::Grain).start;
         let copied = [
             LaneSlot::Control,
             LaneSlot::Dispatches,
@@ -1100,18 +1109,18 @@ fn collect_group(
             let table = simulation.device.tensor(&layout);
             backing.within(simulation, SwapScope::Search, |simulation| {
                 let previous = std::mem::replace(
-                    &mut simulation.config.lanes,
+                    &mut simulation.economy.config.lanes,
                     LaneTable::batched(table, members.len() as u32),
                 );
-                simulation.lanes.installed = Some(views);
+                simulation.market.lanes.installed = Some(views);
                 let collected = template.round.collect_orders(
                     simulation,
                     template.settlement.collection(),
                     Reservation::Deferred,
                     template.grain,
                 );
-                simulation.lanes.installed = None;
-                simulation.config.lanes = previous;
+                simulation.market.lanes.installed = None;
+                simulation.economy.config.lanes = previous;
                 collected
             })
         }
@@ -1132,12 +1141,12 @@ impl Lane {
     }
 
     fn merge(&self, simulation: &Simulation) {
-        let range = exchange::route_books(&simulation.config, self.good);
+        let range = exchange::route_books(&simulation.economy.config, self.good);
         let words = range.end - range.start;
         tensor::copy_contiguous(
             &simulation.device,
             &tensor::word_slice(&self.buffers.broker_table, range.start, words),
-            &tensor::word_slice(&simulation.config.broker_table, range.start, words),
+            &tensor::word_slice(&simulation.economy.config.broker_table, range.start, words),
         );
     }
 }
@@ -1150,7 +1159,7 @@ struct LaneGroup {
 impl LaneGroup {
     fn fitted(simulation: &mut Simulation, plan: BatchPlan, goods: &[Good]) -> Result<Self> {
         let tables = LaneTables::fitted(
-            simulation.lanes.tables[plan as usize].take(),
+            simulation.market.lanes.tables[plan as usize].take(),
             &simulation.device,
             goods.len(),
             &sources(simulation),
@@ -1207,7 +1216,7 @@ impl LaneGroup {
             self.lanes.iter().for_each(|lane| lane.merge(simulation));
             exchange::invalidate_topology_everywhere(simulation);
         }
-        simulation.lanes.tables[plan as usize] = Some(self.tables);
+        simulation.market.lanes.tables[plan as usize] = Some(self.tables);
     }
 }
 
@@ -1229,7 +1238,7 @@ fn open_input<'p>(
         BidTiming::Untimed,
     )?;
     let round = MarketRound::open(simulation, market, Phase::ProvisionPurchase, trace, profile)?;
-    let routing = simulation.config.railway.route_availability();
+    let routing = simulation.economy.config.railway.route_availability();
     let (round, settlement) = match (round.parameters.clock, routing) {
         (MarketClock::Device, RouteAvailability::Dormant) => {
             (round.routed(), Settlement::Queue { routing })
@@ -1247,7 +1256,7 @@ fn recover_input<'p>(
     retries: usize,
 ) -> Result<LaneSearch<'p>> {
     exchange::schedule_seller_retries(simulation, retries);
-    simulation.matching_round = 1;
+    simulation.clock.matching_round = 1;
     let round = MarketRound::open(
         simulation,
         Market::Input(good),
@@ -1255,7 +1264,7 @@ fn recover_input<'p>(
         trace,
         profile,
     )?;
-    let routing = simulation.config.railway.route_availability();
+    let routing = simulation.economy.config.railway.route_availability();
     let (round, settlement) = match round.parameters.clock {
         MarketClock::Device => (
             round.routed(),
@@ -1277,7 +1286,7 @@ fn open_round<'p>(
     state: RoundState,
 ) -> Result<LaneSearch<'p>> {
     let market = Market::Input(good);
-    let routing = simulation.config.railway.route_availability();
+    let routing = simulation.economy.config.railway.route_availability();
     let (round, settlement, bids) = match state {
         RoundState::Continuing { capacity } => {
             let round = MarketRound::reopen_input(simulation, market, profile)?;

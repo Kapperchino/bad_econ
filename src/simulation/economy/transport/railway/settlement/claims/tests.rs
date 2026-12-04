@@ -177,43 +177,43 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let scenario = Scenario::new(config)?;
         let device = crate::simulation::tests::device(workgroup)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-        let actors = simulation.config.actors;
-        let regions = simulation.config.railway.topology.region_count;
-        simulation.config.railway.freight =
+        let actors = simulation.economy.config.actors;
+        let regions = simulation.economy.config.railway.topology.region_count;
+        simulation.economy.config.railway.freight =
             Buffers::new(&device, actors as usize, regions as usize);
-        simulation.config.railway.freight.sorting = sorting.for_device(&device);
-        let initial_capacity = simulation.config.railway.freight.claim_capacity;
+        simulation.economy.config.railway.freight.sorting = sorting.for_device(&device);
+        let initial_capacity = simulation.economy.config.railway.freight.claim_capacity;
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, actors * 16 + 1, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Ready
         ));
-        let grown_capacity = simulation.config.railway.freight.claim_capacity;
+        let grown_capacity = simulation.economy.config.railway.freight.claim_capacity;
         assert!(grown_capacity > initial_capacity);
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, 1, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Ready
         ));
         assert_eq!(
-            simulation.config.railway.freight.claim_capacity,
+            simulation.economy.config.railway.freight.claim_capacity,
             grown_capacity
         );
         device.write(
-            &simulation.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.progress,
             &[0, 0, 0, 0, 0],
         );
         assert!(matches!(
-            prepare_claims(&device, &mut simulation.config)?,
+            prepare_claims(&device, &mut simulation.economy.config)?,
             ClaimWork::Empty
         ));
-        let buffers = &simulation.config.railway.freight;
+        let buffers = &simulation.economy.config.railway.freight;
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Steel),
@@ -227,10 +227,10 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                     ..simulation.gpu()
                 },
                 FreightLaunch {
-                    spatial: &simulation.spatial,
-                    proposals: &simulation.work.proposals,
-                    scratch: &simulation.work.scratch,
-                    control: &simulation.control,
+                    spatial: &simulation.economy.spatial,
+                    proposals: &simulation.market.work.proposals,
+                    scratch: &simulation.market.work.scratch,
+                    control: &simulation.economy.control,
                     parameters: &parameters,
                 },
                 stage,

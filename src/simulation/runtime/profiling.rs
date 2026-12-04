@@ -259,7 +259,7 @@ pub(in crate::simulation) fn commercial_stage(
     stage: &str,
     launch: impl FnOnce(),
 ) {
-    let day = simulation.day + 1;
+    let day = simulation.clock.day + 1;
     let timer = simulation
         .device_timer(ProfileChannel::Commercial)
         .expect("commercial profile start");
@@ -295,18 +295,18 @@ pub(in crate::simulation) fn audit_checkpoints(
 
 impl crate::simulation::Simulation {
     pub(in crate::simulation) fn profiling(&self, channel: ProfileChannel) -> bool {
-        channel.on_day(self.day + 1)
+        channel.on_day(self.clock.day + 1)
     }
 
     pub(in crate::simulation) fn stage_timer(&self, channel: ProfileChannel) -> StageTimer {
-        StageTimer::on_day(channel, self.day + 1)
+        StageTimer::on_day(channel, self.clock.day + 1)
     }
 
     pub(in crate::simulation) fn device_timer(
         &self,
         channel: ProfileChannel,
     ) -> Result<DeviceTimer> {
-        DeviceTimer::on_day(&self.device, channel, self.day + 1)
+        DeviceTimer::on_day(&self.device, channel, self.clock.day + 1)
     }
 
     pub fn benchmark_day(&mut self) -> Result<()> {

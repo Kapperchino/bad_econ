@@ -10,6 +10,12 @@ use crate::simulation::{
 };
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
+use burn_wgpu::CubeTensor;
+
+pub(in crate::simulation) struct ObservationBuffers {
+    pub(in crate::simulation) summary: CubeTensor,
+    pub(in crate::simulation) audit: economy::accounting::audit::AuditBuffers,
+}
 
 fn quote_distribution(
     count: TickLayout,
@@ -55,17 +61,17 @@ impl Simulation {
     ) -> Result<ObservationSnapshot> {
         let input = economy::accounting::audit::AuditInput {
             economy: self.gpu(),
-            spatial: &self.spatial,
-            partials: &self.work.events,
-            summary: &self.summary,
-            control: &self.control,
-            ring_mask: self.snapshot_copy.ring_mask(),
+            spatial: &self.economy.spatial,
+            partials: &self.market.work.events,
+            summary: &self.observation.summary,
+            control: &self.economy.control,
+            ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
         };
         #[cfg(test)]
         match self.modes.audit_execution {
             AuditExecution::Original => {
-                if let Some(mask) = self.snapshot_copy.ring_mask() {
+                if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
                 let groups = self
@@ -81,8 +87,8 @@ impl Simulation {
                         state: economy.state.buffer_arg(),
                         actors: economy.actors.buffer_arg(),
                         config: economy.config.launch(),
-                        bundles: self.work.events.buffer_arg(),
-                        control: self.control.buffer_arg(),
+                        bundles: self.market.work.events.buffer_arg(),
+                        control: self.economy.control.buffer_arg(),
                     },
                 );
                 let groups = self
@@ -90,25 +96,27 @@ impl Simulation {
                     .tensor(&vec![groups as u32; SummaryLayout::METRICS]);
                 reduction::summary(
                     &self.device,
-                    &self.work.events,
-                    &self.summary,
-                    &self.control,
+                    &self.market.work.events,
+                    &self.observation.summary,
+                    &self.economy.control,
                     &groups,
                 )
             }
-            AuditExecution::Tiled => self.audit.summarize(input),
+            AuditExecution::Tiled => self.observation.audit.summarize(input),
         }?;
         #[cfg(not(test))]
-        self.audit.summarize(input)?;
-        let population_buffer =
-            self.demography
-                .observation_totals(&self.device, &self.state, &self.config)?;
+        self.observation.audit.summarize(input)?;
+        let population_buffer = self.runtimes.demography.observation_totals(
+            &self.device,
+            &self.economy.state,
+            &self.economy.config,
+        )?;
         let population = (&population_buffer, population_buffer.meta.num_elements());
-        let totals = (&self.summary, SummaryLayout::WORDS);
-        let control = (&self.control, SummaryLayout::CONTROL_WORDS);
-        let (totals, control, population, research_summary) = match &self.research {
+        let totals = (&self.observation.summary, SummaryLayout::WORDS);
+        let control = (&self.economy.control, SummaryLayout::CONTROL_WORDS);
+        let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {
-                let buffer = research.observation_buffer(&self.device, &self.control)?;
+                let buffer = research.observation_buffer(&self.device, &self.economy.control)?;
                 let [totals, control, population, summary] = self.device.read_prefixes([
                     totals,
                     control,
@@ -132,9 +140,12 @@ impl Simulation {
         let control = ObservationControlLayout::new(&control)?;
         FaultFlags::new(control.scheduler.faults)?.into_result()?;
         let financial = self
+            .runtimes
             .finance
             .as_ref()
-            .map(|finance| finance.observe(&self.device, &self.state, self.day as u32))
+            .map(|finance| {
+                finance.observe(&self.device, &self.economy.state, self.clock.day as u32)
+            })
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {
@@ -158,8 +169,8 @@ impl Simulation {
                     revenue: totals.business_revenue[good].into(),
                 }),
             },
-            day: self.day,
-            weather: self.scenario.weather(self.day),
+            day: self.clock.day,
+            weather: self.scenario.weather(self.clock.day),
             cash: add(totals.cash.into(), financial.cash()?)?,
             payroll_reserves: totals.payroll_reserves.into(),
             income_tax: totals.income_tax.into(),
@@ -186,7 +197,10 @@ impl Simulation {
             firm_closures: totals.closures.into(),
             distributors: totals.distributors.into(),
             household_production: totals.household_production.map(u64::from),
-            population: self.demography.observation_from_words(&population)?,
+            population: self
+                .runtimes
+                .demography
+                .observation_from_words(&population)?,
             inventories: totals.inventories.map(u64::from),
             transit: totals.transit.map(u64::from),
             produced: totals.produced.map(u64::from),

@@ -1217,19 +1217,30 @@ mod tests {
         let scenario = Scenario::new(config)?;
         for execution in [MarketExecution::Grouped, MarketExecution::Reference] {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            assert_eq!(simulation.config.state_stride % 32, 0);
+            assert_eq!(simulation.economy.config.state_stride % 32, 0);
             assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
-            simulation.config.enable_ring_occupancy(&device);
+            simulation.economy.config.enable_ring_occupancy(&device);
             simulation.modes.market_execution = execution;
             simulation.advance()?;
             let tracked = simulation.observe_rings(RingValidation::Occupied)?;
-            let tracked_mask =
-                device.read(simulation.snapshot_copy.ring_mask().expect("ring mask"))?;
+            let tracked_mask = device.read(
+                simulation
+                    .recovery
+                    .snapshot_copy
+                    .ring_mask()
+                    .expect("ring mask"),
+            )?;
             assert!(tracked.transit[Good::Flour as usize - 1] > 0);
             assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
             assert_eq!(simulation.observe()?, tracked);
             assert_eq!(
-                device.read(simulation.snapshot_copy.ring_mask().expect("ring mask"))?,
+                device.read(
+                    simulation
+                        .recovery
+                        .snapshot_copy
+                        .ring_mask()
+                        .expect("ring mask")
+                )?,
                 tracked_mask
             );
         }

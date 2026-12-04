@@ -4,10 +4,11 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
-        DeviceEconomy, Simulation, economy,
+        Device, DeviceEconomy, EconomyTensors, Runtimes, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
-        runtime::profiling,
+        reporting::observation::ObservationBuffers,
+        runtime::{checkpoint::Recovery, profiling},
         storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
@@ -25,6 +26,17 @@ impl StateStride {
             Self::Retained(rows) | Self::Grown(rows) => rows,
         }
     }
+
+    fn recovery(self, recovery: &Recovery, device: &Device, fields: usize) -> Recovery {
+        let words = self.rows() * fields * TICK_WORDS;
+        Recovery {
+            audited: recovery.audited.extended(device, words),
+            snapshot_copy: match self {
+                Self::Retained(_) => recovery.snapshot_copy.clone(),
+                Self::Grown(_) => tensor::SnapshotCopy::new(device, words),
+            },
+        }
+    }
 }
 
 struct EntryAllocation {
@@ -36,11 +48,11 @@ impl EntryAllocation {
         let device = &simulation.device;
         let scenario = &simulation.scenario;
         let count = actors.len();
-        let previous_stride = simulation.config.state_stride as usize;
+        let previous_stride = simulation.economy.config.state_stride as usize;
         let actor_bytes = count as u64 * 192;
         let state_bytes = |stride| {
             let words = stride * scenario.fields() * TICK_WORDS;
-            ((words + simulation.audited.additional_words(words)) * WORD_BYTES) as u64
+            ((words + simulation.recovery.audited.additional_words(words)) * WORD_BYTES) as u64
         };
         let stride = match count > previous_stride {
             true => StateStride::Grown(registry::entries::registry_stride(
@@ -75,14 +87,14 @@ impl Simulation {
         births: &[PendingRecord],
         registry_audit: RegistryAudit,
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
             &self.device,
             &self.scenario,
             &self.metadata,
-            &self.state,
+            &self.economy.state,
             entries,
             &mut plan,
             next_identity,
@@ -92,7 +104,12 @@ impl Simulation {
         let count = batch.metadata.actors.len();
         let allocation = EntryAllocation::new(self, &batch.metadata.actors)?;
         let stride = allocation.stride.rows();
-        let state = batch.grow(&self.device, &self.state, self.scenario.fields(), stride);
+        let state = batch.grow(
+            &self.device,
+            &self.economy.state,
+            self.scenario.fields(),
+            stride,
+        );
         checkpoint("GrowState");
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
@@ -100,7 +117,7 @@ impl Simulation {
             &batch.metadata,
             &state,
             &entries.transitions,
-            self.day,
+            self.clock.day,
             &plan.migrations,
         )?;
         checkpoint("SettlementBatch");
@@ -125,7 +142,7 @@ impl Simulation {
         let (mut config, runtimes) = std::thread::scope(|scope| {
             let runtimes =
                 scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
-            let config = self.config.updated_for_registry(
+            let config = self.economy.config.updated_for_registry(
                 &self.device,
                 &self.scenario,
                 &self.metadata.actors,
@@ -142,7 +159,7 @@ impl Simulation {
             scenario,
         } = runtimes?;
         config.set_state_stride(&self.device, stride as u32);
-        timer.report(format_args!("CONFIG {}", self.day));
+        timer.report(format_args!("CONFIG {}", self.clock.day));
         checkpoint("Configuration");
         let additions = metadata
             .actors
@@ -152,7 +169,7 @@ impl Simulation {
             .iter()
             .map(|actor| ActorLayout::new(&actor, &self.scenario))
             .collect::<ActorMetadataRows>();
-        let previous_actors = registry::extend_actors(&self.device, &self.actors, &rows);
+        let previous_actors = registry::extend_actors(&self.device, &self.economy.actors, &rows);
         let enterprise_requests =
             registry::records::upload_requests(&self.device, &entries.transitions, count);
         let actors = plan.patch_actors(
@@ -168,14 +185,14 @@ impl Simulation {
             _ => registry::spatial::extend(
                 &self.device,
                 &self.scenario,
-                &self.spatial,
+                &self.economy.spatial,
                 &actors,
                 &additions,
             ),
         };
         checkpoint("Spatial");
         let mut demography = match newborns {
-            0 => self.demography.clone(),
+            0 => self.runtimes.demography.clone(),
             _ => self.grow_births(births)?,
         };
         match batch.formations.as_slice() {
@@ -186,15 +203,16 @@ impl Simulation {
         }
         checkpoint("Demography");
         let research = self
+            .runtimes
             .research
             .as_ref()
             .map(|research| research.with_actors(&metadata.actors, stride as u32))
             .transpose()?;
 
         checkpoint("Miscellaneous");
-        let searches = self.searches.resized(&self.device, &metadata.actors);
-        let work = self.work.resized(
+        let market = self.market.resized(
             &self.device,
+            &metadata.actors,
             count,
             self.scenario.config().batch_size,
             config.separate_stores,
@@ -206,62 +224,57 @@ impl Simulation {
             snapshot: self.snapshot.clone(),
             timings: self.timings.clone(),
             metadata,
-            day: self.day,
-            audited_day: self.audited_day,
-            next_phase: self.next_phase,
-            state,
-            audited: self
-                .audited
-                .extended(&self.device, stride * self.scenario.fields() * TICK_WORDS),
-            snapshot_copy: match allocation.stride {
-                StateStride::Retained(_) => self.snapshot_copy.clone(),
-                StateStride::Grown(rows) => tensor::SnapshotCopy::new(
-                    &self.device,
-                    rows * self.scenario.fields() * TICK_WORDS,
-                ),
-            },
-            actors,
-            config,
-            spatial,
-            work,
-            searches,
+            clock: self.clock,
             modes: self
                 .modes
                 .after_registry_growth(self.device.capabilities.backend),
-            control: self.control.clone(),
-            summary: self.summary.clone(),
-            audit,
-            finance: None,
-            research,
-            demography,
-            enterprise_requests,
-            ownership,
-            management,
-            migrations: plan.migrations,
-            procurement_profile: None,
-            matching_round: self.matching_round,
-            lanes: std::mem::take(&mut self.lanes),
+            economy: EconomyTensors {
+                state,
+                actors,
+                config,
+                spatial,
+                control: self.economy.control.clone(),
+            },
+            market,
+            observation: ObservationBuffers {
+                summary: self.observation.summary.clone(),
+                audit,
+            },
+            recovery: allocation.stride.recovery(
+                &self.recovery,
+                &self.device,
+                self.scenario.fields(),
+            ),
+            runtimes: Runtimes {
+                demography,
+                research,
+                finance: None,
+                ownership,
+                management,
+                migrations: plan.migrations,
+                enterprise_requests,
+            },
         };
         checkpoint("Buffers");
-        next.device.clear_except_fault(&next.control);
+        next.device.clear_except_fault(&next.economy.control);
         apply_records(
             DeviceEconomy {
                 actors: &previous_actors,
                 ..next.gpu()
             },
             settlement.as_ref(),
-            &next.enterprise_requests,
-            &next.work.scratch,
-            &next.control,
-            next.day as u32,
+            &next.runtimes.enterprise_requests,
+            &next.market.work.scratch,
+            &next.economy.control,
+            next.clock.day as u32,
         );
         checkpoint("Apply");
         let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
-        next.demography.remap_workers_from(
+        next.runtimes.demography.remap_workers_from(
             &next.device,
-            &next.state,
-            next.config.state_stride,
-            &self.demography,
+            &next.economy.state,
+            next.economy.config.state_stride,
+            &self.runtimes.demography,
         );
         next.snapshot = next.observe_with_control(rings)?;
         checkpoint("Observe");

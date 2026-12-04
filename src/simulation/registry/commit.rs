@@ -132,8 +132,8 @@ impl RegistryPlan {
             &simulation.device,
             &simulation.scenario,
             registry::spatial::SpatialMigration {
-                spatial: &simulation.spatial,
-                actors: &simulation.actors,
+                spatial: &simulation.economy.spatial,
+                actors: &simulation.economy.actors,
                 previous: &simulation.metadata.actors,
                 current,
                 requests: &self.changes,
@@ -159,11 +159,11 @@ impl Simulation {
     ) -> Result<PopulationObservation> {
         grown.remap_workers_from(
             &self.device,
-            &self.state,
-            self.config.state_stride,
-            &self.demography,
+            &self.economy.state,
+            self.economy.config.state_stride,
+            &self.runtimes.demography,
         );
-        grown.observation(&self.device, &self.state, &self.config)
+        grown.observation(&self.device, &self.economy.state, &self.economy.config)
     }
 
     pub(in crate::simulation::registry) fn grow_births(
@@ -177,44 +177,52 @@ impl Simulation {
                 for record in births {
                     dense[record.actor as usize] = record.birth;
                 }
-                self.demography
-                    .reference_births(&self.device, &dense, self.metadata.next_identity)
+                self.runtimes.demography.reference_births(
+                    &self.device,
+                    &dense,
+                    self.metadata.next_identity,
+                )
             }
-            RegistryExecution::Gpu => self.demography.grow_births(
+            RegistryExecution::Gpu => self.runtimes.demography.grow_births(
                 &self.device,
                 births,
                 self.metadata.next_identity,
-                &self.work.scratch,
+                &self.market.work.scratch,
             ),
         };
         #[cfg(not(test))]
-        let grown = self.demography.grow_births(
+        let grown = self.runtimes.demography.grow_births(
             &self.device,
             births,
             self.metadata.next_identity,
-            &self.work.scratch,
+            &self.market.work.scratch,
         );
         grown
     }
     pub(in crate::simulation) fn commit_enterprises(&mut self, audit: RegistryAudit) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.day);
+        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let records = registry::records::RecordBuffers {
-            requests: &self.enterprise_requests,
-            births: self.demography.birth_buffer(),
-            scratch: &self.work.scratch,
+            requests: &self.runtimes.enterprise_requests,
+            births: self.runtimes.demography.birth_buffer(),
+            scratch: &self.market.work.scratch,
         };
-        enterprise::propose(self.gpu(), &self.spatial, records, self.day as u32);
+        enterprise::propose(
+            self.gpu(),
+            &self.economy.spatial,
+            records,
+            self.clock.day as u32,
+        );
         let pending = registry::records::PendingRecords::read(
             &self.device,
             records,
-            &self.searches.requests,
+            &self.market.searches.requests,
         )?;
         #[cfg(test)]
         let pending = match self.modes.registry_execution {
             RegistryExecution::Gpu => pending,
             RegistryExecution::Reference => registry::records::PendingRecords::from_dense(
-                bytemuck::cast_slice(&self.device.read(&self.enterprise_requests)?),
-                &self.device.read(self.demography.birth_buffer())?,
+                bytemuck::cast_slice(&self.device.read(&self.runtimes.enterprise_requests)?),
+                &self.device.read(self.runtimes.demography.birth_buffer())?,
             )?,
         };
         checkpoint("PendingRecords");
@@ -230,7 +238,7 @@ impl Simulation {
                         counts
                     },
                 );
-            eprintln!("REGISTRY {} Requests {requests:?}", self.day);
+            eprintln!("REGISTRY {} Requests {requests:?}", self.clock.day);
         }
         let count = records
             .iter()
@@ -244,7 +252,7 @@ impl Simulation {
                 let plan = registry::RegistryPlan::new(
                     &self.scenario,
                     &self.metadata,
-                    &self.migrations,
+                    &self.runtimes.migrations,
                     records,
                 )?;
                 checkpoint("RegistryPlan");
@@ -254,7 +262,7 @@ impl Simulation {
                         let growth = registry::entries::EntryGrowth::new(
                             &self.scenario,
                             &self.metadata,
-                            &self.migrations,
+                            &self.runtimes.migrations,
                             records,
                         )?;
                         checkpoint("EntryGrowth");
@@ -288,7 +296,7 @@ impl Simulation {
         let population = self.observe_grown_population(&grown)?;
         self.device
             .admit("person registry capacity while observing growth", 0)?;
-        self.demography = grown;
+        self.runtimes.demography = grown;
         self.metadata.next_identity = next_identity;
         self.snapshot.population = population;
         Ok(())

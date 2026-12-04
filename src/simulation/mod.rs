@@ -18,7 +18,7 @@ mod tests;
 
 #[cfg(test)]
 use crate::domain::Market;
-use crate::domain::{ActorRows, ObservationSnapshot, Phase, Scenario, State};
+use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
 pub use bargaining::negotiation;
 use burn_wgpu::CubeTensor;
@@ -28,19 +28,24 @@ use economy::settlement::ledger::execute;
 pub use economy::settlement::ledger::{LedgerResult, ledger};
 use economy::{market::orders, settlement::scheduler, transport::railway::settlement};
 use enterprise::{management, ownership};
+#[cfg(test)]
 use gpu::tensor;
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
-use market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning};
+use market::{
+    FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketWork, Provisioning,
+};
 use parallel::reduction;
 use registry::RegistryAudit;
 #[cfg(test)]
 use registry::RegistryExecution;
 #[cfg(test)]
 use reporting::observation::AuditExecution;
-use runtime::checkpoint::CopyDirection;
+use reporting::observation::ObservationBuffers;
+use runtime::checkpoint::{CopyDirection, Recovery};
+use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
-use storage::buffers::{self, DeviceEconomy};
+use storage::buffers::{DeviceEconomy, EconomyTensors};
 use storage::layout::{decode, encode};
 
 #[derive(Clone, Copy, Debug)]
@@ -56,31 +61,23 @@ pub struct Simulation {
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
     metadata: State,
-    day: u64,
-    audited_day: u64,
-    next_phase: Phase,
-    state: CubeTensor,
-    audited: tensor::AuditedBuffer,
-    snapshot_copy: tensor::SnapshotCopy,
-    actors: CubeTensor,
-    config: economy::configuration::Configuration,
-    spatial: CubeTensor,
-    work: buffers::PhaseBuffers,
-    searches: orders::SearchBuffers,
+    clock: Clock,
     modes: ExecutionModes,
-    control: CubeTensor,
-    summary: CubeTensor,
-    audit: economy::accounting::audit::AuditBuffers,
-    finance: Option<finance::FinanceRuntime>,
-    research: Option<research::ResearchRuntime>,
-    demography: demography::DemographyRuntime,
-    enterprise_requests: CubeTensor,
-    ownership: Option<ownership::OwnershipRuntime>,
-    management: management::EnterpriseManagement,
-    migrations: registry::MigrationRegistry,
-    procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
-    matching_round: usize,
-    lanes: market::LaneStore,
+    economy: EconomyTensors,
+    market: MarketWork,
+    observation: ObservationBuffers,
+    recovery: Recovery,
+    runtimes: Runtimes,
+}
+
+pub(in crate::simulation) struct Runtimes {
+    pub(in crate::simulation) demography: demography::DemographyRuntime,
+    pub(in crate::simulation) research: Option<research::ResearchRuntime>,
+    pub(in crate::simulation) finance: Option<finance::FinanceRuntime>,
+    pub(in crate::simulation) ownership: Option<ownership::OwnershipRuntime>,
+    pub(in crate::simulation) management: management::EnterpriseManagement,
+    pub(in crate::simulation) migrations: registry::MigrationRegistry,
+    pub(in crate::simulation) enterprise_requests: CubeTensor,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +135,6 @@ impl Simulation {
     }
     pub fn set_shop_discovery(&mut self, discovery: crate::domain::ShopDiscovery) {
         self.metadata.shop_discovery = discovery;
-        self.config.shop_discovery = discovery.per_mille();
+        self.economy.config.shop_discovery = discovery.per_mille();
     }
 }
