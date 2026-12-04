@@ -1,5 +1,5 @@
 use super::{
-    ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn,
+    ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn, actors::Axis,
     property::PropertyConfig,
 };
 use anyhow::{Result, anyhow};
@@ -405,11 +405,8 @@ impl RailGeography {
             };
             let mut positions = Vec::new();
             for (from, to) in [(segment.from, corner), (corner, segment.to)] {
-                let horizontal = from.y == to.y;
-                let coordinate = |position: Position| match horizontal {
-                    true => position.x,
-                    false => position.y,
-                };
+                let axis = Axis::between(from, to);
+                let coordinate = |position: Position| axis.coordinate(position);
                 let low = coordinate(from).min(coordinate(to));
                 let high = coordinate(from).max(coordinate(to));
                 let boundaries = match property {
@@ -433,16 +430,7 @@ impl RailGeography {
                 if coordinate(from) > coordinate(to) {
                     points.reverse();
                 }
-                positions.extend(points.into_iter().map(|point| match horizontal {
-                    true => Position {
-                        x: point,
-                        y: from.y,
-                    },
-                    false => Position {
-                        x: from.x,
-                        y: point,
-                    },
-                }));
+                positions.extend(points.into_iter().map(|point| axis.position(point, from)));
             }
             let mut path = Vec::new();
             for position in positions {

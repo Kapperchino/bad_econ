@@ -384,8 +384,8 @@ impl CohortLayout {
         let policy = &scenario.config().demography;
         let fields = super::demography::AGE_FIELDS;
         let female = super::demography::FEMALE_FIELDS;
-        match policy.people.is_empty() {
-            true => {
+        match policy.people.as_slice() {
+            [] => {
                 for (row, cohort) in self.rows.iter().enumerate() {
                     for (field, count) in fields
                         .into_iter()
@@ -396,7 +396,7 @@ impl CohortLayout {
                     }
                 }
             }
-            false => {
+            people => {
                 let mut identities = state
                     .actors
                     .identities()
@@ -404,7 +404,7 @@ impl CohortLayout {
                     .copied()
                     .collect::<BTreeSet<_>>();
                 let mut households = BTreeSet::new();
-                for seed in &policy.people {
+                for seed in people {
                     let row = scenario
                         .member_row(seed.household)
                         .filter(|&row| row < self.rows.len())

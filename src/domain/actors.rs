@@ -124,6 +124,48 @@ impl Position {
         self.x.abs_diff(other.x) + self.y.abs_diff(other.y)
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    pub(crate) fn between(from: Position, to: Position) -> Self {
+        match from.y == to.y {
+            true => Self::Horizontal,
+            false => Self::Vertical,
+        }
+    }
+
+    pub(crate) fn coordinate(self, position: Position) -> u32 {
+        match self {
+            Self::Horizontal => position.x,
+            Self::Vertical => position.y,
+        }
+    }
+
+    pub(crate) fn position(self, coordinate: u32, through: Position) -> Position {
+        match self {
+            Self::Horizontal => Position {
+                x: coordinate,
+                y: through.y,
+            },
+            Self::Vertical => Position {
+                x: through.x,
+                y: coordinate,
+            },
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Actor {
     pub identity: u64,

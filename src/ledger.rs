@@ -80,6 +80,16 @@ pub enum Authorization {
     AtLeast(u64),
 }
 
+impl Authorization {
+    fn admits(self, value: u64) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Equal(guard) => value == guard,
+            Self::AtLeast(guard) => value >= guard,
+        }
+    }
+}
+
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct AuthorizationFlags: u32 {
@@ -208,30 +218,26 @@ impl Bundle {
                 let value = *state
                     .get(leg.coordinate.0 as usize)
                     .context("invalid ledger coordinate")?;
-                let authorized = match leg.authorization {
-                    Authorization::Any => true,
-                    Authorization::Equal(n) => value == n,
-                    Authorization::AtLeast(n) => value >= n,
-                };
-                let after = match value.checked_sub(leg.debit) {
-                    Some(remainder) => Some(add(remainder, leg.credit)?),
-                    None => None,
-                };
-                Ok(Posting {
-                    coordinate: leg.coordinate,
-                    value: after,
-                    authorized,
-                })
+                let after = value
+                    .checked_sub(leg.debit)
+                    .map(|remainder| add(remainder, leg.credit))
+                    .transpose()?;
+                Ok(after
+                    .filter(|_| leg.authorization.admits(value))
+                    .map(|value| Posting {
+                        coordinate: leg.coordinate,
+                        value,
+                    }))
             })
             .collect::<Result<Vec<_>>>()?;
-        let decision = match proposals.iter().all(|p| p.authorized && p.value.is_some()) {
-            true => {
-                proposals.iter().for_each(|p| {
-                    state[p.coordinate.0 as usize] = p.value.expect("admitted posting")
-                });
+        let decision = match proposals.into_iter().collect::<Option<Vec<_>>>() {
+            Some(postings) => {
+                postings
+                    .iter()
+                    .for_each(|posting| state[posting.coordinate.0 as usize] = posting.value);
                 Decision::Accepted
             }
-            false => Decision::Rejected,
+            None => Decision::Rejected,
         };
         Ok(decision)
     }
@@ -248,8 +254,7 @@ impl Bundle {
 }
 struct Posting {
     coordinate: Coordinate,
-    value: Option<u64>,
-    authorized: bool,
+    value: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -80,10 +80,7 @@ impl InitialSettlement {
     }
 
     pub fn worker(self, household: usize) -> Option<usize> {
-        match household % self.spacing() + 1 == self.spacing() {
-            true => Some(household / self.spacing()),
-            false => None,
-        }
+        (household % self.spacing() + 1 == self.spacing()).then(|| household / self.spacing())
     }
 
     pub fn farmers(self, households: u32) -> u32 {

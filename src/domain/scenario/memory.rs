@@ -1,4 +1,4 @@
-use super::Scenario;
+use super::{DemographicRecords, Scenario};
 use crate::domain::{
     Good, SupplierCacheLayout, calendar, commerce, enterprise, finance, railway, research,
     wholesale,
@@ -56,9 +56,9 @@ impl MemoryEstimate {
                 .map_or(0, research::ResearchConfig::memory_estimate),
             actor_table: actors * ACTOR_TABLE_BYTES,
             actor_blocks: (actors.div_ceil(ACTOR_BLOCK) + 1) * WORD_BYTES,
-            demography: match scenario.aggregate_demography() {
-                true => actors * COHORT_BYTES,
-                false => {
+            demography: match scenario.demographic_records() {
+                DemographicRecords::Cohorts => actors * COHORT_BYTES,
+                DemographicRecords::Registry => {
                     config.demography.people.len().max(
                         config.population_size() as usize
                             * config.demography.initial_household_members as usize,
@@ -71,9 +71,9 @@ impl MemoryEstimate {
                 + wholesale::quote_words(firms)
                 + wholesale::fare_words(config.search_radius)) as u64
                 * WORD_BYTES,
-            commerce: match config.commercial_networks.is_disabled() {
-                true => 0,
-                false => {
+            commerce: match config.commercial_networks {
+                enterprise::CommercialNetworks::Disabled => 0,
+                _ => {
                     firms.next_multiple_of(256) as u64
                         * commerce::PORTFOLIO_WORDS as u64
                         * TICK_BYTES
@@ -130,10 +130,10 @@ impl MemoryEstimate {
 
 fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
     let config = scenario.config();
-    match config.railway.companies.is_empty() {
-        true => 0,
-        false => {
-            let companies = config.railway.companies.len() as u64;
+    match config.railway.companies.as_slice() {
+        [] => 0,
+        companies => {
+            let companies = companies.len() as u64;
             let stations = config.railway.stations().len() as u64;
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);

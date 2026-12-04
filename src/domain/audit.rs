@@ -1,8 +1,8 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, FIRM_RENT_GRACE_DAYS, Field, Good, HiringTerm, HousingState,
-    ProductionMethod, Scenario, ScenarioConfig, State, StateColumn, Technique, company, demography,
-    employment, enterprise, industry, landlords, property, research,
+    Actor, ActorKind, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good, HiringTerm,
+    HousingState, ProductionMethod, Scenario, ScenarioConfig, State, StateColumn, Technique,
+    company, demography, employment, enterprise, industry, landlords, property, research,
 };
 use anyhow::{Result, anyhow};
 
@@ -20,11 +20,11 @@ impl<'a> StateAudit<'a> {
             true => Ok(()),
             false => Err(anyhow!("state shape does not match scenario")),
         }?;
-        match scenario.aggregate_demography() {
-            true => {
+        match scenario.demographic_records() {
+            DemographicRecords::Cohorts => {
                 demography::CohortPopulation::new(state)?;
             }
-            _ => {
+            DemographicRecords::Registry => {
                 demography::PersonRegistry::new(state)?;
             }
         }
@@ -37,15 +37,13 @@ impl<'a> StateAudit<'a> {
             .map(|entry| (entry.firm, entry))
             .collect::<std::collections::HashMap<_, _>>();
         let identities = state.actors.iter().enumerate().find_map(|(index, actor)| {
-            let original = match index < scenario.actors() {
-                true => {
-                    actor.identity == scenario.actor(index).identity
-                        && actor.kind == scenario.actor(index).kind
-                }
-                false => true,
-            };
-            let capacity = index >= scenario.actors()
-                || actor.capacity == scenario.actor(index).capacity
+            let opening = scenario.opening_actor(index);
+            let original = opening.as_ref().is_none_or(|opening| {
+                actor.identity == opening.identity && actor.kind == opening.kind
+            });
+            let capacity = opening
+                .as_ref()
+                .is_none_or(|opening| actor.capacity == opening.capacity)
                 || (c.property.is_some()
                     && u128::from(actor.capacity)
                         == u128::from(state.get(Field::WorkersPerPlot, index))
@@ -53,8 +51,9 @@ impl<'a> StateAudit<'a> {
                 || state.get(Field::InstalledCapital, index) > 0
                 || state.get(Field::EnterpriseStatus, index)
                     == enterprise::EnterpriseState::Closed as u64;
-            let position = index >= scenario.actors()
-                || actor.position == scenario.actor(index).position
+            let position = opening
+                .as_ref()
+                .is_none_or(|opening| actor.position == opening.position)
                 || (u64::from(actor.position.x) == state.get(Field::MoveX, index)
                     && u64::from(actor.position.y) == state.get(Field::MoveY, index))
                 || (state.get(Field::MoveDue, index) > 0
@@ -100,38 +99,25 @@ impl<'a> StateAudit<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RowInvariant {
-    Limits,
-    Job,
-    Settled,
-    Labor,
-    Planning,
-    Production,
-    Role,
-    DeliveryWindow,
-    Quotes,
-    Payroll,
-    Recipe,
-    Accounting,
+enumerated! {
+    #[derive(Clone, Copy, Debug)]
+    enum RowInvariant {
+        Limits,
+        Job,
+        Settled,
+        Labor,
+        Planning,
+        Production,
+        Role,
+        DeliveryWindow,
+        Quotes,
+        Payroll,
+        Recipe,
+        Accounting,
+    }
 }
 
 impl RowInvariant {
-    const ALL: [Self; 12] = [
-        Self::Limits,
-        Self::Job,
-        Self::Settled,
-        Self::Labor,
-        Self::Planning,
-        Self::Production,
-        Self::Role,
-        Self::DeliveryWindow,
-        Self::Quotes,
-        Self::Payroll,
-        Self::Recipe,
-        Self::Accounting,
-    ];
-
     fn holds(self, row: &ActorRow) -> bool {
         match self {
             Self::Limits => row.limits(),
@@ -545,40 +531,32 @@ impl<'s> ActorRow<'s> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum StateInvariant {
-    Land,
-    InitialPopulation,
-    Research,
-    Identities,
-    Date,
-    OpeningCash,
-    OpeningGoods,
+enumerated! {
+    #[derive(Clone, Copy, Debug)]
+    enum StateInvariant {
+        Land,
+        InitialPopulation,
+        Research,
+        Identities,
+        Date,
+        OpeningCash,
+        OpeningGoods,
+    }
 }
 
 impl StateInvariant {
-    const ALL: [Self; 7] = [
-        Self::Land,
-        Self::InitialPopulation,
-        Self::Research,
-        Self::Identities,
-        Self::Date,
-        Self::OpeningCash,
-        Self::OpeningGoods,
-    ];
-
     fn holds(self, scenario: &Scenario, state: &State) -> bool {
         let c = scenario.config();
         match self {
             Self::Land => land_within_limit(scenario, state),
             Self::InitialPopulation => {
                 state.initial_population
-                    == match c.demography.people.is_empty() {
-                        true => {
+                    == match c.demography.people.as_slice() {
+                        [] => {
                             u64::from(c.population_size())
                                 * u64::from(c.demography.initial_household_members)
                         }
-                        false => c.demography.people.len() as u64,
+                        people => people.len() as u64,
                     }
             }
             Self::Research => match (&c.research, &state.research) {
