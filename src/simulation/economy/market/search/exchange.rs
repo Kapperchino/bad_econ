@@ -910,6 +910,26 @@ impl Listing {
         }
     }
 
+    fn refresh_direct(
+        &self,
+        economy: &EconomyView<'_>,
+        book: &RouteBook,
+        broker: u32,
+        good: u32,
+        slot: u32,
+        cold: bool,
+        dirty: &mut bool,
+    ) {
+        let config = economy.ledger.config;
+        let old = Listing::at(config, broker, good, slot);
+        let terms_changed =
+            book.track_site(config, economy, slot, self.seller, self.ask, self.stock);
+        if cold || old.seller != self.seller || old.proven != self.proven || terms_changed {
+            self.store(config, broker, good, slot);
+            *dirty = true;
+        }
+    }
+
     fn adopt_route(&mut self, other: &Listing) {
         self.seller = other.seller;
         self.referral.first = other.referral.first;
@@ -1270,23 +1290,9 @@ pub(super) fn list(input: &mut SearchInput) {
                                     relationship.volume,
                                 ),
                             );
-                            let old = Listing::at(config, broker, good, count);
-                            let terms_changed = book.track_site(
-                                config,
-                                &economy,
-                                count,
-                                seller,
-                                supply.quote,
-                                supply.available,
+                            next.refresh_direct(
+                                &economy, &book, broker, good, count, cold, &mut dirty,
                             );
-                            if cold
-                                || old.seller != seller
-                                || old.proven != next.proven
-                                || terms_changed
-                            {
-                                next.store(config, broker, good, count);
-                                dirty = true;
-                            }
                             count += 1;
                         }
                     }
@@ -1447,12 +1453,7 @@ pub(super) fn list_plane(input: &mut SearchInput) {
                         stock,
                         proven_volume(config, broker, seller, good, input.parameters.day, volume),
                     );
-                    let old = Listing::at(config, broker, good, rank);
-                    let terms_changed = book.track_site(config, &economy, rank, seller, ask, stock);
-                    if cold || old.seller != seller || old.proven != next.proven || terms_changed {
-                        next.store(config, broker, good, rank);
-                        dirty = true;
-                    }
+                    next.refresh_direct(&economy, &book, broker, good, rank, cold, &mut dirty);
                 }
             }
         }
