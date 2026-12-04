@@ -41,46 +41,29 @@ pub struct PhaseTiming {
     pub frontier_depth: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProfileChannel {
-    Stages,
-    Commercial,
-    Freight,
-    Frozen,
-    Device,
-    Submission,
-    Supply,
-    Recovery,
-    Graphs,
-    Registry,
-    PhaseHashes,
-    DaySpan,
-    StapleProcurement,
-    StapleSupply,
-    StapleProduction,
-    StapleHouseholds,
+enumerated! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ProfileChannel {
+        Stages,
+        Commercial,
+        Freight,
+        Frozen,
+        Device,
+        Submission,
+        Supply,
+        Recovery,
+        Graphs,
+        Registry,
+        PhaseHashes,
+        DaySpan,
+        StapleProcurement,
+        StapleSupply,
+        StapleProduction,
+        StapleHouseholds,
+    }
 }
 
 impl ProfileChannel {
-    const ALL: [Self; 16] = [
-        Self::Stages,
-        Self::Commercial,
-        Self::Freight,
-        Self::Frozen,
-        Self::Device,
-        Self::Submission,
-        Self::Supply,
-        Self::Recovery,
-        Self::Graphs,
-        Self::Registry,
-        Self::PhaseHashes,
-        Self::DaySpan,
-        Self::StapleProcurement,
-        Self::StapleSupply,
-        Self::StapleProduction,
-        Self::StapleHouseholds,
-    ];
-
     pub const fn variable(self) -> &'static str {
         match self {
             Self::Stages => "BAD_ECON_PROFILE_STAGES",

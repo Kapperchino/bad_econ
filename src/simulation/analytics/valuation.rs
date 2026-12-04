@@ -78,15 +78,14 @@ impl ValuationRequest {
         self.activities
             .iter()
             .map(|&activity| {
-                let demand = (0..analysis.goods.rows())
-                    .map(|good| match good == activity {
-                        true => u64::from(analysis.scale),
-                        false => 0,
-                    })
-                    .collect::<Vec<_>>();
                 let solution = account.goods_requirements(
                     device,
-                    &DeviceVector::from_ticks(device, &demand)?,
+                    &DeviceVector::basis(
+                        device,
+                        analysis.goods.rows(),
+                        activity,
+                        u64::from(analysis.scale),
+                    )?,
                     &analysis.goods_certificate,
                     analysis.budget,
                 )?;

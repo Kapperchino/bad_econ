@@ -22,10 +22,7 @@ fn request() -> Result<AnalysisRequest> {
         final_demand: vec![0, 0, 1000],
         goods_certificate: Contraction::new(1, 2, vec![4, 2, 1])?,
         value_certificate: Contraction::new(1, 2, vec![1, 2, 4])?,
-        budget: SolveBudget {
-            iterations: 3,
-            weighted_tolerance: 0,
-        },
+        budget: SolveBudget::new(3, 0)?,
         reference_occupation: 0,
         research: None,
         reproduction: None,

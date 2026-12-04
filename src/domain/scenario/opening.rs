@@ -353,45 +353,25 @@ impl Scenario {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum OpeningStep {
-    Finance,
-    ProductionRecipes,
-    Ownership,
-    Companies,
-    RailwayCompanies,
-    Enterprises,
-    Merchants,
-    InputCosts,
-    LandAccess,
-    Demography,
-    Workplaces,
-    WorkingConditions,
-    Identities,
-    Property,
-    Landlords,
-    FarmLand,
-    ConstructionStock,
-}
-
-impl OpeningStep {
-    const ALL: [Self; 17] = [
-        Self::Finance,
-        Self::ProductionRecipes,
-        Self::Ownership,
-        Self::Companies,
-        Self::RailwayCompanies,
-        Self::Enterprises,
-        Self::Merchants,
-        Self::InputCosts,
-        Self::LandAccess,
-        Self::Demography,
-        Self::Workplaces,
-        Self::WorkingConditions,
-        Self::Identities,
-        Self::Property,
-        Self::Landlords,
-        Self::FarmLand,
-        Self::ConstructionStock,
-    ];
+enumerated! {
+    #[derive(Clone, Copy, Debug)]
+    enum OpeningStep {
+        Finance,
+        ProductionRecipes,
+        Ownership,
+        Companies,
+        RailwayCompanies,
+        Enterprises,
+        Merchants,
+        InputCosts,
+        LandAccess,
+        Demography,
+        Workplaces,
+        WorkingConditions,
+        Identities,
+        Property,
+        Landlords,
+        FarmLand,
+        ConstructionStock,
+    }
 }

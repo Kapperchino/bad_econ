@@ -1,5 +1,6 @@
 use super::{
     Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Position, Scenario, State, Technique,
+    actors::Axis,
     enterprise::{EnterpriseState, Ownership, OwnershipShare},
     property::PropertyUse,
 };
@@ -108,33 +109,11 @@ struct RentalSite {
     position: Position,
 }
 
-#[derive(Clone, Copy)]
-enum RentalAxis {
-    Horizontal,
-    Vertical,
-}
-
-impl RentalAxis {
-    fn coordinate(self, position: Position) -> u32 {
-        match self {
-            Self::Horizontal => position.x,
-            Self::Vertical => position.y,
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Self::Horizontal => Self::Vertical,
-            Self::Vertical => Self::Horizontal,
-        }
-    }
-}
-
 enum RentalTree {
     Empty,
     Site {
         site: RentalSite,
-        axis: RentalAxis,
+        axis: Axis,
         lower: Box<RentalTree>,
         upper: Box<RentalTree>,
     },
@@ -148,7 +127,7 @@ struct RentalMatch {
 }
 
 impl RentalTree {
-    fn new(mut sites: Vec<RentalSite>, axis: RentalAxis) -> Self {
+    fn new(mut sites: Vec<RentalSite>, axis: Axis) -> Self {
         match sites.len() {
             0 => Self::Empty,
             count => {
@@ -213,7 +192,7 @@ impl RentalRegion {
     fn new(sites: Vec<RentalSite>) -> Self {
         Self {
             count: sites.len(),
-            tree: RentalTree::new(sites, RentalAxis::Horizontal),
+            tree: RentalTree::new(sites, Axis::Horizontal),
         }
     }
 

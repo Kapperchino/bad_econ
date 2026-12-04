@@ -105,6 +105,8 @@ mod tests {
                 json!({"household_daily": 1_000_001, "firm_daily": 1}),
             ),
             ("version", json!(9)),
+            ("distribution_rate", json!(1001)),
+            ("forecast_weight", json!(1001)),
         ] {
             let mut invalid = document.clone();
             invalid[field] = value;

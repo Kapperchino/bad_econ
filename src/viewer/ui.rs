@@ -4,7 +4,7 @@ use super::{
     companies::{self, Direction, Ranking},
     feedback,
     model::{Chart, Menu, Period, SeriesSelection},
-    railway,
+    railway, reveal,
     theme::{Appearance, AppearanceSettings, Theme, Tone},
 };
 use bevy::{
@@ -1072,7 +1072,7 @@ fn style_workspace(
     mut nodes: Query<(&WorkspaceSection, &mut Node)>,
 ) {
     if let Some(dashboard) = dashboard.filter(|dashboard| dashboard.is_changed()) {
-        for (section, mut node) in &mut nodes {
+        for (section, node) in &mut nodes {
             let display = match (dashboard.page, section) {
                 (DashboardPage::Companies(_), _) => bevy::ui::Display::None,
                 (_, WorkspaceSection::Report)
@@ -1085,9 +1085,7 @@ fn style_workspace(
                 }
                 _ => bevy::ui::Display::None,
             };
-            if node.display != display {
-                node.display = display;
-            }
+            reveal(node, display);
         }
     }
 }

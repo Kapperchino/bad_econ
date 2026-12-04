@@ -380,19 +380,18 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
 #[test]
 fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<()> {
     use bad_econ::simulation::Simulation;
-    let mut config = Scenario::for_people(
+    let mut config = ScenarioFixture::of(&Scenario::for_people(
         11,
         CohortSizes::default(),
         Economy::Agrarian,
         42,
         Experiment::Concentrated,
-    )?
-    .config()
-    .clone();
+    )?)
+    .without_births()
+    .without_background_deaths()
+    .config();
     config.household_production = enterprise::HouseholdProduction::industrial();
     config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
     let position = Position { x: 500, y: 500 };
     let seeds = (1..=11)
         .map(|identity| {

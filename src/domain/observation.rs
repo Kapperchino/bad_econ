@@ -232,13 +232,11 @@ impl ObservationSnapshot {
                     != enterprise::EnterpriseState::Closed as u64,
         );
         let j = output.index();
-        let trading = matches!(
-            state.code::<enterprise::EnterpriseState>(i)?,
-            enterprise::EnterpriseState::Operating | enterprise::EnterpriseState::Dormant
-        );
-        let quoted = match trading {
-            true => self.with_quotes(scenario, state, i, output)?,
-            false => self,
+        let quoted = match state.code::<enterprise::EnterpriseState>(i)? {
+            enterprise::EnterpriseState::Operating | enterprise::EnterpriseState::Dormant => {
+                self.with_quotes(scenario, state, i, output)?
+            }
+            _ => self,
         };
         quoted.with_output(state, i, j)
     }

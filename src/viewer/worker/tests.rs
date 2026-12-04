@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     domain::*,
-    tests::support,
+    tests::{fixtures::ScenarioFixture, support},
     viewer::{
         Chart, Dashboard, DashboardPage,
         presentation::PresentationPlugin,
@@ -45,11 +45,10 @@ fn comparing_seeds_preserves_history_and_starts_a_new_run_on_gpu() -> Result<()>
 
 #[test]
 fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
-    let mut config = Scenario::baseline(3, 91, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
-    config.distribution_rate = 0;
+    let mut config = ScenarioFixture::baseline(3, 91, Experiment::Baseline)?
+        .without_entrepreneurs()
+        .retained_profits()
+        .config();
     config.household_production = enterprise::HouseholdProduction::industrial();
     config.population = Some(Population {
         households: (1..=3)

@@ -1,21 +1,3 @@
-macro_rules! enumerated {
-    (
-        $(#[$meta:meta])*
-        $vis:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident),+ $(,)?
-        }
-    ) => {
-        $(#[$meta])*
-        $vis enum $name {
-            $($(#[$variant_meta])* $variant),+
-        }
-
-        impl $name {
-            pub const ALL: [Self; [$($name::$variant),+].len()] = [$($name::$variant),+];
-        }
-    };
-}
-
 mod atlas;
 mod cabinet;
 mod companies;
@@ -168,6 +150,11 @@ impl<T: PartialEq> Watch<T> {
     fn changed(&mut self, current: T) -> bool {
         std::mem::replace(&mut self.0, current) != self.0
     }
+}
+
+fn reveal(node: Mut<Node>, display: bevy::ui::Display) {
+    node.map_unchanged(|node| &mut node.display)
+        .set_if_neq(display);
 }
 
 enum Control {

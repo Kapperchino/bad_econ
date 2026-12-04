@@ -1,19 +1,21 @@
 use super::Good;
 use serde::{Deserialize, Serialize};
 
-#[enumflags2::bitflags]
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub enum Phase {
-    Opening,
-    Observation,
-    Proposal,
-    Commitment,
-    WorkPayment,
-    ProvisionPurchase,
-    PhysicalClose,
-    AccountsDecisions,
-    Audit,
+enumerated! {
+    #[enumflags2::bitflags]
+    #[repr(u32)]
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+    pub enum Phase {
+        Opening,
+        Observation,
+        Proposal,
+        Commitment,
+        WorkPayment,
+        ProvisionPurchase,
+        PhysicalClose,
+        AccountsDecisions,
+        Audit,
+    }
 }
 impl Phase {
     pub fn next(self) -> Self {
@@ -29,17 +31,6 @@ impl Phase {
             Self::Audit => Self::Opening,
         }
     }
-    pub const ALL: [Self; 9] = [
-        Self::Opening,
-        Self::Observation,
-        Self::Proposal,
-        Self::Commitment,
-        Self::WorkPayment,
-        Self::ProvisionPurchase,
-        Self::PhysicalClose,
-        Self::AccountsDecisions,
-        Self::Audit,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

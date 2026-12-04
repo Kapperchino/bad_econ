@@ -20,6 +20,12 @@ pub(super) use generation::{generated_firm_identity, generated_good};
 use sha2::{Digest, Sha256};
 pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DemographicRecords {
+    Cohorts,
+    Registry,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scenario {
     config: ScenarioConfig,
@@ -148,9 +154,9 @@ impl Scenario {
         }
     }
     fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
-        match self.merchants.contains_key(&actor.identity) {
-            true => actor.capacity,
-            false => match self.production_site(good, actor.position) {
+        match self.merchants.get(&actor.identity) {
+            Some(_) => actor.capacity,
+            None => match self.production_site(good, actor.position) {
                 ProductionSite::ResourceMissing => 0,
                 ProductionSite::UnrestrictedManufacturing | ProductionSite::ResourceAvailable => {
                     actor.capacity
@@ -165,8 +171,14 @@ impl Scenario {
             false => self.geographic_capacity(&actor),
         }
     }
-    pub(crate) fn aggregate_demography(&self) -> bool {
-        self.config.people.is_some()
+    pub(crate) fn demographic_records(&self) -> DemographicRecords {
+        match self.config.people {
+            Some(_) => DemographicRecords::Cohorts,
+            None => DemographicRecords::Registry,
+        }
+    }
+    pub(crate) fn opening_actor(&self, row: usize) -> Option<Actor> {
+        (row < self.actors()).then(|| self.actor(row))
     }
     pub fn population_rows(&self) -> usize {
         self.cohorts
@@ -339,12 +351,9 @@ impl Scenario {
             None => {
                 let config = &self.config;
                 let identity = index as u64 + 1;
-                let kind = match index < config.population_size() as usize {
-                    true => ActorKind::Household,
-                    false => ActorKind::Firm(generated_good(
-                        config,
-                        index - config.population_size() as usize,
-                    )),
+                let kind = match index.checked_sub(config.population_size() as usize) {
+                    None => ActorKind::Household,
+                    Some(firm) => ActorKind::Firm(generated_good(config, firm)),
                 };
                 let position = match config.experiment {
                     Experiment::Concentrated => Position {

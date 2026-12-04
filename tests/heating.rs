@@ -2,7 +2,6 @@ use super::fixtures::{Households, ScenarioFixture};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
-use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
         demography::{DeathCause, LivingState},
@@ -115,10 +114,11 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
 
 #[test]
 fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()> {
-    let mut config = heating_scenario(3)?.config().clone();
+    let mut config = ScenarioFixture::of(&heating_scenario(3)?)
+        .retained_profits()
+        .fixed_prices()
+        .config();
     config.economy = Economy::Industrial;
-    config.distribution_rate = 0;
-    config.behavior.price_response = PerMille::ZERO;
     config.search_radius = 400;
     config.shipment_speed = 50;
     let population = config.population.as_mut().unwrap();

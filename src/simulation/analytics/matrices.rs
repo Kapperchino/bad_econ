@@ -8,6 +8,34 @@ pub struct DeviceMatrix {
     pub(super) scale: Scale,
 }
 
+#[derive(Clone)]
+pub struct Square<T>(T);
+
+impl TryFrom<DeviceMatrix> for Square<DeviceMatrix> {
+    type Error = anyhow::Error;
+
+    fn try_from(matrix: DeviceMatrix) -> Result<Self> {
+        match matrix.rows == matrix.columns {
+            true => Ok(Self(matrix)),
+            false => Err(anyhow!("analytical matrix must be square")),
+        }
+    }
+}
+
+impl<T> Square<T> {
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T> std::ops::Deref for Square<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct UnitFactor {
     numerator: u32,
@@ -231,27 +259,16 @@ impl DeviceOperator {
         scale: u32,
         certificate: &Contraction,
         budget: SolveBudget,
-    ) -> Result<Diagnostic<DeviceMatrix>> {
-        match self.rows == self.columns
-            && certificate.weights.len() == self.rows
-            && budget.iterations <= 100_000
-        {
+    ) -> Result<Diagnostic<Square<DeviceMatrix>>> {
+        match self.rows == self.columns && certificate.weights.len() == self.rows {
             true => Ok(()),
-            false => Err(anyhow!(
-                "analytical inverse dimensions or iteration budget are invalid"
-            )),
+            false => Err(anyhow!("analytical inverse dimensions are invalid")),
         }?;
         let output = DeviceMatrix::empty(device, self.rows, self.columns, Scale::try_from(scale)?)?;
         let result = (0..self.columns).try_fold(Diagnostic::Available(()), |result, column| {
-            let rhs = (0..self.rows)
-                .map(|row| match row == column {
-                    true => u64::from(scale),
-                    false => 0,
-                })
-                .collect::<Vec<_>>();
             let solution = self.solve(
                 device,
-                &DeviceVector::from_ticks(device, &rhs)?,
+                &DeviceVector::basis(device, self.rows, column, u64::from(scale))?,
                 certificate,
                 budget,
             )?;
@@ -275,7 +292,7 @@ impl DeviceOperator {
             })
         })?;
         Ok(match result {
-            Diagnostic::Available(()) => Diagnostic::Available(output),
+            Diagnostic::Available(()) => Diagnostic::Available(Square(output)),
             Diagnostic::Inadmissible => Diagnostic::Inadmissible,
             _ => Diagnostic::UnresolvedAccuracy,
         })

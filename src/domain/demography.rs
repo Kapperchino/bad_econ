@@ -229,8 +229,8 @@ impl DemographicPolicy {
         }
     }
     pub fn initial(&self, state: &State) -> Result<Vec<Person>> {
-        let seeds = match self.people.is_empty() {
-            true => state
+        let seeds = match self.people.as_slice() {
+            [] => state
                 .actors
                 .iter()
                 .filter(|actor| actor.kind.is_household())
@@ -255,7 +255,7 @@ impl DemographicPolicy {
                     })
                 })
                 .collect(),
-            false => self.people.clone(),
+            people => people.to_vec(),
         };
         self.from_seeds(state, seeds)
     }
@@ -394,9 +394,9 @@ impl PopulationObservation {
         policy: &DemographicPolicy,
         is_cohort: impl Fn(usize) -> bool,
     ) -> Self {
-        match state.people.is_empty() {
-            true => CohortPopulation::observation(state),
-            false => Self::individual_observation(state, policy, is_cohort),
+        match state.people.as_slice() {
+            [] => CohortPopulation::observation(state),
+            _ => Self::individual_observation(state, policy, is_cohort),
         }
     }
 
@@ -680,10 +680,9 @@ impl CohortPopulation {
                                 < u64::from(super::enterprise::EnterpriseState::Closed)
                         }),
             );
-            let farmers = if value(LandPlots) > 0 {
-                adults - owner
-            } else {
-                0
+            let farmers = match value(LandPlots) {
+                0 => 0,
+                _ => adults - owner,
             };
             let paid = value(Employed).min(adults - owner - farmers);
             let counts = [

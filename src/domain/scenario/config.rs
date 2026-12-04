@@ -1,8 +1,8 @@
 use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::domain::{
     BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, PayrollPolicy,
-    Population, RentPolicy, ResourceMap, bargaining, company, demography, enterprise, finance,
-    food, property, railway, research, supply,
+    PerMille, Population, RentPolicy, ResourceMap, bargaining, company, demography, enterprise,
+    finance, food, property, railway, research, supply,
 };
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -74,8 +74,8 @@ scenario_config! {
     pub wage: u32,
     pub prices: [u32; 3],
     pub reserve: u64,
-    pub distribution_rate: u32,
-    pub forecast_weight: u32,
+    pub distribution_rate: PerMille,
+    pub forecast_weight: PerMille,
     pub coverage: u32,
     pub minimum_price: u32,
     pub maximum_price: u32,
@@ -208,8 +208,6 @@ impl ScenarioConfig {
                 .prices
                 .iter()
                 .all(|p| (config.minimum_price..=config.maximum_price).contains(p)),
-            config.forecast_weight <= 1000,
-            config.distribution_rate <= 1000,
             (1..=30).contains(&config.coverage),
             config.buffer_days <= 30,
             config.producer_buffer_days.is_none_or(|days| days <= 30),
@@ -265,8 +263,8 @@ impl ScenarioConfig {
             wage: 1,
             prices: [150, 300, 450],
             reserve: 100_000,
-            distribution_rate: 100,
-            forecast_weight: 250,
+            distribution_rate: PerMille::literal(100),
+            forecast_weight: PerMille::literal(250),
             coverage: 2,
             minimum_price: 1,
             maximum_price: 10_000,

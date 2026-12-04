@@ -18,6 +18,7 @@ pub use inspection::{Inspection, InspectionRequest};
 pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution};
 pub use phase::{Market, Phase, PhaseEvidence};
 pub use policy::PerMille;
+pub(crate) use scenario::DemographicRecords;
 pub use scenario::{
     Experiment, SCENARIO_VERSION, Scenario, ScenarioConfig, ScenarioFeature, ScenarioVersion,
 };

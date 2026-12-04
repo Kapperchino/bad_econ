@@ -65,10 +65,7 @@ fn lean_coupled_step_uses_old_blocks_and_normalizes_both_blocks() -> Result<()> 
         &device,
         &DeviceVector::from_ticks(&device, &[0, 0, 1000, 1000])?,
         &Contraction::new(9, 10, vec![240, 648, 200, 140])?,
-        SolveBudget {
-            iterations: 100,
-            weighted_tolerance: 10,
-        },
+        SolveBudget::new(100, 10)?,
     )?;
     let report = available(solution.read(&device)?)?;
     for (interval, numerator) in report.values.iter().zip([40_000, 108_000, 40_000, 28_000]) {
@@ -94,10 +91,7 @@ fn lean_residual_certificate_is_for_the_actual_operator() -> Result<()> {
         &rhs,
         &approximate,
         &Contraction::new(1, 2, vec![1, 2])?,
-        SolveBudget {
-            iterations: 0,
-            weighted_tolerance: 100,
-        },
+        SolveBudget::new(0, 100)?,
     )?;
     let report = available(bound.read(&device)?)?;
     assert_eq!(report.weighted_error, 100);
@@ -118,10 +112,7 @@ fn lean_residual_certificate_is_for_the_actual_operator() -> Result<()> {
         &device,
         &rhs,
         &Contraction::new(5, 6, vec![6, 2])?,
-        SolveBudget {
-            iterations: 32,
-            weighted_tolerance: 100,
-        },
+        SolveBudget::new(32, 100)?,
     )?;
     assert!(matches!(
         wrong.read(&device)?,
@@ -132,10 +123,7 @@ fn lean_residual_certificate_is_for_the_actual_operator() -> Result<()> {
         &rhs,
         &approximate,
         &Contraction::new(1, 2, vec![1, 2])?,
-        SolveBudget {
-            iterations: 0,
-            weighted_tolerance: 99,
-        },
+        SolveBudget::new(0, 99)?,
     )?;
     assert!(matches!(
         too_tight.read(&device)?,
@@ -156,10 +144,7 @@ fn serialized_analysis_request_runs_complete_device_account() -> Result<()> {
         final_demand: vec![0, 2000],
         goods_certificate: Contraction::new(5, 6, vec![6, 2])?,
         value_certificate: Contraction::new(1, 2, vec![1, 2])?,
-        budget: SolveBudget {
-            iterations: 128,
-            weighted_tolerance: 30,
-        },
+        budget: SolveBudget::new(128, 30)?,
         reference_occupation: 0,
         research: Some(ResearchRequest {
             inputs: dense(2, 1, &[1, 1], &[2, 1])?,
@@ -204,6 +189,9 @@ fn serialized_analysis_request_runs_complete_device_account() -> Result<()> {
     let mut invalid = serde_json::to_value(&request)?;
     invalid["goods"]["entries"][0]["denominator"] = serde_json::json!(0);
     assert!(serde_json::from_value::<AnalysisRequest>(invalid).is_err());
+    let mut unbounded = serde_json::to_value(&request)?;
+    unbounded["budget"]["iterations"] = serde_json::json!(100_001);
+    assert!(serde_json::from_value::<AnalysisRequest>(unbounded).is_err());
     Ok(())
 }
 
@@ -301,10 +289,7 @@ fn iterative_solver_retains_transient_overflow_and_recovers_on_the_next_solve() 
         let before = initial.read(&device)?;
         let zero = DeviceVector::from_ticks(&device, &[0, 0])?;
         let certificate = Contraction::new(1, 2, vec![4, 1])?;
-        let budget = SolveBudget {
-            iterations: 2,
-            weighted_tolerance: 0,
-        };
+        let budget = SolveBudget::new(2, 0)?;
         assert!(operator.step(&device, &zero, &initial).is_err());
         assert!(
             operator

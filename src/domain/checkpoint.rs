@@ -25,27 +25,17 @@ pub struct Checkpoint {
     checksum: String,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RestoreInvariant {
-    Version,
-    Profile,
-    TableHash,
-    StateLength,
-    ActorCount,
-    CommercialHistory,
-    Checksum,
-}
-
-impl RestoreInvariant {
-    const ALL: [Self; 7] = [
-        Self::Version,
-        Self::Profile,
-        Self::TableHash,
-        Self::StateLength,
-        Self::ActorCount,
-        Self::CommercialHistory,
-        Self::Checksum,
-    ];
+enumerated! {
+    #[derive(Clone, Copy, Debug)]
+    enum RestoreInvariant {
+        Version,
+        Profile,
+        TableHash,
+        StateLength,
+        ActorCount,
+        CommercialHistory,
+        Checksum,
+    }
 }
 
 impl Checkpoint {
@@ -385,17 +375,18 @@ impl CheckpointFields {
     fn move_commercial_columns(mut self, scenario: &Scenario) -> Result<Self> {
         let state = &mut self.state;
         let count = state.actors.len();
-        let enabled =
-            self.scenario.commercial_networks == super::enterprise::CommercialNetworks::Enabled;
-        let extra = if enabled { 2 * Good::COUNT * count } else { 0 };
+        let columns = match self.scenario.commercial_networks {
+            super::enterprise::CommercialNetworks::Enabled => Some(2 * Good::COUNT * count),
+            _ => None,
+        };
         match count >= scenario.actors()
-            && state.values.len() == scenario.state_len_for(count) + extra
+            && state.values.len() == scenario.state_len_for(count) + columns.unwrap_or(0)
             && self.checksum == Checkpoint::checksum(&self.scenario, state)?
         {
             true => (),
             false => Err(anyhow!("invalid commercial checkpoint shape or checksum"))?,
         }
-        if enabled {
+        if let Some(extra) = columns {
             let base =
                 scenario.fields() - super::RetailAccount::FIELDS - super::CommercialAccount::FIELDS;
             state.commercial_history =

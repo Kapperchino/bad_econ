@@ -1,5 +1,5 @@
 use super::{
-    Dashboard, Revision, Watch, cabinet,
+    Dashboard, Revision, Watch, cabinet, reveal,
     theme::Tone,
     ui::{self, ActorSelection, UiAction},
 };
@@ -144,14 +144,12 @@ fn draw(
     rows: Query<Entity, With<CompanyRows>>,
     mut commands: Commands,
 ) {
-    for mut node in &mut panels {
-        let visibility = match dashboard.page.company_page().is_some() {
-            true => bevy::ui::Display::Flex,
-            false => bevy::ui::Display::None,
+    for node in &mut panels {
+        let visibility = match dashboard.page.company_page() {
+            Some(_) => bevy::ui::Display::Flex,
+            None => bevy::ui::Display::None,
         };
-        if node.display != visibility {
-            node.display = visibility;
-        }
+        reveal(node, visibility);
     }
     if let (Some(page), Ok(container)) = (dashboard.page.company_page(), rows.single()) {
         let display = dashboard.data.lock();

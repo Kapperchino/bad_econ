@@ -94,7 +94,7 @@ fn lean_inventory_horizon_telescopes_research_and_signed_stock_changes() -> Resu
 fn lean_augmented_inverse_and_terminal_activities_use_both_blocks() -> Result<()> {
     let device = support::device(64)?;
     let scale = 1000;
-    let inverse = matrix(&device, 1, 1, &[2], 1, scale)?;
+    let inverse = Square::try_from(matrix(&device, 1, 1, &[2], 1, scale)?)?;
     let reproduction = matrix(&device, 1, 1, &[1], 8, scale)?;
     let direct = matrix(&device, 1, 1, &[1], 1, scale)?;
     let augmented = AugmentedInverse::new(
