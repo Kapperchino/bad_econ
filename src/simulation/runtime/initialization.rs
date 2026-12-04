@@ -1,7 +1,8 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
 use crate::simulation::{
-    Clock, CopyDirection, Device, ExecutionModes, Recovery, Runtimes, Simulation, demography,
+    Clock, CopyDirection, Device, ExecutionModes, ObservationBuffers, Recovery, Runtimes,
+    Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
@@ -149,8 +150,7 @@ impl Simulation {
             searches,
             modes: ExecutionModes::initial(),
             control,
-            summary,
-            audit,
+            observation: ObservationBuffers { summary, audit },
             runtimes: Runtimes {
                 demography,
                 research,

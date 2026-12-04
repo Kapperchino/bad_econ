@@ -22,10 +22,10 @@ impl Simulation {
             EconomyStage::Inspect,
             self.scenario.fields(),
             &parameters,
-            &self.summary,
+            &self.observation.summary,
         );
         let values = decode(&self.device.read_range(
-            &self.summary,
+            &self.observation.summary,
             0,
             self.scenario.fields() * TICK_WORDS,
         )?);

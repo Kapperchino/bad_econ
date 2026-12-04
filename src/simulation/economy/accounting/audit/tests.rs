@@ -172,17 +172,21 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
             bytemuck::cast_slice(&encode(&state.values)),
         );
         let sparse = simulation.observe_rings(RingValidation::Selected(&indices));
-        let summary = simulation
-            .device
-            .read_range(&simulation.summary, 0, SummaryLayout::WORDS)?;
+        let summary = simulation.device.read_range(
+            &simulation.observation.summary,
+            0,
+            SummaryLayout::WORDS,
+        )?;
         let control = simulation.device.read(&simulation.control)?;
         let full = simulation.observe();
         assert_eq!(sparse.is_ok(), full.is_ok());
         assert_eq!(
             summary,
-            simulation
-                .device
-                .read_range(&simulation.summary, 0, SummaryLayout::WORDS,)?
+            simulation.device.read_range(
+                &simulation.observation.summary,
+                0,
+                SummaryLayout::WORDS,
+            )?
         );
         assert_eq!(control, simulation.device.read(&simulation.control)?);
         assert_eq!(FaultFlags::read(&control)?, expected);
@@ -194,9 +198,11 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
         assert_eq!(control, simulation.device.read(&simulation.control)?);
         assert_eq!(
             summary,
-            simulation
-                .device
-                .read_range(&simulation.summary, 0, SummaryLayout::WORDS)?,
+            simulation.device.read_range(
+                &simulation.observation.summary,
+                0,
+                SummaryLayout::WORDS
+            )?,
         );
         if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
             assert_eq!(sparse, full);

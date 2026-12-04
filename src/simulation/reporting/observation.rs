@@ -10,6 +10,12 @@ use crate::simulation::{
 };
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
+use burn_wgpu::CubeTensor;
+
+pub(in crate::simulation) struct ObservationBuffers {
+    pub(in crate::simulation) summary: CubeTensor,
+    pub(in crate::simulation) audit: economy::accounting::audit::AuditBuffers,
+}
 
 fn quote_distribution(
     count: TickLayout,
@@ -57,7 +63,7 @@ impl Simulation {
             economy: self.gpu(),
             spatial: &self.spatial,
             partials: &self.work.events,
-            summary: &self.summary,
+            summary: &self.observation.summary,
             control: &self.control,
             ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
@@ -91,21 +97,21 @@ impl Simulation {
                 reduction::summary(
                     &self.device,
                     &self.work.events,
-                    &self.summary,
+                    &self.observation.summary,
                     &self.control,
                     &groups,
                 )
             }
-            AuditExecution::Tiled => self.audit.summarize(input),
+            AuditExecution::Tiled => self.observation.audit.summarize(input),
         }?;
         #[cfg(not(test))]
-        self.audit.summarize(input)?;
+        self.observation.audit.summarize(input)?;
         let population_buffer =
             self.runtimes
                 .demography
                 .observation_totals(&self.device, &self.state, &self.config)?;
         let population = (&population_buffer, population_buffer.meta.num_elements());
-        let totals = (&self.summary, SummaryLayout::WORDS);
+        let totals = (&self.observation.summary, SummaryLayout::WORDS);
         let control = (&self.control, SummaryLayout::CONTROL_WORDS);
         let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {

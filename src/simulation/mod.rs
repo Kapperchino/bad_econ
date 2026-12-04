@@ -38,6 +38,7 @@ use registry::RegistryAudit;
 use registry::RegistryExecution;
 #[cfg(test)]
 use reporting::observation::AuditExecution;
+use reporting::observation::ObservationBuffers;
 use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
 #[cfg(test)]
@@ -68,8 +69,7 @@ pub struct Simulation {
     searches: orders::SearchBuffers,
     modes: ExecutionModes,
     control: CubeTensor,
-    summary: CubeTensor,
-    audit: economy::accounting::audit::AuditBuffers,
+    observation: ObservationBuffers,
     runtimes: Runtimes,
     procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
     lanes: market::LaneStore,

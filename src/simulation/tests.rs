@@ -1626,7 +1626,7 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
         simulation.spatial = simulation
             .device
             .tensor(&SpatialIndex::new(&scenario, &initial).words);
-        simulation.audit =
+        simulation.observation.audit =
             economy::accounting::audit::AuditBuffers::new(&simulation.device, &initial.actors);
         simulation.metadata.actors = initial.actors.clone();
         for amounts in [Amounts::Wide, Amounts::Overflow] {
@@ -1658,19 +1658,22 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
             );
             simulation.modes.audit_execution = AuditExecution::Tiled;
             let actual = simulation.observe();
-            let totals =
-                simulation
-                    .device
-                    .read_range(&simulation.summary, 0, SummaryLayout::WORDS)?;
+            let totals = simulation.device.read_range(
+                &simulation.observation.summary,
+                0,
+                SummaryLayout::WORDS,
+            )?;
             let control = simulation.device.read(&simulation.control)?;
             simulation.modes.audit_execution = AuditExecution::Original;
             let expected = simulation.observe();
             assert_eq!(actual.is_ok(), expected.is_ok());
             assert_eq!(
                 totals,
-                simulation
-                    .device
-                    .read_range(&simulation.summary, 0, SummaryLayout::WORDS)?
+                simulation.device.read_range(
+                    &simulation.observation.summary,
+                    0,
+                    SummaryLayout::WORDS
+                )?
             );
             assert_eq!(control, simulation.device.read(&simulation.control)?);
             let faults = match (amounts, population) {

@@ -7,6 +7,7 @@ use crate::{
         Device, DeviceEconomy, Runtimes, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
+        reporting::observation::ObservationBuffers,
         runtime::{checkpoint::Recovery, profiling},
         storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
@@ -234,8 +235,10 @@ impl Simulation {
                 .modes
                 .after_registry_growth(self.device.capabilities.backend),
             control: self.control.clone(),
-            summary: self.summary.clone(),
-            audit,
+            observation: ObservationBuffers {
+                summary: self.observation.summary.clone(),
+                audit,
+            },
             runtimes: Runtimes {
                 demography,
                 research,
