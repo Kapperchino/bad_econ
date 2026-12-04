@@ -13,11 +13,12 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
 use crate::{
-    domain::{Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
+    domain::{ActorRows, Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
     simulation::{
-        Simulation, Trace,
+        Device, Simulation, Trace,
         economy::{
             EconomyStage, EconomySystem,
+            configuration::Feature,
             market::{
                 orders,
                 search::{self, ConsumerReserves},
@@ -28,7 +29,10 @@ use crate::{
         },
         gpu::control::ControlWords,
         runtime::profiling::MarketProfile,
-        storage::flags::{self, ControlLayout, EventStatus},
+        storage::{
+            buffers::PhaseBuffers,
+            flags::{self, ControlLayout, EventStatus},
+        },
         system::{LaunchShape, System},
     },
 };
@@ -36,6 +40,41 @@ use anyhow::Result;
 use std::time::Instant;
 
 pub(super) use freight::{FreightActivity, FreightExecution};
+
+pub(in crate::simulation) struct MarketWork {
+    pub(in crate::simulation) work: PhaseBuffers,
+    pub(in crate::simulation) searches: orders::SearchBuffers,
+    pub(in crate::simulation) lanes: LaneStore,
+    pub(in crate::simulation) procurement_profile: Option<search::diagnostics::Procurement>,
+}
+
+impl MarketWork {
+    pub(in crate::simulation) fn new(work: PhaseBuffers, searches: orders::SearchBuffers) -> Self {
+        Self {
+            work,
+            searches,
+            lanes: LaneStore::default(),
+            procurement_profile: None,
+        }
+    }
+
+    pub(in crate::simulation) fn resized(
+        &mut self,
+        device: &Device,
+        rows: &ActorRows,
+        actors: usize,
+        batch_limit: u32,
+        stores: Feature,
+    ) -> Self {
+        let searches = self.searches.resized(device, rows);
+        Self {
+            work: self.work.resized(device, actors, batch_limit, stores),
+            searches,
+            lanes: std::mem::take(&mut self.lanes),
+            procurement_profile: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum MarketExecution {
@@ -337,7 +376,7 @@ impl Simulation {
         Ok(())
     }
 
-    pub(super) fn market(
+    pub(super) fn run_market(
         &mut self,
         market: Market,
         phase: Phase,
@@ -477,7 +516,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let statuses = self.device.read_range(
-            &self.work.scratch,
+            &self.market.work.scratch,
             orders::ScratchRegion::Statuses.start(count),
             count,
         )?;
@@ -651,13 +690,13 @@ impl<'a> MarketRound<'a> {
         let groups = invocations.div_ceil(device.workgroup as usize);
         let dispatch = match stage {
             GroupExecute => orders::dispatch(
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 orders::RANGE_DISPATCH,
                 groups,
             ),
             GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
             | GroupRadixScatter | GroupRemainder | GroupRanges => orders::dispatch(
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 orders::SORT_DISPATCH,
                 groups,
             ),
@@ -667,7 +706,7 @@ impl<'a> MarketRound<'a> {
             MarketBoundary => orders::prepare_dispatch(
                 device,
                 &simulation.control,
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 self.count,
             ),
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
@@ -686,7 +725,7 @@ impl<'a> MarketRound<'a> {
                             .market_buffers()
                             .launch_input(stage, &self.parameters),
                         dispatches: crate::simulation::system::AsBufferArg::buffer_arg(
-                            &simulation.searches.dispatches,
+                            &simulation.market.searches.dispatches,
                         ),
                         offset: offset as u32,
                     },
@@ -820,7 +859,7 @@ impl<'a> MarketRound<'a> {
             }
         }
         if matches!(self.profile, MarketProfile::Commercial(_)) {
-            if let Some(profile) = &simulation.procurement_profile {
+            if let Some(profile) = &simulation.market.procurement_profile {
                 profile.record(simulation, &self.parameters);
             }
             let volume = simulation
@@ -863,7 +902,7 @@ impl<'a> MarketRound<'a> {
                 orders::feedback_boundary(
                     &simulation.device,
                     &simulation.control,
-                    &simulation.work.feedback,
+                    &simulation.market.work.feedback,
                     source,
                 );
                 simulation.feedback_operation(

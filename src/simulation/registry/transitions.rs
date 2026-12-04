@@ -207,7 +207,7 @@ impl Simulation {
             self.gpu(),
             settlement.as_ref(),
             &self.runtimes.enterprise_requests,
-            &self.work.scratch,
+            &self.market.work.scratch,
             &self.control,
             self.clock.day as u32,
         );

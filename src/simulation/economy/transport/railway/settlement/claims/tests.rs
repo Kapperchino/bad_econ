@@ -228,8 +228,8 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                 },
                 FreightLaunch {
                     spatial: &simulation.spatial,
-                    proposals: &simulation.work.proposals,
-                    scratch: &simulation.work.scratch,
+                    proposals: &simulation.market.work.proposals,
+                    scratch: &simulation.market.work.scratch,
                     control: &simulation.control,
                     parameters: &parameters,
                 },

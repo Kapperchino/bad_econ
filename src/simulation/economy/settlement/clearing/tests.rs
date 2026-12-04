@@ -426,23 +426,23 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             proposals[ProposalLayout::QUANTITY_LOW] = 3;
             proposals[ProposalLayout::QUANTITY_HIGH] = 0;
             proposals[ProposalLayout::DISTANCE] = 0;
-            device.write(&simulation.work.proposals, &proposals);
+            device.write(&simulation.market.work.proposals, &proposals);
             let mut control = vec![0; simulation.control.meta.num_elements()];
             control[orders::SEARCHES_WORD] = 1;
             device.write(&simulation.control, &control);
             let masks = count.div_ceil(32);
             let blocks = orders::search_blocks(count);
             let position = count - parameters.settlement_rotation as usize;
-            let mut requests = vec![0; simulation.searches.requests.meta.num_elements()];
+            let mut requests = vec![0; simulation.market.searches.requests.meta.num_elements()];
             requests[search::BREAD_PRIORITY_FIELD as usize * count] = (position + 1) as u32;
-            device.write(&simulation.searches.requests, &requests);
-            let mut successes = vec![0; simulation.searches.successes.meta.num_elements()];
+            device.write(&simulation.market.searches.requests, &requests);
+            let mut successes = vec![0; simulation.market.searches.successes.meta.num_elements()];
             successes[position / 32] = 1 << (position % 32);
             for block in 0..blocks {
                 successes[masks + block] =
                     u32::from(block >= position / orders::COMPACTION_BLOCK as usize);
             }
-            device.write(&simulation.searches.successes, &successes);
+            device.write(&simulation.market.searches.successes, &successes);
             search::MarketSearch::launch_elements(
                 &device,
                 1,
@@ -451,10 +451,10 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    searches: simulation.searches.requests.buffer_arg(),
-                    successes: simulation.searches.successes.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    searches: simulation.market.searches.requests.buffer_arg(),
+                    successes: simulation.market.searches.successes.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: search::StatusReset::Active,
@@ -470,7 +470,7 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                     state: expected_state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
-                    proposals: simulation.work.proposals.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
                     control: expected_control.buffer_arg(),
                     statuses: expected_status.buffer_arg(),
                     parameters: EconomyParameters {
@@ -487,7 +487,7 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                 device.read(&expected_state)?
             );
             assert_eq!(
-                device.read_range(&simulation.work.scratch, 4 * count, 1)?,
+                device.read_range(&simulation.market.work.scratch, 4 * count, 1)?,
                 device.read(&expected_status)?,
             );
             let control = device.read(&simulation.control)?;
@@ -497,10 +497,13 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             );
             assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 1);
             assert_eq!(
-                device.read_range(&simulation.work.scratch, 0, 1)?,
+                device.read_range(&simulation.market.work.scratch, 0, 1)?,
                 [peer as u32]
             );
-            assert_eq!(device.read_range(&simulation.work.scratch, count, 1)?, [0]);
+            assert_eq!(
+                device.read_range(&simulation.market.work.scratch, count, 1)?,
+                [0]
+            );
         }
     }
     Ok(())
@@ -606,7 +609,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 state.set(Field::RetailOpen, peer, case.stock);
             }
             let mut proposals = vec![0; count * ProposalLayout::WORDS];
-            let mut scratch = vec![NO_ACTOR; actual.work.scratch.meta.num_elements()];
+            let mut scratch = vec![NO_ACTOR; actual.market.work.scratch.meta.num_elements()];
             for actor in 0..512 {
                 let quantity = match actor % 17 {
                     0 => 0,
@@ -636,8 +639,8 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                     &simulation.state,
                     bytemuck::cast_slice(&encode(&state.values)),
                 );
-                device.write(&simulation.work.proposals, &proposals);
-                device.write(&simulation.work.scratch, &scratch);
+                device.write(&simulation.market.work.proposals, &proposals);
+                device.write(&simulation.market.work.scratch, &scratch);
                 device.write(&simulation.control, &control);
                 let mut parameters =
                     simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
@@ -657,8 +660,8 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                             actors: simulation.actors.buffer_arg(),
                             config: simulation.config.launch(),
                             spatial: simulation.spatial.buffer_arg(),
-                            proposals: simulation.work.proposals.buffer_arg(),
-                            bundles: simulation.work.scratch.buffer_arg(),
+                            proposals: simulation.market.work.proposals.buffer_arg(),
+                            bundles: simulation.market.work.scratch.buffer_arg(),
                             control: simulation.control.buffer_arg(),
                             parameters: parameters.launch(),
                             stage,
@@ -672,8 +675,8 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 "state: {workgroup} {seller:?} {case:?}"
             );
             assert_eq!(
-                device.read_range(&actual.work.scratch, 4 * count, count)?,
-                device.read_range(&expected.work.scratch, 4 * count, count)?,
+                device.read_range(&actual.market.work.scratch, 4 * count, count)?,
+                device.read_range(&expected.market.work.scratch, 4 * count, count)?,
                 "statuses: {workgroup} {seller:?} {case:?}"
             );
             assert_eq!(

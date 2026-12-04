@@ -191,7 +191,7 @@ impl BatchPlan {
                 EconomyStage::CapFuelOrders,
                 simulation.config.first_firm as usize,
                 &search.round.parameters,
-                &simulation.work.proposals,
+                &simulation.market.work.proposals,
             );
         }
         settle(simulation, search)
@@ -677,7 +677,7 @@ impl Simulation {
         &mut self,
         mut operation: impl FnMut(&mut Simulation) -> Result<()>,
     ) -> Result<()> {
-        match self.lanes.installed.take() {
+        match self.market.lanes.installed.take() {
             None => operation(self),
             Some(mut lanes) => {
                 let batched = self.config.lanes.clone();
@@ -689,7 +689,7 @@ impl Simulation {
                     lane.within(self, SwapScope::Search, |simulation| operation(simulation))
                 });
                 self.config.lanes = batched;
-                self.lanes.installed = Some(lanes);
+                self.market.lanes.installed = Some(lanes);
                 result
             }
         }
@@ -819,11 +819,11 @@ fn broadcast(device: &Device, source: &CubeTensor, backing: &LaneBacking, lanes:
 fn sources(simulation: &Simulation) -> Vec<&CubeTensor> {
     let mut tensors = vec![
         &simulation.control,
-        &simulation.work.proposals,
-        &simulation.work.scratch,
-        &simulation.searches.requests,
-        &simulation.searches.successes,
-        &simulation.searches.dispatches,
+        &simulation.market.work.proposals,
+        &simulation.market.work.scratch,
+        &simulation.market.searches.requests,
+        &simulation.market.searches.successes,
+        &simulation.market.searches.dispatches,
         &simulation.spatial,
         &simulation.config.price_table,
         &simulation.config.market_table,
@@ -916,9 +916,9 @@ impl LaneBuffers {
     }
 
     fn swap_market(&mut self, simulation: &mut Simulation) {
-        std::mem::swap(&mut self.proposals, &mut simulation.work.proposals);
-        std::mem::swap(&mut self.scratch, &mut simulation.work.scratch);
-        std::mem::swap(&mut self.searches, &mut simulation.searches);
+        std::mem::swap(&mut self.proposals, &mut simulation.market.work.proposals);
+        std::mem::swap(&mut self.scratch, &mut simulation.market.work.scratch);
+        std::mem::swap(&mut self.searches, &mut simulation.market.searches);
         std::mem::swap(&mut self.spatial, &mut simulation.spatial);
         std::mem::swap(&mut self.price_table, &mut simulation.config.price_table);
         std::mem::swap(&mut self.market_table, &mut simulation.config.market_table);
@@ -1103,14 +1103,14 @@ fn collect_group(
                     &mut simulation.config.lanes,
                     LaneTable::batched(table, members.len() as u32),
                 );
-                simulation.lanes.installed = Some(views);
+                simulation.market.lanes.installed = Some(views);
                 let collected = template.round.collect_orders(
                     simulation,
                     template.settlement.collection(),
                     Reservation::Deferred,
                     template.grain,
                 );
-                simulation.lanes.installed = None;
+                simulation.market.lanes.installed = None;
                 simulation.config.lanes = previous;
                 collected
             })
@@ -1150,7 +1150,7 @@ struct LaneGroup {
 impl LaneGroup {
     fn fitted(simulation: &mut Simulation, plan: BatchPlan, goods: &[Good]) -> Result<Self> {
         let tables = LaneTables::fitted(
-            simulation.lanes.tables[plan as usize].take(),
+            simulation.market.lanes.tables[plan as usize].take(),
             &simulation.device,
             goods.len(),
             &sources(simulation),
@@ -1207,7 +1207,7 @@ impl LaneGroup {
             self.lanes.iter().for_each(|lane| lane.merge(simulation));
             exchange::invalidate_topology_everywhere(simulation);
         }
-        simulation.lanes.tables[plan as usize] = Some(self.tables);
+        simulation.market.lanes.tables[plan as usize] = Some(self.tables);
     }
 }
 

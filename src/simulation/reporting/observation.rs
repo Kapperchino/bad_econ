@@ -62,7 +62,7 @@ impl Simulation {
         let input = economy::accounting::audit::AuditInput {
             economy: self.gpu(),
             spatial: &self.spatial,
-            partials: &self.work.events,
+            partials: &self.market.work.events,
             summary: &self.observation.summary,
             control: &self.control,
             ring_mask: self.recovery.snapshot_copy.ring_mask(),
@@ -87,7 +87,7 @@ impl Simulation {
                         state: economy.state.buffer_arg(),
                         actors: economy.actors.buffer_arg(),
                         config: economy.config.launch(),
-                        bundles: self.work.events.buffer_arg(),
+                        bundles: self.market.work.events.buffer_arg(),
                         control: self.control.buffer_arg(),
                     },
                 );
@@ -96,7 +96,7 @@ impl Simulation {
                     .tensor(&vec![groups as u32; SummaryLayout::METRICS]);
                 reduction::summary(
                     &self.device,
-                    &self.work.events,
+                    &self.market.work.events,
                     &self.observation.summary,
                     &self.control,
                     &groups,

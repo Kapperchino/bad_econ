@@ -133,7 +133,7 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                 let records = RecordBuffers {
                     requests: &simulation.runtimes.enterprise_requests,
                     births: simulation.runtimes.demography.birth_buffer(),
-                    scratch: &simulation.work.scratch,
+                    scratch: &simulation.market.work.scratch,
                 };
                 propose_quotes(
                     DeviceEconomy {
@@ -177,9 +177,9 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                     RecordBuffers {
                         requests: &simulation.runtimes.enterprise_requests,
                         births: simulation.runtimes.demography.birth_buffer(),
-                        scratch: &simulation.work.scratch,
+                        scratch: &simulation.market.work.scratch,
                     },
-                    &simulation.searches.requests,
+                    &simulation.market.searches.requests,
                 )
             };
             assert_eq!(pending(&actual)?.records, pending(&expected)?.records);
@@ -272,7 +272,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                 RecordBuffers {
                     requests: &simulation.runtimes.enterprise_requests,
                     births: simulation.runtimes.demography.birth_buffer(),
-                    scratch: &simulation.work.scratch,
+                    scratch: &simulation.market.work.scratch,
                 },
                 day,
                 quote_mode,

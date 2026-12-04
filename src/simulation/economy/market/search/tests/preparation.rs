@@ -116,9 +116,9 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             device.write(&simulation.control, &vec![0; CONTROL_WORDS + 4]);
-            device.write(&simulation.searches.requests, &vec![37; 6 * count]);
+            device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 &vec![u32::MAX; orders::scratch_words(count)],
             );
             let mut observations = Vec::new();
@@ -129,12 +129,12 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         orders::prepare_dispatch_for(
                             &device,
                             &simulation.control,
-                            &simulation.searches.dispatches,
+                            &simulation.market.searches.dispatches,
                             count,
                             preparation,
                         );
                         orders::dispatch(
-                            &simulation.searches.dispatches,
+                            &simulation.market.searches.dispatches,
                             orders::PREPARATION_DISPATCH,
                             count.div_ceil(workgroup as usize),
                         )
@@ -147,7 +147,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     .into(),
                 };
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
-                device.write(&simulation.searches.successes, &vec![37; resets]);
+                device.write(&simulation.market.searches.successes, &vec![37; resets]);
                 let mut program = stage.program(&simulation.config);
                 program.consumer_reserves = match (stage, reserves) {
                     (SearchStage::PrepareSelected, ConsumerReserves::Capture) => {
@@ -163,10 +163,10 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         actors: simulation.actors.buffer_arg(),
                         config: simulation.config.launch(),
                         spatial: simulation.spatial.buffer_arg(),
-                        proposals: simulation.work.proposals.buffer_arg(),
-                        searches: simulation.searches.requests.buffer_arg(),
-                        successes: simulation.searches.successes.buffer_arg(),
-                        scratch: simulation.work.scratch.buffer_arg(),
+                        proposals: simulation.market.work.proposals.buffer_arg(),
+                        searches: simulation.market.searches.requests.buffer_arg(),
+                        successes: simulation.market.searches.successes.buffer_arg(),
+                        scratch: simulation.market.work.scratch.buffer_arg(),
                         control: simulation.control.buffer_arg(),
                         parameters: parameters.launch(),
                         status_reset: StatusReset::Full,
@@ -174,12 +174,12 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     },
                 );
                 assert_eq!(
-                    device.read_range(&simulation.searches.successes, 0, resets)?,
+                    device.read_range(&simulation.market.searches.successes, 0, resets)?,
                     vec![0; resets],
                 );
                 let mut control = device.read(&simulation.control)?;
                 assert_eq!(control[LATCH_WORD], 0);
-                let requests = device.read(&simulation.searches.requests)?;
+                let requests = device.read(&simulation.market.searches.requests)?;
                 let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
                 let mut candidates = requests
                     [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
@@ -199,7 +199,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     actors,
                     demand: requests[count..5 * count].to_vec(),
                     candidates,
-                    statuses: device.read_range(&simulation.work.scratch, 4 * count, count)?,
+                    statuses: device.read_range(
+                        &simulation.market.work.scratch,
+                        4 * count,
+                        count,
+                    )?,
                     faults: control[crate::simulation::storage::flags::FAULT_WORD],
                 });
                 control[SEARCHES_WORD] = 0;
@@ -303,7 +307,7 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
         let requests = sparse
             .simulation
             .device
-            .read(&sparse.simulation.searches.requests)?;
+            .read(&sparse.simulation.market.searches.requests)?;
         let mut eligible = requests
             [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
             .to_vec();
@@ -408,7 +412,7 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
             let requests = sparse
                 .simulation
                 .device
-                .read(&sparse.simulation.searches.requests)?;
+                .read(&sparse.simulation.market.searches.requests)?;
             let mut captured = requests
                 [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
                 .to_vec();
@@ -466,8 +470,8 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     assert_ne!(first.faults, 0);
     let sentinel = 0x1234_5678;
     probe.simulation.device.write(
-        &probe.simulation.work.scratch,
-        &vec![sentinel; probe.simulation.work.scratch.meta.num_elements()],
+        &probe.simulation.market.work.scratch,
+        &vec![sentinel; probe.simulation.market.work.scratch.meta.num_elements()],
     );
     let repeated = probe.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected)?;
     assert_eq!(repeated.faults, first.faults);
@@ -527,7 +531,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
         assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 1);
         assert_eq!(
             selected.simulation.device.read_range(
-                &selected.simulation.searches.requests,
+                &selected.simulation.market.searches.requests,
                 5 * count,
                 1,
             )?,
@@ -634,7 +638,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
         let requests = selected
             .simulation
             .device
-            .read(&selected.simulation.searches.requests)?;
+            .read(&selected.simulation.market.searches.requests)?;
         let mut captured = requests
             [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
             .to_vec();
@@ -671,12 +675,12 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
                 }
                 let simulation = &probe.simulation;
                 simulation.device.write(
-                    &simulation.work.scratch,
-                    &vec![u32::MAX; simulation.work.scratch.meta.num_elements()],
+                    &simulation.market.work.scratch,
+                    &vec![u32::MAX; simulation.market.work.scratch.meta.num_elements()],
                 );
                 simulation.device.write(
-                    &simulation.searches.successes,
-                    &vec![u32::MAX; simulation.searches.successes.meta.num_elements()],
+                    &simulation.market.searches.successes,
+                    &vec![u32::MAX; simulation.market.searches.successes.meta.num_elements()],
                 );
             }
             let expected = dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
@@ -688,7 +692,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             let resets = count.div_ceil(32) + orders::search_blocks(count);
             assert_eq!(
                 selected.simulation.device.read_range(
-                    &selected.simulation.searches.successes,
+                    &selected.simulation.market.searches.successes,
                     0,
                     resets,
                 )?,

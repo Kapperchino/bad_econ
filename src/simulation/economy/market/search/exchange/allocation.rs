@@ -96,7 +96,7 @@ impl BrokerOrders {
             &simulation.device,
             LaunchShape::groups(&simulation.device, 1),
             FulfilledOrdersInputLaunch {
-                scratch: simulation.work.scratch.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
                 control: simulation.control.buffer_arg(),
                 result: self.scratch.buffer_arg(),
                 count: parameters.count,

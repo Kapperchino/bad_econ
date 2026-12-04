@@ -1466,7 +1466,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             let mut evidence = PhaseEvidence::default();
-            let result = simulation.market(
+            let result = simulation.run_market(
                 Market::Labor,
                 Phase::Commitment,
                 Trace::Record,
@@ -1477,7 +1477,8 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
                 8 => {
                     result?;
                     assert_eq!(
-                        simulation.device.read(&simulation.work.proposals)?[ProposalLayout::ACTOR],
+                        simulation.device.read(&simulation.market.work.proposals)?
+                            [ProposalLayout::ACTOR],
                         1
                     );
                 }
@@ -1653,8 +1654,8 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 Amounts::Overflow => 0,
             };
             simulation.device.write(
-                &simulation.work.events,
-                &vec![poison; simulation.work.events.meta.num_elements()],
+                &simulation.market.work.events,
+                &vec![poison; simulation.market.work.events.meta.num_elements()],
             );
             simulation.modes.audit_execution = AuditExecution::Tiled;
             let actual = simulation.observe();

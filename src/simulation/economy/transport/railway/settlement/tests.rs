@@ -417,8 +417,8 @@ impl FitFixture {
                     actors: simulation.actors.buffer_arg(),
                     spatial: simulation.spatial.buffer_arg(),
                     config: simulation.config.launch(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     resources: buffers.resources.buffer_arg(),
                     accounts: buffers.accounts.buffer_arg(),
@@ -868,8 +868,8 @@ fn freight_execution(
         &simulation.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    device.write(&simulation.work.proposals, &proposals);
-    device.write(&simulation.work.scratch, &scratch);
+    device.write(&simulation.market.work.proposals, &proposals);
+    device.write(&simulation.market.work.scratch, &scratch);
     device.write(&simulation.control, &control);
     for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
         simulation.railways(stage);
@@ -896,8 +896,8 @@ fn freight_execution(
             },
             FreightLaunch {
                 spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
                 control: &simulation.control,
                 parameters: &parameters,
             },
@@ -955,7 +955,7 @@ fn freight_execution(
                     device.read_range(&buffers.progress, Wave::Initial as usize, 1)?[0] as usize;
                 let queued = device.read_range(&buffers.queue, 0, active)?;
                 let buyers = device.read_range(
-                    &simulation.work.scratch,
+                    &simulation.market.work.scratch,
                     parameters.sort_source as usize + count,
                     count,
                 )?;
@@ -1281,8 +1281,8 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
             },
             FreightLaunch {
                 spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
                 control: &simulation.control,
                 parameters: &parameters,
             },
@@ -1368,8 +1368,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         },
         FreightLaunch {
             spatial: &simulation.spatial,
-            proposals: &simulation.work.proposals,
-            scratch: &simulation.work.scratch,
+            proposals: &simulation.market.work.proposals,
+            scratch: &simulation.market.work.scratch,
             control: &simulation.control,
             parameters: &parameters,
         },
@@ -1378,8 +1378,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     let initial_dispatches = device.read(&buffers.dispatches)?;
     let tensors = [
         simulation.state.clone(),
-        simulation.work.scratch.clone(),
-        simulation.work.proposals.clone(),
+        simulation.market.work.scratch.clone(),
+        simulation.market.work.proposals.clone(),
         buffers.resources.clone(),
         buffers.accounts.clone(),
         buffers.bookings.clone(),
@@ -1426,8 +1426,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
                 },
                 FreightLaunch {
                     spatial: &simulation.spatial,
-                    proposals: &simulation.work.proposals,
-                    scratch: &simulation.work.scratch,
+                    proposals: &simulation.market.work.proposals,
+                    scratch: &simulation.market.work.scratch,
                     control: &simulation.control,
                     parameters: &parameters,
                 },
@@ -1476,8 +1476,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         },
         FreightLaunch {
             spatial: &simulation.spatial,
-            proposals: &simulation.work.proposals,
-            scratch: &simulation.work.scratch,
+            proposals: &simulation.market.work.proposals,
+            scratch: &simulation.market.work.scratch,
             control: &simulation.control,
             parameters: &parameters,
         },
@@ -1502,8 +1502,8 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             simulation.gpu(),
             FreightLaunch {
                 spatial: &simulation.spatial,
-                proposals: &simulation.work.proposals,
-                scratch: &simulation.work.scratch,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
                 control: &simulation.control,
                 parameters: &parameters,
             },

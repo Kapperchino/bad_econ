@@ -698,7 +698,8 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
         device.write(&simulation.control, &control);
         market::MarketStart::ResetCandidatesAndOrders
             .launch(simulation.market_buffers(), &parameters);
-        let clean_statuses = device.read_range(&simulation.work.scratch, 4 * count, count)?;
+        let clean_statuses =
+            device.read_range(&simulation.market.work.scratch, 4 * count, count)?;
         let cells = (simulation.config.spatial_side * simulation.config.spatial_side) as usize;
         let mut spatial = vec![0; simulation.spatial.meta.num_elements()];
         match case {
@@ -719,8 +720,8 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
         device.write(&simulation.control, &control);
         device.write(&simulation.spatial, &spatial);
         device.write(
-            &simulation.work.scratch,
-            &vec![sentinel; simulation.work.scratch.meta.num_elements()],
+            &simulation.market.work.scratch,
+            &vec![sentinel; simulation.market.work.scratch.meta.num_elements()],
         );
         market::MarketStart::ResetOrders.launch(simulation.market_buffers(), &parameters);
         let expected_statuses = match case {
@@ -728,7 +729,7 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
             _ => clean_statuses,
         };
         assert_eq!(
-            device.read_range(&simulation.work.scratch, 4 * count, count)?,
+            device.read_range(&simulation.market.work.scratch, 4 * count, count)?,
             expected_statuses,
             "{case:?}, workgroup {workgroup}, statuses"
         );

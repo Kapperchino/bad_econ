@@ -55,7 +55,7 @@ impl ProvisionMarket {
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
                 &parameters,
-                &simulation.work.proposals,
+                &simulation.market.work.proposals,
             );
             #[cfg(test)]
             if !matches!(
@@ -83,7 +83,7 @@ impl ProvisionMarket {
         }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
         use economy::market::search::diagnostics::Procurement;
-        simulation.procurement_profile = match market {
+        simulation.market.procurement_profile = match market {
             Market::Input(_) if simulation.profiling(ProfileChannel::Commercial) => {
                 Some(Procurement::new(simulation))
             }
@@ -99,7 +99,7 @@ impl ProvisionMarket {
                     true,
                 ) => {
                     simulation.clock.matching_round = round;
-                    simulation.market(market, Phase::ProvisionPurchase, trace, evidence)
+                    simulation.run_market(market, Phase::ProvisionPurchase, trace, evidence)
                 }
                 (MatchingState::DeviceInput { capacity }, _, _, _) => {
                     simulation.clock.matching_round = round;
@@ -142,7 +142,7 @@ impl ProvisionMarket {
             }
         }
         if let (Some(profile), Market::Input(good)) =
-            (simulation.procurement_profile.take(), market)
+            (simulation.market.procurement_profile.take(), market)
         {
             profile.report(simulation, good)?;
         }
@@ -155,7 +155,7 @@ impl Simulation {
         use economy::market::staple_feedback::fixed_words;
         let actors = self.config.actors as usize;
         let reset = crate::simulation::gpu::tensor::word_slice(
-            &self.work.feedback,
+            &self.market.work.feedback,
             fixed_words(actors),
             actors + 1,
         );
@@ -172,7 +172,7 @@ impl Simulation {
             &self.device,
             LaunchShape::groups(&self.device, groups as u32),
             ObservationInputLaunch {
-                feedback: self.work.feedback.buffer_arg(),
+                feedback: self.market.work.feedback.buffer_arg(),
                 actors: self.config.actors,
             },
         );
@@ -326,11 +326,11 @@ impl Simulation {
             &self.control,
             self.clock.day as u32,
             self.scenario.config().seed,
-            &self.searches.requests,
-            &self.work.proposals,
+            &self.market.searches.requests,
+            &self.market.work.proposals,
         );
         let [feedback, cartage] = self.device.read_prefixes([
-            (&self.work.feedback, FAULT_WORD + 1),
+            (&self.market.work.feedback, FAULT_WORD + 1),
             (&self.control, CONTROL_WORDS),
         ])?;
         self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
@@ -762,12 +762,12 @@ mod tests {
             );
             assert_eq!(
                 device.read_range(
-                    &actual.work.feedback,
+                    &actual.market.work.feedback,
                     CONTROL_WORDS,
                     actors * crate::simulation::storage::layout::TICK_WORDS
                 )?,
                 device.read_range(
-                    &reference.work.feedback,
+                    &reference.market.work.feedback,
                     CONTROL_WORDS,
                     actors * crate::simulation::storage::layout::TICK_WORDS
                 )?
@@ -951,8 +951,11 @@ mod seller_feedback_canary {
                     (Trace::Record, MatchingState::Searching) => "traced",
                     _ => panic!("unexpected checkout flow for {trace:?}"),
                 };
-                let proposals =
-                    device.read_range(&first.work.proposals, 0, 2 * ProposalLayout::WORDS)?;
+                let proposals = device.read_range(
+                    &first.market.work.proposals,
+                    0,
+                    2 * ProposalLayout::WORDS,
+                )?;
                 let peers = [0, 1]
                     .map(|buyer| proposals[buyer * ProposalLayout::WORDS + ProposalLayout::ACTOR]);
                 assert_eq!(peers, [FIRST_STORE as u32; 2]);
@@ -966,7 +969,7 @@ mod seller_feedback_canary {
                 assert_eq!(state.get(Field::Cash, FIRST_STORE), 1000 + 10 * first_stock);
                 let cursor = CONTROL_WORDS + FIRST_STORE * TICK_WORDS;
                 assert_eq!(
-                    device.read_range(&first.work.feedback, cursor, TICK_WORDS)?,
+                    device.read_range(&first.market.work.feedback, cursor, TICK_WORDS)?,
                     [0, 0]
                 );
                 eprintln!(
@@ -1098,10 +1101,10 @@ mod seller_feedback_canary {
         let mut actual = Simulation::new(scenario, device.clone())?;
         let count = actual.config.actors as usize;
         let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
-        actual.work.feedback = device.empty(minimum_capacity);
+        actual.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
         actual.advance()?;
-        assert!(actual.work.feedback.meta.num_elements() > minimum_capacity);
+        assert!(actual.market.work.feedback.meta.num_elements() > minimum_capacity);
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;
         assert!(replayed == original);
@@ -1141,8 +1144,8 @@ mod continuation {
         control[orders::PREPARATION_ACTORS_WORD] = capacity as u32;
         control[INPUT_RAIL_WORD] = 1;
         device.write(&simulation.control, &control);
-        let feedback = vec![0; simulation.work.feedback.meta.num_elements()];
-        device.write(&simulation.work.feedback, &feedback);
+        let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
+        device.write(&simulation.market.work.feedback, &feedback);
         for round in 1..simulation.config.grain_rounds {
             simulation.clock.matching_round = round as usize;
             simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
@@ -1151,7 +1154,7 @@ mod continuation {
         assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
         assert_eq!(control[INPUT_RAIL_WORD], 0);
-        let actual = device.read(&simulation.work.feedback)?;
+        let actual = device.read(&simulation.market.work.feedback)?;
         assert_eq!(actual[orders::FEEDBACK_EVENTS_WORD], 0);
         assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
         assert_eq!(simulation.download()?, before);

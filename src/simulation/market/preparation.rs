@@ -233,7 +233,7 @@ impl MarketRound<'_> {
         self.launch_stage(simulation, stage, self.count);
         parallel::scan(
             &simulation.device,
-            &simulation.work.scratch,
+            &simulation.market.work.scratch,
             orders::ScratchRegion::Totals.start(self.count),
             self.count.div_ceil(simulation.device.workgroup as usize),
         );
@@ -311,7 +311,7 @@ impl<'a> OrderSearch<'a> {
             let window = self.round.profile.start(&simulation.device);
             parallel::scan(
                 &simulation.device,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 self.round.count,
                 self.members.div_ceil(simulation.device.workgroup as usize),
             );
@@ -321,7 +321,7 @@ impl<'a> OrderSearch<'a> {
                 indexing::IndexInputLaunch {
                     config: simulation.config.launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: self.round.parameters.launch(),
                 },
@@ -623,7 +623,7 @@ impl<'a> OrderSearch<'a> {
         let window = self.round.profile.start(&simulation.device);
         parallel::scan(
             &simulation.device,
-            &simulation.searches.successes,
+            &simulation.market.searches.successes,
             orders::search_counts_offset(self.round.count),
             orders::search_blocks(self.round.count),
         );
@@ -679,10 +679,10 @@ impl<'a> OrderSearch<'a> {
                 actors: simulation.actors.buffer_arg(),
                 config: simulation.config.commercial_launch(),
                 spatial: simulation.spatial.buffer_arg(),
-                proposals: simulation.work.proposals.buffer_arg(),
-                searches: simulation.searches.requests.buffer_arg(),
-                successes: simulation.searches.successes.buffer_arg(),
-                scratch: simulation.work.scratch.buffer_arg(),
+                proposals: simulation.market.work.proposals.buffer_arg(),
+                searches: simulation.market.searches.requests.buffer_arg(),
+                successes: simulation.market.searches.successes.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
                 control: simulation.control.buffer_arg(),
                 parameters: self.round.parameters.launch(),
                 program,
@@ -741,7 +741,7 @@ impl<'a> OrderSearch<'a> {
 
     fn grid(&self, simulation: &Simulation, grid: Grid, workgroup: u32) -> Dispatch {
         let device = &simulation.device;
-        let dispatches = &simulation.searches.dispatches;
+        let dispatches = &simulation.market.searches.dispatches;
         let count = self.round.count;
         let groups = |population: usize, limit: usize| -> Dispatch {
             CubeCount::Static(population.clamp(1, limit) as u32, 1, 1).into()
@@ -794,7 +794,7 @@ impl<'a> OrderSearch<'a> {
                     .device
                     .read_range(&simulation.spatial, (side * side) as usize, 1)?[0];
             let words = simulation.device.read_range(
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 0,
                 suppliers as usize * search::SupplyRecord::WORDS,
             )?;
@@ -825,7 +825,7 @@ impl<'a> OrderSearch<'a> {
             )?;
             let column = |column: SearchColumn| column as usize * count;
             let requests = simulation.device.read_range(
-                &simulation.searches.requests,
+                &simulation.market.searches.requests,
                 0,
                 column(SearchColumn::Prepared),
             )?;

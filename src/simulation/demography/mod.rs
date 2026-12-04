@@ -939,7 +939,7 @@ mod tests {
                 &simulation.device,
                 &records,
                 simulation.metadata.next_identity,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
             )?;
             let reference = simulation.runtimes.demography.reference_births(
                 &simulation.device,
@@ -1027,7 +1027,7 @@ mod tests {
                         &constrained,
                         &records,
                         simulation.metadata.next_identity + 3,
-                        &simulation.work.scratch,
+                        &simulation.market.work.scratch,
                     )
                     .is_err()
             );

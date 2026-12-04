@@ -190,7 +190,7 @@ impl Procurement {
             device,
             buyers,
             DemandRecordInputLaunch {
-                requests: sim.searches.requests.buffer_arg(),
+                requests: sim.market.searches.requests.buffer_arg(),
                 control: sim.control.buffer_arg(),
                 buyers: self.buyers.buffer_arg(),
                 actors: parameters.count,
@@ -200,8 +200,8 @@ impl Procurement {
             device,
             buyers,
             DeliveryRecordInputLaunch {
-                proposals: sim.work.proposals.buffer_arg(),
-                scratch: sim.work.scratch.buffer_arg(),
+                proposals: sim.market.work.proposals.buffer_arg(),
+                scratch: sim.market.work.scratch.buffer_arg(),
                 control: sim.control.buffer_arg(),
                 buyers: self.buyers.buffer_arg(),
                 count: parameters.count,

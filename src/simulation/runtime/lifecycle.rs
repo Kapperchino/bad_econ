@@ -244,13 +244,13 @@ impl Simulation {
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
                         self.clock.matching_round = round;
-                        self.market(Market::Labor, phase, trace, &mut evidence)
+                        self.run_market(Market::Labor, phase, trace, &mut evidence)
                             .map(|_| ())
                     })?;
                 self.market_result(&mut evidence)
             }
             Phase::WorkPayment => {
-                self.market(Market::Payroll, phase, trace, &mut evidence)?;
+                self.run_market(Market::Payroll, phase, trace, &mut evidence)?;
                 self.local(phase)?;
                 self.market_result(&mut evidence)
             }
@@ -264,7 +264,7 @@ impl Simulation {
                     }
                     None => {
                         self.fault_check()?;
-                        self.market(Market::Distribution, phase, trace, &mut evidence)?;
+                        self.run_market(Market::Distribution, phase, trace, &mut evidence)?;
                         self.market_result(&mut evidence)
                     }
                 }
@@ -396,12 +396,12 @@ impl Simulation {
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
-                self.economy(stage, threads, parameters, &self.work.scratch);
+                self.economy(stage, threads, parameters, &self.market.work.scratch);
                 self.economy(
                     EconomyStage::ApplyInputQuotes,
                     quotes,
                     parameters,
-                    &self.work.scratch,
+                    &self.market.work.scratch,
                 );
             }
             LocalStep::ClearFeedback => self.feedback_operation(
@@ -431,7 +431,7 @@ impl Simulation {
                     EconomyStage::Local,
                     self.metadata.actors.len(),
                     &local,
-                    loss.as_ref().unwrap_or(&self.work.proposals),
+                    loss.as_ref().unwrap_or(&self.market.work.proposals),
                 );
                 loss.map(|loss| self.report_producer_plans(&loss))
                     .transpose()?;
@@ -442,7 +442,7 @@ impl Simulation {
                     EconomyStage::FirmRent,
                     self.metadata.actors.len(),
                     parameters,
-                    &self.work.proposals,
+                    &self.market.work.proposals,
                 ),
                 None => (),
             },
@@ -515,14 +515,14 @@ impl Simulation {
     fn grow_staple_observations(&mut self) -> Result<()> {
         let actors = self.metadata.actors.len();
         let fixed = staple_feedback::fixed_words(actors) + actors + 1;
-        let current = self.work.feedback.meta.num_elements();
+        let current = self.market.work.feedback.meta.num_elements();
         let words = current
             .checked_add(current - fixed)
             .filter(|&words| words <= u32::MAX as usize)
             .context("seller demand observation address space exhausted")?;
         self.device
             .admit("seller demand observations", (words * WORD_BYTES) as u64)?;
-        self.work.feedback = self.device.empty(words);
+        self.market.work.feedback = self.device.empty(words);
         Ok(())
     }
 

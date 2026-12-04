@@ -205,9 +205,9 @@ impl Simulation {
             .transpose()?;
 
         checkpoint("Miscellaneous");
-        let searches = self.searches.resized(&self.device, &metadata.actors);
-        let work = self.work.resized(
+        let market = self.market.resized(
             &self.device,
+            &metadata.actors,
             count,
             self.scenario.config().batch_size,
             config.separate_stores,
@@ -229,8 +229,7 @@ impl Simulation {
             actors,
             config,
             spatial,
-            work,
-            searches,
+            market,
             modes: self
                 .modes
                 .after_registry_growth(self.device.capabilities.backend),
@@ -248,8 +247,6 @@ impl Simulation {
                 migrations: plan.migrations,
                 enterprise_requests,
             },
-            procurement_profile: None,
-            lanes: std::mem::take(&mut self.lanes),
         };
         checkpoint("Buffers");
         next.device.clear_except_fault(&next.control);
@@ -260,7 +257,7 @@ impl Simulation {
             },
             settlement.as_ref(),
             &next.runtimes.enterprise_requests,
-            &next.work.scratch,
+            &next.market.work.scratch,
             &next.control,
             next.clock.day as u32,
         );

@@ -89,8 +89,8 @@ impl MarketRound<'_> {
                     simulation.gpu(),
                     settlement::FreightLaunch {
                         spatial: &simulation.spatial,
-                        proposals: &simulation.work.proposals,
-                        scratch: &simulation.work.scratch,
+                        proposals: &simulation.market.work.proposals,
+                        scratch: &simulation.market.work.scratch,
                         control: &simulation.control,
                         parameters: &self.parameters,
                     },

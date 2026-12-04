@@ -135,7 +135,7 @@ impl MarketRound<'_> {
             (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _, _, _) => {
                 sorting::sort_checkout(
                     &simulation.device,
-                    &simulation.work.scratch,
+                    &simulation.market.work.scratch,
                     &simulation.control,
                     self.count as u32,
                 );
@@ -147,9 +147,9 @@ impl MarketRound<'_> {
             }
             (.., MarketClock::Device, _) | (.., MarketProfile::Enabled(_)) => sorting::sort_keys(
                 &simulation.device,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 &simulation.control,
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 &EconomyParameters {
                     sort_count: limit as u32,
                     ..self.parameters
@@ -158,9 +158,9 @@ impl MarketRound<'_> {
             ),
             (.., MarketClock::Scalars, _) => sorting::sort_keys(
                 &simulation.device,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 &simulation.control,
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 &self.parameters,
                 sort_keys,
             ),
@@ -170,9 +170,9 @@ impl MarketRound<'_> {
     pub(super) fn sort_input_tile(&self, simulation: &Simulation) {
         sorting::sort_input_tile(
             &simulation.device,
-            &simulation.searches.requests,
-            &simulation.work.proposals,
-            &simulation.work.scratch,
+            &simulation.market.searches.requests,
+            &simulation.market.work.proposals,
+            &simulation.market.work.scratch,
             &simulation.control,
             &simulation.config.market_table,
             self.parameters.count,
@@ -231,7 +231,7 @@ impl MarketRound<'_> {
         let device = &simulation.device;
         let groups = || {
             orders::job_dispatch(
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
                 self.count,
             )
@@ -245,8 +245,8 @@ impl MarketRound<'_> {
                     state: simulation.state.buffer_arg(),
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                 },
@@ -255,10 +255,10 @@ impl MarketRound<'_> {
                 device,
                 LaunchShape::new(groups(), workgroup),
                 LaborInputLaunch {
-                    proposals: simulation.work.proposals.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
                     state: simulation.state.buffer_arg(),
                     config: simulation.config.launch(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                     execution,
@@ -272,8 +272,8 @@ impl MarketRound<'_> {
                         state: simulation.state.buffer_arg(),
                         actors: simulation.actors.buffer_arg(),
                         config: simulation.config.launch(),
-                        proposals: simulation.work.proposals.buffer_arg(),
-                        scratch: simulation.work.scratch.buffer_arg(),
+                        proposals: simulation.market.work.proposals.buffer_arg(),
+                        scratch: simulation.market.work.scratch.buffer_arg(),
                         control: simulation.control.buffer_arg(),
                         parameters: self.parameters.launch(),
                     },

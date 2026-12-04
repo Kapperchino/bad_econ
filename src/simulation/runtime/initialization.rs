@@ -1,8 +1,8 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
 use crate::simulation::{
-    Clock, CopyDirection, Device, ExecutionModes, ObservationBuffers, Recovery, Runtimes,
-    Simulation, demography,
+    Clock, CopyDirection, Device, ExecutionModes, MarketWork, ObservationBuffers, Recovery,
+    Runtimes, Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
@@ -146,8 +146,7 @@ impl Simulation {
             actors,
             config,
             spatial,
-            work,
-            searches,
+            market: MarketWork::new(work, searches),
             modes: ExecutionModes::initial(),
             control,
             observation: ObservationBuffers { summary, audit },
@@ -160,8 +159,6 @@ impl Simulation {
                 migrations,
                 enterprise_requests,
             },
-            procurement_profile: None,
-            lanes: Default::default(),
         };
         simulation.snapshot = simulation.observe()?;
         simulation.copy_audited(CopyDirection::Save)?;

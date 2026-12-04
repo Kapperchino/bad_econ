@@ -31,7 +31,9 @@ use enterprise::{management, ownership};
 #[cfg(test)]
 use gpu::tensor;
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
-use market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning};
+use market::{
+    FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketWork, Provisioning,
+};
 use parallel::reduction;
 use registry::RegistryAudit;
 #[cfg(test)]
@@ -43,7 +45,7 @@ use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
-use storage::buffers::{self, DeviceEconomy};
+use storage::buffers::DeviceEconomy;
 use storage::layout::{decode, encode};
 
 #[derive(Clone, Copy, Debug)]
@@ -65,14 +67,11 @@ pub struct Simulation {
     actors: CubeTensor,
     config: economy::configuration::Configuration,
     spatial: CubeTensor,
-    work: buffers::PhaseBuffers,
-    searches: orders::SearchBuffers,
     modes: ExecutionModes,
     control: CubeTensor,
     observation: ObservationBuffers,
     runtimes: Runtimes,
-    procurement_profile: Option<economy::market::search::diagnostics::Procurement>,
-    lanes: market::LaneStore,
+    market: MarketWork,
 }
 
 pub(in crate::simulation) struct Runtimes {

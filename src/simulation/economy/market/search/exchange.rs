@@ -3344,8 +3344,8 @@ pub(in crate::simulation) fn schedule_seller_retries(simulation: &Simulation, co
         ),
         PrepareSellerRetriesInputLaunch {
             config: config.launch(),
-            proposals: simulation.work.proposals.buffer_arg(),
-            scratch: simulation.work.scratch.buffer_arg(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
             control: simulation.control.buffer_arg(),
             retries: count as u32,
         },
@@ -3353,7 +3353,7 @@ pub(in crate::simulation) fn schedule_seller_retries(simulation: &Simulation, co
     orders::prepare_dispatch(
         &simulation.device,
         &simulation.control,
-        &simulation.searches.dispatches,
+        &simulation.market.searches.dispatches,
         config.actors as usize,
     );
 }
@@ -3451,11 +3451,11 @@ pub(in crate::simulation) fn finish(
             state: simulation.state.buffer_arg(),
             actors: simulation.actors.buffer_arg(),
             config: simulation.config.commercial_launch(),
-            proposals: simulation.work.proposals.buffer_arg(),
-            scratch: simulation.work.scratch.buffer_arg(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
             control: simulation.control.buffer_arg(),
             parameters: parameters.launch(),
-            searches: simulation.searches.requests.buffer_arg(),
+            searches: simulation.market.searches.requests.buffer_arg(),
             recovery,
             metrics,
             lanes,

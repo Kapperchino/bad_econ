@@ -307,12 +307,12 @@ impl SearchProbe {
         control[SEARCHES_WORD] = 1;
         device.write(&simulation.control, &control);
         device.write(
-            &simulation.work.proposals,
+            &simulation.market.work.proposals,
             &vec![NO_ACTOR; count * ProposalLayout::WORDS],
         );
         let mut searches = match cache {
-            CacheRefresh::Reset => vec![0; simulation.searches.requests.meta.num_elements()],
-            CacheRefresh::Retain => device.read(&simulation.searches.requests)?,
+            CacheRefresh::Reset => vec![0; simulation.market.searches.requests.meta.num_elements()],
+            CacheRefresh::Retain => device.read(&simulation.market.searches.requests)?,
         };
         searches[..count * 6].fill(0);
         searches[0] = buyer as u32;
@@ -344,9 +344,9 @@ impl SearchProbe {
         searches[2 * count + buyer] = (wanted >> 32) as u32;
         searches[3 * count + buyer] = self.state.get(Field::Cash, buyer) as u32;
         searches[4 * count + buyer] = (self.state.get(Field::Cash, buyer) >> u32::BITS) as u32;
-        device.write(&simulation.searches.requests, &searches);
+        device.write(&simulation.market.searches.requests, &searches);
         device.write(
-            &simulation.searches.successes,
+            &simulation.market.searches.successes,
             &vec![0; orders::search_counts_offset(count) + 2 * orders::search_blocks(count) + 512],
         );
         if matches!(
@@ -361,10 +361,10 @@ impl SearchProbe {
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    searches: simulation.searches.requests.buffer_arg(),
-                    successes: simulation.searches.successes.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    searches: simulation.market.searches.requests.buffer_arg(),
+                    successes: simulation.market.searches.successes.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
@@ -387,10 +387,10 @@ impl SearchProbe {
                             actors: simulation.actors.buffer_arg(),
                             config: simulation.config.launch(),
                             spatial: simulation.spatial.buffer_arg(),
-                            proposals: simulation.work.proposals.buffer_arg(),
-                            searches: simulation.searches.requests.buffer_arg(),
-                            successes: simulation.searches.successes.buffer_arg(),
-                            scratch: simulation.work.scratch.buffer_arg(),
+                            proposals: simulation.market.work.proposals.buffer_arg(),
+                            searches: simulation.market.searches.requests.buffer_arg(),
+                            successes: simulation.market.searches.successes.buffer_arg(),
+                            scratch: simulation.market.work.scratch.buffer_arg(),
                             control: simulation.control.buffer_arg(),
                             parameters: parameters.launch(),
                             status_reset: StatusReset::Full,
@@ -409,10 +409,10 @@ impl SearchProbe {
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    searches: simulation.searches.requests.buffer_arg(),
-                    successes: simulation.searches.successes.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    searches: simulation.market.searches.requests.buffer_arg(),
+                    successes: simulation.market.searches.successes.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
@@ -437,8 +437,8 @@ impl SearchProbe {
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    bundles: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    bundles: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: parameters.launch(),
                     stage: EconomyStage::Propose,
@@ -460,10 +460,10 @@ impl SearchProbe {
                     actors: simulation.actors.buffer_arg(),
                     config: simulation.config.commercial_launch(),
                     spatial: simulation.spatial.buffer_arg(),
-                    proposals: simulation.work.proposals.buffer_arg(),
-                    searches: simulation.searches.requests.buffer_arg(),
-                    successes: simulation.searches.successes.buffer_arg(),
-                    scratch: simulation.work.scratch.buffer_arg(),
+                    proposals: simulation.market.work.proposals.buffer_arg(),
+                    searches: simulation.market.searches.requests.buffer_arg(),
+                    successes: simulation.market.searches.successes.buffer_arg(),
+                    scratch: simulation.market.work.scratch.buffer_arg(),
                     control: simulation.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
@@ -471,7 +471,7 @@ impl SearchProbe {
                 },
             ),
         }
-        let proposals = device.read(&simulation.work.proposals)?;
+        let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
         match proposal[ProposalLayout::ACTOR] {
@@ -500,16 +500,16 @@ impl SearchProbe {
         let simulation = &self.simulation;
         for buffer in [
             &simulation.control,
-            &simulation.searches.requests,
-            &simulation.searches.successes,
+            &simulation.market.searches.requests,
+            &simulation.market.searches.successes,
         ] {
             simulation
                 .device
                 .write(buffer, &vec![0; buffer.meta.num_elements()]);
         }
         simulation.device.write(
-            &simulation.work.scratch,
-            &vec![u32::MAX; simulation.work.scratch.meta.num_elements()],
+            &simulation.market.work.scratch,
+            &vec![u32::MAX; simulation.market.work.scratch.meta.num_elements()],
         );
     }
 
@@ -528,7 +528,7 @@ impl SearchProbe {
         initialization.launch(simulation.market_buffers(), &self.parameters);
         let dispatch = match stage {
             SearchStage::PrepareSelected => orders::dispatch(
-                &simulation.searches.dispatches,
+                &simulation.market.searches.dispatches,
                 orders::PREPARATION_DISPATCH,
                 count.div_ceil(device.workgroup as usize),
             ),
@@ -542,10 +542,10 @@ impl SearchProbe {
                 actors: simulation.actors.buffer_arg(),
                 config: simulation.config.launch(),
                 spatial: simulation.spatial.buffer_arg(),
-                proposals: simulation.work.proposals.buffer_arg(),
-                searches: simulation.searches.requests.buffer_arg(),
-                successes: simulation.searches.successes.buffer_arg(),
-                scratch: simulation.work.scratch.buffer_arg(),
+                proposals: simulation.market.work.proposals.buffer_arg(),
+                searches: simulation.market.searches.requests.buffer_arg(),
+                successes: simulation.market.searches.successes.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
                 control: simulation.control.buffer_arg(),
                 parameters: self.parameters.launch(),
                 status_reset: StatusReset::Active,
@@ -555,17 +555,17 @@ impl SearchProbe {
         orders::prepare_dispatch(
             device,
             &simulation.control,
-            &simulation.searches.dispatches,
+            &simulation.market.searches.dispatches,
             count,
         );
         let control = device.read(&simulation.control)?;
-        let requests = device.read(&simulation.searches.requests)?;
+        let requests = device.read(&simulation.market.searches.requests)?;
         let mut queue = requests[..control[SEARCHES_WORD] as usize].to_vec();
         queue.sort_unstable();
         Ok(PreparedInputs {
             queue,
             payload: requests[count..5 * count].to_vec(),
-            statuses: device.read_range(&simulation.work.scratch, 4 * count, count)?,
+            statuses: device.read_range(&simulation.market.work.scratch, 4 * count, count)?,
             faults: control[crate::simulation::storage::flags::FAULT_WORD],
         })
     }

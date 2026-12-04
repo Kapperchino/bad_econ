@@ -245,7 +245,7 @@ fn closing_probe_caps_competing_buyers_and_distinguishes_unaffordable_stock_on_g
             requests[actors + buyer] = 20;
             requests[3 * actors + buyer] = 5_000;
         }
-        device.write(&sim.searches.requests, &requests);
+        device.write(&sim.market.searches.requests, &requests);
         device.write(
             &crate::simulation::gpu::tensor::word_slice(&sim.control, SEARCHES_WORD, 1),
             &[2],
@@ -636,7 +636,7 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
         &[40, 0, 25, 0]
     );
     let missing = simulation.device.read_range(
-        &simulation.work.feedback,
+        &simulation.market.work.feedback,
         CONTROL_WORDS + seller * TICK_WORDS,
         2,
     )?;
@@ -798,8 +798,8 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         let flow = row(seller) + SUPPLIER_FLOW + (good as usize - 1) * FLOW_WORDS;
         state.commercial_history[flow..flow + FLOW_WORDS].copy_from_slice(&[0, 200, 0, 100, 0]);
         let sim = Simulation::from_state(scenario.clone(), state, device.clone())?;
-        device.write(&sim.searches.requests, &[buyer as u32]);
-        let requests = &sim.searches.requests;
+        device.write(&sim.market.searches.requests, &[buyer as u32]);
+        let requests = &sim.market.searches.requests;
         let put = |col, value| {
             device.write(
                 &crate::simulation::gpu::tensor::word_slice(
@@ -929,7 +929,7 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
             EconomyStage::Local,
             parameters.count as usize,
             &parameters,
-            &simulation.work.proposals,
+            &simulation.market.work.proposals,
         );
         let state = simulation.download()?;
         assert_eq!(
@@ -1094,10 +1094,10 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
             actors: simulation.actors.buffer_arg(),
             config: config.commercial_launch(),
             spatial: simulation.spatial.buffer_arg(),
-            proposals: simulation.work.proposals.buffer_arg(),
-            searches: simulation.searches.requests.buffer_arg(),
-            successes: simulation.searches.successes.buffer_arg(),
-            scratch: simulation.work.scratch.buffer_arg(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            searches: simulation.market.searches.requests.buffer_arg(),
+            successes: simulation.market.searches.successes.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
             control: simulation.control.buffer_arg(),
             parameters: parameters.launch(),
             status_reset: StatusReset::Active,
@@ -1197,11 +1197,14 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
     for heavy in 0..buyers.len() {
         for order in [buyers, [buyers[2], buyers[1], buyers[0]]] {
             profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
-            device.write(&simulation.searches.requests, &order.map(|id| id as u32));
+            device.write(
+                &simulation.market.searches.requests,
+                &order.map(|id| id as u32),
+            );
             for (index, id) in buyers.into_iter().enumerate() {
                 device.write(
                     &word_slice(
-                        &simulation.searches.requests,
+                        &simulation.market.searches.requests,
                         config.actors as usize + id,
                         1,
                     ),
@@ -1262,10 +1265,10 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
             &[value],
         )
     };
-    device.write(&simulation.searches.requests, &buyers);
+    device.write(&simulation.market.searches.requests, &buyers);
     device.write(&word_slice(&simulation.control, SEARCHES_WORD, 1), &[3]);
     device.write(
-        &simulation.work.proposals,
+        &simulation.market.work.proposals,
         &vec![NO_ACTOR; config.actors as usize * ProposalLayout::WORDS],
     );
     for (index, buyer) in buyers.into_iter().enumerate() {
@@ -1463,7 +1466,7 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
         proposal[ProposalLayout::QUANTITY_LOW] = 2;
         device.write(
             &word_slice(
-                &simulation.work.proposals,
+                &simulation.market.work.proposals,
                 buyer * ProposalLayout::WORDS,
                 ProposalLayout::WORDS,
             ),
@@ -1482,7 +1485,7 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
                 state: simulation.state.buffer_arg(),
                 actors: simulation.actors.buffer_arg(),
                 config: config.launch(),
-                proposals: simulation.work.proposals.buffer_arg(),
+                proposals: simulation.market.work.proposals.buffer_arg(),
                 control: simulation.control.buffer_arg(),
                 parameters: parameters.launch(),
                 buyer: buyer as u32,

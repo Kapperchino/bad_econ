@@ -364,7 +364,13 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
             SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(good), suppliers)?;
         let count = probe.state.actors.len();
         assert_eq!(
-            probe.simulation.searches.requests.meta.num_elements(),
+            probe
+                .simulation
+                .market
+                .searches
+                .requests
+                .meta
+                .num_elements(),
             count * fields
         );
         probe.state.set(Field::inventory(good), 0, 0);
@@ -382,7 +388,7 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
                 probe.outcome_with_cache(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain)?;
             assert_eq!(actual, expected);
             let header = probe.simulation.device.read_range(
-                &probe.simulation.searches.requests,
+                &probe.simulation.market.searches.requests,
                 14 * count,
                 1,
             )?[0];
@@ -480,7 +486,7 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
                     "{suppliers}, {ties:?}, {cash}, {rotation}"
                 );
                 let header = probe.simulation.device.read_range(
-                    &probe.simulation.searches.requests,
+                    &probe.simulation.market.searches.requests,
                     14 * count,
                     1,
                 )?[0];
@@ -581,7 +587,7 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
         let requests = probe
             .simulation
             .device
-            .read(&probe.simulation.searches.requests)?;
+            .read(&probe.simulation.market.searches.requests)?;
         assert_eq!(requests[14 * count] & 0xffff, stocks.captured);
         if stocks.reachable > 0 {
             assert_eq!(actual.proposal[ProposalLayout::ACTOR], 1);

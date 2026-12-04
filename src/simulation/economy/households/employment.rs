@@ -424,7 +424,7 @@ mod tests {
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
-            &sim.work.proposals,
+            &sim.market.work.proposals,
         );
         sim.fault_check()?;
         let mut stressed = sim.download()?;
@@ -439,7 +439,7 @@ mod tests {
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
-            &restored.work.proposals,
+            &restored.market.work.proposals,
         );
         restored.fault_check()?;
         let recovered = restored.download()?;
@@ -592,7 +592,12 @@ mod tests {
                         params
                     }
                 };
-                sim.economy(EconomyStage::Local, rows, &params, &sim.work.proposals);
+                sim.economy(
+                    EconomyStage::Local,
+                    rows,
+                    &params,
+                    &sim.market.work.proposals,
+                );
                 sim.fault_check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(

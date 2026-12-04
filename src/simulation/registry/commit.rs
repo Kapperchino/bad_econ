@@ -187,7 +187,7 @@ impl Simulation {
                 &self.device,
                 births,
                 self.metadata.next_identity,
-                &self.work.scratch,
+                &self.market.work.scratch,
             ),
         };
         #[cfg(not(test))]
@@ -195,7 +195,7 @@ impl Simulation {
             &self.device,
             births,
             self.metadata.next_identity,
-            &self.work.scratch,
+            &self.market.work.scratch,
         );
         grown
     }
@@ -204,13 +204,13 @@ impl Simulation {
         let records = registry::records::RecordBuffers {
             requests: &self.runtimes.enterprise_requests,
             births: self.runtimes.demography.birth_buffer(),
-            scratch: &self.work.scratch,
+            scratch: &self.market.work.scratch,
         };
         enterprise::propose(self.gpu(), &self.spatial, records, self.clock.day as u32);
         let pending = registry::records::PendingRecords::read(
             &self.device,
             records,
-            &self.searches.requests,
+            &self.market.searches.requests,
         )?;
         #[cfg(test)]
         let pending = match self.modes.registry_execution {

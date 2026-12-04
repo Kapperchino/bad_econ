@@ -405,11 +405,11 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
             let expected_proposals = probe
                 .simulation
                 .device
-                .read(&probe.simulation.work.proposals)?;
+                .read(&probe.simulation.market.work.proposals)?;
             let expected_successes = probe
                 .simulation
                 .device
-                .read(&probe.simulation.searches.successes)?;
+                .read(&probe.simulation.market.searches.successes)?;
             for workgroup in [32, 64, 128, 256] {
                 probe.simulation.device.workgroup = workgroup;
                 assert_eq!(
@@ -421,7 +421,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                     probe
                         .simulation
                         .device
-                        .read(&probe.simulation.work.proposals)?,
+                        .read(&probe.simulation.market.work.proposals)?,
                     expected_proposals,
                     "{good:?}, {case:?}, workgroup {workgroup}, proposals",
                 );
@@ -429,7 +429,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                     probe
                         .simulation
                         .device
-                        .read(&probe.simulation.searches.successes)?,
+                        .read(&probe.simulation.market.searches.successes)?,
                     expected_successes,
                     "{good:?}, {case:?}, workgroup {workgroup}, successes",
                 );
@@ -607,8 +607,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 device.read(&full.state)?,
                 "{orders:?}, round {round}"
             );
-            let expected_feedback = device.read(&full.work.feedback)?;
-            let actual_feedback = device.read(&filtered.work.feedback)?;
+            let expected_feedback = device.read(&full.market.work.feedback)?;
+            let actual_feedback = device.read(&filtered.market.work.feedback)?;
             assert_eq!(
                 actual_feedback[crate::simulation::storage::flags::FAULT_WORD],
                 expected_feedback[crate::simulation::storage::flags::FAULT_WORD]

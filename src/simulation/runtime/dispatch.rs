@@ -100,8 +100,8 @@ impl Simulation {
         EconomyBuffers {
             economy: self.gpu(),
             spatial: &self.spatial,
-            proposals: &self.work.proposals,
-            events: &self.work.scratch,
+            proposals: &self.market.work.proposals,
+            events: &self.market.work.scratch,
             control: &self.control,
         }
     }
@@ -115,7 +115,7 @@ impl Simulation {
     ) {
         EconomyBuffers {
             proposals: output,
-            events: &self.work.events,
+            events: &self.market.work.events,
             ..self.market_buffers()
         }
         .run(entry, count, parameters);
@@ -128,12 +128,12 @@ impl Simulation {
         parameters: &EconomyParameters,
     ) {
         let spatial = match stage {
-            EconomyStage::RecordFeedback => &self.searches.requests,
+            EconomyStage::RecordFeedback => &self.market.searches.requests,
             _ => &self.spatial,
         };
         let buffers = EconomyBuffers {
             spatial,
-            control: &self.work.feedback,
+            control: &self.market.work.feedback,
             ..self.market_buffers()
         };
         match (

@@ -74,7 +74,7 @@ impl ReferenceRound {
             buffers.run(IndexCount, self.count, &parameters);
             parallel::scan(
                 &simulation.device,
-                &simulation.work.scratch,
+                &simulation.market.work.scratch,
                 self.count,
                 self.count.div_ceil(workgroup),
             );
@@ -90,12 +90,17 @@ impl ReferenceRound {
                 );
             }
         }
-        simulation.economy(Propose, self.count, &parameters, &simulation.work.proposals);
+        simulation.economy(
+            Propose,
+            self.count,
+            &parameters,
+            &simulation.market.work.proposals,
+        );
         simulation.economy(
             MarketActivity,
             self.count,
             &parameters,
-            &simulation.work.proposals,
+            &simulation.market.work.proposals,
         );
         let activity = simulation.read_market_control()?;
         FaultFlags::new(activity.faults)?.into_result()?;
@@ -177,7 +182,7 @@ impl ReferenceRound {
             evidence.events += result.events;
             if let (Trace::Record, 1..) = (self.trace, result.events) {
                 let codes = simulation.device.read_range(
-                    &simulation.work.scratch,
+                    &simulation.market.work.scratch,
                     result.status_start,
                     batch.count,
                 )?;
@@ -203,7 +208,7 @@ impl ReferenceRound {
             Construct,
             batch.count,
             &parameters,
-            &simulation.work.proposals,
+            &simulation.market.work.proposals,
         );
         simulation.fault_check()?;
         let result = match simulation.read_market_control()?.phase_data {
@@ -217,10 +222,10 @@ impl ReferenceRound {
                 &simulation.device,
                 SchedulerBuffers {
                     state: &simulation.state,
-                    events: &simulation.work.events,
-                    scratch: &simulation.work.scratch,
+                    events: &simulation.market.work.events,
+                    scratch: &simulation.market.work.scratch,
                     control: &simulation.control,
-                    links: &simulation.work.links,
+                    links: &simulation.market.work.links,
                 },
                 batch.count,
                 self.trace,

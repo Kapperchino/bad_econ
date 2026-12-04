@@ -454,17 +454,17 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
     let mut control = vec![0; simulation.control.meta.num_elements()];
     control[SEARCHES_WORD] = buyers as u32;
     device.write(&simulation.control, &control);
-    let mut requests = vec![0; simulation.searches.requests.meta.num_elements()];
+    let mut requests = vec![0; simulation.market.searches.requests.meta.num_elements()];
     for buyer in 1..=buyers {
         requests[buyer - 1] = buyer as u32;
         requests[count + buyer] = count as u32;
         requests[3 * count + buyer] = 100_000;
     }
-    device.write(&simulation.searches.requests, &requests);
+    device.write(&simulation.market.searches.requests, &requests);
     let empty = vec![NO_ACTOR; count * ProposalLayout::WORDS];
     let search = |groups, scan| -> Result<Vec<u32>> {
-        device.write(&simulation.work.proposals, &empty);
-        device.clear(&simulation.searches.successes);
+        device.write(&simulation.market.work.proposals, &empty);
+        device.clear(&simulation.market.searches.successes);
         MarketSearch::launch(
             device,
             LaunchShape::new(CubeCount::Static(groups, 1, 1), CubeDim::new_1d(32)),
@@ -473,10 +473,10 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
                 actors: simulation.actors.buffer_arg(),
                 config: simulation.config.commercial_launch(),
                 spatial: simulation.spatial.buffer_arg(),
-                proposals: simulation.work.proposals.buffer_arg(),
-                searches: simulation.searches.requests.buffer_arg(),
-                successes: simulation.searches.successes.buffer_arg(),
-                scratch: simulation.work.scratch.buffer_arg(),
+                proposals: simulation.market.work.proposals.buffer_arg(),
+                searches: simulation.market.searches.requests.buffer_arg(),
+                successes: simulation.market.searches.successes.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
                 control: simulation.control.buffer_arg(),
                 parameters: EconomyParameters {
                     scan,
@@ -488,7 +488,7 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             },
         );
         device.read_range(
-            &simulation.work.proposals,
+            &simulation.market.work.proposals,
             ProposalLayout::WORDS,
             buyers * ProposalLayout::WORDS,
         )
