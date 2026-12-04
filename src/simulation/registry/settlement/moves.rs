@@ -16,6 +16,7 @@ use crate::simulation::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 word_layout!(
@@ -68,9 +69,9 @@ impl IndependentMoves {
                 let target = record.request.target() as u32;
                 let receiver = accounts.entry(target).or_default();
                 receiver.actor = target;
-                match record.actor < target {
-                    true => receiver.earlier += 1,
-                    false => receiver.later += 1,
+                match record.actor.cmp(&target) {
+                    Ordering::Less => receiver.earlier += 1,
+                    Ordering::Equal | Ordering::Greater => receiver.later += 1,
                 }
             }
         }

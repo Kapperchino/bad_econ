@@ -502,9 +502,13 @@ impl Configuration {
         firms: usize,
         households: usize,
     ) -> usize {
-        match networks.is_disabled() {
-            true => 0,
-            false => PortfolioLayout { firms }.words(households),
+        match networks {
+            crate::domain::enterprise::CommercialNetworks::Disabled => 0,
+            crate::domain::enterprise::CommercialNetworks::Relationships
+            | crate::domain::enterprise::CommercialNetworks::Information
+            | crate::domain::enterprise::CommercialNetworks::Enabled => {
+                PortfolioLayout { firms }.words(households)
+            }
         }
     }
 

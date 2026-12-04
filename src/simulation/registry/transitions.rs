@@ -78,21 +78,15 @@ impl SettlementRuntimes {
     ) -> Result<Self> {
         let mut staged = None;
         let mut metadata = || simulation.metadata.clone();
-        let management = match batch.owners.is_empty() {
-            false => {
-                let actors = plan
-                    .actors
-                    .get_or_insert_with(|| simulation.metadata.actors.clone());
-                batch.update_owners(actors);
-                let state = staged.get_or_insert_with(&mut metadata);
-                state.actors.clone_from(actors);
-                Some(management::EnterpriseManagement::new(
-                    &simulation.device,
-                    state,
-                ))
-            }
-            true => None,
-        };
+        let management = (!batch.owners.is_empty()).then(|| {
+            let actors = plan
+                .actors
+                .get_or_insert_with(|| simulation.metadata.actors.clone());
+            batch.update_owners(actors);
+            let state = staged.get_or_insert_with(&mut metadata);
+            state.actors.clone_from(actors);
+            management::EnterpriseManagement::new(&simulation.device, state)
+        });
         let ownership = batch
             .ownership
             .as_ref()

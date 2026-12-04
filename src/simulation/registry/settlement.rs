@@ -56,11 +56,9 @@ impl SettlementBatch {
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Option<Self>> {
-        match Self::required(requests) {
-            false => Ok(None),
-            true => Self::prepare(device, scenario, metadata, state, requests, day, migrations)
-                .map(Some),
-        }
+        Self::required(requests)
+            .then(|| Self::prepare(device, scenario, metadata, state, requests, day, migrations))
+            .transpose()
     }
 
     fn prepare(

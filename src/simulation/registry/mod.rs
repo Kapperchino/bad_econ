@@ -138,9 +138,8 @@ impl RegistryPlan {
             Some(RequestKind::Expand) => record.request.payload() > 0,
             _ => false,
         });
-        match supported {
-            false => Ok(None),
-            true => {
+        supported
+            .then(|| -> Result<Self> {
                 let initial = PlannedRegistry {
                     migrations: migrations.clone(),
                     actors: requests
@@ -169,7 +168,7 @@ impl RegistryPlan {
                     (_, true) => RegistryTransition::Capacity(planned.capacity),
                     _ => RegistryTransition::Unchanged,
                 };
-                Ok(Some(Self {
+                Ok(Self {
                     transition,
                     actors: planned.actors,
                     changes: requests
@@ -187,9 +186,9 @@ impl RegistryPlan {
                         })
                         .collect(),
                     migrations: planned.migrations,
-                }))
-            }
-        }
+                })
+            })
+            .transpose()
     }
 }
 

@@ -13,8 +13,22 @@ use crate::{
 };
 use anyhow::Result;
 
+#[derive(Clone, Copy)]
+enum StateStride {
+    Retained(usize),
+    Grown(usize),
+}
+
+impl StateStride {
+    fn rows(self) -> usize {
+        match self {
+            Self::Retained(rows) | Self::Grown(rows) => rows,
+        }
+    }
+}
+
 struct EntryAllocation {
-    stride: usize,
+    stride: StateStride,
 }
 
 impl EntryAllocation {
@@ -29,17 +43,17 @@ impl EntryAllocation {
             ((words + simulation.audited.additional_words(words)) * WORD_BYTES) as u64
         };
         let stride = match count > previous_stride {
-            true => registry::entries::registry_stride(
+            true => StateStride::Grown(registry::entries::registry_stride(
                 scenario,
                 actors,
                 device.headroom(state_bytes(count) + actor_bytes)?,
-            ),
-            false => previous_stride,
+            )),
+            false => StateStride::Retained(previous_stride),
         };
         let additional = actor_bytes
-            + match stride == previous_stride {
-                true => 0,
-                false => state_bytes(stride),
+            + match stride {
+                StateStride::Retained(_) => 0,
+                StateStride::Grown(rows) => state_bytes(rows),
             };
         device.admit("registry growth", additional)?;
         Ok(Self { stride })
@@ -77,7 +91,7 @@ impl Simulation {
         let ring_indices = batch.indices().clone();
         let count = batch.metadata.actors.len();
         let allocation = EntryAllocation::new(self, &batch.metadata.actors)?;
-        let stride = allocation.stride;
+        let stride = allocation.stride.rows();
         let state = batch.grow(&self.device, &self.state, self.scenario.fields(), stride);
         checkpoint("GrowState");
         let mut settlement = registry::settlement::SettlementBatch::new(
@@ -164,10 +178,10 @@ impl Simulation {
             0 => self.demography.clone(),
             _ => self.grow_births(births)?,
         };
-        match batch.formations.is_empty() {
-            true => demography.extend_firms(&self.device, count),
-            false => {
-                demography = demography.form_households(&self.device, &batch.formations, count)?;
+        match batch.formations.as_slice() {
+            [] => demography.extend_firms(&self.device, count),
+            formations => {
+                demography = demography.form_households(&self.device, formations, count)?;
             }
         }
         checkpoint("Demography");
@@ -199,11 +213,11 @@ impl Simulation {
             audited: self
                 .audited
                 .extended(&self.device, stride * self.scenario.fields() * TICK_WORDS),
-            snapshot_copy: match stride == self.config.state_stride as usize {
-                true => self.snapshot_copy.clone(),
-                false => tensor::SnapshotCopy::new(
+            snapshot_copy: match allocation.stride {
+                StateStride::Retained(_) => self.snapshot_copy.clone(),
+                StateStride::Grown(rows) => tensor::SnapshotCopy::new(
                     &self.device,
-                    stride * self.scenario.fields() * TICK_WORDS,
+                    rows * self.scenario.fields() * TICK_WORDS,
                 ),
             },
             actors,

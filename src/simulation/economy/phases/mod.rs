@@ -429,20 +429,24 @@ impl<'a> ActorDay<'a> {
                     Feature::Enabled => (work + home + research) / workers,
                     Feature::Disabled => work + research,
                 };
-                if comptime!(config.household_policy == Feature::Enabled) {
-                    fatigue = KernelFatigue {
-                        fatigue: previous_fatigue,
-                        response: config.fatigue_response,
-                        exertion_minutes: exertion,
-                        rest_minutes: config.rest_minutes,
+                match comptime!((config.household_policy, config.cohorts)) {
+                    (Feature::Enabled, _) => {
+                        fatigue = KernelFatigue {
+                            fatigue: previous_fatigue,
+                            response: config.fatigue_response,
+                            exertion_minutes: exertion,
+                            rest_minutes: config.rest_minutes,
+                        }
+                        .next_fatigue();
                     }
-                    .next_fatigue();
-                } else if comptime!(config.cohorts == Feature::Enabled) {
-                    let tired = previous_fatigue + exertion * config.work_fatigue / 480;
-                    fatigue = min(
-                        max(tired, config.rest_recovery) - config.rest_recovery,
-                        POLICY_SCALE,
-                    );
+                    (Feature::Disabled, Feature::Enabled) => {
+                        let tired = previous_fatigue + exertion * config.work_fatigue / 480;
+                        fatigue = min(
+                            max(tired, config.rest_recovery) - config.rest_recovery,
+                            POLICY_SCALE,
+                        );
+                    }
+                    (Feature::Disabled, Feature::Disabled) => {}
                 }
                 economy.ledger.set_number(Field::Fatigue, id, fatigue);
             }
