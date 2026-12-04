@@ -104,12 +104,9 @@ impl Buffers {
         match self.capacity(actors, regions) {
             BufferCapacity::Sufficient { actors: capacity } => {
                 let required_claim_words = Self::claim_words(self.claim_capacity, actors + regions);
-                let claims = match required_claim_words <= self.claims.meta.num_elements() {
-                    true => self.claims.clone(),
-                    false => {
-                        device.empty(Self::claim_words(self.claim_capacity, capacity + regions))
-                    }
-                };
+                let claims = retained(&self.claims, required_claim_words).unwrap_or_else(|| {
+                    device.empty(Self::claim_words(self.claim_capacity, capacity + regions))
+                });
                 Self {
                     sorting: self.sorting,
                     resources: self.resources.clone(),

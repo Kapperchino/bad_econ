@@ -11,6 +11,10 @@ use burn_wgpu::CubeTensor;
 #[cfg(test)]
 mod tests;
 
+fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
+    (tensor.meta.num_elements() >= words).then(|| tensor.clone())
+}
+
 pub(in crate::simulation) mod settlement;
 
 const UNREACHABLE: u32 = u32::MAX / 4;

@@ -344,12 +344,8 @@ impl Network {
                 scenario,
                 CompanyRecords::new(scenario, state),
             ),
-            access: match self.access.meta.num_elements()
-                >= state.actors.len() * StationAccess::WORDS * 2
-            {
-                true => self.access.clone(),
-                false => Self::station_access(device, state.actors.len()),
-            },
+            access: retained(&self.access, state.actors.len() * StationAccess::WORDS * 2)
+                .unwrap_or_else(|| Self::station_access(device, state.actors.len())),
             freight: self.freight.updated(
                 device,
                 freight_actors(self.topology.company_count as usize, state.actors.len()),
