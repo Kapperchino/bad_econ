@@ -213,7 +213,9 @@ impl KernelRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{
+        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
+    };
 
     #[test]
     fn request_words_round_trip_kind_payload_and_targets() {
@@ -261,20 +263,29 @@ mod tests {
         assert!(!RequestWord::new(RequestKind::Produce, Good::COUNT as u32 + 1).produces_good());
     }
 
-    #[cube(launch)]
-    fn encode_requests(rows: &[u32], output: &mut [u32]) {
-        let row = rows[ABSOLUTE_POS];
-        let base = ABSOLUTE_POS * 8;
-        output[base] = KernelRequest::targeting(RequestKind::Invest, row).bits();
-        output[base + 1] = KernelRequest::new(RequestKind::Expand, row).bits();
-        output[base + 2] = KernelRequest::bare(RequestKind::Close).bits();
-        output[base + 3] = KernelRequest::household(HouseholdSplit::SeparateOwner).bits();
-        let decoded = KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
-        output[base + 4] = decoded.kind();
-        output[base + 5] = decoded.payload();
-        output[base + 6] = decoded.target();
-        output[base + 7] = u32::cast_from(decoded.is(RequestKind::Move))
-            + 2 * u32::cast_from(decoded.is(RequestKind::Arrive));
+    struct RequestProbe;
+
+    #[cube]
+    impl Kernel for RequestProbe {
+        type Input = ProbeBuffers;
+
+        fn execute(mut probe: ProbeBuffers) {
+            let rows: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let row = rows[ABSOLUTE_POS];
+            let base = ABSOLUTE_POS * 8;
+            output[base] = KernelRequest::targeting(RequestKind::Invest, row).bits();
+            output[base + 1] = KernelRequest::new(RequestKind::Expand, row).bits();
+            output[base + 2] = KernelRequest::bare(RequestKind::Close).bits();
+            output[base + 3] = KernelRequest::household(HouseholdSplit::SeparateOwner).bits();
+            let decoded =
+                KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
+            output[base + 4] = decoded.kind();
+            output[base + 5] = decoded.payload();
+            output[base + 6] = decoded.target();
+            output[base + 7] = u32::cast_from(decoded.is(RequestKind::Move))
+                + 2 * u32::cast_from(decoded.is(RequestKind::Arrive));
+        }
     }
 
     #[test]
@@ -283,12 +294,16 @@ mod tests {
         let rows = [0u32, 1, 63, 0x00ff_fffe];
         let input = device.tensor(&rows);
         let output = device.empty(rows.len() * 8);
-        encode_requests::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(rows.len() as u32),
-            input.buffer_arg(),
-            output.buffer_arg(),
+        RequestProbe::launch(
+            &device,
+            LaunchShape::new(
+                CubeCount::Static(1, 1, 1),
+                CubeDim::new_1d(rows.len() as u32),
+            ),
+            ProbeBuffersLaunch {
+                input: input.buffer_arg(),
+                output: output.buffer_arg(),
+            },
         );
         let expected = rows
             .iter()

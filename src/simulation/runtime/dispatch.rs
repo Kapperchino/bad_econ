@@ -1,5 +1,6 @@
 use crate::domain::{Good, Market, Phase};
 use crate::simulation::capabilities::Backend;
+use crate::simulation::system::{LaunchShape, System};
 use crate::simulation::{
     DeviceEconomy, Simulation,
     economy::{
@@ -139,10 +140,9 @@ impl Simulation {
         ) {
             (EconomyStage::RecordFeedback, Discovery::Indexed, Backend::Metal, 4096..) => {
                 let groups = count.div_ceil(self.device.workgroup as usize).min(256);
-                crate::simulation::economy::feedback_blocks::launch(
-                    &self.device.client,
-                    cubecl::CubeCount::Static(groups as u32, 1, 1),
-                    cubecl::CubeDim::new_1d(self.device.workgroup),
+                crate::simulation::economy::FeedbackBlocks::launch(
+                    &self.device,
+                    LaunchShape::groups(&self.device, groups as u32),
                     buffers.launch_input(stage, parameters),
                 );
             }

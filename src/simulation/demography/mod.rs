@@ -862,18 +862,18 @@ impl DemographyRuntime {
             self.births.clone(),
             PersonSnapshot::Dirty,
         );
-        let cube_count = device.count(births.len());
-        kernels::original_grow::launch(
-            &device.client,
-            cube_count,
-            CubeDim::new_1d(device.workgroup),
-            self.people.buffer_arg(),
-            grown.people.buffer_arg(),
-            self.ranges.buffer_arg(),
-            grown.ranges.buffer_arg(),
-            self.births.buffer_arg(),
-            next_identity as u32,
-            (next_identity >> 32) as u32,
+        kernels::OriginalGrowth::launch_elements(
+            device,
+            births.len(),
+            kernels::OriginalGrowthInputLaunch {
+                source: self.people.buffer_arg(),
+                target: grown.people.buffer_arg(),
+                old_ranges: self.ranges.buffer_arg(),
+                new_ranges: grown.ranges.buffer_arg(),
+                births: self.births.buffer_arg(),
+                next_low: next_identity as u32,
+                next_high: (next_identity >> 32) as u32,
+            },
         );
         device.admit("person registry allocation", 0)?;
         Ok(grown)

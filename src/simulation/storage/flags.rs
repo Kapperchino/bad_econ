@@ -367,46 +367,61 @@ impl KernelEventStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
     use crate::simulation::{
         Device,
-        gpu::{control::ControlWords, device::TEST_WORKGROUP},
+        gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
+        system::{AsBufferArg, Kernel, LaunchShape, System},
     };
 
-    #[cube(launch)]
-    fn concurrent_flags(control: &[Atomic<u32>]) {
-        let id = ABSOLUTE_POS as u32;
-        match id % 10 {
-            0 => KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control),
-            1 => KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control),
-            2 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control),
-            3 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_MISMATCH)).record(control),
-            4 => KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control),
-            5 => KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(control),
-            6 => KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control),
-            7 => KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(control),
-            8 => KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control),
-            _ => KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control),
-        }
-        match id % 2 {
-            0 => {
-                record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
+    #[derive(CubeType, CubeLaunch)]
+    struct FlagInput {
+        control: Box<[Atomic<u32>]>,
+    }
+
+    struct ConcurrentFlags;
+
+    #[cube]
+    impl Kernel for ConcurrentFlags {
+        type Input = FlagInput;
+
+        fn execute(input: FlagInput) {
+            let control: &[Atomic<u32>] = &input.control;
+            let id = ABSOLUTE_POS as u32;
+            match id % 10 {
+                0 => KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control),
+                1 => KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control),
+                2 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_UNDERFLOW)).record(control),
+                3 => KernelFaults::new(comptime!(FaultFlags::TRANSIT_MISMATCH)).record(control),
+                4 => {
+                    KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control)
+                }
+                5 => KernelFaults::new(comptime!(FaultFlags::DEMAND_OVERFLOW)).record(control),
+                6 => KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control),
+                7 => KernelFaults::new(comptime!(FaultFlags::RESEARCH_MISMATCH)).record(control),
+                8 => KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control),
+                _ => KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control),
             }
-            _ => {
-                record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
+            match id % 2 {
+                0 => {
+                    record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
+                }
+                _ => {
+                    record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
+                }
             }
         }
     }
 
     fn check_atomic_flags(device: Device) -> Result<()> {
-        let control = device.tensor(bytemuck::cast_slice(&[ControlLayout::zeroed()]));
-        concurrent_flags::launch(
-            &device.client,
-            CubeCount::Static(8, 1, 1),
-            CubeDim::new_1d(TEST_WORKGROUP),
-            control.buffer_arg(),
+        let control = ControlBuffer::new(&device);
+        ConcurrentFlags::launch(
+            &device,
+            LaunchShape::new(CubeCount::Static(8, 1, 1), CubeDim::new_1d(TEST_WORKGROUP)),
+            FlagInputLaunch {
+                control: control.tensor().buffer_arg(),
+            },
         );
-        let result = ControlWords::from(device.read(&control)?).scheduler()?;
+        let result = control.read(&device)?.scheduler()?;
         assert_eq!(result.faults, FaultFlags::all());
         assert_eq!(result.dependencies, BitFlags::all());
         assert_eq!(result.progress, 0);

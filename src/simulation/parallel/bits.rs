@@ -45,27 +45,37 @@ impl SetBits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{
+        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
+    };
 
-    #[cube(launch)]
-    fn probe_bits(input: &[u32], output: &mut [u32]) {
-        let index = ABSOLUTE_POS;
-        if index < input.len() {
-            let value = input[index];
-            let base = index * 5;
-            output[base] = next_power_of_two(value);
-            let key = pack_pair(value, index as u32);
-            output[base + 1] = pair_high(key);
-            output[base + 2] = pair_low(key);
-            let mut bits = SetBits::new(value);
-            let mut sum = 0u32;
-            let mut count = 0u32;
-            while bits.any() {
-                sum += bits.next();
-                count += 1;
+    struct BitsProbe;
+
+    #[cube]
+    impl Kernel for BitsProbe {
+        type Input = ProbeBuffers;
+
+        fn execute(mut probe: ProbeBuffers) {
+            let input: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let index = ABSOLUTE_POS;
+            if index < input.len() {
+                let value = input[index];
+                let base = index * 5;
+                output[base] = next_power_of_two(value);
+                let key = pack_pair(value, index as u32);
+                output[base + 1] = pair_high(key);
+                output[base + 2] = pair_low(key);
+                let mut bits = SetBits::new(value);
+                let mut sum = 0u32;
+                let mut count = 0u32;
+                while bits.any() {
+                    sum += bits.next();
+                    count += 1;
+                }
+                output[base + 3] = sum;
+                output[base + 4] = count;
             }
-            output[base + 3] = sum;
-            output[base + 4] = count;
         }
     }
 
@@ -74,12 +84,16 @@ mod tests {
         let device = crate::simulation::tests::device(64)?;
         let values = [0u32, 1, 2, 3, 5, 64, 65, 0x8000_0000, 0x0f0f_0f0f];
         let output = device.empty(values.len() * 5);
-        probe_bits::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(values.len() as u32),
-            device.tensor(&values).into_buffer_arg(),
-            output.buffer_arg(),
+        BitsProbe::launch(
+            &device,
+            LaunchShape::new(
+                CubeCount::Static(1, 1, 1),
+                CubeDim::new_1d(values.len() as u32),
+            ),
+            ProbeBuffersLaunch {
+                input: device.tensor(&values).into_buffer_arg(),
+                output: output.buffer_arg(),
+            },
         );
         let expected = values
             .iter()

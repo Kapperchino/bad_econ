@@ -24,6 +24,9 @@ use crate::{
 };
 use cubecl::prelude::*;
 
+#[cfg(test)]
+use crate::simulation::system::Kernel;
+
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AgeBand {
@@ -764,53 +767,71 @@ impl DemographyInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{
+        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
+    };
     use anyhow::Result;
 
-    #[cube(launch)]
-    fn probe(input: &[u32], output: &mut [u32]) {
-        let index = ABSOLUTE_POS;
-        if index * 8 < input.len() {
-            let base = index * 8;
-            let risk = OccupationalExposure {
-                minutes: input[base + 1],
-                condition: input[base + 2],
-                safety: input[base + 3],
-                fatigue: input[base + 4],
-                method: input[base + 5],
+    struct RiskProbe;
+
+    #[cube]
+    impl Kernel for RiskProbe {
+        type Input = ProbeBuffers;
+
+        fn execute(mut probe: ProbeBuffers) {
+            let input: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let index = ABSOLUTE_POS;
+            if index * 8 < input.len() {
+                let base = index * 8;
+                let risk = OccupationalExposure {
+                    minutes: input[base + 1],
+                    condition: input[base + 2],
+                    safety: input[base + 3],
+                    fatigue: input[base + 4],
+                    method: input[base + 5],
+                }
+                .risk(input[base], 144_000);
+                let draw = probability_draw(
+                    (input[base + 6] >> 8) as f32 / 16777216.0,
+                    (input[base + 7] >> 8) as f32 / 16777216.0,
+                );
+                let daily = rate(input[base]);
+                output[index * 6] = risk.extract(0usize);
+                output[index * 6 + 1] = risk.extract(1usize);
+                output[index * 6 + 2] = draw.extract(0usize);
+                output[index * 6 + 3] = draw.extract(1usize);
+                output[index * 6 + 4] = daily.extract(0usize);
+                output[index * 6 + 5] = daily.extract(1usize);
             }
-            .risk(input[base], 144_000);
-            let draw = probability_draw(
-                (input[base + 6] >> 8) as f32 / 16777216.0,
-                (input[base + 7] >> 8) as f32 / 16777216.0,
-            );
-            let daily = rate(input[base]);
-            output[index * 6] = risk.extract(0usize);
-            output[index * 6 + 1] = risk.extract(1usize);
-            output[index * 6 + 2] = draw.extract(0usize);
-            output[index * 6 + 3] = draw.extract(1usize);
-            output[index * 6 + 4] = daily.extract(0usize);
-            output[index * 6 + 5] = daily.extract(1usize);
         }
     }
 
-    #[cube(launch)]
-    fn famine_probe(input: &[u32], output: &mut [u32]) {
-        let index = ABSOLUTE_POS;
-        if index * 4 < input.len() {
-            let base = index * 4;
-            let exposure = famine_exposure(input[base], input[base + 1], 500);
-            let risk = famine_risk(exposure, 20_000, input[base + 2]);
-            output[base] = exposure;
-            output[base + 1] = risk.extract(0usize);
-            output[base + 2] = risk.extract(1usize);
-            output[base + 3] = MortalityRisks {
-                background: ticks(10, 0),
-                occupational: ticks(20, 0),
-                famine: ticks(30, 0),
-                cold: zero(),
+    struct FamineProbe;
+
+    #[cube]
+    impl Kernel for FamineProbe {
+        type Input = ProbeBuffers;
+
+        fn execute(mut probe: ProbeBuffers) {
+            let input: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let index = ABSOLUTE_POS;
+            if index * 4 < input.len() {
+                let base = index * 4;
+                let exposure = famine_exposure(input[base], input[base + 1], 500);
+                let risk = famine_risk(exposure, 20_000, input[base + 2]);
+                output[base] = exposure;
+                output[base + 1] = risk.extract(0usize);
+                output[base + 2] = risk.extract(1usize);
+                output[base + 3] = MortalityRisks {
+                    background: ticks(10, 0),
+                    occupational: ticks(20, 0),
+                    famine: ticks(30, 0),
+                    cold: zero(),
+                }
+                .cause(ticks(input[base + 3], 0));
             }
-            .cause(ticks(input[base + 3], 0));
         }
     }
 
@@ -829,12 +850,13 @@ mod tests {
         ];
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 4);
-        famine_probe::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(64),
-            input.buffer_arg(),
-            output.buffer_arg(),
+        FamineProbe::launch(
+            &device,
+            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
+            ProbeBuffersLaunch {
+                input: input.buffer_arg(),
+                output: output.buffer_arg(),
+            },
         );
         let words = device.read(&output)?;
         let rows = words.chunks_exact(4).collect::<Vec<_>>();
@@ -878,12 +900,13 @@ mod tests {
         ];
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 6);
-        probe::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(64),
-            input.buffer_arg(),
-            output.buffer_arg(),
+        RiskProbe::launch(
+            &device,
+            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
+            ProbeBuffersLaunch {
+                input: input.buffer_arg(),
+                output: output.buffer_arg(),
+            },
         );
         let words = device.read(&output)?;
         let risks = words
@@ -918,37 +941,56 @@ mod tests {
 }
 
 #[cfg(test)]
-#[cube(launch)]
-pub(super) fn original_grow(
-    source: &[u32],
-    target: &mut [u32],
-    old_ranges: &[u32],
-    new_ranges: &[u32],
-    births: &[u32],
-    next_low: u32,
-    next_high: u32,
-) {
-    let household = ABSOLUTE_POS;
-    if household < births.len() {
-        let start = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
-        let count = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::COUNT];
-        let destination = new_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
-        for person in 0..count {
-            for word in 0..P::WORDS {
-                target[(destination + person) as usize * P::WORDS + word] =
-                    source[(start + person) as usize * P::WORDS + word];
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct OriginalGrowthInput {
+    pub source: Box<[u32]>,
+    pub target: Box<[u32]>,
+    pub old_ranges: Box<[u32]>,
+    pub new_ranges: Box<[u32]>,
+    pub births: Box<[u32]>,
+    pub next_low: u32,
+    pub next_high: u32,
+}
+
+#[cfg(test)]
+pub(super) struct OriginalGrowth;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for OriginalGrowth {
+    type Input = OriginalGrowthInput;
+
+    fn execute(mut input: OriginalGrowthInput) {
+        let source: &[u32] = &input.source;
+        let target: &mut [u32] = &mut input.target;
+        let old_ranges: &[u32] = &input.old_ranges;
+        let new_ranges: &[u32] = &input.new_ranges;
+        let births: &[u32] = &input.births;
+        let next_low = input.next_low;
+        let next_high = input.next_high;
+        let household = ABSOLUTE_POS;
+        if household < births.len() {
+            let start = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
+            let count = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::COUNT];
+            let destination = new_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
+            for person in 0..count {
+                for word in 0..P::WORDS {
+                    target[(destination + person) as usize * P::WORDS + word] =
+                        source[(start + person) as usize * P::WORDS + word];
+                }
             }
-        }
-        if births[household] > 0 {
-            let base = (destination + count) as usize * P::WORDS;
-            for word in 0..P::WORDS {
-                target[base + word] = 0;
+            if births[household] > 0 {
+                let base = (destination + count) as usize * P::WORDS;
+                for word in 0..P::WORDS {
+                    target[base + word] = 0;
+                }
+                let identity =
+                    plus(ticks(next_low, next_high), ticks(destination - start, 0)).value;
+                target[base + P::IDENTITY] = identity.extract(0usize);
+                target[base + P::IDENTITY + 1] = identity.extract(1usize);
+                target[base + P::HOUSEHOLD] = household as u32;
+                target[base + P::SEX_AND_COLD_EXPOSURE] = births[household] - 1;
             }
-            let identity = plus(ticks(next_low, next_high), ticks(destination - start, 0)).value;
-            target[base + P::IDENTITY] = identity.extract(0usize);
-            target[base + P::IDENTITY + 1] = identity.extract(1usize);
-            target[base + P::HOUSEHOLD] = household as u32;
-            target[base + P::SEX_AND_COLD_EXPOSURE] = births[household] - 1;
         }
     }
 }

@@ -378,27 +378,29 @@ pub(in crate::simulation) fn original_summary(
                 .empty((groups * width).max(1) * size_of::<u64>()),
             u64::elem_type_native(),
         );
-        columns::launch(
-            &device.client,
-            device.count(groups * width),
-            CubeDim::new_1d(device.workgroup),
-            input.clone().into_arg().into_buffer_arg(),
-            values.clone().into_arg().into_buffer_arg(),
-            S::METRICS as u32,
-            width as u32,
-            start as u32,
+        ColumnSelection::launch_elements(
+            device,
+            groups * width,
+            ColumnInputLaunch {
+                input: input.clone().into_arg().into_buffer_arg(),
+                output: values.clone().into_arg().into_buffer_arg(),
+                start: start as u32,
+                input_columns: S::METRICS as u32,
+                columns: width as u32,
+            },
         );
         let total = match operation {
             ReduceOperationConfig::Sum => sum_ticks(device, &values, 0, control)?,
             _ => reduce(device, &values, 0, operation, u64::elem_type_native())?,
         };
-        store_columns::launch(
-            &device.client,
-            device.count(width),
-            CubeDim::new_1d(device.workgroup),
-            total.into_arg().into_buffer_arg(),
-            output.clone().into_arg().into_buffer_arg(),
-            start as u32,
+        ColumnStore::launch_elements(
+            device,
+            width,
+            StoreInputLaunch {
+                input: total.into_arg().into_buffer_arg(),
+                output: output.clone().into_arg().into_buffer_arg(),
+                start: start as u32,
+            },
         );
         start += width;
     }
@@ -406,28 +408,64 @@ pub(in crate::simulation) fn original_summary(
 }
 
 #[cfg(test)]
-#[cube(launch)]
-fn columns(
-    input: &[u64],
-    output: &mut [u64],
-    #[comptime] input_columns: u32,
-    #[comptime] columns: u32,
+#[derive(CubeType, CubeLaunch)]
+struct ColumnInput {
+    input: Box<[u64]>,
+    output: Box<[u64]>,
     start: u32,
-) {
-    let index = ABSOLUTE_POS;
-    if index < output.len() {
-        output[index] = input[index / columns as usize * input_columns as usize
-            + start as usize
-            + index % columns as usize];
+    #[cube(comptime)]
+    input_columns: u32,
+    #[cube(comptime)]
+    columns: u32,
+}
+
+#[cfg(test)]
+struct ColumnSelection;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for ColumnSelection {
+    type Input = ColumnInput;
+
+    fn execute(mut input: ColumnInput) {
+        let source: &[u64] = &input.input;
+        let output: &mut [u64] = &mut input.output;
+        let input_columns = comptime!(input.input_columns);
+        let columns = comptime!(input.columns);
+        let start = input.start;
+        let index = ABSOLUTE_POS;
+        if index < output.len() {
+            output[index] = source[index / columns as usize * input_columns as usize
+                + start as usize
+                + index % columns as usize];
+        }
     }
 }
 
 #[cfg(test)]
-#[cube(launch)]
-fn store_columns(input: &[u64], output: &mut [u64], start: u32) {
-    let index = ABSOLUTE_POS;
-    if index < input.len() {
-        output[start as usize + index] = input[index];
+#[derive(CubeType, CubeLaunch)]
+struct StoreInput {
+    input: Box<[u64]>,
+    output: Box<[u64]>,
+    start: u32,
+}
+
+#[cfg(test)]
+struct ColumnStore;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for ColumnStore {
+    type Input = StoreInput;
+
+    fn execute(mut input: StoreInput) {
+        let source: &[u64] = &input.input;
+        let output: &mut [u64] = &mut input.output;
+        let start = input.start;
+        let index = ABSOLUTE_POS;
+        if index < source.len() {
+            output[start as usize + index] = source[index];
+        }
     }
 }
 

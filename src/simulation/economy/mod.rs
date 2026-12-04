@@ -60,7 +60,9 @@ use policy::*;
 use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
 use settlement::scheduler::{Posting, apply};
-pub(super) use systems::{EconomyInputLaunch, EconomySystem, feedback_blocks, settle_blocks};
+pub(super) use systems::{
+    BlockInputLaunch, EconomyInputLaunch, EconomySystem, FeedbackBlocks, SettleBlocks,
+};
 
 #[enumflags2::bitflags]
 #[repr(u64)]

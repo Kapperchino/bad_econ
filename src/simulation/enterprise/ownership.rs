@@ -5,11 +5,11 @@ use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::configuration::EconomyConfig;
 #[cfg(test)]
-use crate::simulation::storage::{flags::FaultFlags, layout::ActorLayout};
+use crate::simulation::gpu::control::ControlBuffer;
 use crate::simulation::{
     Device,
     storage::{
-        codes::code_word,
+        codes::{code_word, field_word},
         segments::{Member, Segmented},
         state::{ActorTable, ReadLedger, ReadLedgerExpand, TickLedger},
         words::*,
@@ -288,7 +288,7 @@ fn distribute(
             accrued.faults.record(control);
             total = accrued.value;
         }
-        let coordinate = comptime!(Field::Cash as u32) * config.state_stride + actor;
+        let coordinate = config.coordinate(field_word(Field::Cash), actor);
         state[coordinate as usize] = account_balance(
             state[coordinate as usize],
             total,
@@ -317,71 +317,82 @@ fn account_balance(
 }
 
 #[cfg(test)]
-#[cube(launch)]
-fn original_distribute(
-    state: &mut [u32],
-    actor_rows: &[u32],
-    config: &EconomyConfig,
-    shares: &[u32],
-    control: &[Atomic<u32>],
-) {
-    if ABSOLUTE_POS == 0 {
-        let actors = config.actors;
-        let mut cursor = 1usize;
-        for _ in 0..shares[0usize] {
-            let firm = shares[cursor];
-            let count = shares[cursor + 1];
-            cursor += 2;
-            let cash = load(
-                state,
-                comptime!(Field::Cash as u32) * config.state_stride + firm,
-            );
-            let kind = actor_rows[comptime!(ActorLayout::KIND) * actors as usize + firm as usize];
-            let reserve = maximum(
-                load(
-                    state,
-                    comptime!(Field::OperatingReserve as u32) * config.state_stride + firm,
-                ),
-                select(
-                    kind == comptime!(Good::Housing as u32),
-                    zero(),
-                    ticks(config.reserve_low, config.reserve_high),
-                ),
-            );
-            let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
-            amount.faults.record(control);
-            let mut distributed = zero();
-            for _ in 0..count {
-                let owner = shares[cursor];
-                let units = shares[cursor + 1];
+#[derive(CubeType, CubeLaunch)]
+struct OriginalDistributionInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
+    config: EconomyConfig,
+    shares: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
+}
+
+#[cfg(test)]
+struct OriginalDistribution;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for OriginalDistribution {
+    type Input = OriginalDistributionInput;
+
+    fn execute(mut input: OriginalDistributionInput) {
+        let state: &mut [u32] = &mut input.state;
+        let actors: &[u32] = &input.actors;
+        let config = &input.config;
+        let shares: &[u32] = &input.shares;
+        let control: &[Atomic<u32>] = &input.control;
+        if ABSOLUTE_POS == 0 {
+            let table = ActorTable::with_stride(actors, config.actors as usize);
+            let mut cursor = 1usize;
+            for _ in 0..shares[0usize] {
+                let firm = shares[cursor];
+                let count = shares[cursor + 1];
                 cursor += 2;
-                let estate = load(
-                    state,
-                    comptime!(Field::EstateSettled as u32) * config.state_stride + owner,
+                let cash = load(state, config.coordinate(field_word(Field::Cash), firm));
+                let kind = table.kind(firm);
+                let reserve = maximum(
+                    load(
+                        state,
+                        config.coordinate(field_word(Field::OperatingReserve), firm),
+                    ),
+                    select(
+                        kind.produces(Good::Housing),
+                        zero(),
+                        ticks(config.reserve_low, config.reserve_high),
+                    ),
                 );
-                let eligible = estate.extract(0usize) != comptime!(EstateStatus::Unclaimed as u32);
-                let payment = ratio(select(eligible, amount.value, zero()), units, 1_000_000);
-                payment.faults.record(control);
-                let prior = load(
-                    state,
-                    comptime!(Field::Cash as u32) * config.state_stride + owner,
-                );
-                let next = plus(prior, payment.value);
-                next.faults.record(control);
+                let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
+                amount.faults.record(control);
+                let mut distributed = zero();
+                for _ in 0..count {
+                    let owner = shares[cursor];
+                    let units = shares[cursor + 1];
+                    cursor += 2;
+                    let estate = load(
+                        state,
+                        config.coordinate(field_word(Field::EstateSettled), owner),
+                    );
+                    let eligible = estate.extract(0usize)
+                        != code_word::<EstateStatus>(EstateStatus::Unclaimed);
+                    let payment = ratio(select(eligible, amount.value, zero()), units, 1_000_000);
+                    payment.faults.record(control);
+                    let prior = load(state, config.coordinate(field_word(Field::Cash), owner));
+                    let next = plus(prior, payment.value);
+                    next.faults.record(control);
+                    store(
+                        state,
+                        config.coordinate(field_word(Field::Cash), owner),
+                        next.value,
+                    );
+                    let accrued = plus(distributed, payment.value);
+                    accrued.faults.record(control);
+                    distributed = accrued.value;
+                }
                 store(
                     state,
-                    comptime!(Field::Cash as u32) * config.state_stride + owner,
-                    next.value,
+                    config.coordinate(field_word(Field::Cash), firm),
+                    minus(cash, distributed),
                 );
-                let accrued = plus(distributed, payment.value);
-                accrued.faults.record(control);
-                distributed = accrued.value;
             }
-            store(
-                state,
-                comptime!(Field::Cash as u32) * config.state_stride + firm,
-                minus(cash, distributed),
-            );
         }
     }
 }
@@ -394,7 +405,11 @@ mod tests {
         enterprise::{Ownership, OwnershipShare},
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{encode, storage::layout::ActorMetadataRows};
+    use crate::simulation::{
+        encode,
+        storage::layout::{ActorLayout, ActorMetadataRows},
+        system::LaunchShape,
+    };
     use std::collections::BTreeMap;
 
     #[test]
@@ -482,18 +497,19 @@ mod tests {
                 let words = encode(&initial.values);
                 let actual = device.tensor(bytemuck::cast_slice(&words));
                 let expected = device.tensor(bytemuck::cast_slice(&words));
-                let control = device.tensor(&[0; 4]);
-                original_distribute::launch(
-                    &device.client,
-                    CubeCount::Static(1, 1, 1),
-                    CubeDim::new_1d(workgroup),
-                    expected.buffer_arg(),
-                    actors.buffer_arg(),
-                    config.launch(),
-                    original.buffer_arg(),
-                    control.buffer_arg(),
+                let control = ControlBuffer::new(&device);
+                OriginalDistribution::launch(
+                    &device,
+                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
+                    OriginalDistributionInputLaunch {
+                        state: expected.buffer_arg(),
+                        actors: actors.buffer_arg(),
+                        config: config.launch(),
+                        shares: original.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
+                    },
                 );
-                let actual_control = device.tensor(&[0; 4]);
+                let actual_control = ControlBuffer::new(&device);
                 runtime.distribute(
                     DeviceEconomy {
                         device: &device,
@@ -501,11 +517,11 @@ mod tests {
                         actors: &actors,
                         config: &config,
                     },
-                    &actual_control,
+                    actual_control.tensor(),
                 );
-                let expected_faults = FaultFlags::read(&device.read(&control)?)?;
+                let expected_faults = control.read(&device)?.fault_flags()?;
                 assert_eq!(
-                    FaultFlags::read(&device.read(&actual_control)?)?,
+                    actual_control.read(&device)?.fault_flags()?,
                     expected_faults
                 );
                 assert_eq!(

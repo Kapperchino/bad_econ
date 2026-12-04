@@ -15,7 +15,7 @@ use crate::simulation::{
         state::*,
         words::*,
     },
-    system::AsBufferArg,
+    system::{AsBufferArg, Kernel, System},
 };
 use anyhow::Result;
 
@@ -269,8 +269,67 @@ pub(super) fn advance(
     }
 }
 
-#[cube(launch)]
-fn observe(state: &mut [u32], config: &EconomyConfig, output: &mut [u64], #[comptime] lanes: u32) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CohortLanes {
+    Plane,
+    Thread,
+}
+
+impl CohortLanes {
+    fn new(device: &Device) -> Self {
+        match (
+            crate::simulation::parallel::ScanMode::new(device),
+            device.capabilities.plane_width(),
+        ) {
+            (crate::simulation::parallel::ScanMode::Plane, PlaneWidth::Fixed(32))
+                if device.workgroup.is_multiple_of(32) =>
+            {
+                Self::Plane
+            }
+            _ => Self::Thread,
+        }
+    }
+
+    const fn width(self) -> u32 {
+        match self {
+            Self::Plane => 32,
+            Self::Thread => 1,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct CohortObservationInput {
+    state: Box<[u32]>,
+    config: EconomyConfig,
+    output: Box<[u64]>,
+    #[cube(comptime)]
+    lanes: CohortLanes,
+}
+
+struct CohortObservation;
+
+#[cube]
+impl Kernel for CohortObservation {
+    type Input = CohortObservationInput;
+
+    fn execute(mut input: CohortObservationInput) {
+        observe(
+            &mut input.state,
+            &input.config,
+            &mut input.output,
+            input.lanes,
+        );
+    }
+}
+
+#[cube]
+fn observe(
+    state: &mut [u32],
+    config: &EconomyConfig,
+    output: &mut [u64],
+    #[comptime] lanes: CohortLanes,
+) {
     let ledger = Ledger::new(state, config);
     let row = ABSOLUTE_POS as u32;
     let mut totals = Array::<u64>::new(CohortTotals::TICKS);
@@ -322,18 +381,23 @@ fn observe(state: &mut [u32], config: &EconomyConfig, output: &mut [u64], #[comp
     #[unroll]
     for metric in 0..CohortTotals::TICKS {
         let value = totals[metric];
-        if comptime!(lanes > 1) {
-            let low = plane_sum(u32::cast_from(value) & 0xffff);
-            let middle = plane_sum(u32::cast_from(value) >> 16);
-            let high = plane_sum(u32::cast_from(value >> 32));
-            if UNIT_POS_PLANE == 0 && row < config.actors {
-                output[(row / comptime!(lanes)) as usize * CohortTotals::TICKS + metric] =
-                    u64::cast_from(low)
+        match comptime!(lanes) {
+            CohortLanes::Plane => {
+                let low = plane_sum(u32::cast_from(value) & 0xffff);
+                let middle = plane_sum(u32::cast_from(value) >> 16);
+                let high = plane_sum(u32::cast_from(value >> 32));
+                if UNIT_POS_PLANE == 0 && row < config.actors {
+                    output[(row / comptime!(lanes.width())) as usize * CohortTotals::TICKS
+                        + metric] = u64::cast_from(low)
                         + (u64::cast_from(middle) << 16)
                         + (u64::cast_from(high) << 32);
+                }
             }
-        } else if row < config.actors {
-            output[row as usize * CohortTotals::TICKS + metric] = value;
+            CohortLanes::Thread => {
+                if row < config.actors {
+                    output[row as usize * CohortTotals::TICKS + metric] = value;
+                }
+            }
         }
     }
 }
@@ -344,27 +408,18 @@ pub(super) fn totals(
     config: &Configuration,
 ) -> Result<CubeTensor> {
     let rows = config.actors as usize;
-    let lanes = match (
-        crate::simulation::parallel::ScanMode::new(device),
-        device.capabilities.plane_width(),
-    ) {
-        (crate::simulation::parallel::ScanMode::Plane, PlaneWidth::Fixed(32))
-            if device.workgroup.is_multiple_of(32) =>
-        {
-            32u32
-        }
-        _ => 1,
-    };
-    let partials = rows.div_ceil(lanes as usize);
+    let lanes = CohortLanes::new(device);
+    let partials = rows.div_ceil(lanes.width() as usize);
     let totals = device.empty(partials * CohortTotals::WORDS);
-    observe::launch(
-        &device.client,
-        device.count(rows),
-        CubeDim::new_1d(device.workgroup),
-        state.buffer_arg(),
-        config.launch(),
-        totals.buffer_arg(),
-        lanes,
+    CohortObservation::launch_elements(
+        device,
+        rows,
+        CohortObservationInputLaunch {
+            state: state.buffer_arg(),
+            config: config.launch(),
+            output: totals.buffer_arg(),
+            lanes,
+        },
     );
     let dtype = <u64 as Scalar>::elem_type_native();
     let input = cubecl::std::tensor::TensorHandle::new_contiguous(

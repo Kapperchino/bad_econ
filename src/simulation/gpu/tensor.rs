@@ -23,37 +23,59 @@ pub(in crate::simulation) enum RingMaskState {
 
 impl Device {
     pub(in crate::simulation) fn clear_except_fault(&self, tensor: &CubeTensor) {
-        clear_phase_counters::launch(
-            &self.client,
-            self.count(tensor.meta.num_elements()),
-            CubeDim::new_1d(self.workgroup),
-            tensor.buffer_arg(),
-        );
+        self.clear_scope(tensor, ClearScope::ExceptFault);
     }
 
     pub(in crate::simulation) fn clear(&self, tensor: &CubeTensor) {
-        clear_words::launch(
-            &self.client,
-            self.count(tensor.meta.num_elements()),
-            CubeDim::new_1d(self.workgroup),
-            tensor.buffer_arg(),
+        self.clear_scope(tensor, ClearScope::Everything);
+    }
+
+    fn clear_scope(&self, tensor: &CubeTensor, scope: ClearScope) {
+        ClearWords::launch_elements(
+            self,
+            tensor.meta.num_elements(),
+            ClearInputLaunch {
+                output: tensor.buffer_arg(),
+                scope,
+            },
         );
     }
 }
 
-#[cube(launch)]
-fn clear_phase_counters(output: &mut [u32]) {
-    if ABSOLUTE_POS < output.len()
-        && ABSOLUTE_POS != comptime!(crate::simulation::storage::flags::FAULT_WORD)
-    {
-        output[ABSOLUTE_POS] = 0;
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ClearScope {
+    Everything,
+    ExceptFault,
 }
 
-#[cube(launch)]
-fn clear_words(output: &mut [u32]) {
-    if ABSOLUTE_POS < output.len() {
-        output[ABSOLUTE_POS] = 0;
+#[derive(CubeType, CubeLaunch)]
+struct ClearInput {
+    output: Box<[u32]>,
+    #[cube(comptime)]
+    scope: ClearScope,
+}
+
+struct ClearWords;
+
+#[cube]
+impl Kernel for ClearWords {
+    type Input = ClearInput;
+
+    fn execute(mut input: ClearInput) {
+        match comptime!(input.scope) {
+            ClearScope::Everything => {
+                if ABSOLUTE_POS < input.output.len() {
+                    input.output[ABSOLUTE_POS] = 0;
+                }
+            }
+            ClearScope::ExceptFault => {
+                if ABSOLUTE_POS < input.output.len()
+                    && ABSOLUTE_POS != comptime!(crate::simulation::storage::flags::FAULT_WORD)
+                {
+                    input.output[ABSOLUTE_POS] = 0;
+                }
+            }
+        }
     }
 }
 
@@ -478,16 +500,20 @@ impl SnapshotCopy {
                     }
                 }
                 let dim = CubeDim::new_1d(256);
-                copy_ring_blocks::launch(
-                    &device.client,
-                    cubecl::calculate_cube_count_elemwise(&device.client, groups, dim),
-                    dim,
-                    word_slice(source, first, past - first).buffer_arg(),
-                    word_slice(target, first, past - first).buffer_arg(),
-                    nonzero.buffer_arg(),
-                    current.buffer_arg(),
-                    (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
-                    groups as u32,
+                RingBlockCopy::launch(
+                    device,
+                    LaunchShape::new(
+                        cubecl::calculate_cube_count_elemwise(&device.client, groups, dim),
+                        dim,
+                    ),
+                    RingBlockInputLaunch {
+                        source: word_slice(source, first, past - first).buffer_arg(),
+                        target: word_slice(target, first, past - first).buffer_arg(),
+                        previous: nonzero.buffer_arg(),
+                        current: current.buffer_arg(),
+                        offset: (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
+                        groups: groups as u32,
+                    },
                 );
             }
             Self::Sparse { nonzero, current } => SparseCopy::launch(
@@ -594,42 +620,51 @@ impl Kernel for SparseCopy {
     }
 }
 
-#[cube(launch)]
-fn copy_ring_blocks(
-    source: &[Vector<u32, Const<4>>],
-    target: &mut [Vector<u32, Const<4>>],
-    previous: &mut [u32],
-    current: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct RingBlockInput {
+    source: Box<[Vector<u32, Const<4>>]>,
+    target: Box<[Vector<u32, Const<4>>]>,
+    previous: Box<[u32]>,
+    current: Box<[u32]>,
     offset: u32,
     groups: u32,
-) {
-    let group = ABSOLUTE_POS as u32;
-    let lane = UNIT_POS_PLANE;
-    let mut present = 0u32;
-    let mut changed = false;
-    if group < groups {
-        let mask = (offset + group) as usize;
-        present = current[mask];
-        changed = (present | previous[mask]) != 0;
-        previous[mask] = present;
-    }
-    let populated = plane_ballot(present != 0).extract(0usize);
-    let mut pending = plane_ballot(changed).extract(0usize);
-    let first = group - lane;
-    while pending != 0 {
-        let next = pending.trailing_zeros();
-        let copy = (populated & (1u32 << next)) != 0;
-        let base = (first + next) * comptime!(SNAPSHOT_PARTS as u32 * 32) + lane;
-        #[unroll]
-        for part in 0..SNAPSHOT_PARTS {
-            let index = (base + part as u32 * 32) as usize;
-            let mut value = Vector::<u32, Const<4>>::new(0);
-            if copy {
-                value = source[index];
-            }
-            target[index] = value;
+}
+
+struct RingBlockCopy;
+
+#[cube]
+impl Kernel for RingBlockCopy {
+    type Input = RingBlockInput;
+
+    fn execute(mut input: RingBlockInput) {
+        let group = ABSOLUTE_POS as u32;
+        let lane = UNIT_POS_PLANE;
+        let mut present = 0u32;
+        let mut changed = false;
+        if group < input.groups {
+            let mask = (input.offset + group) as usize;
+            present = input.current[mask];
+            changed = (present | input.previous[mask]) != 0;
+            input.previous[mask] = present;
         }
-        pending &= pending - 1;
+        let populated = plane_ballot(present != 0).extract(0usize);
+        let mut pending = plane_ballot(changed).extract(0usize);
+        let first = group - lane;
+        while pending != 0 {
+            let next = pending.trailing_zeros();
+            let copy = (populated & (1u32 << next)) != 0;
+            let base = (first + next) * comptime!(SNAPSHOT_PARTS as u32 * 32) + lane;
+            #[unroll]
+            for part in 0..SNAPSHOT_PARTS {
+                let index = (base + part as u32 * 32) as usize;
+                let mut value = Vector::<u32, Const<4>>::new(0);
+                if copy {
+                    value = input.source[index];
+                }
+                input.target[index] = value;
+            }
+            pending &= pending - 1;
+        }
     }
 }
 

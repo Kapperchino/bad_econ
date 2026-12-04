@@ -640,17 +640,18 @@ impl<'a> MarketRound<'a> {
                     GroupExecute => orders::RANGE_DISPATCH,
                     _ => orders::SORT_DISPATCH,
                 };
-                crate::simulation::economy::settle_blocks::launch(
-                    &device.client,
-                    cubecl::CubeCount::Static(256, 1, 1),
-                    cubecl::CubeDim::new_1d(device.workgroup),
-                    simulation
-                        .market_buffers()
-                        .launch_input(stage, &self.parameters),
-                    crate::simulation::system::AsBufferArg::buffer_arg(
-                        &simulation.searches.dispatches,
-                    ),
-                    offset as u32,
+                crate::simulation::economy::SettleBlocks::launch(
+                    device,
+                    LaunchShape::groups(device, 256),
+                    crate::simulation::economy::BlockInputLaunch {
+                        economy: simulation
+                            .market_buffers()
+                            .launch_input(stage, &self.parameters),
+                        dispatches: crate::simulation::system::AsBufferArg::buffer_arg(
+                            &simulation.searches.dispatches,
+                        ),
+                        offset: offset as u32,
+                    },
                 )
             }
             _ => EconomySystem::launch(

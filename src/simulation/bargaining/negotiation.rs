@@ -334,13 +334,10 @@ mod tests {
     use crate::simulation::economy::configuration::{Configuration, TaxBracket};
     use crate::simulation::storage::layout::HIGH_WORD;
     use crate::simulation::storage::rows::{RecordView, word_layout};
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{AsBufferArg, Kernel, System};
     use crate::{
         ledger::TickLayout,
-        simulation::{
-            Device,
-            storage::flags::{CONTROL_WORDS, FAULT_WORD},
-        },
+        simulation::{Device, gpu::control::ControlBuffer, storage::flags::FAULT_WORD},
     };
     use anyhow::Result;
 
@@ -351,30 +348,43 @@ mod tests {
         denominator: u32 => DENOMINATOR,
     });
 
-    #[cube(launch)]
-    fn income_probe(
-        input: &[u32],
-        output: &mut [u32],
-        config: &EconomyConfig,
-        control: &[Atomic<u32>],
-    ) {
-        let id = ABSOLUTE_POS;
-        if id < input.len() / IncomeCase::WORDS {
-            let case = RecordView::at(input, id * IncomeCase::WORDS);
-            let prior = case.amount(IncomeCase::PRIOR);
-            let need = NetAmount {
-                whole: case.amount(IncomeCase::WHOLE),
-                remainder: case.number(IncomeCase::REMAINDER),
-            };
-            let gross = required_gross(
-                prior,
-                need,
-                case.number(IncomeCase::DENOMINATOR),
-                config,
-                control,
-            );
-            output[id * 2] = gross.extract(LOW_WORD);
-            output[id * 2 + 1] = gross.extract(HIGH_WORD);
+    #[derive(CubeType, CubeLaunch)]
+    struct IncomeProbeInput {
+        input: Box<[u32]>,
+        output: Box<[u32]>,
+        config: EconomyConfig,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    struct IncomeProbe;
+
+    #[cube]
+    impl Kernel for IncomeProbe {
+        type Input = IncomeProbeInput;
+
+        fn execute(mut probe: IncomeProbeInput) {
+            let input_words: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let config = &probe.config;
+            let control: &[Atomic<u32>] = &probe.control;
+            let id = ABSOLUTE_POS;
+            if id < input_words.len() / IncomeCase::WORDS {
+                let case = RecordView::at(input_words, id * IncomeCase::WORDS);
+                let prior = case.amount(IncomeCase::PRIOR);
+                let need = NetAmount {
+                    whole: case.amount(IncomeCase::WHOLE),
+                    remainder: case.number(IncomeCase::REMAINDER),
+                };
+                let gross = required_gross(
+                    prior,
+                    need,
+                    case.number(IncomeCase::DENOMINATOR),
+                    config,
+                    control,
+                );
+                output[id * 2] = gross.extract(LOW_WORD);
+                output[id * 2 + 1] = gross.extract(HIGH_WORD);
+            }
         }
     }
 
@@ -462,18 +472,19 @@ mod tests {
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * 2);
         let config = fixture.configuration(&device)?;
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        income_probe::launch(
-            &device.client,
-            device.count(cases.len()),
-            CubeDim::new_1d(device.workgroup),
-            input.buffer_arg(),
-            output.buffer_arg(),
-            config.launch(),
-            control.buffer_arg(),
+        let control = ControlBuffer::new(&device);
+        IncomeProbe::launch_elements(
+            &device,
+            cases.len(),
+            IncomeProbeInputLaunch {
+                input: input.buffer_arg(),
+                output: output.buffer_arg(),
+                config: config.launch(),
+                control: control.tensor().buffer_arg(),
+            },
         );
         let actual = device.read(&output)?;
-        assert_eq!(device.read(&control)?[FAULT_WORD], 0);
+        assert_eq!(control.read(&device)?.word(FAULT_WORD)?, 0);
         for (case, words) in cases.iter().zip(actual.chunks_exact(2)) {
             let value = u64::from(words[0]) | (u64::from(words[1]) << 32);
             assert_eq!(value, fixture.expected(case), "{case:?}");

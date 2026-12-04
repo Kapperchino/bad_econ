@@ -27,32 +27,48 @@ impl Kernel for EconomySystem {
     }
 }
 
-#[cube(launch)]
-pub(in crate::simulation) fn settle_blocks(
-    mut input: EconomyInput,
-    dispatches: &[u32],
-    offset: u32,
-) {
-    input.parameters.refresh(&mut input.config);
-    let groups = dispatches[offset as usize] * dispatches[offset as usize + 1];
-    let mut group = CUBE_POS as u32;
-    while group < groups {
-        input.dispatch(group * CUBE_DIM + UNIT_POS);
-        if comptime!(input.stage == EconomyStage::GroupRanges) {
-            sync_cube();
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct BlockInput {
+    pub economy: EconomyInput,
+    pub dispatches: Box<[u32]>,
+    pub offset: u32,
+}
+
+pub(in crate::simulation) struct SettleBlocks;
+
+#[cube]
+impl Kernel for SettleBlocks {
+    type Input = BlockInput;
+
+    fn execute(mut input: BlockInput) {
+        input.economy.parameters.refresh(&mut input.economy.config);
+        let groups =
+            input.dispatches[input.offset as usize] * input.dispatches[input.offset as usize + 1];
+        let mut group = CUBE_POS as u32;
+        while group < groups {
+            input.economy.dispatch(group * CUBE_DIM + UNIT_POS);
+            if comptime!(input.economy.stage == EconomyStage::GroupRanges) {
+                sync_cube();
+            }
+            group += CUBE_COUNT as u32;
         }
-        group += CUBE_COUNT as u32;
     }
 }
 
-#[cube(launch)]
-pub(in crate::simulation) fn feedback_blocks(mut input: EconomyInput) {
-    input.parameters.refresh(&mut input.config);
-    let count = input.control[orders::FEEDBACK_EVENTS_WORD].load();
-    let mut id = ABSOLUTE_POS as u32;
-    while id < count {
-        input.dispatch(id);
-        id += CUBE_COUNT as u32 * CUBE_DIM;
+pub(in crate::simulation) struct FeedbackBlocks;
+
+#[cube]
+impl Kernel for FeedbackBlocks {
+    type Input = EconomyInput;
+
+    fn execute(mut input: EconomyInput) {
+        input.parameters.refresh(&mut input.config);
+        let count = input.control[orders::FEEDBACK_EVENTS_WORD].load();
+        let mut id = ABSOLUTE_POS as u32;
+        while id < count {
+            input.dispatch(id);
+            id += CUBE_COUNT as u32 * CUBE_DIM;
+        }
     }
 }
 

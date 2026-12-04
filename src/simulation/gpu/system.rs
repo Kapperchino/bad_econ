@@ -188,6 +188,13 @@ pub trait System: Kernel + Sized {
 
 impl<K: Kernel> System for K {}
 
+#[cfg(test)]
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct ProbeBuffers {
+    pub input: Box<[u32]>,
+    pub output: Box<[u32]>,
+}
+
 #[cube(launch)]
 fn launch_system<K: Kernel>(input: K::Input) {
     K::execute(input);

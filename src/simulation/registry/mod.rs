@@ -33,6 +33,8 @@ use request::{KernelRequest, RequestKind};
 use std::collections::BTreeMap;
 use systems::*;
 
+pub(super) const MOVING_COST: u32 = 100;
+
 #[derive(Clone, Default)]
 pub(super) struct MigrationRegistry {
     destinations: BTreeMap<usize, Position>,
@@ -295,10 +297,10 @@ fn transition(
             incoming[request.target() as usize].fetch_add(1);
         }
         if comptime!(stage == Stage::Apply) {
-            let received = times32(incoming[actor as usize].load(), 100);
+            let received = times32(incoming[actor as usize].load(), MOVING_COST);
             let cash = economy.ledger.value(Field::Cash, actor);
             let available = plus(cash, received).value;
-            let moving_cost = select(moving, ticks(100, 0), zero());
+            let moving_cost = select(moving, ticks(MOVING_COST, 0), zero());
             economy
                 .ledger
                 .set(Field::Cash, actor, minus(available, moving_cost));

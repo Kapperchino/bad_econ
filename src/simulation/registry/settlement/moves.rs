@@ -1,5 +1,5 @@
 use super::super::{
-    PendingRecord, move_actor,
+    MOVING_COST, PendingRecord, move_actor,
     request::{KernelRequest, RequestKind},
 };
 use crate::domain::Field;
@@ -12,7 +12,7 @@ use crate::simulation::{
         state::{EconomyView, ReadLedger, ReadLedgerExpand},
         words::*,
     },
-    system::AsBufferArg,
+    system::{AsBufferArg, Kernel, System},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -88,56 +88,67 @@ impl IndependentMoves {
         day: u32,
     ) {
         if let Some(accounts) = &self.accounts {
-            post_moves::launch(
-                &gpu.device.client,
-                gpu.device
-                    .count(accounts.meta.num_elements() / MoveAccount::WORDS),
-                CubeDim::new_1d(gpu.device.workgroup),
-                gpu.state.buffer_arg(),
-                gpu.actors.buffer_arg(),
-                gpu.config.launch(),
-                requests.buffer_arg(),
-                accounts.buffer_arg(),
-                control.buffer_arg(),
-                day,
+            MovePosting::launch_elements(
+                gpu.device,
+                accounts.meta.num_elements() / MoveAccount::WORDS,
+                MoveInputLaunch {
+                    state: gpu.state.buffer_arg(),
+                    actors: gpu.actors.buffer_arg(),
+                    config: gpu.config.launch(),
+                    requests: requests.buffer_arg(),
+                    accounts: accounts.buffer_arg(),
+                    control: control.buffer_arg(),
+                    day,
+                },
             );
         }
     }
 }
 
-#[cube(launch)]
-fn post_moves(
-    state: &mut [u32],
-    actors: &[u32],
-    config: &EconomyConfig,
-    requests: &[u32],
-    accounts: &[u32],
-    control: &[Atomic<u32>],
+#[derive(CubeType, CubeLaunch)]
+struct MoveInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
+    config: EconomyConfig,
+    requests: Box<[u32]>,
+    accounts: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
     day: u32,
-) {
-    let base = ABSOLUTE_POS * comptime!(MoveAccount::WORDS);
-    if base < accounts.len() {
-        let account = RecordView::at(accounts, base);
-        let actor = account.number(MoveAccount::ACTOR);
-        let earlier = account.number(MoveAccount::EARLIER);
-        let later = account.number(MoveAccount::LATER);
-        let mut economy = EconomyView::new(state, actors, config);
-        let cash = economy.ledger.value(Field::Cash, actor);
-        let available = plus(cash, times32(earlier, 100)).record(control);
-        let cost = ticks(
-            select(
-                KernelRequest::load(requests[actor as usize]).is(RequestKind::Move),
-                100u32,
-                0u32,
-            ),
-            0,
-        );
-        if lt(available, cost) {
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+}
+
+struct MovePosting;
+
+#[cube]
+impl Kernel for MovePosting {
+    type Input = MoveInput;
+
+    fn execute(mut input: MoveInput) {
+        let base = ABSOLUTE_POS * comptime!(MoveAccount::WORDS);
+        if base < input.accounts.len() {
+            let control: &[Atomic<u32>] = &input.control;
+            let requests: &[u32] = &input.requests;
+            let account = RecordView::at(&input.accounts, base);
+            let actor = account.number(MoveAccount::ACTOR);
+            let earlier = account.number(MoveAccount::EARLIER);
+            let later = account.number(MoveAccount::LATER);
+            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+            let cash = economy.ledger.value(Field::Cash, actor);
+            let available = plus(cash, times32(earlier, MOVING_COST)).record(control);
+            let cost = ticks(
+                select(
+                    KernelRequest::load(requests[actor as usize]).is(RequestKind::Move),
+                    MOVING_COST,
+                    0u32,
+                ),
+                0,
+            );
+            if lt(available, cost) {
+                KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+            }
+            let remaining = minus(available, cost);
+            let total = plus(remaining, times32(later, MOVING_COST)).record(control);
+            economy.ledger.set(Field::Cash, actor, total);
+            move_actor(&mut economy, requests, actor, input.day);
         }
-        let remaining = minus(available, cost);
-        let total = plus(remaining, times32(later, 100)).record(control);
-        economy.ledger.set(Field::Cash, actor, total);
-        move_actor(&mut economy, requests, actor, day);
     }
 }

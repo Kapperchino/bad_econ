@@ -267,7 +267,10 @@ impl<'a> RecordViewMut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::{storage::words::ticks, system::AsBufferArg};
+    use crate::simulation::{
+        storage::words::ticks,
+        system::{AsBufferArg, Kernel, LaunchShape, System},
+    };
 
     #[repr(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -298,32 +301,46 @@ mod tests {
         }
     );
 
-    #[cube(launch)]
-    fn probe_views(
-        columns: &mut [u32],
-        indices: &[u32],
-        records: &[u32],
-        output: &mut [u32],
+    #[derive(CubeType, CubeLaunch)]
+    struct ViewInput {
+        columns: Box<[u32]>,
+        indices: Box<[u32]>,
+        records: Box<[u32]>,
+        output: Box<[u32]>,
         stride: u32,
-    ) {
-        let row = ABSOLUTE_POS as u32;
-        if row < stride {
-            let read = Columns::<ProbeColumn>::new(&*columns, stride);
-            let second = read.get(ProbeColumn::Second, row);
-            let third = Columns::<u32>::new(&*columns, stride).get(2u32, row);
-            let first = Columns::<u32>::new(&*columns, stride).get(0u32, row);
-            let mut write = ColumnsMut::<ProbeColumn>::new(columns, stride);
-            write.set(ProbeColumn::Third, row, second + third + first);
-            let selected = SelectedRows::new(indices, stride);
-            let record = RecordView::at(records, row as usize * ProbeRecord::WORDS);
-            let amount = record.amount(ProbeRecord::AMOUNT);
-            let mut result = RecordViewMut::at(output, row as usize * ProbeRecord::WORDS);
-            result.set_number(ProbeRecord::FIRST, selected.coordinate(row));
-            result.set_amount(
-                ProbeRecord::AMOUNT,
-                ticks(amount.extract(1usize), record.word(ProbeRecord::FIRST)),
-            );
-            result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
+    }
+
+    struct ViewProbe;
+
+    #[cube]
+    impl Kernel for ViewProbe {
+        type Input = ViewInput;
+
+        fn execute(mut input: ViewInput) {
+            let columns: &mut [u32] = &mut input.columns;
+            let indices: &[u32] = &input.indices;
+            let records: &[u32] = &input.records;
+            let output: &mut [u32] = &mut input.output;
+            let stride = input.stride;
+            let row = ABSOLUTE_POS as u32;
+            if row < stride {
+                let read = Columns::<ProbeColumn>::new(&*columns, stride);
+                let second = read.get(ProbeColumn::Second, row);
+                let third = Columns::<u32>::new(&*columns, stride).get(2u32, row);
+                let first = Columns::<u32>::new(&*columns, stride).get(0u32, row);
+                let mut write = ColumnsMut::<ProbeColumn>::new(columns, stride);
+                write.set(ProbeColumn::Third, row, second + third + first);
+                let selected = SelectedRows::new(indices, stride);
+                let record = RecordView::at(records, row as usize * ProbeRecord::WORDS);
+                let amount = record.amount(ProbeRecord::AMOUNT);
+                let mut result = RecordViewMut::at(output, row as usize * ProbeRecord::WORDS);
+                result.set_number(ProbeRecord::FIRST, selected.coordinate(row));
+                result.set_amount(
+                    ProbeRecord::AMOUNT,
+                    ticks(amount.extract(1usize), record.word(ProbeRecord::FIRST)),
+                );
+                result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
+            }
         }
     }
 
@@ -359,15 +376,16 @@ mod tests {
             .collect::<Vec<_>>();
         let column_buffer = device.tensor(&columns);
         let output = device.empty(stride * ProbeRecord::WORDS);
-        probe_views::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(64),
-            column_buffer.buffer_arg(),
-            device.tensor(&indices).into_buffer_arg(),
-            device.tensor(&records).into_buffer_arg(),
-            output.buffer_arg(),
-            stride as u32,
+        ViewProbe::launch(
+            &device,
+            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
+            ViewInputLaunch {
+                columns: column_buffer.buffer_arg(),
+                indices: device.tensor(&indices).into_buffer_arg(),
+                records: device.tensor(&records).into_buffer_arg(),
+                output: output.buffer_arg(),
+                stride: stride as u32,
+            },
         );
         let expected_columns = (0..3 * stride)
             .map(|word| match word / stride {

@@ -49,19 +49,29 @@ pub fn sigmoid(score: i32, table: &[u32]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{
+        AsBufferArg, Kernel, ProbeBuffers, ProbeBuffersLaunch, System,
+    };
     use crate::{arithmetic::hex, domain::research::RESEARCH_TABLE_HASH, simulation::Device};
     use anyhow::Result;
     use sha2::{Digest, Sha256};
 
-    #[cube(launch)]
-    fn probe(table: &[u32], output: &mut [u32]) {
-        let id = ABSOLUTE_POS;
-        if id <= 16000 {
-            output[id] = hazard(id as u32, table);
-        }
-        if id <= 9000 {
-            output[16001 + id] = sigmoid(i32::cast_from(id) - 4500, table);
+    struct NonlinearProbe;
+
+    #[cube]
+    impl Kernel for NonlinearProbe {
+        type Input = ProbeBuffers;
+
+        fn execute(mut probe: ProbeBuffers) {
+            let table: &[u32] = &probe.input;
+            let output: &mut [u32] = &mut probe.output;
+            let id = ABSOLUTE_POS;
+            if id <= 16000 {
+                output[id] = hazard(id as u32, table);
+            }
+            if id <= 9000 {
+                output[16001 + id] = sigmoid(i32::cast_from(id) - 4500, table);
+            }
         }
     }
 
@@ -72,12 +82,13 @@ mod tests {
         );
         let table = device.tensor(&HAZARD_TABLE);
         let output = device.empty(25002);
-        probe::launch(
-            &device.client,
-            device.count(16001),
-            CubeDim::new_1d(device.workgroup),
-            table.buffer_arg(),
-            output.buffer_arg(),
+        NonlinearProbe::launch_elements(
+            &device,
+            16001,
+            ProbeBuffersLaunch {
+                input: table.buffer_arg(),
+                output: output.buffer_arg(),
+            },
         );
         let values = device.read(&output)?;
         assert_eq!(values[0], 0);
