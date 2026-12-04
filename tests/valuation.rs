@@ -1,10 +1,10 @@
-use super::{fixtures::uniform_matrix, support};
+use super::{estimates::available, fixtures::uniform_matrix, support};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bad_econ::simulation::{analytics::*, research::capabilities::CapabilityEdge};
 
 fn matrix(rows: usize, columns: usize, values: &[u32]) -> Result<SparseMatrix> {
-    uniform_matrix(rows, columns, values.iter().copied(), 1)
+    uniform_matrix(rows, columns, values, 1)
 }
 
 fn request() -> Result<AnalysisRequest> {
@@ -37,20 +37,13 @@ fn request() -> Result<AnalysisRequest> {
     })
 }
 
-fn records(report: AnalysisReport) -> Result<Vec<ValuationRecord>> {
-    match report.valuations {
-        Diagnostic::Available(records) => Ok(records),
-        diagnostic => Err(anyhow!("valuation unavailable: {diagnostic:?}")),
-    }
-}
-
 #[test]
 fn lean_valuation_keeps_context_raw_hours_and_support_together() -> Result<()> {
     let device = support::device(64)?;
     let mut request = request()?;
     let serialized = serde_json::to_string(&request)?;
     let restored: AnalysisRequest = serde_json::from_str(&serialized)?;
-    let initial = records(restored.run(&device)?)?;
+    let initial = available(restored.run(&device)?.valuations)?;
     for (record, (activity, hours, labels)) in initial.iter().zip([
         (2, [1000, 5000], 7),
         (0, [1000, 0], 1),
@@ -82,7 +75,7 @@ fn lean_valuation_keeps_context_raw_hours_and_support_together() -> Result<()> {
         hours: matrix(2, 1, &[100, 100])?,
         attempts: vec![1000],
     });
-    assert_eq!(records(request.run(&device)?)?, initial);
+    assert_eq!(available(request.run(&device)?.valuations)?, initial);
     request.context.capability_graph += 1;
     request
         .valuation
@@ -105,7 +98,7 @@ fn lean_valuation_keeps_context_raw_hours_and_support_together() -> Result<()> {
             dependent: 0,
         },
     ]);
-    let declared = records(request.run(&device)?)?;
+    let declared = available(request.run(&device)?.valuations)?;
     for (record, before) in declared.iter().zip(&initial) {
         assert_eq!(record.context, request.context);
         assert_eq!(record.occupational_hours, before.occupational_hours);

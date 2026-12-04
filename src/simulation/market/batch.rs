@@ -1,5 +1,5 @@
 use super::{
-    BidRequest, BidTiming, FeedbackTiming, MarketRound, MatchingState, Provisioning, RoundContext,
+    BidRequest, BidTiming, FeedbackTiming, MarketRound, MatchingState, Provisioning,
     preparation::{GrainSearch, Reservation},
     settlement::SettlementOrders,
     submission::{self, MarketSubmission},
@@ -28,7 +28,7 @@ use crate::{
         },
         market::{FreightExecution, MarketExecution},
         runtime::profiling::MarketProfile,
-        storage::flags,
+        storage::{flags, rows::WordOffset},
         system::{AsBufferArg, Kernel, System},
     },
 };
@@ -187,6 +187,28 @@ impl BatchPlan {
         }
         settle(simulation, search)
     }
+
+    fn collect(
+        self,
+        simulation: &mut Simulation,
+        tables: &LaneTables,
+        members: &[usize],
+        searches: &[LaneSearch<'_>],
+    ) -> Result<()> {
+        let searches = searches.iter().collect::<Vec<_>>();
+        match self {
+            Self::Consumer | Self::Fuel => collect_batched(simulation, tables, members, &searches),
+            Self::Rounds => STAGED_COLLECTIONS.into_iter().try_for_each(|collection| {
+                let (members, searches): (Vec<usize>, Vec<&LaneSearch<'_>>) = members
+                    .iter()
+                    .zip(&searches)
+                    .filter(|(_, search)| search.settlement.collection() == collection)
+                    .map(|(&member, &search)| (member, search))
+                    .unzip();
+                collect_batched(simulation, tables, &members, &searches)
+            }),
+        }
+    }
 }
 
 pub(super) enum BatchAction<'b> {
@@ -245,36 +267,6 @@ impl RoundState {
 
     fn searching(self) -> bool {
         !matches!(self, Self::Exhausted)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum CollectionOrder {
-    Appearance,
-    Staged,
-}
-
-impl CollectionOrder {
-    fn collect(
-        self,
-        simulation: &mut Simulation,
-        tables: &LaneTables,
-        members: &[usize],
-        searches: &[LaneSearch<'_>],
-    ) -> Result<()> {
-        let searches = searches.iter().collect::<Vec<_>>();
-        match self {
-            Self::Appearance => collect_batched(simulation, tables, members, &searches),
-            Self::Staged => STAGED_COLLECTIONS.into_iter().try_for_each(|collection| {
-                let (members, searches): (Vec<usize>, Vec<&LaneSearch<'_>>) = members
-                    .iter()
-                    .zip(&searches)
-                    .filter(|(_, search)| search.settlement.collection() == collection)
-                    .map(|(&member, &search)| (member, search))
-                    .unzip();
-                collect_batched(simulation, tables, &members, &searches)
-            }),
-        }
     }
 }
 
@@ -372,11 +364,8 @@ impl LaneBatch {
             .try_fold(
                 vec![RoundState::Opening; self.goods.len()],
                 |states, round| -> Result<Vec<RoundState>> {
-                    RoundContext {
-                        provisioning: Provisioning::Standard,
-                        round,
-                    }
-                    .enter(simulation);
+                    simulation.modes.provisioning = Provisioning::Standard;
+                    simulation.clock.matching_round = round;
                     let profiles = self.profiles(simulation, &everyone);
                     let active = everyone
                         .iter()
@@ -393,15 +382,8 @@ impl LaneBatch {
                                 profile: &profiles[lane],
                             })
                             .collect::<Vec<_>>(),
-                        CollectionOrder::Staged,
-                        |simulation, turn| {
-                            open_round(
-                                simulation,
-                                turn.good,
-                                turn.profile,
-                                trace,
-                                states[turn.lane],
-                            )
+                        |simulation, turn, good| {
+                            open_round(simulation, good, turn.profile, trace, states[turn.lane])
                         },
                     )?;
                     let states = self.advanced(states, &active, matching);
@@ -431,11 +413,8 @@ impl LaneBatch {
             .try_fold(
                 vec![RoundState::Opening; self.goods.len()],
                 |states, (stage, round)| -> Result<Vec<RoundState>> {
-                    RoundContext {
-                        provisioning,
-                        round,
-                    }
-                    .enter(simulation);
+                    simulation.modes.provisioning = provisioning;
+                    simulation.clock.matching_round = round;
                     let members = stage
                         .into_iter()
                         .filter(|&lane| states[lane].searching() && round < rounds[lane])
@@ -445,9 +424,8 @@ impl LaneBatch {
                         simulation,
                         self.plan,
                         &LaneTurn::aligned(&members, &profiles),
-                        CollectionOrder::Appearance,
-                        |simulation, turn| {
-                            open_consumer(simulation, turn.good, turn.profile, trace)
+                        |simulation, turn, good| {
+                            open_consumer(simulation, good, turn.profile, trace)
                         },
                     )?;
                     let states = self.advanced(states, &members, matching);
@@ -567,13 +545,6 @@ impl<'p> LaneTurn<'p> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct OpenedTurn<'p> {
-    lane: usize,
-    good: Good,
-    profile: &'p MarketProfile,
-}
-
 #[derive(Default)]
 pub(in crate::simulation) struct LaneStore {
     tables: [Option<LaneTables>; BatchPlan::ALL.len()],
@@ -676,16 +647,62 @@ impl LaneTables {
             .collect()
     }
 
-    fn backings(&self) -> Vec<CubeTensor> {
-        self.slots.iter().map(|slot| slot.backing.clone()).collect()
-    }
-
     fn views(&self, sources: &[&CubeTensor], lane: usize) -> Vec<CubeTensor> {
         self.slots
             .iter()
             .zip(sources)
             .map(|(slot, source)| slot.view(lane, source.meta.num_elements()))
             .collect()
+    }
+
+    fn broadcast(&self, simulation: &Simulation) {
+        let device = &simulation.device;
+        let sources = sources(simulation);
+        let prefix = exchange::route_books(&simulation.economy.config, Good::Grain).start;
+        let copied = [
+            LaneSlot::Control,
+            LaneSlot::Dispatches,
+            LaneSlot::Spatial,
+            LaneSlot::Prices,
+            LaneSlot::Markets,
+            LaneSlot::CommercialScratch,
+            LaneSlot::CommercialPrefixes,
+            LaneSlot::CommercialControl,
+            LaneSlot::CommercialDispatches,
+            LaneSlot::CommercialAmounts,
+            LaneSlot::ProducerFirms,
+            LaneSlot::ProducerBids,
+            LaneSlot::ProducerSellers,
+        ];
+        copied
+            .into_iter()
+            .filter(|&slot| {
+                !matches!(
+                    (slot, self.slots[slot as usize].contents),
+                    (
+                        LaneSlot::CommercialScratch
+                            | LaneSlot::CommercialPrefixes
+                            | LaneSlot::CommercialControl
+                            | LaneSlot::CommercialDispatches
+                            | LaneSlot::CommercialAmounts,
+                        Contents::Kept,
+                    )
+                )
+            })
+            .for_each(|slot| {
+                broadcast(
+                    device,
+                    sources[slot as usize],
+                    &self.slots[slot as usize],
+                    self.lanes,
+                )
+            });
+        broadcast(
+            device,
+            &tensor::word_slice(sources[LaneSlot::Brokers as usize], 0, prefix),
+            &self.slots[LaneSlot::Brokers as usize],
+            self.lanes,
+        );
     }
 }
 
@@ -708,7 +725,7 @@ impl Kernel for BroadcastWords {
         if index < input.source.len() as u32 {
             let value = input.source[index as usize];
             for lane in 0..input.lanes {
-                input.backing[(lane * input.stride + index) as usize] = value;
+                input.backing[WordOffset::new(lane * input.stride).word(index)] = value;
             }
         }
     }
@@ -766,10 +783,6 @@ impl LaneBuffers {
         Self::from_tensors(simulation, tables.views(&sources(simulation), lane))
     }
 
-    fn backing(simulation: &Simulation, tables: &LaneTables) -> Result<Self> {
-        Self::from_tensors(simulation, tables.backings())
-    }
-
     fn from_tensors(simulation: &Simulation, tensors: Vec<CubeTensor>) -> Result<Self> {
         let views: [CubeTensor; LaneSlot::COUNT] = tensors
             .try_into()
@@ -823,10 +836,13 @@ impl LaneBuffers {
     }
 
     fn refreshed(self, simulation: &Simulation, good: Good) -> Self {
-        Self {
-            broker_table: own_brokers(simulation, good, self.broker_table),
-            ..self
-        }
+        copy_books(
+            simulation,
+            good,
+            &simulation.economy.config.broker_table,
+            &self.broker_table,
+        );
+        self
     }
 
     fn swap_market(&mut self, simulation: &mut Simulation) {
@@ -894,69 +910,14 @@ impl LaneBuffers {
     }
 }
 
-fn own_brokers(simulation: &Simulation, good: Good, target: CubeTensor) -> CubeTensor {
-    let source = &simulation.economy.config.broker_table;
-    let own = exchange::route_books(&simulation.economy.config, good);
+fn copy_books(simulation: &Simulation, good: Good, source: &CubeTensor, target: &CubeTensor) {
+    let books = exchange::route_books(&simulation.economy.config, good);
+    let words = books.end - books.start;
     tensor::copy_contiguous(
         &simulation.device,
-        &tensor::word_slice(source, own.start, own.end - own.start),
-        &tensor::word_slice(&target, own.start, own.end - own.start),
+        &tensor::word_slice(source, books.start, words),
+        &tensor::word_slice(target, books.start, words),
     );
-    target
-}
-
-impl LaneTables {
-    fn broadcast(&self, simulation: &Simulation) {
-        let device = &simulation.device;
-        let sources = sources(simulation);
-        let prefix = exchange::route_books(&simulation.economy.config, Good::Grain).start;
-        let copied = [
-            LaneSlot::Control,
-            LaneSlot::Dispatches,
-            LaneSlot::Spatial,
-            LaneSlot::Prices,
-            LaneSlot::Markets,
-            LaneSlot::CommercialScratch,
-            LaneSlot::CommercialPrefixes,
-            LaneSlot::CommercialControl,
-            LaneSlot::CommercialDispatches,
-            LaneSlot::CommercialAmounts,
-            LaneSlot::ProducerFirms,
-            LaneSlot::ProducerBids,
-            LaneSlot::ProducerSellers,
-        ];
-        copied
-            .into_iter()
-            .filter(|&slot| refreshed_daily(slot, self.slots[slot as usize].contents))
-            .for_each(|slot| {
-                broadcast(
-                    device,
-                    sources[slot as usize],
-                    &self.slots[slot as usize],
-                    self.lanes,
-                )
-            });
-        broadcast(
-            device,
-            &tensor::word_slice(sources[LaneSlot::Brokers as usize], 0, prefix),
-            &self.slots[LaneSlot::Brokers as usize],
-            self.lanes,
-        );
-    }
-}
-
-fn refreshed_daily(slot: LaneSlot, contents: Contents) -> bool {
-    match (slot, contents) {
-        (
-            LaneSlot::CommercialScratch
-            | LaneSlot::CommercialPrefixes
-            | LaneSlot::CommercialControl
-            | LaneSlot::CommercialDispatches
-            | LaneSlot::CommercialAmounts,
-            Contents::Kept,
-        ) => false,
-        _ => true,
-    }
 }
 
 fn collect_batched(
@@ -1029,7 +990,14 @@ fn collect_group(
                 .iter()
                 .map(|&member| LaneBuffers::viewed(simulation, tables, member))
                 .collect::<Result<Vec<_>>>()?;
-            let mut backing = LaneBuffers::backing(simulation, tables)?;
+            let mut backing = LaneBuffers::from_tensors(
+                simulation,
+                tables
+                    .slots
+                    .iter()
+                    .map(|slot| slot.backing.clone())
+                    .collect(),
+            )?;
             let table = simulation.device.tensor(&layout);
             backing.within(simulation, SwapScope::Search, |simulation| {
                 let previous = std::mem::replace(
@@ -1065,12 +1033,11 @@ impl Lane {
     }
 
     fn merge(&self, simulation: &Simulation) {
-        let range = exchange::route_books(&simulation.economy.config, self.good);
-        let words = range.end - range.start;
-        tensor::copy_contiguous(
-            &simulation.device,
-            &tensor::word_slice(&self.buffers.broker_table, range.start, words),
-            &tensor::word_slice(&simulation.economy.config.broker_table, range.start, words),
+        copy_books(
+            simulation,
+            self.good,
+            &self.buffers.broker_table,
+            &simulation.economy.config.broker_table,
         );
     }
 }
@@ -1102,26 +1069,19 @@ impl LaneGroup {
         simulation: &mut Simulation,
         plan: BatchPlan,
         turns: &[LaneTurn<'p>],
-        order: CollectionOrder,
-        mut open: impl FnMut(&mut Simulation, OpenedTurn<'p>) -> Result<LaneSearch<'p>>,
+        mut open: impl FnMut(&mut Simulation, LaneTurn<'p>, Good) -> Result<LaneSearch<'p>>,
     ) -> Result<Vec<MatchingState>> {
         let searches = turns
             .iter()
-            .map(|turn| {
-                let lane = &mut self.lanes[turn.lane];
-                let opened = OpenedTurn {
-                    lane: turn.lane,
-                    good: lane.good,
-                    profile: turn.profile,
-                };
-                lane.buffers
-                    .within(simulation, SwapScope::Search, |simulation| {
-                        open(simulation, opened)
-                    })
+            .map(|&turn| {
+                let Lane { good, buffers } = &mut self.lanes[turn.lane];
+                buffers.within(simulation, SwapScope::Search, |simulation| {
+                    open(simulation, turn, *good)
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         let members = turns.iter().map(|turn| turn.lane).collect::<Vec<_>>();
-        order.collect(simulation, &self.tables, &members, &searches)?;
+        plan.collect(simulation, &self.tables, &members, &searches)?;
         members
             .iter()
             .zip(searches)

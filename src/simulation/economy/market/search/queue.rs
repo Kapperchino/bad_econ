@@ -62,7 +62,7 @@ pub(super) fn sort(input: &mut SearchInput) {
             let mut sorted = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
             sorted.set(ScratchRegion::AlternatePeers, i, seller);
             sorted.set(ScratchRegion::AlternateBuyers, i, buyer);
-            let first = i == 0 || pair_high(keys[(max(i, 1) - 1) as usize]) != seller;
+            let first = i == 0 || pair_high(keys[sorting::preceding(i)]) != seller;
             if first {
                 let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
                 let mut groups = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);

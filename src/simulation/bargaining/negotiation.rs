@@ -332,7 +332,7 @@ pub fn negotiate(
 mod tests {
     use super::*;
     use crate::simulation::economy::configuration::{Configuration, TaxBracket};
-    use crate::simulation::storage::layout::HIGH_WORD;
+    use crate::simulation::storage::layout::TICK_WORDS;
     use crate::simulation::storage::rows::{RecordView, word_layout};
     use crate::simulation::system::{AsBufferArg, Kernel, System};
     use crate::{
@@ -382,8 +382,7 @@ mod tests {
                     config,
                     control,
                 );
-                output[id * 2] = gross.extract(LOW_WORD);
-                output[id * 2 + 1] = gross.extract(HIGH_WORD);
+                write_tick_words(output, id * TICK_WORDS, gross);
             }
         }
     }

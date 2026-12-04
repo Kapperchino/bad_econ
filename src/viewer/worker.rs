@@ -121,14 +121,14 @@ pub(super) fn run(
 }
 
 fn finish_comparison(simulation: &mut Simulation, target: &mut RunTarget) -> Result<Option<Cue>> {
-    match target.reached(simulation.snapshot.day) {
-        true => {
+    target
+        .reached(simulation.snapshot.day)
+        .then(|| {
             simulation.command(SimulationCommand::Pause)?;
             *target = RunTarget::Open;
-            Ok(Some(Cue::Compared))
-        }
-        false => Ok(None),
-    }
+            Ok(Cue::Compared)
+        })
+        .transpose()
 }
 
 fn inspect(

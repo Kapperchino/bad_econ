@@ -1,5 +1,5 @@
 use crate::domain::Phase;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 
 #[derive(Clone, Copy)]
 pub(in crate::simulation) struct Clock {
@@ -20,13 +20,9 @@ impl Clock {
     }
 
     pub(in crate::simulation) fn expect(self, phase: Phase) -> Result<()> {
-        match self.next_phase == phase {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "expected {:?}, received {phase:?}",
-                self.next_phase
-            )),
-        }
+        (self.next_phase == phase)
+            .then_some(())
+            .with_context(|| format!("expected {:?}, received {phase:?}", self.next_phase))
     }
 
     pub(in crate::simulation) fn complete(&mut self, phase: Phase) {

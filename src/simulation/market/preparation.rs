@@ -1,9 +1,9 @@
-use super::{MarketRound, scope::Preparation};
+use super::MarketRound;
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::gpu::lanes::LaneMode;
 use crate::{
-    domain::{Good, Market},
+    domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
     simulation::{
         Simulation, Trace,
         economy::{
@@ -16,11 +16,17 @@ use crate::{
                     Population, ProgramOptions, SearchBuyers, SearchColumn, SearchInputLaunch,
                     SearchRound, SearchStage, StatusReset, Workgroup,
                 },
+                sorting::CHECKOUT_TILE,
             },
             parameters::EmptyOrderMode,
+            policy::RETAINED_LABOR_ROUND,
         },
         parallel::{self, ScanMode},
-        storage::{flags, layout::DISCOVERY_BLOCK},
+        runtime::profiling::MarketProfile,
+        storage::{
+            flags,
+            layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
+        },
         system::{AsBufferArg, Dispatch, LaunchShape, System},
     },
 };
@@ -96,6 +102,23 @@ pub(super) enum GrainSearch {
     FirmIndex,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preparation {
+    First,
+    Repeat,
+    RetainedLabor,
+}
+
+impl Preparation {
+    fn new(market: Market, round: usize) -> Self {
+        match (market, round) {
+            (Market::Labor, RETAINED_LABOR_ROUND) => Self::RetainedLabor,
+            (_, 0) => Self::First,
+            _ => Self::Repeat,
+        }
+    }
+}
+
 impl MarketRound<'_> {
     pub(super) fn order_collection(&self, simulation: &Simulation) -> OrderCollection {
         let capabilities = simulation.device.capabilities;
@@ -124,17 +147,8 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         collection: OrderCollection,
     ) -> Result<()> {
-        self.prepare_orders_with(simulation, collection, Reservation::Immediate)
-    }
-
-    pub(super) fn prepare_orders_with(
-        self,
-        simulation: &mut Simulation,
-        collection: OrderCollection,
-        reservation: Reservation,
-    ) -> Result<()> {
         let grain = self.prepare_supply(simulation, collection)?;
-        self.collect_orders(simulation, collection, reservation, grain)
+        self.collect_orders(simulation, collection, Reservation::Immediate, grain)
     }
 
     pub(super) fn prepare_supply(
@@ -180,18 +194,19 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         collection: OrderCollection,
     ) -> Result<()> {
-        match (simulation.economy.config.lanes.mode, collection) {
-            (_, OrderCollection::Bitmap | OrderCollection::ConsumerMask) => {
+        match collection {
+            OrderCollection::Bitmap | OrderCollection::ConsumerMask => {
                 OrderSearch::new(self, simulation, collection).finish_orders(simulation)?;
                 self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
                 Ok(())
             }
-            _ => Ok(()),
+            OrderCollection::InputTile | OrderCollection::InputQueue => Ok(()),
         }
     }
 
     pub(super) fn checkout_tile(mut self, simulation: &Simulation) -> u32 {
-        self.parameters.sort_source = 2 * self.parameters.count;
+        self.parameters.sort_source =
+            orders::ScratchRegion::AlternatePeers.start(self.count) as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         for stage in [
             SearchStage::RefreshBreadOffers,
@@ -200,9 +215,7 @@ impl MarketRound<'_> {
         ] {
             search.launch(simulation, stage);
         }
-        if self.parameters.sort_count as usize
-            > crate::simulation::economy::market::sorting::CHECKOUT_TILE
-        {
+        if self.parameters.sort_count as usize > CHECKOUT_TILE {
             search.launch(simulation, SearchStage::MergeOrderTiles);
         }
         search.launch(simulation, SearchStage::FillBreadOrders);
@@ -219,10 +232,10 @@ impl MarketRound<'_> {
         self.parameters.sort_count = limit as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::InputQueue);
         search.launch(simulation, SearchStage::SortOrderTiles);
-        if limit > crate::simulation::economy::market::sorting::CHECKOUT_TILE {
+        if limit > CHECKOUT_TILE {
             search.launch(simulation, SearchStage::MergeOrderTiles);
         }
-        self.parameters.count * 2
+        orders::ScratchRegion::AlternatePeers.start(self.count) as u32
     }
 
     fn prepare_proposals(self, simulation: &Simulation, preparation: Preparation) {
@@ -304,31 +317,30 @@ impl<'a> OrderSearch<'a> {
             _ => false,
         };
         if refresh && self.shop_directory(simulation) != search::ShopDirectory::Reuse {
-            let config = simulation.scenario.config();
-            let side = config.map_size.div_ceil(config.search_radius);
+            let cells = SpatialGrid::market(simulation.scenario.config()).cells() as usize;
             self.round
                 .launch_stage(simulation, EconomyStage::IndexCount, self.members);
-            let window = self.round.profile.start(&simulation.device);
-            parallel::scan(
-                &simulation.device,
-                &simulation.market.work.scratch,
-                self.round.count,
-                self.members.div_ceil(simulation.device.workgroup as usize),
-            );
-            indexing::MarketIndex::launch_elements(
-                &simulation.device,
-                self.members.max((side * side + 1) as usize),
-                indexing::IndexInputLaunch {
-                    config: simulation.economy.config.launch(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: self.round.parameters.launch(),
-                },
-            );
             self.round
                 .profile
-                .end(&simulation.device, window, "SEARCH", "BuildSupplierIndex");
+                .measure(&simulation.device, "SEARCH", "BuildSupplierIndex", || {
+                    parallel::scan(
+                        &simulation.device,
+                        &simulation.market.work.scratch,
+                        self.round.count,
+                        self.members.div_ceil(simulation.device.workgroup as usize),
+                    );
+                    indexing::MarketIndex::launch_elements(
+                        &simulation.device,
+                        self.members.max(cells + 1),
+                        indexing::IndexInputLaunch {
+                            config: simulation.economy.config.launch(),
+                            spatial: simulation.economy.spatial.buffer_arg(),
+                            scratch: simulation.market.work.scratch.buffer_arg(),
+                            control: simulation.economy.control.buffer_arg(),
+                            parameters: self.round.parameters.launch(),
+                        },
+                    );
+                });
         }
     }
 
@@ -367,8 +379,7 @@ impl<'a> OrderSearch<'a> {
             config.spatial_side,
         ) {
             (
-                (Market::Input(Good::Flour), _)
-                | (Market::Input(Good::Grain), crate::domain::Economy::Industrial),
+                (Market::Input(Good::Flour), _) | (Market::Input(Good::Grain), Economy::Industrial),
                 Backend::Metal,
                 PlaneWidth::Fixed(32),
                 (Feature::Enabled, Feature::Enabled),
@@ -390,7 +401,7 @@ impl<'a> OrderSearch<'a> {
             simulation.device.capabilities.planes.min,
         ) {
             (Market::Input(Good::Grain), Feature::Enabled, 1, 4096.., ScanMode::Plane, 32)
-                if simulation.economy.config.economy != crate::domain::Economy::Industrial =>
+                if simulation.economy.config.economy != Economy::Industrial =>
             {
                 GrainSearch::FirmIndex
             }
@@ -582,30 +593,25 @@ impl<'a> OrderSearch<'a> {
     }
 
     fn allocate_broker_requests(&self, simulation: &Simulation) -> Result<()> {
-        if matches!(
-            (self.round.profile, self.buyers),
-            (
-                crate::simulation::runtime::profiling::MarketProfile::Frozen,
-                SearchBuyers::Prepared
-            )
-        ) {
-            self.compare_allocators(simulation)?;
-        } else {
-            let window = self.round.profile.start(&simulation.device);
-            simulation
-                .economy
-                .config
-                .commercial_orders
-                .allocate_grouped(simulation.gpu(), &self.round.parameters, self.buyers);
-            let stage = match self.buyers {
-                SearchBuyers::Prepared => "AllocateSelected",
-                SearchBuyers::BrokerRetries => "AllocateRetries",
-            };
-            self.round
-                .profile
-                .end(&simulation.device, window, "BROKER", stage);
+        match (self.round.profile, self.buyers) {
+            (MarketProfile::Frozen, SearchBuyers::Prepared) => self.compare_allocators(simulation),
+            (_, buyers) => {
+                let stage = match buyers {
+                    SearchBuyers::Prepared => "AllocateSelected",
+                    SearchBuyers::BrokerRetries => "AllocateRetries",
+                };
+                self.round
+                    .profile
+                    .measure(&simulation.device, "BROKER", stage, || {
+                        simulation
+                            .economy
+                            .config
+                            .commercial_orders
+                            .allocate_grouped(simulation.gpu(), &self.round.parameters, self.buyers)
+                    });
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn filter_orders(&self, simulation: &Simulation) {
@@ -620,29 +626,29 @@ impl<'a> OrderSearch<'a> {
     }
 
     fn scan_successes(&self, simulation: &Simulation) {
-        let window = self.round.profile.start(&simulation.device);
-        parallel::scan(
-            &simulation.device,
-            &simulation.market.searches.successes,
-            orders::search_counts_offset(self.round.count),
-            orders::search_blocks(self.round.count),
-        );
         self.round
             .profile
-            .end(&simulation.device, window, "SEARCH", "ScanSuccesses");
+            .measure(&simulation.device, "SEARCH", "ScanSuccesses", || {
+                parallel::scan(
+                    &simulation.device,
+                    &simulation.market.searches.successes,
+                    orders::search_counts_offset(self.round.count),
+                    orders::search_blocks(self.round.count),
+                )
+            });
     }
 
     fn launch(&self, simulation: &Simulation, stage: SearchStage) {
         let started = Instant::now();
-        let window = self.round.profile.start(&simulation.device);
-        self.dispatch(simulation, stage);
         let family = match self.buyers {
             SearchBuyers::Prepared => "SEARCH",
             SearchBuyers::BrokerRetries => "RETRY_SEARCH",
         };
         self.round
             .profile
-            .end(&simulation.device, window, family, stage);
+            .measure(&simulation.device, family, stage, || {
+                self.dispatch(simulation, stage)
+            });
         self.round.report_stage(simulation, family, stage, started);
     }
 
@@ -704,7 +710,7 @@ impl<'a> OrderSearch<'a> {
                 .input_offers(simulation)
                 .unwrap_or(search::SupplySource::Listed),
             allocation_reference: match self.round.profile {
-                crate::simulation::runtime::profiling::MarketProfile::Frozen => Feature::Enabled,
+                MarketProfile::Frozen => Feature::Enabled,
                 _ => Feature::Disabled,
             },
             commercial_metrics: self.round.parameters.commercial_metrics,
@@ -729,14 +735,12 @@ impl<'a> OrderSearch<'a> {
             }
             Population::SortedOrders => self.round.parameters.sort_count as usize,
             Population::Brokers => config.broker_directory.actors.len(),
-            Population::BrokerSlots => {
-                config.broker_directory.actors.len() * crate::domain::commerce::PORTFOLIO_SLOTS
-            }
+            Population::BrokerSlots => config.broker_directory.actors.len() * PORTFOLIO_SLOTS,
             Population::Exchange(ExchangeSlots::Firms) => (count - homes).max(256),
             Population::Exchange(ExchangeSlots::FirmsOrHomes) => {
                 (count - homes).max(homes).max(256)
             }
-            Population::LocalTiles => search::LOCAL_SIDE.pow(2) as usize,
+            Population::LocalTiles => QUERY_GRID.pow(2) as usize,
             Population::Firms => count - homes,
         }
     }
@@ -771,7 +775,7 @@ impl<'a> OrderSearch<'a> {
                 self.round
                     .parameters
                     .sort_count
-                    .div_ceil(crate::simulation::economy::market::sorting::CHECKOUT_TILE as u32),
+                    .div_ceil(CHECKOUT_TILE as u32),
                 1,
                 1,
             )
@@ -790,10 +794,9 @@ impl<'a> OrderSearch<'a> {
 
     fn report_supply(&self, simulation: &mut Simulation) -> Result<()> {
         if simulation.profiling(ProfileChannel::Supply) {
-            let side = simulation.economy.config.spatial_side;
             let suppliers = simulation.device.read_range(
                 &simulation.economy.spatial,
-                (side * side) as usize,
+                SpatialGrid::market(simulation.scenario.config()).cells() as usize,
                 1,
             )?[0];
             let words = simulation.device.read_range(

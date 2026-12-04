@@ -23,24 +23,22 @@ impl DeviceVector {
         scale: u32,
     ) -> Result<Diagnostic<Self>> {
         let scale = Scale::try_from(scale)?;
-        match reference < self.length {
-            false => Err(anyhow!("reciprocal reference requires an existing index")),
-            true => {
-                let output = Self::empty(device, 1);
-                let control = ControlBuffer::new(device);
-                retained_kernels::ReciprocalReference::launch_single(
-                    device,
-                    retained_kernels::ReciprocalInputLaunch {
-                        values: self.data.buffer_arg(),
-                        output: output.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        reference: reference as u32,
-                        scale: scale.get(),
-                    },
-                );
-                Ok(ReciprocalStatus::reported(status(device, &control)?).diagnostic(output))
-            }
-        }
+        (reference < self.length)
+            .then_some(())
+            .context("reciprocal reference requires an existing index")?;
+        let output = Self::empty(device, 1);
+        let control = ControlBuffer::new(device);
+        retained_kernels::ReciprocalReference::launch_single(
+            device,
+            retained_kernels::ReciprocalInputLaunch {
+                values: self.data.buffer_arg(),
+                output: output.data.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                reference: reference as u32,
+                scale: scale.get(),
+            },
+        );
+        Ok(ReciprocalStatus::reported(status(device, &control)?).diagnostic(output))
     }
 }
 
@@ -88,40 +86,36 @@ impl InventoryHorizon {
             && opening.length == n
             && stages.len() <= 4096
             && stages.iter().all(|stage| stage.context == regime.context);
-        match admitted {
-            false => Err(anyhow!(
-                "inventory horizon requires one context, matching dimensions, and at most 4096 stages"
-            )),
-            true => {
-                let totals = stages.iter().try_fold(
-                    HorizonTotals::opening(device, opening, m, stages.len()),
-                    |totals, stage| totals.with_stage(device, &regime, stage),
-                )?;
-                let terminal = regime.labor_requirements.apply(device, totals.current)?;
-                let initial = regime.labor_requirements.apply(device, opening)?;
-                let output_hours = totals.final_and_project_hours.add(device, &terminal)?;
-                let reconciled_hours =
-                    DeviceSignedVector::difference(output_hours.clone(), initial.clone())?;
-                let reconciliation_residual = DeviceSignedVector::difference(
-                    totals.actual_hours.add(device, &initial)?,
-                    output_hours,
-                )?;
-                Ok(Self {
-                    context: regime.context,
-                    stages: stages.len(),
-                    physical_residuals: totals.physical_residuals,
-                    actual_hours: totals.actual_hours,
-                    final_and_project_hours: totals.final_and_project_hours,
-                    accumulated_stock_adjustment: DeviceSignedVector::difference(
-                        totals.positive_adjustment,
-                        totals.negative_adjustment,
-                    )?,
-                    terminal_stock_adjustment: DeviceSignedVector::difference(terminal, initial)?,
-                    reconciled_hours,
-                    reconciliation_residual,
-                })
-            }
-        }
+        admitted.then_some(()).context(
+            "inventory horizon requires one context, matching dimensions, and at most 4096 stages",
+        )?;
+        let totals = stages.iter().try_fold(
+            HorizonTotals::opening(device, opening, m, stages.len()),
+            |totals, stage| totals.with_stage(device, &regime, stage),
+        )?;
+        let terminal = regime.labor_requirements.apply(device, totals.current)?;
+        let initial = regime.labor_requirements.apply(device, opening)?;
+        let output_hours = totals.final_and_project_hours.add(device, &terminal)?;
+        let reconciled_hours =
+            DeviceSignedVector::difference(output_hours.clone(), initial.clone())?;
+        let reconciliation_residual = DeviceSignedVector::difference(
+            totals.actual_hours.add(device, &initial)?,
+            output_hours,
+        )?;
+        Ok(Self {
+            context: regime.context,
+            stages: stages.len(),
+            physical_residuals: totals.physical_residuals,
+            actual_hours: totals.actual_hours,
+            final_and_project_hours: totals.final_and_project_hours,
+            accumulated_stock_adjustment: DeviceSignedVector::difference(
+                totals.positive_adjustment,
+                totals.negative_adjustment,
+            )?,
+            terminal_stock_adjustment: DeviceSignedVector::difference(terminal, initial)?,
+            reconciled_hours,
+            reconciliation_residual,
+        })
     }
 }
 

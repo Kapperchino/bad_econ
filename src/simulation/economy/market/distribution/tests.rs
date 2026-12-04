@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use crate::{
     domain::{
         Checkpoint, Economy, Experiment, Field, FirmSeed, Good, HouseholdSeed, Phase, Population,
-        Position, RetailAccount, Scenario, State, TRANSIT_FIELDS, Technique,
+        Position, RetailAccount, Scenario, State, StateColumn, Technique,
         enterprise::{HouseholdProduction, MerchantSite},
     },
     simulation::{Simulation, Trace},
@@ -18,32 +18,34 @@ const HANDLING: u64 = 1;
 const ROAD: u64 = 3;
 
 struct FlourShelf {
-    retail_base: usize,
+    fields: usize,
     actor: usize,
 }
 
 impl FlourShelf {
     fn new(scenario: &Scenario, identity: u64) -> Result<Self> {
-        let retail_base = scenario.fields() - RetailAccount::FIELDS + Good::Flour as usize - 1;
         Ok(Self {
-            retail_base,
+            fields: scenario.fields(),
             actor: scenario
                 .index_of(identity)
                 .context("missing flour account")?,
         })
     }
 
-    fn coordinate(&self, state: &State, account: RetailAccount) -> usize {
-        (self.retail_base + account as usize * Good::COUNT) * state.actors.len() + self.actor
+    fn column(&self, account: RetailAccount) -> StateColumn {
+        StateColumn::Retail {
+            account,
+            good: Good::Flour,
+            fields: self.fields,
+        }
     }
 
     fn set(&self, state: &mut State, account: RetailAccount, value: u64) {
-        let coordinate = self.coordinate(state, account);
-        state.values[coordinate] = value;
+        state.set(self.column(account), self.actor, value);
     }
 
     fn get(&self, state: &State, account: RetailAccount) -> u64 {
-        state.values[self.coordinate(state, account)]
+        state.get(self.column(account), self.actor)
     }
 }
 
@@ -165,10 +167,10 @@ fn wholesale_flour_clearance_survives_open_and_clears_above_delivery_cost_on_gpu
                         state.get(Field::OutboundFreight, warehouse.actor),
                         quantity * ROAD
                     );
-                    let flour_in_transit = (TRANSIT_FIELDS + Good::Flour as usize - 1)
-                        * state.actors.len()
-                        + customer.actor;
-                    assert_eq!(state.values[flour_in_transit], quantity);
+                    assert_eq!(
+                        state.get(StateColumn::Transit(Good::Flour), customer.actor),
+                        quantity
+                    );
                     assert_eq!(customer.get(&state, RetailAccount::Cost), quote * quantity);
                 }
                 Phase::AccountsDecisions if quote == ask => {

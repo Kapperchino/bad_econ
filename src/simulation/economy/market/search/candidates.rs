@@ -83,13 +83,12 @@ impl CandidateTile {
 
     pub(super) fn clear_faults(&self, lane: usize, #[comptime] market: MarketFlag) {
         if comptime!(market == MarketFlag::Labor) {
-            self.faults[lane * CONTROL_WORDS + crate::simulation::storage::flags::FAULT_WORD]
-                .store(0);
+            self.faults[lane * CONTROL_WORDS + FAULT_WORD].store(0);
         }
     }
 
     pub(super) fn faults(&self, lane: usize) -> u32 {
-        self.faults[lane * CONTROL_WORDS + crate::simulation::storage::flags::FAULT_WORD].load()
+        self.faults[lane * CONTROL_WORDS + FAULT_WORD].load()
     }
 
     pub(super) fn publish_search(&mut self, considered: u32, saw_supply: u32) {
@@ -308,7 +307,7 @@ pub(in crate::simulation::economy) fn supplier_start(
     let mut end = sellers.cell_end(cell);
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
-            && config.economy == crate::domain::Economy::Industrial
+            && config.economy == Economy::Industrial
             && config.home_mode == Feature::Enabled
     ) && end - start > HOUSEHOLD_SEARCH_SAMPLES
     {
@@ -332,7 +331,7 @@ pub(in crate::simulation::economy) fn supplier_samples(
     length: u32,
 ) -> u32 {
     let industrial = comptime!(
-        config.economy == crate::domain::Economy::Industrial
+        config.economy == Economy::Industrial
             && config.home_mode == Feature::Enabled
             && matches!(
                 parameters.market,
@@ -359,7 +358,7 @@ pub(super) fn input_target(
     let mut target = times32(capacity, input);
     if comptime!(
         parameters.market == MarketFlag::Input(InputMarket::Grain)
-            && ledger.config.economy == crate::domain::Economy::Industrial
+            && ledger.config.economy == Economy::Industrial
     ) && economy.actors.kind(buyer).output() == good_word(Good::Flour)
     {
         let output = max(ledger.number(Field::OutputTicks, buyer), 1);
@@ -411,13 +410,12 @@ pub(in crate::simulation::economy) fn accepts_input_quote(
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
     let mut accepts = true;
     if comptime!(
-        matches!(parameters.market, MarketFlag::Input(_))
-            && config.economy == crate::domain::Economy::Industrial
+        matches!(parameters.market, MarketFlag::Input(_)) && config.economy == Economy::Industrial
     ) && config.price_response > 0
         && processor
         && ledger
-            .code::<crate::domain::enterprise::EnterpriseModel>(buyer)
-            .is(crate::domain::enterprise::EnterpriseModel::Producer)
+            .code::<EnterpriseModel>(buyer)
+            .is(EnterpriseModel::Producer)
         && ledger.number(Field::FirstInput, buyer) == parameters.traded_good()
     {
         let inputs = ledger.number(Field::InputTicks, buyer);

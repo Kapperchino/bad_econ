@@ -1,5 +1,5 @@
 use super::policy::policy_document;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const PAYROLL_SCALE: u32 = 1000;
@@ -40,11 +40,10 @@ impl TryFrom<PayrollDocument> for PayrollPolicy {
                 .all(|rate| rate < PAYROLL_SCALE - policy.employee_charge)
             && policy.brackets.len() <= MAX_TAX_BRACKETS
             && ordered;
-        match admitted {
-            true => Ok(policy),
-            false => Err(anyhow!(
+        admitted.then_some(policy).with_context(|| {
+            format!(
                 "payroll requires ordered thresholds, at most {MAX_TAX_BRACKETS} brackets, and positive marginal net income"
-            )),
-        }
+            )
+        })
     }
 }

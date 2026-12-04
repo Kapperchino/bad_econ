@@ -3,7 +3,7 @@ use super::{
     calendar, demography, diagnostics, enterprise, finance, railway, research,
 };
 use crate::arithmetic::add;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -296,10 +296,9 @@ impl ObservationSnapshot {
         }
     }
     pub fn audit(&self, initial_cash: u64, initial_goods: [u64; Good::COUNT]) -> Result<()> {
-        match self.cash == initial_cash {
-            true => Ok(()),
-            false => Err(anyhow!("cash conservation failed")),
-        }?;
+        (self.cash == initial_cash)
+            .then_some(())
+            .context("cash conservation failed")?;
         (0..Good::COUNT).try_for_each(|i| {
             let sources = u128::from(initial_goods[i]) + u128::from(self.produced[i]);
             let uses = u128::from(self.inventories[i])
@@ -307,13 +306,12 @@ impl ObservationSnapshot {
                 + u128::from(self.used[i])
                 + u128::from(self.research.consumed[i])
                 + u128::from(self.consumption[i]);
-            match sources == uses {
-                true => Ok(()),
-                false => Err(anyhow!(
+            (sources == uses).then_some(()).with_context(|| {
+                format!(
                     "goods conservation failed for good {}: {sources} != {uses}",
                     i + 1
-                )),
-            }
+                )
+            })
         })
     }
 }
@@ -354,28 +352,22 @@ impl FreightTally {
             add(total, add(in_transit, awaiting_carriage)?)
         })?;
         let transit = state.get(StateColumn::Transit(good), i);
-        match deliveries == transit {
-            true => Ok(transit),
-            false => Err(anyhow!(
+        (deliveries == transit).then_some(transit).with_context(|| {
+            format!(
                 "shipment ownership mismatch for actor {} and {:?}",
-                actor.identity,
-                good
-            )),
-        }
+                actor.identity, good
+            )
+        })
     }
 
     fn audit(self, state: &State, i: usize, actor: &Actor) -> Result<()> {
-        match add(self.shipped, state.get(Field::RoadFreight, i))? == state.get(Field::Transit, i)
+        (add(self.shipped, state.get(Field::RoadFreight, i))? == state.get(Field::Transit, i)
             && self.payable
                 == add(
                     state.get(Field::CartagePayable, i),
                     state.get(Field::DeliveryEscrow, i),
-                )? {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "transit ownership audit failed for {}",
-                actor.identity
-            )),
-        }
+                )?)
+        .then_some(())
+        .with_context(|| format!("transit ownership audit failed for {}", actor.identity))
     }
 }

@@ -1,6 +1,6 @@
 use super::PerMille;
 use super::policy::policy_document;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 policy_document! {
@@ -39,11 +39,8 @@ impl TryFrom<BargainingDocument> for BargainingPolicy {
             && denominator.is_some()
             && policy.work_cost_per_minute <= 10_000
             && policy.desired_wage <= 10_000;
-        match admitted {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "bargaining policy exceeds wage, fraction or household denominator bounds"
-            )),
-        }
+        admitted
+            .then_some(policy)
+            .context("bargaining policy exceeds wage, fraction or household denominator bounds")
     }
 }

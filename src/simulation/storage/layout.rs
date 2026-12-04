@@ -148,6 +148,10 @@ impl SpatialSegments {
         SpatialSegments { cells, actors }
     }
 
+    pub fn cells(&self) -> u32 {
+        self.cells
+    }
+
     pub fn words(&self) -> u32 {
         self.cells + 1 + self.actors
     }

@@ -170,10 +170,13 @@ fn draw(
                 Label::ChartDescription => spec.description.into(),
                 Label::Comparison => comparison_text(&display),
                 Label::MetricName(index) => metrics[*index].name.into(),
-                Label::MetricValue(index) => match display.history.is_empty() {
-                    true => "—".into(),
-                    false => number(metrics[*index].value),
-                },
+                Label::MetricValue(index) => {
+                    if display.history.is_empty() {
+                        "—".into()
+                    } else {
+                        number(metrics[*index].value)
+                    }
+                }
                 Label::MetricChange(index) => prior.as_ref().map_or_else(
                     || metrics[*index].unit.into(),
                     |prior| {
@@ -211,9 +214,10 @@ fn draw(
             }
         });
         tabs.iter_mut().for_each(|(tab, node)| {
-            let visibility = match tab.0.spec().menu == menu {
-                true => bevy::ui::Display::Flex,
-                false => bevy::ui::Display::None,
+            let visibility = if tab.0.spec().menu == menu {
+                bevy::ui::Display::Flex
+            } else {
+                bevy::ui::Display::None
             };
             reveal(node, visibility);
         });
@@ -747,10 +751,8 @@ fn draw_axes(parent: &mut ChildSpawnerCommands, range: &ChartRange, area: Vec2) 
             ui::text(axis_value(value), 10.0, Tone::Muted),
         ));
     }
-    let labels = match range.first_day == range.last_day {
-        true => vec![range.last_day],
-        false => vec![range.first_day, range.last_day],
-    };
+    let mut labels = vec![range.first_day, range.last_day];
+    labels.dedup();
     parent
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -906,12 +908,13 @@ impl CursorTooltip<'_, '_> {
                 let maximum_x = (self.window.width() - minimum_x).max(minimum_x);
                 let left = px(cursor.x.clamp(minimum_x, maximum_x));
                 let above = cursor.y - gap;
-                let (top, anchor) = match above - size.y >= inset {
-                    true => (above, -100.0),
-                    false => (
+                let (top, anchor) = if above - size.y >= inset {
+                    (above, -100.0)
+                } else {
+                    (
                         (cursor.y + gap).min(self.window.height() - size.y - inset),
                         0.0,
-                    ),
+                    )
                 };
                 let top = px(top.max(inset));
                 if (node.left, node.top) != (left, top) {
@@ -1032,58 +1035,54 @@ fn tooltip_content(tooltip: &mut ChildSpawnerCommands, observation: LineObservat
 }
 
 fn readout_text(display: &Display, version: ReadoutVersion) -> String {
-    match display.history.is_empty() {
-        true => "Waiting for observations…".into(),
-        false => {
-            let spec = version.chart.spec();
-            let index = display
-                .history
-                .partition_point(|point| point.day < version.day)
-                .min(display.history.len() - 1);
-            let reading = Reading::at(&display.history, index);
-            let snapshot = reading.snapshot;
-            let reference = display
-                .comparison
-                .as_ref()
-                .and_then(|run| Reading::span(&run.history, snapshot.day..=snapshot.day).next());
-            let rows = spec
-                .series()
-                .filter(|series| version.selection.includes(series.index))
-                .map(|series| {
-                    let value = series.value(reading);
-                    let comparison = reference
-                        .map(|reference| series.value(reference))
-                        .filter(|prior| prior.is_finite() && value.is_finite())
-                        .map_or_else(String::new, |prior| {
-                            let change = exact_value(value - prior, spec.format);
-                            let sign = match value > prior {
-                                true => "+",
-                                false => "",
-                            };
-                            format!(
-                                " · reference {} · Δ {sign}{change}",
-                                exact_value(prior, spec.format)
-                            )
-                        });
-                    let people = match series.occupation() {
-                        Some(occupation) => format!(
-                            " ({} people)",
-                            snapshot.population.occupations[occupation as usize]
-                        ),
-                        _ => String::new(),
-                    };
-                    format!(
-                        "{}  {}{people}{comparison}",
-                        series,
-                        exact_value(value, spec.format)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!(
-                "{} · Day {} · {}\n\n{rows}",
-                snapshot.weather.date, snapshot.day, spec.unit
-            )
-        }
+    if display.history.is_empty() {
+        "Waiting for observations…".into()
+    } else {
+        let spec = version.chart.spec();
+        let index = display
+            .history
+            .partition_point(|point| point.day < version.day)
+            .min(display.history.len() - 1);
+        let reading = Reading::at(&display.history, index);
+        let snapshot = reading.snapshot;
+        let reference = display
+            .comparison
+            .as_ref()
+            .and_then(|run| Reading::span(&run.history, snapshot.day..=snapshot.day).next());
+        let rows = spec
+            .series()
+            .filter(|series| version.selection.includes(series.index))
+            .map(|series| {
+                let value = series.value(reading);
+                let comparison = reference
+                    .map(|reference| series.value(reference))
+                    .filter(|prior| prior.is_finite() && value.is_finite())
+                    .map_or_else(String::new, |prior| {
+                        let change = exact_value(value - prior, spec.format);
+                        let sign = if value > prior { "+" } else { "" };
+                        format!(
+                            " · reference {} · Δ {sign}{change}",
+                            exact_value(prior, spec.format)
+                        )
+                    });
+                let people = match series.occupation() {
+                    Some(occupation) => format!(
+                        " ({} people)",
+                        snapshot.population.occupations[occupation as usize]
+                    ),
+                    _ => String::new(),
+                };
+                format!(
+                    "{}  {}{people}{comparison}",
+                    series,
+                    exact_value(value, spec.format)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "{} · Day {} · {}\n\n{rows}",
+            snapshot.weather.date, snapshot.day, spec.unit
+        )
     }
 }

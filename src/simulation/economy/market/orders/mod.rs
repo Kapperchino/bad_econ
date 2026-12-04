@@ -1,3 +1,4 @@
+use super::sorting::preceding;
 use crate::domain::codes::word_codes;
 use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::lanes::grid_cube;
@@ -14,13 +15,18 @@ use crate::simulation::{
         codes::{code_word, max_word},
         flags::*,
         layout::ProposalLayout,
-        rows::word_layout,
+        rows::{WordOffset, word_layout},
         scratch::SortedOrders,
         spatial::SpatialView,
         words::ceildiv,
     },
-    system::{AsBufferArg, Kernel, System},
+    system::{AsBufferArg, Dispatch, Kernel, System},
 };
+use crate::{
+    domain::{ActorRows, SupplierCacheLayout},
+    simulation::Device,
+};
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[cfg(test)]
@@ -97,52 +103,39 @@ pub(in crate::simulation) fn faults_clear(control: &[Atomic<u32>]) -> bool {
 }
 
 pub(in crate::simulation) struct SearchBuffers {
-    pub requests: burn_wgpu::CubeTensor,
-    pub successes: burn_wgpu::CubeTensor,
-    pub dispatches: burn_wgpu::CubeTensor,
+    pub requests: CubeTensor,
+    pub successes: CubeTensor,
+    pub dispatches: CubeTensor,
 }
 
 impl SearchBuffers {
-    pub fn new(device: &crate::simulation::Device, rows: &crate::domain::ActorRows) -> Self {
-        let actors = rows.len();
-        let layout = crate::domain::SupplierCacheLayout::new(rows);
+    pub fn new(device: &Device, rows: &ActorRows) -> Self {
         Self {
-            requests: device.empty(actors * (SEARCH_REQUEST_FIELDS + layout.extra_words)),
+            requests: device.empty(Self::request_words(rows)),
             successes: device.empty(Self::success_words(rows)),
             dispatches: Self::dispatch_buffer(device),
         }
     }
 
-    pub fn resized(
-        &self,
-        device: &crate::simulation::Device,
-        rows: &crate::domain::ActorRows,
-    ) -> Self {
-        let actors = rows.len();
-        let layout = crate::domain::SupplierCacheLayout::new(rows);
+    pub fn resized(&self, device: &Device, rows: &ActorRows) -> Self {
         Self {
-            requests: device.resize_scratch(
-                &self.requests,
-                actors * (SEARCH_REQUEST_FIELDS + layout.extra_words),
-            ),
+            requests: device.resize_scratch(&self.requests, Self::request_words(rows)),
             successes: device.resize_scratch(&self.successes, Self::success_words(rows)),
             dispatches: self.dispatches.clone(),
         }
     }
 
-    fn success_words(rows: &crate::domain::ActorRows) -> usize {
-        let actors = rows.len();
-        let first_firm = rows.firm_indices().next().unwrap_or(actors);
-        search_counts_offset(actors)
-            + 2 * search_blocks(actors)
-            + 512
-            + actors
-            + 2 * (actors - first_firm)
+    fn request_words(rows: &ActorRows) -> usize {
+        rows.len() * (SEARCH_REQUEST_FIELDS + SupplierCacheLayout::new(rows).extra_words)
     }
 
-    pub(in crate::simulation) fn dispatch_buffer(
-        device: &crate::simulation::Device,
-    ) -> burn_wgpu::CubeTensor {
+    fn success_words(rows: &ActorRows) -> usize {
+        let actors = rows.len();
+        let first_firm = rows.firm_indices().next().unwrap_or(actors);
+        filtered_counts_offset(actors) + actors + 2 * (actors - first_firm)
+    }
+
+    pub(in crate::simulation) fn dispatch_buffer(device: &Device) -> CubeTensor {
         device
             .client
             .memory_dedicated_allocation((DispatchLayout::WORDS * size_of::<u32>()) as u64, |_| {
@@ -159,18 +152,20 @@ pub(in crate::simulation) fn search_blocks(actors: usize) -> usize {
     actors.div_ceil(COMPACTION_BLOCK as usize)
 }
 
+pub(in crate::simulation) fn filtered_counts_offset(actors: usize) -> usize {
+    search_counts_offset(actors) + 2 * search_blocks(actors) + 512
+}
+
 #[cube]
 pub(in crate::simulation) fn filtered_count(actors: u32, peer: u32) -> u32 {
     ceildiv(actors, 32) + 2 * ceildiv(actors, COMPACTION_BLOCK) + 512 + peer
 }
 
 pub(in crate::simulation) fn dispatch(
-    control: &burn_wgpu::CubeTensor,
+    control: &CubeTensor,
     offset: usize,
     max_groups: usize,
-) -> crate::simulation::system::Dispatch {
-    use crate::simulation::system::Dispatch;
-
+) -> Dispatch {
     match Backend::of(&control.device) {
         Backend::Metal => Dispatch::Bounded {
             counts: control.buffer_arg(),
@@ -192,10 +187,10 @@ pub(in crate::simulation) fn dispatch(
 }
 
 pub(in crate::simulation) fn job_dispatch(
-    dispatches: &burn_wgpu::CubeTensor,
+    dispatches: &CubeTensor,
     offset: usize,
     capacity: usize,
-) -> crate::simulation::system::Dispatch {
+) -> Dispatch {
     match Backend::of(&dispatches.device) {
         Backend::Metal => {
             const WORKGROUPS_PER_CORE: usize = 32;
@@ -225,7 +220,7 @@ pub(in crate::simulation) enum PreparationWorkgroup {
 }
 
 impl PreparationWorkgroup {
-    pub(in crate::simulation) fn width(self, device: &crate::simulation::Device) -> u32 {
+    pub(in crate::simulation) fn width(self, device: &Device) -> u32 {
         match self {
             Self::Native => device.workgroup,
             #[cfg(test)]
@@ -235,9 +230,9 @@ impl PreparationWorkgroup {
 }
 
 pub(in crate::simulation) fn prepare_dispatch(
-    device: &crate::simulation::Device,
-    control: &burn_wgpu::CubeTensor,
-    dispatches: &burn_wgpu::CubeTensor,
+    device: &Device,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
     capacity: usize,
 ) {
     prepare_dispatch_for(
@@ -250,9 +245,9 @@ pub(in crate::simulation) fn prepare_dispatch(
 }
 
 pub(in crate::simulation) fn prepare_dispatch_for(
-    device: &crate::simulation::Device,
-    control: &burn_wgpu::CubeTensor,
-    dispatches: &burn_wgpu::CubeTensor,
+    device: &Device,
+    control: &CubeTensor,
+    dispatches: &CubeTensor,
     capacity: usize,
     preparation: PreparationWorkgroup,
 ) {
@@ -294,52 +289,40 @@ impl Kernel for DispatchPreparation {
     type Input = DispatchInput;
 
     fn execute(mut input: DispatchInput) {
-        prepare_counts(
-            &input.control,
-            &mut input.dispatches,
-            comptime!(input.workgroup),
+        let control = &input.control;
+        let dispatches = &mut input.dispatches;
+        let workgroup = comptime!(input.workgroup);
+        control[LATCH_WORD].store(control[FAULT_WORD].load());
+        let searches = control[SEARCHES_WORD].load();
+        let order_groups = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), workgroup);
+        let ranges = control[RANGE_SLOTS_WORD].load();
+        store_dispatch(dispatches, SEARCH_DISPATCH, searches);
+        store_dispatch(dispatches, SORT_DISPATCH, order_groups);
+        store_dispatch(dispatches, RANGE_DISPATCH, ceildiv(ranges, workgroup));
+        store_histogram_dispatches(
+            dispatches,
+            16 * order_groups,
             comptime!(input.histogram_span),
-            input.preparation_resets,
-            comptime!(input.preparation_workgroup),
+        );
+        store_dispatch(dispatches, QUEUE_DISPATCH, ranges);
+        store_dispatch(
+            dispatches,
+            SEARCH_COMPACT_DISPATCH,
+            ceildiv(searches, workgroup),
+        );
+        let mut preparation_actors = 0u32;
+        if control.len() > PREPARATION_ACTORS_WORD {
+            preparation_actors = control[PREPARATION_ACTORS_WORD].load();
+        }
+        store_dispatch(
+            dispatches,
+            PREPARATION_DISPATCH,
+            ceildiv(
+                max(preparation_actors, input.preparation_resets),
+                comptime!(input.preparation_workgroup),
+            ),
         );
     }
-}
-
-#[cube]
-fn prepare_counts(
-    control: &[Atomic<u32>],
-    dispatches: &mut [u32],
-    #[comptime] workgroup: u32,
-    #[comptime] histogram_span: u32,
-    preparation_resets: u32,
-    #[comptime] preparation_workgroup: u32,
-) {
-    control[LATCH_WORD].store(control[crate::simulation::storage::flags::FAULT_WORD].load());
-    let searches = control[SEARCHES_WORD].load();
-    let order_groups = ceildiv(control[CONSTRUCTED_EVENTS_WORD].load(), workgroup);
-    let ranges = control[RANGE_SLOTS_WORD].load();
-    store_dispatch(dispatches, SEARCH_DISPATCH, searches);
-    store_dispatch(dispatches, SORT_DISPATCH, order_groups);
-    store_dispatch(dispatches, RANGE_DISPATCH, ceildiv(ranges, workgroup));
-    store_histogram_dispatches(dispatches, 16 * order_groups, histogram_span);
-    store_dispatch(dispatches, QUEUE_DISPATCH, ranges);
-    store_dispatch(
-        dispatches,
-        SEARCH_COMPACT_DISPATCH,
-        ceildiv(searches, workgroup),
-    );
-    let mut preparation_actors = 0u32;
-    if control.len() > PREPARATION_ACTORS_WORD {
-        preparation_actors = control[PREPARATION_ACTORS_WORD].load();
-    }
-    store_dispatch(
-        dispatches,
-        PREPARATION_DISPATCH,
-        ceildiv(
-            max(preparation_actors, preparation_resets),
-            preparation_workgroup,
-        ),
-    );
 }
 
 #[cube]
@@ -542,10 +525,9 @@ impl<'a> OrderRanges<'a> {
         if first {
             let slot = *base + prefix.inclusive - slots;
             self.store(slot, id, length);
+            let starts = WordOffset::new(scratch_slot(ScratchRegion::RangeStarts, count, slot));
             for gap in 1..slots {
-                self.scratch
-                    [(scratch_slot(ScratchRegion::RangeStarts, count, slot) + gap) as usize] =
-                    u32::MAX;
+                self.scratch[starts.word(gap)] = u32::MAX;
             }
         }
     }
@@ -589,7 +571,7 @@ pub(in crate::simulation) fn compact_fill(
     if id == 0 {
         let blocks = ceildiv(count, CUBE_DIM);
         control[CONSTRUCTED_EVENTS_WORD]
-            .store(scratch[(scratch_slot(ScratchRegion::Totals, count, blocks) - 1) as usize]);
+            .store(scratch[scratch_slot(ScratchRegion::Totals, count, blocks - 1) as usize]);
     }
     if id < count {
         let actor = (id + parameters.settlement_rotation) % count;
@@ -598,7 +580,7 @@ pub(in crate::simulation) fn compact_fill(
             let mut slot =
                 scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] - 1;
             if block > 0 {
-                slot += scratch[(scratch_slot(ScratchRegion::Totals, count, block) - 1) as usize];
+                slot += scratch[scratch_slot(ScratchRegion::Totals, count, block - 1) as usize];
             }
             scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
             scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] = actor;
@@ -698,8 +680,8 @@ pub(in crate::simulation) fn radix_local_digits(
         }
         let digit = (radix_key(key, key_base) >> shift) & ((1u32 << bits) - 1);
         let length = min(CUBE_DIM, active_count - block * CUBE_DIM);
-        let previous = (radix_key(keys[(max(UNIT_POS, 1) - 1) as usize], key_base) >> shift)
-            & ((1u32 << bits) - 1);
+        let previous =
+            (radix_key(keys[preceding(UNIT_POS)], key_base) >> shift) & ((1u32 << bits) - 1);
         let next = (radix_key(keys[min(UNIT_POS + 1, CUBE_DIM - 1) as usize], key_base) >> shift)
             & ((1u32 << bits) - 1);
         if id < active_count && (UNIT_POS == 0 || previous != digit) {
@@ -716,8 +698,9 @@ pub(in crate::simulation) fn radix_local_digits(
                 UNIT_POS - starts[digit as usize];
         }
         if UNIT_POS < histogram_bins {
-            scratch[(scratch_slot(ScratchRegion::Totals, count, UNIT_POS * blocks) + block)
-                as usize] = ends[lane] - starts[lane];
+            scratch
+                [scratch_slot(ScratchRegion::Totals, count, UNIT_POS * blocks + block) as usize] =
+                ends[lane] - starts[lane];
         }
     }
 }
@@ -765,7 +748,7 @@ pub(in crate::simulation) fn radix_scatter_digits(
         let histogram = digit * blocks + id / CUBE_DIM;
         let mut target = scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize];
         if histogram > 0 {
-            target += scratch[(scratch_slot(ScratchRegion::Totals, count, histogram) - 1) as usize];
+            target += scratch[scratch_slot(ScratchRegion::Totals, count, histogram - 1) as usize];
         }
         target += radix_histogram_offset(
             scratch,
@@ -795,9 +778,9 @@ fn radix_histogram_offset(
             let tile = (max(histogram, 1) - 1) / histogram_span;
             let mut offset = 0u32;
             if tile > 0 {
-                offset = scratch[(scratch_slot(ScratchRegion::Totals, count, histogram_bound)
-                    + tile
-                    - 1) as usize];
+                offset =
+                    scratch[scratch_slot(ScratchRegion::Totals, count, histogram_bound + tile - 1)
+                        as usize];
             }
             offset
         }
@@ -805,9 +788,9 @@ fn radix_histogram_offset(
 }
 
 pub(in crate::simulation) fn feedback_boundary(
-    device: &crate::simulation::Device,
-    control: &burn_wgpu::CubeTensor,
-    feedback: &burn_wgpu::CubeTensor,
+    device: &Device,
+    control: &CubeTensor,
+    feedback: &CubeTensor,
     source: FeedbackSource,
 ) {
     FeedbackBoundary::launch_single(
@@ -835,38 +818,31 @@ impl Kernel for FeedbackBoundary {
     type Input = FeedbackInput;
 
     fn execute(input: FeedbackInput) {
-        latch_feedback(&input.control, &input.feedback, comptime!(input.source));
+        let control = &input.control;
+        let feedback = &input.feedback;
+        let source = match comptime!(input.source) {
+            FeedbackSource::Constructed => code_word::<FeedbackSource>(FeedbackSource::Constructed),
+            FeedbackSource::ObserveStaples => {
+                code_word::<FeedbackSource>(FeedbackSource::ObserveStaples)
+            }
+            FeedbackSource::UnfilledCheckout => select(
+                control[BREAD_FILLED_WORD].load() == 0,
+                code_word::<FeedbackSource>(FeedbackSource::Constructed),
+                code_word::<FeedbackSource>(FeedbackSource::ObserveStaples),
+            ),
+            FeedbackSource::Searches => select(
+                control[WIDE_ORDERS_WORD].load() == 0,
+                code_word::<FeedbackSource>(FeedbackSource::Searches),
+                code_word::<FeedbackSource>(FeedbackSource::Constructed),
+            ),
+        };
+        feedback[FEEDBACK_LATCHED_FAULTS_WORD].store(control[FAULT_WORD].load());
+        feedback[FEEDBACK_SOURCE_WORD].store(source);
+        let count = select(
+            source == code_word::<FeedbackSource>(FeedbackSource::Searches),
+            control[SEARCHES_WORD].load(),
+            control[CONSTRUCTED_EVENTS_WORD].load(),
+        );
+        feedback[FEEDBACK_EVENTS_WORD].store(count);
     }
-}
-
-#[cube]
-fn latch_feedback(
-    control: &[Atomic<u32>],
-    feedback: &[Atomic<u32>],
-    #[comptime] requested: FeedbackSource,
-) {
-    let source = match comptime!(requested) {
-        FeedbackSource::Constructed => code_word::<FeedbackSource>(FeedbackSource::Constructed),
-        FeedbackSource::ObserveStaples => {
-            code_word::<FeedbackSource>(FeedbackSource::ObserveStaples)
-        }
-        FeedbackSource::UnfilledCheckout => select(
-            control[BREAD_FILLED_WORD].load() == 0,
-            code_word::<FeedbackSource>(FeedbackSource::Constructed),
-            code_word::<FeedbackSource>(FeedbackSource::ObserveStaples),
-        ),
-        FeedbackSource::Searches => select(
-            control[WIDE_ORDERS_WORD].load() == 0,
-            code_word::<FeedbackSource>(FeedbackSource::Searches),
-            code_word::<FeedbackSource>(FeedbackSource::Constructed),
-        ),
-    };
-    feedback[FEEDBACK_LATCHED_FAULTS_WORD].store(control[FAULT_WORD].load());
-    feedback[FEEDBACK_SOURCE_WORD].store(source);
-    let count = select(
-        source == code_word::<FeedbackSource>(FeedbackSource::Searches),
-        control[SEARCHES_WORD].load(),
-        control[CONSTRUCTED_EVENTS_WORD].load(),
-    );
-    feedback[FEEDBACK_EVENTS_WORD].store(count);
 }

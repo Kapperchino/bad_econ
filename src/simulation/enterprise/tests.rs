@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{Experiment, HouseholdLiquidity, Scenario};
 use crate::simulation::registry::request::{HouseholdSplit, RequestKind, RequestWord};
-use crate::simulation::{Simulation, decode, encode};
+use crate::simulation::{Device, Simulation, decode, encode};
 
 #[derive(Clone, Copy, Debug)]
 enum EntryInputs {
@@ -15,6 +15,49 @@ enum IncumbentDemand {
     Unserved,
 }
 
+fn migration_scenario() -> anyhow::Result<Scenario> {
+    let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
+    config.commute_speed = 1;
+    config.delivery_penalty = 10_000;
+    config.household_liquidity = HouseholdLiquidity::Uniform;
+    config.household_cash = 1_000_000;
+    Scenario::new(config)
+}
+
+fn entry_scenario() -> anyhow::Result<Scenario> {
+    let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::WHOLE;
+    config.household_liquidity = HouseholdLiquidity::Uniform;
+    config.household_cash = 1_000_000;
+    Scenario::new(config)
+}
+
+fn records(simulation: &Simulation) -> RecordBuffers<'_> {
+    RecordBuffers {
+        requests: &simulation.runtimes.enterprise_requests,
+        births: simulation.runtimes.demography.birth_buffer(),
+        scratch: &simulation.market.work.scratch,
+    }
+}
+
+fn propose(simulation: &Simulation, device: &Device, day: u32, mode: EntryQuoteMode) {
+    propose_quotes(
+        DeviceEconomy {
+            device,
+            ..simulation.gpu()
+        },
+        &simulation.economy.spatial,
+        records(simulation),
+        day,
+        mode,
+    );
+}
+
 #[test]
 fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -> anyhow::Result<()>
 {
@@ -26,15 +69,7 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
     }
 
     let device = crate::simulation::tests::device(64)?;
-    let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
-    config.commute_speed = 1;
-    config.delivery_penalty = 10_000;
-    config.household_liquidity = HouseholdLiquidity::Uniform;
-    config.household_cash = 1_000_000;
-    let scenario = Scenario::new(config)?;
+    let scenario = migration_scenario()?;
     for day in [1, 20, 30, 120] {
         for supplies in [
             Supplies::Available,
@@ -137,21 +172,7 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                         simulation.economy.config.state_stride as usize,
                     ))),
                 );
-                let records = RecordBuffers {
-                    requests: &simulation.runtimes.enterprise_requests,
-                    births: simulation.runtimes.demography.birth_buffer(),
-                    scratch: &simulation.market.work.scratch,
-                };
-                propose_quotes(
-                    DeviceEconomy {
-                        device: &device,
-                        ..simulation.gpu()
-                    },
-                    &simulation.economy.spatial,
-                    records,
-                    day,
-                    mode,
-                );
+                propose(simulation, &device, day, mode);
             }
             let values = device.read(&actual.economy.state)?;
             assert_eq!(
@@ -181,11 +202,7 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
             let pending = |simulation: &Simulation| {
                 crate::simulation::registry::records::PendingRecords::read(
                     &device,
-                    RecordBuffers {
-                        requests: &simulation.runtimes.enterprise_requests,
-                        births: simulation.runtimes.demography.birth_buffer(),
-                        scratch: &simulation.market.work.scratch,
-                    },
+                    records(simulation),
                     &simulation.market.searches.requests,
                 )
             };
@@ -204,15 +221,7 @@ fn migrants_pass_over_unaffordable_top_wages_for_affordable_work_on_gpu() -> any
     }
 
     let device = crate::simulation::tests::device(64)?;
-    let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::ZERO;
-    config.commute_speed = 1;
-    config.delivery_penalty = 10_000;
-    config.household_liquidity = HouseholdLiquidity::Uniform;
-    config.household_cash = 1_000_000;
-    let scenario = Scenario::new(config)?;
+    let scenario = migration_scenario()?;
     let households = scenario.config().households as usize;
     let landlord = households - 1;
     let mut initial = scenario.initial()?;
@@ -296,20 +305,7 @@ fn migrants_pass_over_unaffordable_top_wages_for_affordable_work_on_gpu() -> any
                 simulation.economy.config.state_stride as usize,
             ))),
         );
-        propose_quotes(
-            DeviceEconomy {
-                device: &device,
-                ..simulation.gpu()
-            },
-            &simulation.economy.spatial,
-            RecordBuffers {
-                requests: &simulation.runtimes.enterprise_requests,
-                births: simulation.runtimes.demography.birth_buffer(),
-                scratch: &simulation.market.work.scratch,
-            },
-            1,
-            mode,
-        );
+        propose(&simulation, &device, 1, mode);
         let values = decode(&device.read(&simulation.economy.state)?);
         let start = Field::MoveTarget as usize * simulation.economy.config.state_stride as usize;
         Ok(values[start..start + landlord].to_vec())
@@ -407,17 +403,9 @@ fn pooled_founding_reviews_scale_with_interested_adults_on_gpu() -> anyhow::Resu
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
-            propose_quotes(
-                DeviceEconomy {
-                    device: &device,
-                    ..simulation.gpu()
-                },
-                &simulation.economy.spatial,
-                RecordBuffers {
-                    requests: &simulation.runtimes.enterprise_requests,
-                    births: simulation.runtimes.demography.birth_buffer(),
-                    scratch: &simulation.market.work.scratch,
-                },
+            propose(
+                &simulation,
+                &device,
                 day,
                 opportunities::EntryQuoteMode::Cached,
             );
@@ -462,13 +450,7 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
     }
 
     let device = crate::simulation::tests::device(64)?;
-    let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::WHOLE;
-    config.household_liquidity = HouseholdLiquidity::Uniform;
-    config.household_cash = 1_000_000;
-    let scenario = Scenario::new(config)?;
+    let scenario = entry_scenario()?;
     for (builders, entry) in [
         (Builders::Cheap, Entry::Admitted),
         (Builders::Dear, Entry::Refused),
@@ -516,17 +498,9 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
             &simulation.economy.state,
             bytemuck::cast_slice(&encode(&initial.values)),
         );
-        propose_quotes(
-            DeviceEconomy {
-                device: &device,
-                ..simulation.gpu()
-            },
-            &simulation.economy.spatial,
-            RecordBuffers {
-                requests: &simulation.runtimes.enterprise_requests,
-                births: simulation.runtimes.demography.birth_buffer(),
-                scratch: &simulation.market.work.scratch,
-            },
+        propose(
+            &simulation,
+            &device,
             1,
             opportunities::EntryQuoteMode::Cached,
         );
@@ -550,13 +524,7 @@ fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_open
 fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -> anyhow::Result<()>
 {
     let device = crate::simulation::tests::device(64)?;
-    let mut config = Scenario::industrial(3000, 42, Experiment::Baseline)?
-        .config()
-        .clone();
-    config.entrepreneurship.interested_per_mille = crate::domain::PerMille::WHOLE;
-    config.household_liquidity = HouseholdLiquidity::Uniform;
-    config.household_cash = 1_000_000;
-    let scenario = Scenario::new(config)?;
+    let scenario = entry_scenario()?;
     for (day, inputs, demand) in [1, 20, 30, 120].into_iter().flat_map(|day| {
         [EntryInputs::Stocked, EntryInputs::Missing]
             .into_iter()
@@ -638,20 +606,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
-            propose_quotes(
-                DeviceEconomy {
-                    device: &device,
-                    ..simulation.gpu()
-                },
-                &simulation.economy.spatial,
-                RecordBuffers {
-                    requests: &simulation.runtimes.enterprise_requests,
-                    births: simulation.runtimes.demography.birth_buffer(),
-                    scratch: &simulation.market.work.scratch,
-                },
-                day,
-                quote_mode,
-            );
+            propose(&simulation, &device, day, quote_mode);
         }
         let state = device.read(&actual.economy.state)?;
         assert_eq!(

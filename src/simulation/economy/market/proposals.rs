@@ -19,14 +19,8 @@ impl MarketProposal {
         buyer: u32,
         wanted: Ticks,
     ) -> Ticks {
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            economy.ledger.config,
-            self.peer,
-            parameters.traded_good(),
-        );
         let config = economy.ledger.config;
-        let mut quote = economy.ledger.number_at(terms.price, self.peer);
+        let mut quote = pricing::posted_price(economy, self.peer, parameters.traded_good());
         if !economy.actors.kind(buyer).is_household() {
             let request = railway::DeliveryRequest::new(economy, buyer, self.peer, self.trip);
             let shipment = cartage::TransportQuote::new(economy, &request);
@@ -291,13 +285,7 @@ pub(in crate::simulation::economy) fn propose(
                         if skipped == 0 {
                             let firm = sellers.seller(rotated);
                             let dist = economy.actors.distance(id, firm);
-                            let terms = household_production::TradeFields::new(
-                                &economy.actors,
-                                economy.ledger.config,
-                                firm,
-                                good,
-                            );
-                            let posted = economy.ledger.number_at(terms.price, firm);
+                            let posted = pricing::posted_price(&*economy, firm, good);
                             let mut accessible = dist <= config.search_radius;
                             if comptime!(matches!(market, MarketFlag::Input(_))) {
                                 accessible = accessible

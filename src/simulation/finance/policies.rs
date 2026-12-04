@@ -95,8 +95,8 @@ impl TryFrom<&LendingInput> for LendingRecord {
             && input.advance <= FINANCE_SCALE
             && (1..=FINANCE_SCALE).contains(&input.minimum_capital)
             && (1..=10_000).contains(&input.risk_weight);
-        match admitted {
-            true => Ok(Self {
+        admitted
+            .then_some(Self {
                 requested: input.requested.into(),
                 term: input.term,
                 rate: input.rate,
@@ -111,9 +111,8 @@ impl TryFrom<&LendingInput> for LendingRecord {
                 risk_assets: input.risk_assets.into(),
                 risk_weight: input.risk_weight,
                 liquidity: input.liquidity.into(),
-            }),
-            false => Err(anyhow!("invalid lending coefficient or denominator")),
-        }
+            })
+            .context("invalid lending coefficient or denominator")
     }
 }
 
@@ -172,13 +171,11 @@ impl FinancePolicies {
     }
 
     pub fn funding(device: &Device, inputs: &[FundingPlan]) -> Result<Vec<FundingResult>> {
-        match inputs
+        inputs
             .iter()
             .all(|plan| plan.flows.windows(2).all(|pair| pair[0].day <= pair[1].day))
-        {
-            true => Ok(()),
-            false => Err(anyhow!("funding flows must be dated in execution order")),
-        }?;
+            .then_some(())
+            .context("funding flows must be dated in execution order")?;
         let segmented = Segmented::new(inputs, |plan| plan.flows.iter().map(FlowRecord::from));
         let records = inputs
             .iter()
@@ -404,13 +401,11 @@ fn signed_difference<'a>(
 
 impl FinancePolicies {
     pub fn budgets(device: &Device, inputs: &[BudgetPolicy]) -> Result<Vec<BudgetResult>> {
-        match inputs
+        inputs
             .iter()
             .all(|policy| policy.rent_fraction <= FINANCE_SCALE)
-        {
-            true => Ok(()),
-            false => Err(anyhow!("rent fraction exceeds one")),
-        }?;
+            .then_some(())
+            .context("rent fraction exceeds one")?;
         let records = inputs.iter().map(BudgetRecord::from).collect::<Vec<_>>();
         Ok(
             batch::records::<BudgetEvaluation, BudgetOutcome>(device, &records)?
@@ -427,10 +422,11 @@ impl FinancePolicies {
         device: &Device,
         inputs: &[DiscountPlan],
     ) -> Result<Vec<DiscountedValue>> {
-        match inputs.iter().all(|plan| plan.daily_rate <= FINANCE_SCALE) {
-            true => Ok(()),
-            false => Err(anyhow!("discount rate exceeds fixed-point domain")),
-        }?;
+        inputs
+            .iter()
+            .all(|plan| plan.daily_rate <= FINANCE_SCALE)
+            .then_some(())
+            .context("discount rate exceeds fixed-point domain")?;
         let segmented = Segmented::new(inputs, |plan| {
             plan.flows.iter().map(DiscountFlowRecord::from)
         });

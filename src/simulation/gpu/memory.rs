@@ -31,14 +31,13 @@ impl MemoryBudget {
     }
 
     pub fn admit_estimate(self, purpose: impl Display, bytes: u64) -> Result<(), BudgetExceeded> {
-        match bytes <= self.bytes() {
-            true => Ok(()),
-            false => Err(BudgetExceeded {
+        (bytes <= self.bytes())
+            .then_some(())
+            .ok_or_else(|| BudgetExceeded {
                 purpose: purpose.to_string(),
                 shortfall: Shortfall::Estimate { bytes },
                 budget: self.bytes(),
-            }),
-        }
+            })
     }
 
     pub(in crate::simulation) fn admit_usage(
@@ -47,9 +46,9 @@ impl MemoryBudget {
         usage: &cubecl::MemoryUsage,
         requested: u64,
     ) -> Result<(), BudgetExceeded> {
-        match usage.bytes_reserved.saturating_add(requested) <= self.bytes() {
-            true => Ok(()),
-            false => Err(BudgetExceeded {
+        (usage.bytes_reserved.saturating_add(requested) <= self.bytes())
+            .then_some(())
+            .ok_or_else(|| BudgetExceeded {
                 purpose: purpose.to_string(),
                 shortfall: Shortfall::Reservation {
                     in_use: usage.bytes_in_use,
@@ -57,8 +56,7 @@ impl MemoryBudget {
                     requested,
                 },
                 budget: self.bytes(),
-            }),
-        }
+            })
     }
 }
 
@@ -116,13 +114,12 @@ pub(super) fn metal_available_memory(
     let available = device
         .recommendedMaxWorkingSetSize()
         .saturating_sub(device.currentAllocatedSize() as u64);
-    match device.hasUnifiedMemory() {
-        true => {
-            let mut system = sysinfo::System::new();
-            system.refresh_memory();
-            available.min(system.available_memory())
-        }
-        false => available,
+    if device.hasUnifiedMemory() {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        available.min(system.available_memory())
+    } else {
+        available
     }
 }
 

@@ -1,27 +1,11 @@
-use super::{estimates, fixtures::uniform_matrix, support};
+use super::{
+    estimates::{self, available},
+    fixtures::{device_matrix as matrix, uniform_matrix as sparse},
+    support,
+};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bad_econ::simulation::{Device, analytics::*};
-
-fn sparse(rows: usize, columns: usize, values: &[i32], denominator: u32) -> Result<SparseMatrix> {
-    uniform_matrix(
-        rows,
-        columns,
-        values.iter().map(|value| value.unsigned_abs()),
-        denominator,
-    )
-}
-
-fn matrix(
-    device: &Device,
-    rows: usize,
-    columns: usize,
-    values: &[i32],
-    denominator: u32,
-    scale: u32,
-) -> Result<DeviceMatrix> {
-    DeviceMatrix::new(device, &sparse(rows, columns, values, denominator)?, scale)
-}
 
 fn direction(
     device: &Device,
@@ -31,31 +15,14 @@ fn direction(
     denominator: u32,
     scale: u32,
 ) -> Result<DeviceSignedMatrix> {
-    DeviceSignedMatrix::difference(
-        matrix(
-            device,
-            rows,
-            columns,
-            &values.iter().map(|&value| value.max(0)).collect::<Vec<_>>(),
-            denominator,
-            scale,
-        )?,
-        matrix(
-            device,
-            rows,
-            columns,
-            &values.iter().map(|&value| value.min(0)).collect::<Vec<_>>(),
-            denominator,
-            scale,
-        )?,
-    )
-}
-
-fn available<T>(value: Diagnostic<T>) -> Result<T> {
-    match value {
-        Diagnostic::Available(value) => Ok(value),
-        _ => Err(anyhow!("expected available analytical diagnostic")),
-    }
+    let part = |sign: fn(i32) -> i32| {
+        let part = values
+            .iter()
+            .map(|&value| sign(value).unsigned_abs())
+            .collect::<Vec<_>>();
+        matrix(device, rows, columns, &part, denominator, scale)
+    };
+    DeviceSignedMatrix::difference(part(|value| value.max(0))?, part(|value| value.min(0))?)
 }
 
 #[test]

@@ -111,13 +111,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
-    for stage in [
-        railway::RailStage::Access,
-        railway::RailStage::Routes,
-        railway::RailStage::Quotes,
-    ] {
-        simulation.railways(stage);
-    }
+    simulation.refresh_freight_quotes();
     match case {
         DeliveryScoreCase::PenaltyWrap => simulation.economy.config.delivery_penalty = u32::MAX,
         DeliveryScoreCase::AccessWrap => simulation.economy.config.shipment_speed = 1,
@@ -134,15 +128,14 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         },
     );
     let count = state.actors.len();
-    let cells =
-        (simulation.economy.config.spatial_side * simulation.economy.config.spatial_side) as usize;
-    let segment = cells + 1 + count;
+    let layout = SpatialIndexLayout::new(simulation.scenario.config(), count);
+    let sellers = layout.cells() + 1;
     let mut spatial = simulation.device.read(&simulation.economy.spatial)?;
     spatial.fill(0);
     spatial[1] = 9;
-    spatial[cells + 1..cells + 10]
+    spatial[sellers..sellers + 9]
         .copy_from_slice(&(first as u32..first as u32 + 9).collect::<Vec<_>>());
-    let query = 3 * segment + count.div_ceil(DISCOVERY_BLOCK as usize) + 1;
+    let query = layout.query_members();
     spatial[query..query + count].copy_from_slice(&(0..count as u32).collect::<Vec<_>>());
     simulation
         .device
@@ -175,7 +168,12 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
         assert!(expected.proposal[ProposalLayout::QUANTITY_HIGH] > 0);
         for workgroup in [32, 256] {
             assert_eq!(
-                quota.outcome_with_workgroup(SearchExecution::SpatialFuel, workgroup)?,
+                quota.actor_outcome(
+                    SearchExecution::SpatialFuel,
+                    workgroup,
+                    CacheRefresh::Reset,
+                    0
+                )?,
                 expected
             );
         }
@@ -202,7 +200,12 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
                 }
                 for workgroup in [32, 256] {
                     assert_eq!(
-                        probe.outcome_with_workgroup(SearchExecution::SpatialFuel, workgroup)?,
+                        probe.actor_outcome(
+                            SearchExecution::SpatialFuel,
+                            workgroup,
+                            CacheRefresh::Reset,
+                            0
+                        )?,
                         expected,
                         "{good:?}, {case:?}, rotation {rotation}, workgroup {workgroup}",
                     );
@@ -303,13 +306,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
     ] {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation.advance()?;
-        for stage in [
-            railway::RailStage::Access,
-            railway::RailStage::Routes,
-            railway::RailStage::Quotes,
-        ] {
-            simulation.railways(stage);
-        }
+        simulation.refresh_freight_quotes();
         let findings = device.tensor(&[0; 4]);
         let count = simulation.metadata.actors.len();
         DeliveryFloorCheck::launch_elements(

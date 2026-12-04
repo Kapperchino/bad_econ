@@ -1,5 +1,9 @@
-use crate::domain::codes::word_codes;
-use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
+use crate::domain::{
+    Economy, RetailAccount,
+    calendar::DAYS_PER_YEAR,
+    codes::word_codes,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::simulation::economy::*;
 use crate::simulation::storage::{
     codes::{code_word, field_word},
@@ -35,9 +39,9 @@ pub(in crate::simulation::economy) fn household_seller(ledger: &Ledger<'_>, firm
 pub(in crate::simulation::economy) fn retail_field(
     config: &EconomyConfig,
     good: u32,
-    #[comptime] account: crate::domain::RetailAccount,
+    #[comptime] account: RetailAccount,
 ) -> u32 {
-    config.fields - comptime!(crate::domain::RetailAccount::FIELDS as u32)
+    config.fields - comptime!(RetailAccount::FIELDS as u32)
         + comptime!(account as u32 * Good::COUNT as u32)
         + good
         - 1
@@ -60,7 +64,7 @@ pub(in crate::simulation::economy) fn cost_field(
     select(
         output == good,
         field_word(Field::ReplacementCost),
-        retail_field(config, good, comptime!(crate::domain::RetailAccount::Cost)),
+        retail_field(config, good, comptime!(RetailAccount::Cost)),
     )
 }
 
@@ -159,11 +163,7 @@ impl ProductOrders {
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
         if merchant(ledger, firm) {
             requested = ledger.value_at(
-                retail_field(
-                    config,
-                    primary,
-                    comptime!(crate::domain::RetailAccount::Orders),
-                ),
+                retail_field(config, primary, comptime!(RetailAccount::Orders)),
                 firm,
             );
             unfilled = ledger.value(Field::PrimaryRetailUnfilled, firm);
@@ -197,7 +197,7 @@ impl MerchantCoverage {
         let config = ledger.config;
         let reserve = ledger.number(Field::StockCoverage, firm);
         let harvest = if reserve > 1 && distributor(ledger, firm) {
-            let date = day % comptime!(crate::domain::calendar::DAYS_PER_YEAR);
+            let date = day % comptime!(DAYS_PER_YEAR);
             min(
                 reserve,
                 config.market_table
@@ -253,10 +253,7 @@ impl<'a> FirmPricing<'a> {
         let good = self.good;
         let control = self.control;
         let config = ledger.config;
-        let payroll = times32(
-            ledger.number(Field::Wage, firm),
-            ledger.number(Field::LaborMinutes, firm),
-        );
+        let payroll = batch_pay(ledger, firm);
         let mut cost = select(
             farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.harvest_days < 365,
             divide(
@@ -321,8 +318,7 @@ impl<'a> FirmPricing<'a> {
         )
         .marked_down;
         let ordinary = comptime!(
-            config.economy == crate::domain::Economy::Industrial
-                && config.home_mode == Feature::Enabled
+            config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
         ) && fare > 0
             && config.price_response > 0
             && self.good != good_word(Good::Construction);
@@ -423,7 +419,7 @@ impl<'a> FirmPricing<'a> {
         let config = ledger.config;
         let mut response = inventory_response;
         let repricing = self.quote_rule(ledger, excess, orders);
-        if comptime!(config.economy == crate::domain::Economy::Industrial)
+        if comptime!(config.economy == Economy::Industrial)
             && comptime!(config.home_mode == Feature::Enabled)
             && config.price_response > 0
             && repricing.is_not(QuoteRule::Inventory)
@@ -434,10 +430,7 @@ impl<'a> FirmPricing<'a> {
             )
             .record(control);
             let cost = plus(self.packet_cost(ledger), freight).record(control);
-            let labor = times32(
-                ledger.number(Field::Wage, firm),
-                ledger.number(Field::LaborMinutes, firm),
-            );
+            let labor = batch_pay(ledger, firm);
             let margin_base = select(
                 self.good <= good_word(Good::Bread)
                     && (ledger.number(Field::FirstInput, firm) > 0 || merchant(ledger, firm)),
@@ -491,7 +484,7 @@ impl<'a> FirmPricing<'a> {
     ) -> Code<FinishedStockPolicy> {
         let firm = self.firm;
         let stock = ledger.value_at(self.good, firm);
-        let policy = if comptime!(ledger.config.economy == crate::domain::Economy::Industrial)
+        let policy = if comptime!(ledger.config.economy == Economy::Industrial)
             && ledger.number(Field::FirstInput, firm) > 0
             && !equal(stock, zero())
             && equal(orders.requested, zero())
@@ -643,22 +636,31 @@ pub(in crate::simulation::economy) fn offer_price(
         && status.before(EnterpriseState::Liquidating)
         && offered;
     if available {
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            economy.ledger.config,
-            seller,
-            good,
-        );
-        economy.ledger.number_at(terms.price, seller)
+        posted_price(economy, seller, good)
     } else {
         0u32
     }
 }
 
+#[cube]
+pub(in crate::simulation::economy) fn posted_price(
+    economy: &EconomyView<'_>,
+    seller: u32,
+    good: u32,
+) -> u32 {
+    let terms = household_production::TradeFields::new(
+        &economy.actors,
+        economy.ledger.config,
+        seller,
+        good,
+    );
+    economy.ledger.number_at(terms.price, seller)
+}
+
 pub(in crate::simulation) const QUOTE_MASK_WORDS: u32 = HOUSEHOLD_SEARCH_SAMPLES.div_ceil(32);
 
 word_layout!(
-    struct QuotePair {
+    pub(in crate::simulation::economy) struct QuotePair {
         primary: u32 => PRIMARY,
         secondary: u32 => SECONDARY,
     }
@@ -702,7 +704,7 @@ pub(in crate::simulation::economy) fn index_offer_prices(
     parameters: &EconomyParameters,
 ) {
     let config = economy.ledger.config;
-    let cells = config.spatial_side * config.spatial_side;
+    let cells = indexing::market_grid(config).cell_count();
     let segment = firm_cells(config, cells);
     let firms = spatial[segment.total()];
     let first = grid_cube() as u32 * DISCOVERY_BLOCK;
@@ -872,7 +874,7 @@ impl<'a> ReplacementMarket<'a> {
         {
             let stock = ledger.stock_with_transit(good, buyer).record(self.control);
             let batch = max(ledger.number(Field::InputTicks, buyer), 1);
-            let stocked = comptime!(ledger.config.economy == crate::domain::Economy::Industrial)
+            let stocked = comptime!(ledger.config.economy == Economy::Industrial)
                 && input < 2
                 && !lt(stock, ticks(batch, 0))
                 && ledger.number_at(replacement_field(input), buyer) > 0;
@@ -902,8 +904,8 @@ impl<'a> ReplacementMarket<'a> {
         let spatial = self.spatial;
         let control = self.control;
         let config = economy.ledger.config;
-        let side = config.spatial_side;
-        let cells = side * side;
+        let grid = indexing::market_grid(config);
+        let cells = grid.cell_count();
         let segment = firm_cells(config, cells);
         let mut buyer_access = 0u32;
         if config.railway.has_routes() {
@@ -927,7 +929,7 @@ impl<'a> ReplacementMarket<'a> {
         while row <= rows.last {
             let mut column = columns.first;
             while column <= columns.last {
-                let cell = row * side + column;
+                let cell = row * grid.side + column;
                 let first = segment.cell(cell);
                 let begin = spatial[first];
                 let length = spatial[first + 1] - begin;

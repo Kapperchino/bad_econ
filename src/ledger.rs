@@ -206,13 +206,12 @@ impl Bundle {
                 Ok(map)
             },
         )?;
-        match grouped.len() <= MAX_LEGS {
-            true => Ok(Self {
+        (grouped.len() <= MAX_LEGS)
+            .then(|| Self {
                 key,
                 legs: grouped.into_values().collect(),
-            }),
-            false => Err(anyhow!("bundle exceeds {MAX_LEGS} coordinates")),
-        }
+            })
+            .with_context(|| format!("bundle exceeds {MAX_LEGS} coordinates"))
     }
     pub fn key(&self) -> EventKey {
         self.key
@@ -265,12 +264,11 @@ pub(crate) struct OrderedEvents<'a> {
 
 impl<'a> OrderedEvents<'a> {
     pub(crate) fn new(events: &'a [Bundle]) -> Result<Self> {
-        match events.windows(2).all(|pair| pair[0].key < pair[1].key) {
-            false => Err(anyhow!(
-                "event identities must be unique and canonically ordered"
-            )),
-            true => Ok(Self { bundles: events }),
-        }
+        events
+            .windows(2)
+            .all(|pair| pair[0].key < pair[1].key)
+            .then_some(Self { bundles: events })
+            .context("event identities must be unique and canonically ordered")
     }
 }
 

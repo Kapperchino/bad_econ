@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use bad_econ::{
     cli::{BenchmarkFile, Trials, canonical},
     simulation::{
@@ -103,10 +103,9 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
     })
     .map(|milliseconds| {
         let milliseconds = milliseconds?;
-        match serde_json::to_value(solve()?.read(device)?)? == reference {
-            true => Ok(milliseconds),
-            false => Err(anyhow!("benchmark solve changed across trials")),
-        }
+        (serde_json::to_value(solve()?.read(device)?)? == reference)
+            .then_some(milliseconds)
+            .context("benchmark solve changed across trials")
     })
     .collect::<Result<Vec<_>>>()?;
     eprintln!("{rows} rows: {milliseconds:?} ms/solve");

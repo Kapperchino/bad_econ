@@ -122,9 +122,10 @@ pub(in crate::simulation) fn state_values(
     actors: usize,
     stride: usize,
 ) -> std::borrow::Cow<'_, [u64]> {
-    match stride == actors {
-        true => std::borrow::Cow::Borrowed(values),
-        false => std::borrow::Cow::Owned(
+    if stride == actors {
+        std::borrow::Cow::Borrowed(values)
+    } else {
+        std::borrow::Cow::Owned(
             values
                 .chunks_exact(actors)
                 .flat_map(|field| {
@@ -134,7 +135,7 @@ pub(in crate::simulation) fn state_values(
                         .chain(std::iter::repeat_n(0, stride - actors))
                 })
                 .collect(),
-        ),
+        )
     }
 }
 
@@ -288,8 +289,8 @@ pub(in crate::simulation) fn copy_contiguous(
     source: &CubeTensor,
     target: &CubeTensor,
 ) {
-    match source.meta.num_elements().is_multiple_of(4) {
-        true => ContiguousCopy::launch_elements(
+    if source.meta.num_elements().is_multiple_of(4) {
+        ContiguousCopy::launch_elements(
             device,
             source.meta.num_elements().div_ceil(32),
             CopyInputLaunch {
@@ -297,8 +298,9 @@ pub(in crate::simulation) fn copy_contiguous(
                 target: target.buffer_arg(),
                 copies: 8,
             },
-        ),
-        false => copy(device, source, target),
+        )
+    } else {
+        copy(device, source, target)
     }
 }
 
@@ -407,16 +409,17 @@ pub(in crate::simulation) enum SnapshotCopy {
 
 impl SnapshotCopy {
     pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
-        match words >= 1024
+        if words >= 1024
             && words.is_multiple_of(4)
             && device.capabilities.plane_ops == PlaneOps::Supported
             && device.capabilities.planes.min >= 32
         {
-            true => Self::Sparse {
+            Self::Sparse {
                 nonzero: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
                 current: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
-            },
-            false => Self::Full,
+            }
+        } else {
+            Self::Full
         }
     }
 
@@ -536,9 +539,10 @@ impl SnapshotCopy {
                     ring_start: ring_start as u32,
                     ring_end: ring_end as u32,
                     group_offset: group_offset as u32,
-                    range: match ring_start < ring_end {
-                        true => SnapshotRange::Ring,
-                        false => SnapshotRange::Unobserved,
+                    range: if ring_start < ring_end {
+                        SnapshotRange::Ring
+                    } else {
+                        SnapshotRange::Unobserved
                     },
                 },
             ),
@@ -759,12 +763,13 @@ mod tests {
             let end = count - SNAPSHOT_BLOCK_WORDS / 2;
             for populated in [0usize, 1, 2, 0, 1] {
                 let values = (0..count)
-                    .map(
-                        |index| match index / SNAPSHOT_BLOCK_WORDS % 3 == populated {
-                            true => index as u32 + 1,
-                            false => 0,
-                        },
-                    )
+                    .map(|index| {
+                        if index / SNAPSHOT_BLOCK_WORDS % 3 == populated {
+                            index as u32 + 1
+                        } else {
+                            0
+                        }
+                    })
                     .collect::<Vec<_>>();
                 let source = device.tensor(&values);
                 let observed = values

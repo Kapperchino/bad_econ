@@ -2,7 +2,7 @@ use super::policy::policy_document;
 use super::{
     Good, ProductionMethod, ScenarioConfig, Technique, enterprise::LandAccess, industry::Recipe,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,15 +68,11 @@ impl TryFrom<FoodDocument> for FoodPolicy {
 
     fn try_from(document: FoodDocument) -> Result<Self> {
         let policy = document.policy();
-        match policy.medium_daily_salary > 0
+        (policy.medium_daily_salary > 0
             && policy.medium_daily_salary < policy.rich_daily_salary
-            && (1..=10_000).contains(&policy.wheat_kg_per_hectare)
-        {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "food policy requires ordered salary thresholds and a positive crop yield"
-            )),
-        }
+            && (1..=10_000).contains(&policy.wheat_kg_per_hectare))
+        .then_some(policy)
+        .context("food policy requires ordered salary thresholds and a positive crop yield")
     }
 }
 
@@ -187,8 +183,6 @@ impl FlourMill {
 }
 
 impl FoodPolicy {
-    pub const HISTORICAL_PENNY_UNITS: u32 = 100;
-    pub const BREAD_GRAMS_PER_UNIT: u32 = 500;
     pub const PRICES: [u32; 3] = [697, 1087, 468];
 
     pub fn industrial() -> Self {

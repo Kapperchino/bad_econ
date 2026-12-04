@@ -9,7 +9,7 @@ use crate::{
         storage::{
             buffers::SchedulerBuffers,
             flags::{EventStatus, FaultFlags},
-            layout::DISCOVERY_BLOCK,
+            layout::{DISCOVERY_BLOCK, SpatialGrid},
         },
     },
 };
@@ -67,8 +67,7 @@ impl ReferenceRound {
         if let Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household =
             self.market
         {
-            let config = simulation.scenario.config();
-            let side = config.map_size.div_ceil(config.search_radius);
+            let cells = SpatialGrid::market(simulation.scenario.config()).cells() as usize;
             let workgroup = simulation.device.workgroup as usize;
             let buffers = simulation.market_buffers();
             buffers.run(IndexCount, self.count, &parameters);
@@ -78,7 +77,7 @@ impl ReferenceRound {
                 self.count,
                 self.count.div_ceil(workgroup),
             );
-            buffers.run(IndexOffsets, (side * side + 1) as usize, &parameters);
+            buffers.run(IndexOffsets, cells + 1, &parameters);
             buffers.run(IndexFill, self.count, &parameters);
             if let Market::Household | Market::Input(Good::Bread) | Market::Consumer(Good::Bread) =
                 self.market
@@ -212,12 +211,7 @@ impl ReferenceRound {
         );
         simulation.fault_check()?;
         let result = match simulation.read_market_control()?.phase_data {
-            0 => Execution {
-                decisions: Vec::new(),
-                depth: 0,
-                events: 0,
-                status_start: 0,
-            },
+            0 => Execution::default(),
             _ => execute(
                 &simulation.device,
                 SchedulerBuffers {

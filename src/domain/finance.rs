@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -125,15 +125,11 @@ impl FinanceConfig {
                 .support
                 .as_ref()
                 .is_none_or(|support| support.recipients.len() <= 1_000_000);
-        match banks && loans && support && dimensions {
-            true => {
-                config.initial_cash()?;
-                Ok(config)
-            }
-            false => Err(anyhow!(
-                "invalid finance identities, coefficients, recipients, or dimensions"
-            )),
-        }
+        (banks && loans && support && dimensions)
+            .then_some(())
+            .context("invalid finance identities, coefficients, recipients, or dimensions")?;
+        config.initial_cash()?;
+        Ok(config)
     }
 
     pub fn initial_cash(&self) -> Result<u64> {
@@ -268,10 +264,9 @@ impl FinanceStateView {
         values: &[u64],
         day: u64,
     ) -> Result<Self> {
-        match values.len() >= layout.end as usize {
-            true => Ok(()),
-            false => Err(anyhow!("incomplete financial state")),
-        }?;
+        (values.len() >= layout.end as usize)
+            .then_some(())
+            .context("incomplete financial state")?;
         let mut view = Self {
             cash: 0,
             principal: 0,
@@ -321,7 +316,7 @@ impl FinanceStateView {
                     }
                     None => false,
                 };
-                match lifecycle
+                (lifecycle
                     && principal <= loan.requested
                     && principal <= loan.target_cash
                     && (loan.consent == Consent::Granted || status == Some(LoanStatus::Dormant))
@@ -332,14 +327,9 @@ impl FinanceStateView {
                         == (u128::from(principal) * u128::from(bank.risk_weight))
                             .div_ceil(u128::from(FINANCE_SCALE))
                     && due <= u64::from(u32::MAX)
-                    && last <= u64::from(u32::MAX)
-                {
-                    true => (),
-                    false => Err(anyhow!(
-                        "invalid financial loan state for {}",
-                        loan.identity
-                    ))?,
-                }
+                    && last <= u64::from(u32::MAX))
+                .then_some(())
+                .with_context(|| format!("invalid financial loan state for {}", loan.identity))?;
                 principal_total += u128::from(principal);
                 risk_total += u128::from(risk);
                 view.principal = view
@@ -353,13 +343,11 @@ impl FinanceStateView {
                 view.active_loans += u64::from(status == Some(LoanStatus::Active));
                 view.overdue_loans += u64::from(status == Some(LoanStatus::Overdue));
             }
-            match u128::from(reserve) + principal_total == u128::from(equity)
+            (u128::from(reserve) + principal_total == u128::from(equity)
                 && risk_total == u128::from(risk_assets)
-                && equity >= bank.reserves
-            {
-                true => (),
-                false => Err(anyhow!("bank balance sheet failed for {}", bank.identity))?,
-            }
+                && equity >= bank.reserves)
+                .then_some(())
+                .with_context(|| format!("bank balance sheet failed for {}", bank.identity))?;
             view.cash = view
                 .cash
                 .checked_add(reserve)

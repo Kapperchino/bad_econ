@@ -32,8 +32,8 @@ pub(in crate::simulation) struct RecordBuffers<'a> {
 impl PendingRecords {
     #[cfg(test)]
     pub fn from_dense(requests: &[RequestWord], births: &[u32]) -> Result<Self> {
-        match requests.len() == births.len() {
-            true => Ok(Self {
+        (requests.len() == births.len())
+            .then(|| Self {
                 records: requests
                     .iter()
                     .zip(births)
@@ -45,9 +45,8 @@ impl PendingRecords {
                         birth,
                     })
                     .collect(),
-            }),
-            false => Err(anyhow::anyhow!("registry request and birth counts differ")),
-        }
+            })
+            .context("registry request and birth counts differ")
     }
 
     pub fn read(device: &Device, buffers: RecordBuffers<'_>, output: &CubeTensor) -> Result<Self> {

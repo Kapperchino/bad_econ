@@ -1,5 +1,4 @@
 use super::*;
-use crate::simulation::storage::layout::SpatialSegments;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 use spatial::Bounds;
 
@@ -264,7 +263,7 @@ impl SearchInput {
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
         let reduction = comptime!(parameters.scan);
-        let cells = config.spatial_side * config.spatial_side;
+        let slots = indexing::SellerSlots::new(config);
         let count = SpatialView::new(&*spatial, config).seller_count();
         if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
             pricing::index_offer_prices(economy, spatial, parameters);
@@ -295,8 +294,7 @@ impl SearchInput {
             while member < min((block + 1) * BLOCK, count) {
                 let actor = sellers.seller(member);
                 if comptime!(
-                    parameters.empty_orders
-                        == crate::simulation::economy::parameters::EmptyOrderMode::FeedbackOnly
+                    parameters.empty_orders == EmptyOrderMode::FeedbackOnly
                         && matches!(parameters.market, MarketFlag::Consumer(_))
                 ) {
                     successes[orders::filtered_count(config.actors, actor) as usize].store(0);
@@ -327,8 +325,7 @@ impl SearchInput {
                     let mut shops = ColumnsMut::<ShopColumn>::new(searches, config.actors);
                     shops.set(ShopColumn::X, member, x);
                     shops.set(ShopColumn::Y, member, y);
-                    let cell =
-                        y / config.search_radius * config.spatial_side + x / config.search_radius;
+                    let cell = indexing::market_grid(config).cell_at(x, y);
                     let begin = sellers.cell_start(cell);
                     let length = sellers.cell_end(cell) - begin;
                     let offset = member - begin;
@@ -376,8 +373,7 @@ impl SearchInput {
         if good == good_word(Good::Bread) {
             let minimum = parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum));
             if UNIT_POS == 0 && grid_cube() as u32 * DISCOVERY_BLOCK < count {
-                let discovery = SpatialSegments::new(cells, config.actors).discovery();
-                spatial[(discovery + grid_cube() as u32) as usize] = minimum;
+                spatial[slots.discovery_quote(grid_cube() as u32)] = minimum;
             }
         }
     }

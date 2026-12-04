@@ -113,14 +113,15 @@ impl FreightProfile {
                 .elapsed()
                 .map(|elapsed| format!("{:.3}", milliseconds(elapsed)))
                 .unwrap_or_else(|| String::from("unmeasured"));
-            let counts = match bookings.faults.is_empty() {
-                true => match wave {
+            let counts = if bookings.faults.is_empty() {
+                match wave {
                     Wave::Initial => {
                         format!("bookings={} remaining={}", bookings.initial, bookings.retry)
                     }
                     Wave::Retry => format!("bookings={} remaining=0", bookings.retry),
-                },
-                false => format!("faults={:?}", bookings.faults),
+                }
+            } else {
+                format!("faults={:?}", bookings.faults)
             };
             eprintln!(
                 "FREIGHT_WAVE {market:?} round={round} wave={wave:?} {counts} dispatches={dispatches} timing={method} ms={elapsed}"

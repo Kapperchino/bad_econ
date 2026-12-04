@@ -1,4 +1,5 @@
 use super::layout::{SpatialSegment, SpatialSegments};
+use super::rows::WordWindow;
 use crate::simulation::economy::configuration::EconomyConfig;
 use cubecl::prelude::*;
 
@@ -49,6 +50,14 @@ impl<'a> SpatialView<'a> {
 
     pub fn firm(&self, member: u32) -> u32 {
         self.spatial[(self.segments.members(SpatialSegment::Firms) + member) as usize]
+    }
+
+    pub fn firms(&self) -> WordWindow<'a> {
+        WordWindow::at(self.spatial, self.segments.members(SpatialSegment::Firms))
+    }
+
+    pub fn cells(&self) -> u32 {
+        self.segments.cells()
     }
 
     pub fn discovery_quote(&self, block: u32) -> u32 {

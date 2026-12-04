@@ -259,12 +259,11 @@ fn animate(
             .map(|(action, _)| action.hint())
             .unwrap_or(status),
     };
-    labels
-        .iter_mut()
-        .for_each(|mut label| match label.0 == text {
-            true => (),
-            false => label.0.clone_from(&text),
-        });
+    labels.iter_mut().for_each(|mut label| {
+        if label.0 != text {
+            label.0.clone_from(&text);
+        }
+    });
     let flash = feedback.flash();
     let color = theme
         .color(Tone::Panel)
@@ -272,8 +271,9 @@ fn animate(
     banners.iter_mut().for_each(|mut banner| {
         banner.set_if_neq(BackgroundColor(color));
     });
-    cadence.set_if_neq(match flash > 0.0 {
-        true => super::pacing::Cadence::Animating,
-        false => super::pacing::Cadence::Idle,
+    cadence.set_if_neq(if flash > 0.0 {
+        super::pacing::Cadence::Animating
+    } else {
+        super::pacing::Cadence::Idle
     });
 }

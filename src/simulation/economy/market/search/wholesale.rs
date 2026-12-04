@@ -744,15 +744,6 @@ pub(super) fn reference_price(
     reference
 }
 
-#[cube]
-fn available_bid(economy: &EconomyView<'_>, seller: u32, good: u32, key: u64, best: u64) -> u64 {
-    let mut bid = best;
-    if key < best && can_sell(economy, seller, good) {
-        bid = key;
-    }
-    bid
-}
-
 #[derive(CubeType)]
 pub(super) struct WarehouseQuote {
     pub seller: u32,
@@ -893,13 +884,10 @@ fn search_regions(
             let ask = config.market_table
                 [dir.listing(config, index, seller) + comptime!(WarehouseListing::ASK)];
             if ask > 0 {
-                best = available_bid(
-                    economy,
-                    seller,
-                    good,
-                    bid_key(u64::cast_from(ask), seller),
-                    best,
-                );
+                let key = bid_key(u64::cast_from(ask), seller);
+                if key < best && can_sell(economy, seller, good) {
+                    best = key;
+                }
             }
         }
         link = config.market_table[dir.site_links + (link - 1) as usize];

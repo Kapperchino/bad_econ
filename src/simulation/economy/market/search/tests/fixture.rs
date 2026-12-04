@@ -79,10 +79,7 @@ impl SearchProbe {
                 y: config.map_size / 2,
             },
         };
-        let input_ticks = match good.inputs()[0] {
-            Some(_) => 1,
-            None => 0,
-        };
+        let input_ticks = u32::from(good.inputs()[0].is_some());
         config.population = Some(Population {
             households: vec![HouseholdSeed {
                 identity: 1,
@@ -259,30 +256,11 @@ impl SearchProbe {
     }
 
     pub(super) fn outcome(&self, execution: SearchExecution) -> Result<SearchOutcome> {
-        self.outcome_with_workgroup(
-            execution,
-            match execution {
-                SearchExecution::Cached => 256,
-                _ => 32,
-            },
-        )
-    }
-
-    pub(super) fn outcome_with_workgroup(
-        &self,
-        execution: SearchExecution,
-        workgroup: u32,
-    ) -> Result<SearchOutcome> {
-        self.outcome_with_cache(execution, workgroup, CacheRefresh::Reset)
-    }
-
-    pub(super) fn outcome_with_cache(
-        &self,
-        execution: SearchExecution,
-        workgroup: u32,
-        cache: CacheRefresh,
-    ) -> Result<SearchOutcome> {
-        self.actor_outcome(execution, workgroup, cache, 0)
+        let workgroup = match execution {
+            SearchExecution::Cached => 256,
+            _ => 32,
+        };
+        self.actor_outcome(execution, workgroup, CacheRefresh::Reset, 0)
     }
 
     pub(super) fn actor_outcome(
@@ -294,6 +272,7 @@ impl SearchProbe {
     ) -> Result<SearchOutcome> {
         let simulation = &self.simulation;
         let device = &simulation.device;
+        let config = &simulation.economy.config;
         let count = self.state.actors.len();
         let mut parameters = self.parameters;
         parameters.scan = match execution {
@@ -358,20 +337,12 @@ impl SearchProbe {
             MarketSearch::launch_elements(
                 device,
                 count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup as usize,
-                SearchInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.launch(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    searches: simulation.market.searches.requests.buffer_arg(),
-                    successes: simulation.market.searches.successes.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    status_reset: StatusReset::Full,
-                    program: SearchStage::Index.program(&simulation.economy.config),
-                },
+                simulation.search_input(
+                    config.launch(),
+                    parameters,
+                    StatusReset::Full,
+                    SearchStage::Index.program(config),
+                ),
             );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
                 for stage in [SearchStage::EmptySort, SearchStage::EmptyBounds] {
@@ -384,20 +355,12 @@ impl SearchProbe {
                     MarketSearch::launch_elements(
                         device,
                         invocations,
-                        SearchInputLaunch {
-                            state: simulation.economy.state.buffer_arg(),
-                            actors: simulation.economy.actors.buffer_arg(),
-                            config: simulation.economy.config.launch(),
-                            spatial: simulation.economy.spatial.buffer_arg(),
-                            proposals: simulation.market.work.proposals.buffer_arg(),
-                            searches: simulation.market.searches.requests.buffer_arg(),
-                            successes: simulation.market.searches.successes.buffer_arg(),
-                            scratch: simulation.market.work.scratch.buffer_arg(),
-                            control: simulation.economy.control.buffer_arg(),
-                            parameters: parameters.launch(),
-                            status_reset: StatusReset::Full,
-                            program: stage.program(&simulation.economy.config),
-                        },
+                        simulation.search_input(
+                            config.launch(),
+                            parameters,
+                            StatusReset::Full,
+                            stage.program(config),
+                        ),
                     );
                 }
             }
@@ -406,20 +369,12 @@ impl SearchProbe {
             MarketSearch::launch(
                 device,
                 LaunchShape::elements(device, count),
-                SearchInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.launch(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    searches: simulation.market.searches.requests.buffer_arg(),
-                    successes: simulation.market.searches.successes.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    status_reset: StatusReset::Full,
-                    program: SearchStage::GrainFirms.program(&simulation.economy.config),
-                },
+                simulation.search_input(
+                    config.launch(),
+                    parameters,
+                    StatusReset::Full,
+                    SearchStage::GrainFirms.program(config),
+                ),
             );
         }
         let stage = match execution {
@@ -437,7 +392,7 @@ impl SearchProbe {
                 EconomyInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.launch(),
+                    config: config.launch(),
                     spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     bundles: simulation.market.work.scratch.buffer_arg(),
@@ -457,20 +412,12 @@ impl SearchProbe {
                     },
                     CubeDim::new_1d(workgroup),
                 ),
-                SearchInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.commercial_launch(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    searches: simulation.market.searches.requests.buffer_arg(),
-                    successes: simulation.market.searches.successes.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    status_reset: StatusReset::Full,
-                    program: stage.program(&simulation.economy.config),
-                },
+                simulation.search_input(
+                    config.commercial_launch(),
+                    parameters,
+                    StatusReset::Full,
+                    stage.program(config),
+                ),
             ),
         }
         let proposals = device.read(&simulation.market.work.proposals)?;
@@ -483,8 +430,7 @@ impl SearchProbe {
         Ok(SearchOutcome {
             proposal,
             state: device.read(&simulation.economy.state)?,
-            faults: device.read(&simulation.economy.control)?
-                [crate::simulation::storage::flags::FAULT_WORD],
+            faults: device.read(&simulation.economy.control)?[FAULT_WORD],
         })
     }
 }
@@ -539,20 +485,12 @@ impl SearchProbe {
         MarketSearch::launch(
             device,
             LaunchShape::dispatched(device, dispatch),
-            SearchInputLaunch {
-                state: simulation.economy.state.buffer_arg(),
-                actors: simulation.economy.actors.buffer_arg(),
-                config: simulation.economy.config.launch(),
-                spatial: simulation.economy.spatial.buffer_arg(),
-                proposals: simulation.market.work.proposals.buffer_arg(),
-                searches: simulation.market.searches.requests.buffer_arg(),
-                successes: simulation.market.searches.successes.buffer_arg(),
-                scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.economy.control.buffer_arg(),
-                parameters: self.parameters.launch(),
-                status_reset: StatusReset::Active,
-                program: stage.program(&simulation.economy.config),
-            },
+            simulation.search_input(
+                simulation.economy.config.launch(),
+                self.parameters,
+                StatusReset::Active,
+                stage.program(&simulation.economy.config),
+            ),
         );
         orders::prepare_dispatch(
             device,
@@ -568,7 +506,32 @@ impl SearchProbe {
             queue,
             payload: requests[count..5 * count].to_vec(),
             statuses: device.read_range(&simulation.market.work.scratch, 4 * count, count)?,
-            faults: control[crate::simulation::storage::flags::FAULT_WORD],
+            faults: control[FAULT_WORD],
         })
+    }
+}
+
+impl Simulation {
+    pub(in crate::simulation) fn search_input(
+        &self,
+        config: crate::simulation::economy::configuration::EconomyConfigLaunch,
+        parameters: EconomyParameters,
+        status_reset: StatusReset,
+        program: SearchProgram,
+    ) -> SearchInputLaunch {
+        SearchInputLaunch {
+            state: self.economy.state.buffer_arg(),
+            actors: self.economy.actors.buffer_arg(),
+            config,
+            spatial: self.economy.spatial.buffer_arg(),
+            proposals: self.market.work.proposals.buffer_arg(),
+            searches: self.market.searches.requests.buffer_arg(),
+            successes: self.market.searches.successes.buffer_arg(),
+            scratch: self.market.work.scratch.buffer_arg(),
+            control: self.economy.control.buffer_arg(),
+            parameters: parameters.launch(),
+            status_reset,
+            program,
+        }
     }
 }

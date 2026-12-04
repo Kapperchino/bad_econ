@@ -186,17 +186,13 @@ impl FinanceRuntime {
             .iter()
             .map(|actor| actor.cash.0)
             .collect::<std::collections::BTreeSet<_>>();
-        match expected == layout
+        (expected == layout
             && coordinates.len() == actors.len()
             && coordinates
                 .iter()
-                .all(|&coordinate| coordinate < layout.banks)
-        {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "financial coordinate layout overlaps actor resources"
-            )),
-        }?;
+                .all(|&coordinate| coordinate < layout.banks))
+        .then_some(())
+        .context("financial coordinate layout overlaps actor resources")?;
         let actor_map = actors
             .iter()
             .map(|actor| (actor.identity, actor.cash.0))
@@ -288,10 +284,9 @@ impl FinanceRuntime {
     }
 
     fn check_state(&self, state: &CubeTensor) -> Result<()> {
-        match state.meta.shape()[0] >= self.layout.end as usize * TICK_WORDS {
-            true => Ok(()),
-            false => Err(anyhow!("financial state buffer is incomplete")),
-        }
+        (state.meta.shape()[0] >= self.layout.end as usize * TICK_WORDS)
+            .then_some(())
+            .context("financial state buffer is incomplete")
     }
 
     pub fn phase(

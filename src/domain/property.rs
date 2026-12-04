@@ -4,7 +4,7 @@ use super::{
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use crate::arithmetic::add;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -157,18 +157,16 @@ impl PropertyConfig {
             .orders
             .iter()
             .all(|order| order.plots > 0 && order.work > 0 && order.landowner > 0);
-        match rectangles
+        (rectangles
             && separate
             && area == u128::from(map_size).pow(2)
             && unique_buildings.len() == config.buildings.len()
             && unique_orders.len() == config.orders.len()
-            && orders
-        {
-            true => Ok(config),
-            false => Err(anyhow!(
-                "property regions must partition the map with positive plots; building sites and valid construction orders must be unique"
-            )),
-        }
+            && orders)
+            .then_some(config)
+            .context(
+                "property regions must partition the map with positive plots; building sites and valid construction orders must be unique",
+            )
     }
 
     pub fn region(&self, position: Position) -> Result<usize> {
@@ -186,16 +184,12 @@ impl PropertyConfig {
             .map(|actor| self.region(actor.position))
             .collect::<Result<BTreeSet<_>>>()?;
         for region in &self.regions {
-            match state
+            state
                 .actors
                 .iter()
                 .any(|actor| actor.identity == region.landowner && actor.kind.is_household())
-            {
-                true => (),
-                false => Err(anyhow!(
-                    "property region references a missing landowner household"
-                ))?,
-            }
+                .then_some(())
+                .context("property region references a missing landowner household")?;
         }
         for index in 0..state.actors.len() {
             let actor = state.actors.at(index);
@@ -242,22 +236,18 @@ impl PropertyConfig {
                 ActorKind::Household => actor.identity,
                 ActorKind::Firm(_) => state.actors.at(actor.owner as usize).identity,
             };
-            match region.landowner == order.landowner && owner == order.landowner {
-                true => (),
-                false => Err(anyhow!(
-                    "construction requires the region landowner to own its site"
-                ))?,
-            }
+            (region.landowner == order.landowner && owner == order.landowner)
+                .then_some(())
+                .context("construction requires the region landowner to own its site")?;
             let plots = match order.development {
                 Development::NewBuilding => u64::from(order.plots),
                 Development::Extension => {
                     state.get(Field::OccupiedPlots, site) + u64::from(order.plots)
                 }
             };
-            match plots * state.get(Field::WorkersPerPlot, site) <= 10_000 {
-                true => (),
-                false => Err(anyhow!("construction extension exceeds firm capacity"))?,
-            }
+            (plots * state.get(Field::WorkersPerPlot, site) <= 10_000)
+                .then_some(())
+                .context("construction extension exceeds firm capacity")?;
             match order.development {
                 Development::NewBuilding => {
                     state.set(Field::OccupiedPlots, site, 0);
@@ -265,10 +255,9 @@ impl PropertyConfig {
                         state.set_code(site, EnterpriseState::Forming);
                     }
                 }
-                Development::Extension => match state.get(Field::OccupiedPlots, site) > 0 {
-                    true => (),
-                    false => Err(anyhow!("an extension requires an existing building"))?,
-                },
+                Development::Extension => (state.get(Field::OccupiedPlots, site) > 0)
+                    .then_some(())
+                    .context("an extension requires an existing building")?,
             }
             state.set(Field::RequestedPlots, site, order.plots.into());
             state.set(Field::ConstructionRemaining, site, order.work.into());
@@ -290,12 +279,10 @@ impl PropertyConfig {
                         * state.get(Field::OccupiedPlots, site).max(1)
                 }
             };
-            match capacity <= 10_000
-                && (capacity > 0 || actor.kind == ActorKind::Firm(Good::Housing))
-            {
-                true => actor.capacity = capacity as u32,
-                false => Err(anyhow!("building plots exceed staffing capacity"))?,
-            }
+            (capacity <= 10_000 && (capacity > 0 || actor.kind == ActorKind::Firm(Good::Housing)))
+                .then_some(())
+                .context("building plots exceed staffing capacity")?;
+            actor.capacity = capacity as u32;
             state.actors.set(site, actor);
         }
         for (region_index, region) in self.regions.iter().enumerate() {
@@ -313,10 +300,7 @@ impl PropertyConfig {
                     && region.contains(state.actors.at(actor).position)
                 {
                     let plots = state.get(Field::LandPlots, actor);
-                    let retained = match plots <= free {
-                        true => plots,
-                        false => 0,
-                    };
+                    let retained = if plots <= free { plots } else { 0 };
                     state.set(Field::LandPlots, actor, retained);
                     state.set(Field::DisplacedPlots, actor, plots - retained);
                     free -= retained;
@@ -371,10 +355,9 @@ impl PropertySnapshot {
         for index in 0..state.actors.len() {
             let actor = state.actors.at(index);
             let usage = PropertyUse::for_site(state, index);
-            match state.get(Field::PropertyUse, index) == u64::from(usage) {
-                true => (),
-                false => Err(anyhow!("property use does not match its site"))?,
-            }
+            (state.get(Field::PropertyUse, index) == u64::from(usage))
+                .then_some(())
+                .context("property use does not match its site")?;
             let number = state.assigned(Field::PropertyRegion, index);
             let plots = state.get(Field::OccupiedPlots, index);
             let reserved = state.get(Field::ReservedPlots, index);
@@ -391,18 +374,16 @@ impl PropertySnapshot {
                     requested == 0 && reserved > 0 && (remaining > 0 || days > 0)
                 }
             };
-            match project && days <= u64::from(usage.construction_days()) {
-                true => (),
-                false => Err(anyhow!("invalid property project state"))?,
-            }
+            (project && days <= u64::from(usage.construction_days()))
+                .then_some(())
+                .context("invalid property project state")?;
             let built = actor.kind.is_household()
                 || plots > 0
                 || state.get(Field::EnterpriseStatus, index)
                     != u64::from(EnterpriseState::Operating);
-            match built {
-                true => (),
-                false => Err(anyhow!("an operating firm requires a completed building"))?,
-            }
+            built
+                .then_some(())
+                .context("an operating firm requires a completed building")?;
             let workers = state.get(Field::WorkersPerPlot, index);
             let expected = u128::from(workers) * u128::from(plots.max(1));
             let capacity = u64::from(actor.capacity) + state.get(Field::PendingCapacity, index);
@@ -414,21 +395,17 @@ impl PropertySnapshot {
                     workers > 0 && expected <= 10_000 && u128::from(capacity) == expected
                 }
             };
-            match staffing {
-                true => (),
-                false => Err(anyhow!(
-                    "facility staffing does not match its developed plots"
-                ))?,
-            }
+            staffing
+                .then_some(())
+                .context("facility staffing does not match its developed plots")?;
             let produced = u128::from(state.get(Field::Produced, index));
             let unscaled = u128::from(state.get(Field::UnscaledProduced, index));
             let scaled = state.get(Field::ScaleRemainder, index) < 1000
                 && produced >= unscaled
                 && produced * 1000 <= unscaled * 1150;
-            match scaled {
-                true => (),
-                false => Err(anyhow!("invalid scale production accounting"))?,
-            }
+            scaled
+                .then_some(())
+                .context("invalid scale production accounting")?;
             let region = number
                 .row()
                 .and_then(|number| regions.get_mut(number))

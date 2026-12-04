@@ -28,32 +28,27 @@ impl GpuPass<QuoteInput> for PostQuote {
 
     fn execute(mut input: QuoteInput) {
         let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        post(&economy, comptime!(input.stage));
-    }
-}
-
-#[cube]
-fn post(economy: &EconomyView<'_>, #[comptime] stage: QuoteStage) {
-    let config = economy.ledger.config;
-    let index = ABSOLUTE_POS as u32;
-    let firm = config.first_firm + index;
-    match stage {
-        QuoteStage::Reset => {
-            if index == 0 {
-                config.clear_construction_quote();
+        let config = economy.ledger.config;
+        let index = ABSOLUTE_POS as u32;
+        let firm = config.first_firm + index;
+        match comptime!(input.stage) {
+            QuoteStage::Reset => {
+                if index == 0 {
+                    config.clear_construction_quote();
+                }
             }
-        }
-        QuoteStage::Post => {
-            if firm < config.actors
-                && economy.actors.kind(firm).produces(Good::Construction)
-                && economy.ledger.number(Field::EnterpriseModel, firm)
-                    == comptime!(EnterpriseModel::Producer as u32)
-                && economy
-                    .ledger
-                    .code::<EnterpriseState>(firm)
-                    .is(EnterpriseState::Operating)
-            {
-                config.post_construction_quote(economy.ledger.number(Field::Price, firm));
+            QuoteStage::Post => {
+                if firm < config.actors
+                    && economy.actors.kind(firm).produces(Good::Construction)
+                    && economy.ledger.number(Field::EnterpriseModel, firm)
+                        == comptime!(EnterpriseModel::Producer as u32)
+                    && economy
+                        .ledger
+                        .code::<EnterpriseState>(firm)
+                        .is(EnterpriseState::Operating)
+                {
+                    config.post_construction_quote(economy.ledger.number(Field::Price, firm));
+                }
             }
         }
     }
@@ -67,23 +62,21 @@ pub(in crate::simulation) fn refresh(
         config,
     }: DeviceEconomy<'_>,
 ) {
-    [QuoteStage::Reset, QuoteStage::Post]
-        .into_iter()
-        .for_each(|stage| {
-            ConstructionQuotes::launch_elements(
-                device,
-                match stage {
-                    QuoteStage::Reset => 1,
-                    QuoteStage::Post => (config.actors - config.first_firm).max(1) as usize,
-                },
-                QuoteInputLaunch {
-                    state: state.buffer_arg(),
-                    actors: actors.buffer_arg(),
-                    config: config.launch(),
-                    stage,
-                },
-            );
-        });
+    for stage in [QuoteStage::Reset, QuoteStage::Post] {
+        ConstructionQuotes::launch_elements(
+            device,
+            match stage {
+                QuoteStage::Reset => 1,
+                QuoteStage::Post => (config.actors - config.first_firm).max(1) as usize,
+            },
+            QuoteInputLaunch {
+                state: state.buffer_arg(),
+                actors: actors.buffer_arg(),
+                config: config.launch(),
+                stage,
+            },
+        );
+    }
 }
 
 #[cube]

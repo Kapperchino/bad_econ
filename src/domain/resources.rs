@@ -1,6 +1,6 @@
 use super::{Experiment, Good, GoodKind, Position, ScenarioConfig};
 use crate::arithmetic::{DrawKey, DrawPurpose};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,19 +114,19 @@ impl ResourceGeography {
                 .take(count.min(config.firms as usize))
                 .filter(|good| good.kind() == GoodKind::Natural)
             {
-                match geography.regions.iter().any(|region| region.good == good) {
-                    true => Ok(()),
-                    false => Err(anyhow!(
-                        "automatically generated {good:?} producer has no matching resource region"
-                    )),
-                }?;
+                geography
+                    .regions
+                    .iter()
+                    .any(|region| region.good == good)
+                    .then_some(())
+                    .with_context(|| {
+                        format!(
+                            "automatically generated {good:?} producer has no matching resource region"
+                        )
+                    })?;
             }
         }
         Ok(geography)
-    }
-
-    pub fn regions(&self) -> &[ResourceRegion] {
-        &self.regions
     }
 
     pub fn has_resource(&self, good: Good, position: Position) -> bool {

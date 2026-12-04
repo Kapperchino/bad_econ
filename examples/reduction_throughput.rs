@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use bad_econ::{
     cli::{BenchmarkFile, Trials, canonical},
     simulation::Device,
@@ -143,9 +143,10 @@ impl ReductionCase {
             .plane
             .contains(Plane::Ops)
             && self.dtypes.accumulation.size() == 4;
-        match plane_support {
-            true => &[Kernel::Unit, Kernel::Plane, Kernel::Cube, Kernel::CubePlane],
-            false => &[Kernel::Unit, Kernel::Cube],
+        if plane_support {
+            &[Kernel::Unit, Kernel::Plane, Kernel::Cube, Kernel::CubePlane]
+        } else {
+            &[Kernel::Unit, Kernel::Cube]
         }
     }
 
@@ -212,10 +213,9 @@ impl ReductionCase {
                 .iter()
                 .all(|&value| value == expected as u32),
         };
-        match valid {
-            true => Ok(()),
-            false => Err(anyhow!("{} reduction result is incorrect", self.name)),
-        }
+        valid
+            .then_some(())
+            .with_context(|| format!("{} reduction result is incorrect", self.name))
     }
 }
 

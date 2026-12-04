@@ -131,7 +131,7 @@ pub(in crate::simulation) struct SearchProgram {
     pub(in crate::simulation) quote_source: QuoteSource,
     pub(in crate::simulation) input_offers: SupplySource,
     pub(in crate::simulation) allocation_reference: Feature,
-    pub(in crate::simulation) commercial_metrics: configuration::Feature,
+    pub(in crate::simulation) commercial_metrics: Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
     pub(super) collection: OrderCollection,
     pub(super) stage: SearchStage,
@@ -147,7 +147,7 @@ pub(in crate::simulation) struct ProgramOptions {
     pub(in crate::simulation) quote_source: QuoteSource,
     pub(in crate::simulation) input_offers: SupplySource,
     pub(in crate::simulation) allocation_reference: Feature,
-    pub(in crate::simulation) commercial_metrics: configuration::Feature,
+    pub(in crate::simulation) commercial_metrics: Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
 }
 
@@ -161,7 +161,7 @@ impl Default for ProgramOptions {
             quote_source: QuoteSource::FromLedger,
             input_offers: SupplySource::Listed,
             allocation_reference: Feature::Disabled,
-            commercial_metrics: configuration::Feature::Disabled,
+            commercial_metrics: Feature::Disabled,
             consumer_reserves: ConsumerReserves::Ledger,
         }
     }
@@ -223,12 +223,12 @@ impl SearchStage {
             | Self::SearchHousehold
             | Self::SearchBreadOffers
             | Self::SearchBreadPool
-            | Self::SearchSpatialFuel => {
-                match config.spatial_side == 1 && config.map_size <= config.search_radius {
-                    true => SupplierSearch::SingleCell { shipment_speed },
-                    false => SupplierSearch::Neighborhood { shipment_speed },
+            | Self::SearchSpatialFuel => match config.spatial_side {
+                1 if config.map_size <= config.search_radius => {
+                    SupplierSearch::SingleCell { shipment_speed }
                 }
-            }
+                _ => SupplierSearch::Neighborhood { shipment_speed },
+            },
             _ => SupplierSearch::Inactive,
         }
     }
@@ -378,6 +378,8 @@ impl SearchProgram {
         let prepared = |round: PreparationRound, priority: BreadPriority| {
             SearchStep::Prepare(PreparationPlan { round, priority })
         };
+        let share = |propagation| SearchStep::Exchange(ExchangeStep::Share(propagation));
+        let share_plane = |propagation| SearchStep::Exchange(ExchangeStep::SharePlane(propagation));
         match self.stage {
             Index => SearchStep::Supply(SupplyStep::Index),
             QuoteMasks => SearchStep::Supply(SupplyStep::QuoteMasks),
@@ -419,24 +421,12 @@ impl SearchProgram {
             ResetExchangeQuotes => SearchStep::Exchange(ExchangeStep::Reset),
             BuildExchangeQuotes => SearchStep::Exchange(ExchangeStep::List),
             BuildExchangeQuotesPlane => SearchStep::Exchange(ExchangeStep::ListPlane),
-            ShareExchangeListings => {
-                SearchStep::Exchange(ExchangeStep::Share(exchange::Propagation::First))
-            }
-            ForwardExchangeListings => {
-                SearchStep::Exchange(ExchangeStep::Share(exchange::Propagation::Second))
-            }
-            ExtendExchangeListings => {
-                SearchStep::Exchange(ExchangeStep::Share(exchange::Propagation::Third))
-            }
-            ShareExchangeListingsPlane => {
-                SearchStep::Exchange(ExchangeStep::SharePlane(exchange::Propagation::First))
-            }
-            ForwardExchangeListingsPlane => {
-                SearchStep::Exchange(ExchangeStep::SharePlane(exchange::Propagation::Second))
-            }
-            ExtendExchangeListingsPlane => {
-                SearchStep::Exchange(ExchangeStep::SharePlane(exchange::Propagation::Third))
-            }
+            ShareExchangeListings => share(exchange::Propagation::First),
+            ForwardExchangeListings => share(exchange::Propagation::Second),
+            ExtendExchangeListings => share(exchange::Propagation::Third),
+            ShareExchangeListingsPlane => share_plane(exchange::Propagation::First),
+            ForwardExchangeListingsPlane => share_plane(exchange::Propagation::Second),
+            ExtendExchangeListingsPlane => share_plane(exchange::Propagation::Third),
             LocateBrokerCustomers => SearchStep::Exchange(ExchangeStep::LocateCustomers),
             RequestBroker | RequestBrokerPlane | ScanBrokerRelationships => {
                 SearchStep::Exchange(ExchangeStep::Request)
@@ -540,42 +530,32 @@ impl SearchStage {
         scan: ScanMode,
     ) -> Self {
         use SearchStage::*;
-        match (self, capabilities.backend, scan, capabilities.plane_width()) {
-            (RequestBroker, Backend::Metal, ScanMode::Plane, PlaneWidth::Fixed(32)) => {
-                RequestBrokerPlane
-            }
-            (BuildExchangeQuotes, Backend::Metal, _, PlaneWidth::Fixed(32)) => {
-                BuildExchangeQuotesPlane
-            }
-            (ShareExchangeListings, Backend::Metal, _, PlaneWidth::Fixed(32)) => {
-                ShareExchangeListingsPlane
-            }
-            (ForwardExchangeListings, Backend::Metal, _, PlaneWidth::Fixed(32)) => {
-                ForwardExchangeListingsPlane
-            }
-            (ExtendExchangeListings, Backend::Metal, _, PlaneWidth::Fixed(32)) => {
-                ExtendExchangeListingsPlane
-            }
+        match (capabilities.backend, capabilities.plane_width()) {
+            (Backend::Metal, PlaneWidth::Fixed(32)) => match (self, scan) {
+                (RequestBroker, ScanMode::Plane) => RequestBrokerPlane,
+                (BuildExchangeQuotes, _) => BuildExchangeQuotesPlane,
+                (ShareExchangeListings, _) => ShareExchangeListingsPlane,
+                (ForwardExchangeListings, _) => ForwardExchangeListingsPlane,
+                (ExtendExchangeListings, _) => ExtendExchangeListingsPlane,
+                _ => self,
+            },
             _ => self,
         }
     }
 
     pub(in crate::simulation) fn launch(self, context: LaunchContext) -> StageLaunch {
-        let stage = self.dispatched_as();
-        StageLaunch {
-            workgroup: stage.workgroup(context.backend),
-            grid: match context.buyers {
-                SearchBuyers::BrokerRetries => Self::retry_grid(context.backend),
-                SearchBuyers::Prepared => stage.grid(context),
-            },
-        }
-    }
-
-    fn dispatched_as(self) -> Self {
-        match self {
+        let stage = match self {
             Self::ScanBrokerRelationships => Self::RequestBroker,
             Self::ScanRegionalBrokers => Self::DiscoverBrokers,
             _ => self,
+        };
+        StageLaunch {
+            workgroup: stage.workgroup(context.backend),
+            grid: match (context.buyers, context.backend) {
+                (SearchBuyers::BrokerRetries, Backend::Metal) => Grid::Jobs,
+                (SearchBuyers::BrokerRetries, _) => Grid::Discovery(Self::DiscoverRetryBrokers),
+                (SearchBuyers::Prepared, _) => stage.grid(context),
+            },
         }
     }
 
@@ -595,20 +575,6 @@ impl SearchStage {
                 Workgroup::Fixed(256)
             }
             _ => Workgroup::Device,
-        }
-    }
-
-    fn retry_grid(backend: Backend) -> Grid {
-        match backend {
-            Backend::Metal => Grid::Jobs,
-            _ => Grid::Discovery(Self::DiscoverRetryBrokers),
-        }
-    }
-
-    fn discovery_limit(self, market: Market) -> usize {
-        match (self, market) {
-            (Self::DiscoverBrokers, Market::Input(Good::Grain | Good::Flour)) => 4096,
-            _ => 1024,
         }
     }
 
@@ -683,24 +649,20 @@ impl SearchStage {
                 | QueueBrokerDiscovery
                 | QueueBrokerShortfalls
                 | PublishBrokerOrders,
-                Backend::Metal,
+                backend,
                 _,
-            ) => groups(Population::Buyers, 32),
-            (
-                LocateBrokerCustomers
-                | RequestBroker
-                | ScanBrokerRelationships
-                | QueueBrokerDiscovery
-                | QueueBrokerShortfalls
-                | PublishBrokerOrders,
-                _,
-                _,
-            ) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+            ) => match backend {
+                Backend::Metal => groups(Population::Buyers, 32),
+                _ => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+            },
             (RequestBrokerPlane, _, _)
             | (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, Backend::Metal, _) => {
                 Grid::Capped {
                     population: Population::Firms,
-                    limit: self.discovery_limit(context.market),
+                    limit: match (self, context.market) {
+                        (DiscoverBrokers, Market::Input(Good::Grain | Good::Flour)) => 4096,
+                        _ => 1024,
+                    },
                 }
             }
             (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, _, _) => {

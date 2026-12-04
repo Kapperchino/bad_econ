@@ -1,7 +1,8 @@
 use super::market::MarketStart;
 use super::*;
-use crate::simulation::storage::flags::FAULT_WORD;
+use crate::domain::StateColumn;
 use crate::simulation::system::LaunchShape;
+use std::fmt::Arguments;
 
 #[derive(Debug, PartialEq, Eq)]
 struct PreparedRequests {
@@ -12,6 +13,44 @@ struct PreparedRequests {
     faults: u32,
 }
 
+impl SearchProbe {
+    fn first_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
+        let start = MarketStart::ResetCandidatesAndOrders;
+        self.matches(sparse, start, SearchStage::PrepareCandidates, context)
+    }
+
+    fn next_round(&self, sparse: &SearchProbe, context: Arguments) -> Result<PreparedInputs> {
+        let start = MarketStart::ResetOrders;
+        self.matches(sparse, start, SearchStage::PrepareSelected, context)
+    }
+
+    fn matches(
+        &self,
+        sparse: &SearchProbe,
+        start: MarketStart,
+        stage: SearchStage,
+        context: Arguments,
+    ) -> Result<PreparedInputs> {
+        let expected = self.prepared_inputs(start, SearchStage::Prepare)?;
+        assert_eq!(sparse.prepared_inputs(start, stage)?, expected, "{context}");
+        Ok(expected)
+    }
+
+    fn candidates(&self) -> Result<Vec<u32>> {
+        let simulation = &self.simulation;
+        let count = self.state.actors.len();
+        let control = simulation.device.read(&simulation.economy.control)?;
+        let requests = simulation
+            .device
+            .read(&simulation.market.searches.requests)?;
+        let mut candidates = requests
+            [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
+            .to_vec();
+        candidates.sort_unstable();
+        Ok(candidates)
+    }
+}
+
 #[test]
 fn inactive_household_input_preparation_preserves_inventory_faults_on_gpu() -> Result<()> {
     for good in Good::ALL {
@@ -20,8 +59,7 @@ fn inactive_household_input_preparation_preserves_inventory_faults_on_gpu() -> R
         probe.state.set(Field::LivingMembers, 0, 0);
         for inventory in [0, u64::MAX] {
             probe.state.set(Field::inventory(good), 0, inventory);
-            let transit = TRANSIT_FIELDS + good as usize - 1;
-            probe.state.values[transit * probe.state.actors.len()] = 1;
+            probe.state.set(StateColumn::Transit(good), 0, 1);
             let expected = probe.outcome(SearchExecution::Serial)?;
             assert_eq!(expected.faults == 0, inventory == 0, "{good:?}");
             assert_eq!(
@@ -70,7 +108,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
         }
         if good.consumption_interval() > 1 {
             state.set(Field::Bread, count - 1, u64::MAX);
-            state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + count - 1] = 1;
+            state.set(StateColumn::Transit(Good::Bread), count - 1, 1);
         }
         let mut remaining = state.clone();
         for actor in households {
@@ -158,20 +196,12 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 MarketSearch::launch(
                     &device,
                     LaunchShape::new(dispatch, CubeDim::new_1d(workgroup)),
-                    SearchInputLaunch {
-                        state: simulation.economy.state.buffer_arg(),
-                        actors: simulation.economy.actors.buffer_arg(),
-                        config: simulation.economy.config.launch(),
-                        spatial: simulation.economy.spatial.buffer_arg(),
-                        proposals: simulation.market.work.proposals.buffer_arg(),
-                        searches: simulation.market.searches.requests.buffer_arg(),
-                        successes: simulation.market.searches.successes.buffer_arg(),
-                        scratch: simulation.market.work.scratch.buffer_arg(),
-                        control: simulation.economy.control.buffer_arg(),
-                        parameters: parameters.launch(),
-                        status_reset: StatusReset::Full,
+                    simulation.search_input(
+                        simulation.economy.config.launch(),
+                        parameters,
+                        StatusReset::Full,
                         program,
-                    },
+                    ),
                 );
                 assert_eq!(
                     device.read_range(&simulation.market.searches.successes, 0, resets)?,
@@ -204,7 +234,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         4 * count,
                         count,
                     )?,
-                    faults: control[crate::simulation::storage::flags::FAULT_WORD],
+                    faults: control[FAULT_WORD],
                 });
                 control[SEARCHES_WORD] = 0;
                 control[FAULT_WORD] = 0;
@@ -275,11 +305,9 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
                 }
                 PreparationEligibility::Building => {
                     probe.parameters.market = MarketFlag::from(Market::Input(Good::Construction));
-                    probe.state.set(
-                        Field::ProjectStatus,
-                        0,
-                        crate::domain::property::ProjectStatus::Building as u64,
-                    );
+                    probe
+                        .state
+                        .set_code(0, crate::domain::property::ProjectStatus::Building);
                     probe.state.set(Field::ConstructionRemaining, 0, 7);
                 }
                 PreparationEligibility::Distributor => {
@@ -292,58 +320,39 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
             }
             probe.clear_preparation();
         }
-        let expected =
-            dense.prepared_inputs(MarketStart::ResetCandidatesAndOrders, SearchStage::Prepare)?;
-        assert_eq!(
-            sparse.prepared_inputs(
-                MarketStart::ResetCandidatesAndOrders,
-                SearchStage::PrepareCandidates
-            )?,
-            expected,
-            "{case:?}, workgroup {workgroup}, first"
-        );
+        dense.first_round(
+            &sparse,
+            format_args!("{case:?}, workgroup {workgroup}, first"),
+        )?;
         let count = sparse.state.actors.len();
-        let control = sparse
-            .simulation
-            .device
-            .read(&sparse.simulation.economy.control)?;
-        let requests = sparse
-            .simulation
-            .device
-            .read(&sparse.simulation.market.searches.requests)?;
-        let mut eligible = requests
-            [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
-            .to_vec();
-        eligible.sort_unstable();
         let first = match case {
             PreparationEligibility::InactiveSeller => 1,
             _ => 0,
         };
-        assert_eq!(eligible, (first..count as u32).collect::<Vec<_>>());
+        assert_eq!(
+            sparse.candidates()?,
+            (first..count as u32).collect::<Vec<_>>()
+        );
         for round in 1..4 {
             for probe in [&mut dense, &mut sparse] {
                 probe.state.set(Field::Cash, 0, 5_000);
                 probe.state.set(Field::inventory(good), 0, 0);
             }
-            let expected = dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
-            assert_eq!(
-                sparse.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected)?,
-                expected,
-                "{case:?}, workgroup {workgroup}, round {round}"
-            );
+            dense.next_round(
+                &sparse,
+                format_args!("{case:?}, workgroup {workgroup}, round {round}"),
+            )?;
         }
         if !matches!(case, PreparationEligibility::InactiveSeller) {
             for probe in [&mut dense, &mut sparse] {
                 probe.state.set(Field::inventory(good), 0, u64::MAX);
-                probe.state.values[(TRANSIT_FIELDS + good as usize - 1) * count] = 1;
+                probe.state.set(StateColumn::Transit(good), 0, 1);
             }
-            let expected = dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
+            let expected = dense.next_round(
+                &sparse,
+                format_args!("{case:?}, workgroup {workgroup}, repeated demand overflow"),
+            )?;
             assert_ne!(expected.faults, 0);
-            assert_eq!(
-                sparse.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected)?,
-                expected,
-                "{case:?}, workgroup {workgroup}, repeated demand overflow"
-            );
         }
     }
     Ok(())
@@ -401,33 +410,16 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
                 }
                 probe.clear_preparation();
             }
-            let expected = dense
-                .prepared_inputs(MarketStart::ResetCandidatesAndOrders, SearchStage::Prepare)?;
-            assert_eq!(
-                sparse.prepared_inputs(
-                    MarketStart::ResetCandidatesAndOrders,
-                    SearchStage::PrepareCandidates,
-                )?,
-                expected,
-            );
+            dense.first_round(&sparse, format_args!(""))?;
             let count = sparse.state.actors.len();
-            let control = sparse
-                .simulation
-                .device
-                .read(&sparse.simulation.economy.control)?;
-            let requests = sparse
-                .simulation
-                .device
-                .read(&sparse.simulation.market.searches.requests)?;
-            let mut captured = requests
-                [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
-                .to_vec();
-            captured.sort_unstable();
             let first = match demand {
                 HouseholdDemand::Searching => 0,
                 _ => 1,
             };
-            assert_eq!(captured, (first..count as u32).collect::<Vec<_>>());
+            assert_eq!(
+                sparse.candidates()?,
+                (first..count as u32).collect::<Vec<_>>()
+            );
             for round in 1..4 {
                 for probe in [&mut dense, &mut sparse] {
                     probe.state.set(Field::Cash, 1, 5000);
@@ -438,21 +430,18 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
                                     + probe.simulation.economy.config.ring,
                             ) * round
                                 / 3;
-                        probe.state.values[(TRANSIT_FIELDS + Good::Grain as usize - 1) * count] =
-                            transit;
+                        probe
+                            .state
+                            .set(StateColumn::Transit(Good::Grain), 0, transit);
                         probe.state.set(Field::Transit, 0, transit);
                         probe.state.set(Field::Cash, 0, 5000 - 10 * transit);
                     }
                 }
-                let expected =
-                    dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
+                let expected = dense.next_round(
+                    &sparse,
+                    format_args!("{demand:?}, WG{workgroup}, round {round}"),
+                )?;
                 assert!(expected.queue.contains(&1));
-                assert_eq!(
-                    sparse
-                        .prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected,)?,
-                    expected,
-                    "{demand:?}, WG{workgroup}, round {round}",
-                );
             }
         }
     }
@@ -468,7 +457,7 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     probe.state.set(Field::LivingMembers, 0, 0);
     probe.state.set(Field::Linen, 0, u64::MAX);
     let count = probe.state.actors.len();
-    probe.state.values[(TRANSIT_FIELDS + Good::Linen as usize - 1) * count] = 1;
+    probe.state.set(StateColumn::Transit(Good::Linen), 0, 1);
     probe.clear_preparation();
     let first = probe.prepared_inputs(
         MarketStart::ResetCandidatesAndOrders,
@@ -513,24 +502,15 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             probe.state.set(Field::Coal, 0, 0);
             probe.state.set(Field::Wood, 0, 0);
             probe.state.set(Field::inventory(good), 0, freezing / 2);
-            let count = probe.state.actors.len();
             let delivery = freezing - freezing / 2;
-            probe.state.values[(TRANSIT_FIELDS + good as usize - 1) * count] = delivery;
+            probe.state.set(StateColumn::Transit(good), 0, delivery);
             probe.state.set(Field::Transit, 0, delivery);
             probe.clear_preparation();
         }
         let expected =
-            dense.prepared_inputs(MarketStart::ResetCandidatesAndOrders, SearchStage::Prepare)?;
+            dense.first_round(&selected, format_args!("{good:?} initial freezing demand"))?;
         assert!(expected.queue.is_empty());
         assert_eq!(expected.faults, 0);
-        assert_eq!(
-            selected.prepared_inputs(
-                MarketStart::ResetCandidatesAndOrders,
-                SearchStage::PrepareCandidates,
-            )?,
-            expected,
-            "{good:?} initial freezing demand",
-        );
         let count = selected.state.actors.len();
         let control = selected
             .simulation
@@ -549,18 +529,15 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             for probe in [&mut dense, &mut selected] {
                 probe.parameters.matching_round = round as u32;
             }
-            let expected = dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
-            let actual =
-                selected.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected)?;
-            assert_eq!(actual, expected, "{good:?} round {round}");
-            match round + 1 == MATCHING_ROUNDS {
-                true => {
+            let actual = dense.next_round(&selected, format_args!("{good:?} round {round}"))?;
+            match MATCHING_ROUNDS - round {
+                1 => {
                     assert_eq!(actual.queue, [0]);
                     let wanted =
                         u64::from(actual.payload[0]) | (u64::from(actual.payload[count]) << 32);
                     assert_eq!(wanted, comfort - freezing);
                 }
-                false => assert!(actual.queue.is_empty()),
+                _ => assert!(actual.queue.is_empty()),
             }
         }
     }
@@ -629,30 +606,10 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
         };
         let mut dense = probe()?;
         let mut selected = probe()?;
-        let expected =
-            dense.prepared_inputs(MarketStart::ResetCandidatesAndOrders, SearchStage::Prepare)?;
-        assert_eq!(
-            selected.prepared_inputs(
-                MarketStart::ResetCandidatesAndOrders,
-                SearchStage::PrepareCandidates,
-            )?,
-            expected,
-        );
+        dense.first_round(&selected, format_args!(""))?;
         let count = selected.state.actors.len();
-        let control = selected
-            .simulation
-            .device
-            .read(&selected.simulation.economy.control)?;
-        let requests = selected
-            .simulation
-            .device
-            .read(&selected.simulation.market.searches.requests)?;
-        let mut captured = requests
-            [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
-            .to_vec();
-        captured.sort_unstable();
         assert_eq!(
-            captured,
+            selected.candidates()?,
             (0..households as u32).step_by(4).collect::<Vec<_>>()
         );
         for round in 1..4u64 {
@@ -670,8 +627,9 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
                         1 => reserve / 2,
                         _ => reserve,
                     };
-                    probe.state.values[(TRANSIT_FIELDS + good as usize - 1) * count + household] =
-                        delivered;
+                    probe
+                        .state
+                        .set(StateColumn::Transit(good), household, delivered);
                     probe.state.set(Field::Transit, household, delivered);
                 }
                 for firm in households..count {
@@ -691,12 +649,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
                     &vec![u32::MAX; simulation.market.searches.successes.meta.num_elements()],
                 );
             }
-            let expected = dense.prepared_inputs(MarketStart::ResetOrders, SearchStage::Prepare)?;
-            assert_eq!(
-                selected.prepared_inputs(MarketStart::ResetOrders, SearchStage::PrepareSelected,)?,
-                expected,
-                "{good:?} round {round}",
-            );
+            dense.next_round(&selected, format_args!("{good:?} round {round}"))?;
             let resets = count.div_ceil(32) + orders::search_blocks(count);
             assert_eq!(
                 selected.simulation.device.read_range(

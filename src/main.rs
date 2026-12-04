@@ -344,10 +344,9 @@ mod workloads {
                 let expected = cpu.phase(phase, Trace::Record)?;
                 let actual = gpu.phase(phase, Trace::Record)?;
                 let state = gpu.download()?;
-                match expected.decisions == actual.decisions && state == cpu.download()? {
-                    true => Ok(()),
-                    false => Err(anyhow!("replay divergence: day {day}, {phase:?}")),
-                }
+                (expected.decisions == actual.decisions && state == cpu.download()?)
+                    .then_some(())
+                    .with_context(|| format!("replay divergence: day {day}, {phase:?}"))
             })?;
             eprintln!("day {day}: identical decisions and state after all nine phases");
             Ok(())
@@ -449,10 +448,9 @@ mod workloads {
         (0..days).try_fold(None, |first, day| {
             let start = Instant::now();
             simulation.advance()?;
-            match synchronized.contains(&day) {
-                true => simulation.device.sync(),
-                false => Ok(()),
-            }?;
+            if synchronized.contains(&day) {
+                simulation.device.sync()?;
+            }
             Ok(first.or_else(|| Some(start.elapsed().as_secs_f64())))
         })
     }

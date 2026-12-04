@@ -4,7 +4,7 @@ use crate::simulation::{
     analytics::SparseMatrix,
     system::{AsBufferArg, Kernel, System},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
@@ -28,28 +28,25 @@ pub struct BoundaryObservation {
 impl CapabilityGraph {
     pub fn upload(&self, device: &Device, labels: &[u32]) -> Result<DeviceCapabilityGraph> {
         let admitted = self.nodes <= MAX_BOUNDARY_NODES && labels.len() == self.nodes;
-        match admitted {
-            false => Err(anyhow!(
-                "packed capability graph exceeds shape or node bounds"
-            )),
-            true => {
-                let row_words = self.nodes.div_ceil(32);
-                let adjacency = self.edges.iter().fold(
-                    vec![0; self.nodes * row_words],
-                    |mut adjacency, edge| {
-                        adjacency[edge.prerequisite as usize * row_words
-                            + edge.dependent as usize / 32] |= 1 << (edge.dependent % 32);
-                        adjacency
-                    },
-                );
-                Ok(DeviceCapabilityGraph {
-                    adjacency: device.tensor(non_empty(&adjacency)),
-                    labels: device.tensor(non_empty(labels)),
-                    nodes: self.nodes,
-                    row_words,
-                })
-            }
-        }
+        admitted
+            .then_some(())
+            .context("packed capability graph exceeds shape or node bounds")?;
+        let row_words = self.nodes.div_ceil(32);
+        let adjacency =
+            self.edges
+                .iter()
+                .fold(vec![0; self.nodes * row_words], |mut adjacency, edge| {
+                    adjacency
+                        [edge.prerequisite as usize * row_words + edge.dependent as usize / 32] |=
+                        1 << (edge.dependent % 32);
+                    adjacency
+                });
+        Ok(DeviceCapabilityGraph {
+            adjacency: device.tensor(non_empty(&adjacency)),
+            labels: device.tensor(non_empty(labels)),
+            nodes: self.nodes,
+            row_words,
+        })
     }
 }
 
@@ -58,86 +55,78 @@ impl DeviceCapabilityGraph {
         let admitted = matrix.rows() == matrix.columns()
             && matrix.rows() <= MAX_BOUNDARY_NODES
             && labels.len() == matrix.rows();
-        match admitted {
-            false => Err(anyhow!(
-                "matrix support requires a square bounded capability graph"
-            )),
-            true => {
-                let nodes = matrix.rows();
-                let row_words = nodes.div_ceil(32);
-                let records = matrix
-                    .entries()
-                    .iter()
-                    .flat_map(|entry| [entry.row as u32, entry.column as u32, entry.numerator])
-                    .collect::<Vec<_>>();
-                let input = device.tensor(non_empty(&records));
-                let adjacency = device.tensor(&vec![0; (nodes * row_words).max(1)]);
-                PositiveSupport::launch_elements(
-                    device,
-                    matrix.entries().len(),
-                    PositiveSupportInputLaunch {
-                        input: input.buffer_arg(),
-                        output: adjacency.buffer_arg(),
-                        entries: matrix.entries().len() as u32,
-                        row_words: row_words as u32,
-                    },
-                );
-                Ok(Self {
-                    adjacency,
-                    labels: device.tensor(non_empty(labels)),
-                    nodes,
-                    row_words,
-                })
-            }
-        }
+        admitted
+            .then_some(())
+            .context("matrix support requires a square bounded capability graph")?;
+        let nodes = matrix.rows();
+        let row_words = nodes.div_ceil(32);
+        let records = matrix
+            .entries()
+            .iter()
+            .flat_map(|entry| [entry.row as u32, entry.column as u32, entry.numerator])
+            .collect::<Vec<_>>();
+        let input = device.tensor(non_empty(&records));
+        let adjacency = device.tensor(&vec![0; (nodes * row_words).max(1)]);
+        PositiveSupport::launch_elements(
+            device,
+            matrix.entries().len(),
+            PositiveSupportInputLaunch {
+                input: input.buffer_arg(),
+                output: adjacency.buffer_arg(),
+                entries: matrix.entries().len() as u32,
+                row_words: row_words as u32,
+            },
+        );
+        Ok(Self {
+            adjacency,
+            labels: device.tensor(non_empty(labels)),
+            nodes,
+            row_words,
+        })
     }
 
     pub fn eliminate(&self, device: &Device, retained: usize) -> Result<Self> {
-        match retained <= self.nodes {
-            false => Err(anyhow!(
-                "retained capability boundary exceeds graph dimension"
-            )),
-            true => {
-                let adjacency = device.empty((self.nodes * self.row_words).max(1));
-                let labels = device.empty(self.nodes.max(1));
-                crate::simulation::gpu::tensor::copy(device, &self.adjacency, &adjacency);
-                crate::simulation::gpu::tensor::copy(device, &self.labels, &labels);
-                for pivot in retained..self.nodes {
-                    BoundaryElimination::launch_elements(
-                        device,
-                        self.nodes,
-                        BoundaryEliminationInputLaunch {
-                            adjacency: adjacency.buffer_arg(),
-                            labels: labels.buffer_arg(),
-                            nodes: self.nodes as u32,
-                            row_words: self.row_words as u32,
-                            pivot: pivot as u32,
-                        },
-                    );
-                }
-                let row_words = retained.div_ceil(32);
-                let result = Self {
-                    adjacency: device.empty((retained * row_words).max(1)),
-                    labels: device.empty(retained.max(1)),
-                    nodes: retained,
-                    row_words,
-                };
-                BoundaryProjection::launch_elements(
-                    device,
-                    retained,
-                    BoundaryProjectionInputLaunch {
-                        input: adjacency.buffer_arg(),
-                        labels: labels.buffer_arg(),
-                        output: result.adjacency.buffer_arg(),
-                        reduced_labels: result.labels.buffer_arg(),
-                        old_stride: self.row_words as u32,
-                        nodes: retained as u32,
-                        row_words: row_words as u32,
-                    },
-                );
-                Ok(result)
-            }
+        (retained <= self.nodes)
+            .then_some(())
+            .context("retained capability boundary exceeds graph dimension")?;
+        let adjacency = device.empty((self.nodes * self.row_words).max(1));
+        let labels = device.empty(self.nodes.max(1));
+        crate::simulation::gpu::tensor::copy(device, &self.adjacency, &adjacency);
+        crate::simulation::gpu::tensor::copy(device, &self.labels, &labels);
+        for pivot in retained..self.nodes {
+            BoundaryElimination::launch_elements(
+                device,
+                self.nodes,
+                BoundaryEliminationInputLaunch {
+                    adjacency: adjacency.buffer_arg(),
+                    labels: labels.buffer_arg(),
+                    nodes: self.nodes as u32,
+                    row_words: self.row_words as u32,
+                    pivot: pivot as u32,
+                },
+            );
         }
+        let row_words = retained.div_ceil(32);
+        let result = Self {
+            adjacency: device.empty((retained * row_words).max(1)),
+            labels: device.empty(retained.max(1)),
+            nodes: retained,
+            row_words,
+        };
+        BoundaryProjection::launch_elements(
+            device,
+            retained,
+            BoundaryProjectionInputLaunch {
+                input: adjacency.buffer_arg(),
+                labels: labels.buffer_arg(),
+                output: result.adjacency.buffer_arg(),
+                reduced_labels: result.labels.buffer_arg(),
+                old_stride: self.row_words as u32,
+                nodes: retained as u32,
+                row_words: row_words as u32,
+            },
+        );
+        Ok(result)
     }
 
     pub fn closure(&self, device: &Device) -> Result<CapabilityClosure> {
@@ -172,31 +161,49 @@ impl DeviceCapabilityGraph {
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct BitRows {
+    row_words: u32,
+}
+
+#[cube]
+impl BitRows {
+    fn word(&self, row: usize, word: usize) -> usize {
+        row * self.row_words as usize + word
+    }
+
+    fn cell(&self, row: u32, column: u32) -> usize {
+        (row * self.row_words + column / 32) as usize
+    }
+}
+
+#[cube]
+fn bit(column: u32) -> u32 {
+    1u32 << (column % 32)
+}
+
 #[cube]
 fn positive_support(input: &[u32], output: &[Atomic<u32>], entries: u32, row_words: u32) {
     let id = ABSOLUTE_POS;
     if id < entries as usize && input[id * 3 + 2] > 0 {
         let row = input[id * 3];
         let column = input[id * 3 + 1];
-        output[(row * row_words + column / 32) as usize].fetch_or(1u32 << (column % 32));
+        output[BitRows { row_words }.cell(row, column)].fetch_or(bit(column));
     }
 }
 
 #[cube]
 fn eliminate(adjacency: &mut [u32], labels: &mut [u32], nodes: u32, row_words: u32, pivot: u32) {
+    let rows = BitRows { row_words };
     let id = ABSOLUTE_POS;
     if id < nodes as usize && id != pivot as usize {
-        let adjacent =
-            adjacency[id * row_words as usize + (pivot / 32) as usize] & (1u32 << (pivot % 32));
+        let adjacent = adjacency[rows.word(id, (pivot / 32) as usize)] & bit(pivot);
         if adjacent != 0 {
             for word in 0..row_words as usize {
-                adjacency[id * row_words as usize + word] |=
-                    adjacency[pivot as usize * row_words as usize + word];
+                adjacency[rows.word(id, word)] |= adjacency[rows.word(pivot as usize, word)];
             }
         }
-        if adjacency[pivot as usize * row_words as usize + id / 32] & (1u32 << (id as u32 % 32))
-            != 0
-        {
+        if adjacency[rows.word(pivot as usize, id / 32)] & bit(id as u32) != 0 {
             labels[id] |= labels[pivot as usize];
         }
     }
@@ -212,15 +219,19 @@ fn project(
     nodes: u32,
     row_words: u32,
 ) {
+    let source = BitRows {
+        row_words: old_stride,
+    };
+    let target = BitRows { row_words };
     let id = ABSOLUTE_POS;
     if id < nodes as usize {
         reduced_labels[id] = labels[id];
         for word in 0..row_words {
-            let mut value = input[id * old_stride as usize + word as usize];
+            let mut value = input[source.word(id, word as usize)];
             if word + 1 == row_words && nodes & 31 != 0 {
-                value &= (1u32 << (nodes % 32)) - 1;
+                value &= bit(nodes) - 1;
             }
-            output[id * row_words as usize + word as usize] = value;
+            output[target.word(id, word as usize)] = value;
         }
     }
 }
@@ -233,12 +244,13 @@ fn propagate(
     nodes: u32,
     row_words: u32,
 ) {
+    let rows = BitRows { row_words };
     let id = ABSOLUTE_POS;
     if id < nodes as usize {
         let current = labels[id].load();
         if current != 0 {
             for word in 0..row_words {
-                let neighbors = adjacency[id * row_words as usize + word as usize];
+                let neighbors = adjacency[rows.word(id, word as usize)];
                 if neighbors != 0 {
                     for bit in 0..32u32 {
                         let target = word * 32 + bit;

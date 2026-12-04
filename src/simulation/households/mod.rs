@@ -6,8 +6,8 @@ use super::{
 };
 use crate::domain::codes::{WordCode, word_codes};
 use crate::ledger::TickLayout;
-use anyhow::{Context, Result, anyhow};
-pub use kernels::{KernelCapacity, KernelDeficit, KernelFatigue, KernelObservation};
+use anyhow::{Context, Result};
+pub use kernels::{KernelFatigue, KernelObservation};
 use serde::{Deserialize, Serialize};
 
 pub const HOUSEHOLD_SCALE: u32 = 1000;
@@ -115,11 +115,8 @@ impl RequestLayout {
             && request.capacity_minutes <= DAY_MINUTES
             && request.exertion_minutes <= DAY_MINUTES
             && request.rest_minutes <= request.reserved_minutes.min(DAY_MINUTES);
-        match admitted {
-            false => Err(anyhow!(
-                "household observations exceed time, fraction, or active service-weight bounds"
-            )),
-            true => Ok(Self {
+        admitted
+            .then(|| Self {
                 forecast: request.prior_forecast.into(),
                 signal: request.observation.signal().into(),
                 service_offset,
@@ -133,8 +130,10 @@ impl RequestLayout {
                 rest: request.rest_minutes,
                 observation: request.observation.kind().word(),
                 weight: request.observation_weight,
-            }),
-        }
+            })
+            .context(
+                "household observations exceed time, fraction, or active service-weight bounds",
+            )
     }
 }
 

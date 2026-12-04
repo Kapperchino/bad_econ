@@ -16,15 +16,6 @@ pub struct ReproductionDirection<'a> {
     pub training_change: &'a DeviceSignedMatrix,
 }
 
-pub struct FiniteLaborChange<'a> {
-    pub old_goods: &'a DeviceMatrix,
-    pub new_goods: &'a DeviceMatrix,
-    pub old_direct_labor: &'a DeviceMatrix,
-    pub new_direct_labor: &'a DeviceMatrix,
-    pub old_labor: &'a DeviceMatrix,
-    pub new_inverse: &'a Square<DeviceMatrix>,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct CoefficientDirection {
     pub input: usize,
@@ -56,27 +47,6 @@ impl Sensitivity {
             .right_product(device, inverse)
     }
 
-    pub fn finite_labor_change(
-        device: &Device,
-        change: FiniteLaborChange<'_>,
-    ) -> Result<DeviceSignedMatrix> {
-        let goods =
-            DeviceSignedMatrix::difference(change.new_goods.clone(), change.old_goods.clone())?;
-        let direct_labor = DeviceSignedMatrix::difference(
-            change.new_direct_labor.clone(),
-            change.old_direct_labor.clone(),
-        )?;
-        Self::labor(
-            device,
-            change.old_labor,
-            change.new_inverse,
-            LaborDirection {
-                goods: &goods,
-                direct_labor: &direct_labor,
-            },
-        )
-    }
-
     pub fn coefficient(
         device: &Device,
         labor: &DeviceMatrix,
@@ -102,19 +72,19 @@ impl Sensitivity {
         device: &Device,
         direction: ReproductionDirection<'_>,
     ) -> Result<DeviceSignedMatrix> {
-        match direction.reproduction.columns == direction.labor.rows {
-            true => direction
-                .labor_change
-                .right_product(device, direction.reproduction)?
-                .add(
-                    device,
-                    &direction
-                        .reproduction_change
-                        .left_product(device, direction.labor)?,
-                )?
-                .add(device, direction.training_change),
-            false => Err(anyhow!("reproduction derivative requires a square result")),
-        }
+        (direction.reproduction.columns == direction.labor.rows)
+            .then_some(())
+            .context("reproduction derivative requires a square result")?;
+        direction
+            .labor_change
+            .right_product(device, direction.reproduction)?
+            .add(
+                device,
+                &direction
+                    .reproduction_change
+                    .left_product(device, direction.labor)?,
+            )?
+            .add(device, direction.training_change)
     }
 
     pub fn conversion(
@@ -123,15 +93,13 @@ impl Sensitivity {
         beta: &DeviceVector,
         reproduction_change: &DeviceSignedMatrix,
     ) -> Result<DeviceSignedVector> {
-        match beta.length == transpose_inverse.rows {
-            true => reproduction_change
-                .transpose(device)?
-                .apply(device, beta)?
-                .apply(device, transpose_inverse),
-            false => Err(anyhow!(
-                "conversion derivative requires beta matching the inverse"
-            )),
-        }
+        (beta.length == transpose_inverse.rows)
+            .then_some(())
+            .context("conversion derivative requires beta matching the inverse")?;
+        reproduction_change
+            .transpose(device)?
+            .apply(device, beta)?
+            .apply(device, transpose_inverse)
     }
 
     pub fn normalized(
@@ -142,33 +110,29 @@ impl Sensitivity {
         scale: u32,
     ) -> Result<Diagnostic<DeviceSignedVector>> {
         let scale = Scale::try_from(scale)?;
-        match reference < beta.length && beta.length == beta_change.positive.length {
-            false => Err(anyhow!(
-                "normalized derivative dimensions or reference disagree"
-            )),
-            true => {
-                let positive = DeviceVector::empty(device, beta.length);
-                let negative = DeviceVector::empty(device, beta.length);
-                let control = ControlBuffer::new(device);
-                NormalizedDerivative::launch_elements(
-                    device,
-                    beta.length,
-                    NormalizedDerivativeInputLaunch {
-                        beta: beta.data.buffer_arg(),
-                        change_positive: beta_change.positive.data.buffer_arg(),
-                        change_negative: beta_change.negative.data.buffer_arg(),
-                        positive_output: positive.data.buffer_arg(),
-                        negative_output: negative.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        length: beta.length as u32,
-                        reference: reference as u32,
-                        scale: scale.get(),
-                    },
-                );
-                let status = AnalyticStatus::reported(status(device, &control)?);
-                Ok(status.flagged(DeviceSignedVector::difference(positive, negative)?))
-            }
-        }
+        (reference < beta.length && beta.length == beta_change.positive.length)
+            .then_some(())
+            .context("normalized derivative dimensions or reference disagree")?;
+        let positive = DeviceVector::empty(device, beta.length);
+        let negative = DeviceVector::empty(device, beta.length);
+        let control = ControlBuffer::new(device);
+        NormalizedDerivative::launch_elements(
+            device,
+            beta.length,
+            NormalizedDerivativeInputLaunch {
+                beta: beta.data.buffer_arg(),
+                change_positive: beta_change.positive.data.buffer_arg(),
+                change_negative: beta_change.negative.data.buffer_arg(),
+                positive_output: positive.data.buffer_arg(),
+                negative_output: negative.data.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                length: beta.length as u32,
+                reference: reference as u32,
+                scale: scale.get(),
+            },
+        );
+        let status = AnalyticStatus::reported(status(device, &control)?);
+        Ok(status.flagged(DeviceSignedVector::difference(positive, negative)?))
     }
 
     pub fn scalar_values(
@@ -182,14 +146,6 @@ impl Sensitivity {
             device,
             &weight_change.apply(device, &labor.transpose(device)?)?,
         )
-    }
-
-    pub fn residual_error(
-        device: &Device,
-        inverse: &Square<DeviceMatrix>,
-        residual: &DeviceSignedVector,
-    ) -> Result<DeviceVector> {
-        inverse.apply(device, &residual.absolute(device)?)
     }
 }
 
@@ -207,9 +163,10 @@ impl NeumannSeries {
         terms: NeumannTerms,
     ) -> Result<Self> {
         let partial = self.partial.add(device, &self.term)?;
-        let term = match retained + 1 < terms.0 {
-            true => self.term.product(device, goods)?,
-            false => self.term,
+        let term = if retained + 1 < terms.0 {
+            self.term.product(device, goods)?
+        } else {
+            self.term
         };
         Ok(Self { partial, term })
     }
@@ -220,10 +177,9 @@ pub struct NeumannTerms(u32);
 
 impl NeumannTerms {
     pub fn new(terms: u32) -> Result<Self> {
-        match terms <= 4096 {
-            true => Ok(Self(terms)),
-            false => Err(anyhow!("Neumann truncation exceeds 4096 retained terms")),
-        }
+        (terms <= 4096)
+            .then_some(Self(terms))
+            .context("Neumann truncation exceeds 4096 retained terms")
     }
 
     pub fn count(self) -> u32 {
@@ -333,104 +289,102 @@ impl LaborTruncation {
         let admitted = goods.rows == goods.columns
             && labor.columns == goods.rows
             && contraction.weights.len() == goods.rows;
-        match admitted {
-            false => Err(anyhow!("labor truncation dimensions or witness disagree")),
-            true => {
-                let sparse = DeviceOperator::new(device, goods);
-                let weights = device.tensor(&minimum_buffer(contraction.weights.clone()));
-                let control = ControlBuffer::new(device);
-                sparse.certificate(device, contraction, &control)?;
-                match AnalyticStatus::reported(status(device, &control)?) {
-                    AnalyticStatus::Available => {
-                        let goods = DeviceMatrix::scaled(device, goods, labor.scale)?;
-                        let partial = DeviceMatrix::scaled(
-                            device,
-                            &SparseMatrix::new(labor.rows, labor.columns, Vec::new())?,
-                            labor.scale,
-                        )?;
-                        let series = (0..terms.0).try_fold(
-                            NeumannSeries {
-                                partial,
-                                term: labor.clone(),
-                            },
-                            |series, retained| series.extended(device, &goods, retained, terms),
-                        )?;
-                        let partial = series.partial;
-                        let weighted = tensor::empty(device, [2, labor.rows, labor.columns]);
-                        let weighted_tail = DeviceVector::empty(device, 1);
-                        WeightedValues::launch_elements(
-                            device,
-                            labor.rows * labor.columns,
-                            WeightedValuesInputLaunch {
-                                labor: labor.data.buffer_arg(),
-                                weights: weights.buffer_arg(),
-                                output: weighted.buffer_arg(),
-                                rows: labor.rows as u32,
-                                columns: labor.columns as u32,
-                            },
-                        );
-                        let weighted = TensorHandle::new_contiguous(
-                            [2, labor.rows, labor.columns],
-                            weighted.handle,
-                            f32::elem_type_native(),
-                        );
-                        let norms = reduction::reduce(
-                            device,
-                            &weighted,
-                            2,
-                            ReduceOperationConfig::Sum,
-                            f32::elem_type_native(),
-                        )?;
-                        let norms = TensorHandle::new_contiguous(
-                            [labor.rows * 2],
-                            norms.handle,
-                            f32::elem_type_native(),
-                        );
-                        let norm = reduction::reduce(
-                            device,
-                            &norms,
-                            0,
-                            ReduceOperationConfig::Max,
-                            f32::elem_type_native(),
-                        )?;
-                        TailBound::launch_single(
-                            device,
-                            TailBoundInputLaunch {
-                                norms: norm.into_arg().into_buffer_arg(),
-                                output: weighted_tail.data.buffer_arg(),
-                                control: control.tensor().buffer_arg(),
-                                numerator: contraction.numerator,
-                                denominator: contraction.denominator,
-                                terms: terms.0,
-                            },
-                        );
-                        let enclosure =
-                            DeviceMatrix::empty(device, labor.rows, labor.columns, labor.scale)?;
-                        TailEnclosure::launch_elements(
-                            device,
-                            labor.rows * labor.columns,
-                            TailEnclosureInputLaunch {
-                                partial: partial.data.buffer_arg(),
-                                tail: weighted_tail.data.buffer_arg(),
-                                weights: weights.buffer_arg(),
-                                output: enclosure.data.buffer_arg(),
-                                control: control.tensor().buffer_arg(),
-                                rows: labor.rows as u32,
-                                columns: labor.columns as u32,
-                            },
-                        );
-                        control.check(device)?;
-                        Ok(Diagnostic::Available(Self {
-                            partial,
-                            enclosure,
-                            weighted_tail,
-                            terms,
-                        }))
-                    }
-                    AnalyticStatus::Inadmissible => Ok(Diagnostic::Inadmissible),
-                    _ => Ok(Diagnostic::UnresolvedAccuracy),
-                }
+        admitted
+            .then_some(())
+            .context("labor truncation dimensions or witness disagree")?;
+        let sparse = DeviceOperator::new(device, goods);
+        let weights = device.tensor(&minimum_buffer(contraction.weights.clone()));
+        let control = ControlBuffer::new(device);
+        sparse.certificate(device, contraction, &control)?;
+        match AnalyticStatus::reported(status(device, &control)?) {
+            AnalyticStatus::Available => {
+                let goods = DeviceMatrix::scaled(device, goods, labor.scale)?;
+                let partial = DeviceMatrix::scaled(
+                    device,
+                    &SparseMatrix::new(labor.rows, labor.columns, Vec::new())?,
+                    labor.scale,
+                )?;
+                let series = (0..terms.0).try_fold(
+                    NeumannSeries {
+                        partial,
+                        term: labor.clone(),
+                    },
+                    |series, retained| series.extended(device, &goods, retained, terms),
+                )?;
+                let partial = series.partial;
+                let weighted = tensor::empty(device, [2, labor.rows, labor.columns]);
+                let weighted_tail = DeviceVector::empty(device, 1);
+                WeightedValues::launch_elements(
+                    device,
+                    labor.rows * labor.columns,
+                    WeightedValuesInputLaunch {
+                        labor: labor.data.buffer_arg(),
+                        weights: weights.buffer_arg(),
+                        output: weighted.buffer_arg(),
+                        rows: labor.rows as u32,
+                        columns: labor.columns as u32,
+                    },
+                );
+                let weighted = TensorHandle::new_contiguous(
+                    [2, labor.rows, labor.columns],
+                    weighted.handle,
+                    f32::elem_type_native(),
+                );
+                let norms = reduction::reduce(
+                    device,
+                    &weighted,
+                    2,
+                    ReduceOperationConfig::Sum,
+                    f32::elem_type_native(),
+                )?;
+                let norms = TensorHandle::new_contiguous(
+                    [labor.rows * 2],
+                    norms.handle,
+                    f32::elem_type_native(),
+                );
+                let norm = reduction::reduce(
+                    device,
+                    &norms,
+                    0,
+                    ReduceOperationConfig::Max,
+                    f32::elem_type_native(),
+                )?;
+                TailBound::launch_single(
+                    device,
+                    TailBoundInputLaunch {
+                        norms: norm.into_arg().into_buffer_arg(),
+                        output: weighted_tail.data.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
+                        numerator: contraction.numerator,
+                        denominator: contraction.denominator,
+                        terms: terms.0,
+                    },
+                );
+                let enclosure =
+                    DeviceMatrix::empty(device, labor.rows, labor.columns, labor.scale)?;
+                TailEnclosure::launch_elements(
+                    device,
+                    labor.rows * labor.columns,
+                    TailEnclosureInputLaunch {
+                        partial: partial.data.buffer_arg(),
+                        tail: weighted_tail.data.buffer_arg(),
+                        weights: weights.buffer_arg(),
+                        output: enclosure.data.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
+                        rows: labor.rows as u32,
+                        columns: labor.columns as u32,
+                    },
+                );
+                control.check(device)?;
+                Ok(Diagnostic::Available(Self {
+                    partial,
+                    enclosure,
+                    weighted_tail,
+                    terms,
+                }))
             }
+            AnalyticStatus::Inadmissible => Ok(Diagnostic::Inadmissible),
+            _ => Ok(Diagnostic::UnresolvedAccuracy),
         }
     }
 
@@ -453,30 +407,6 @@ impl LaborTruncation {
             terms: self.terms.0,
             profile: ANALYTICAL_PROFILE,
         })
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct AbsoluteValueInput {
-    pub(super) positive_input: Box<[f32]>,
-    pub(super) negative_input: Box<[f32]>,
-    pub(super) output: Box<[f32]>,
-    pub(super) length: u32,
-}
-
-pub(super) struct AbsoluteValue;
-
-#[cube]
-impl Kernel for AbsoluteValue {
-    type Input = AbsoluteValueInput;
-
-    fn execute(mut input: AbsoluteValueInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.length as usize {
-            let a = Bounds::read(&input.positive_input, index);
-            let b = Bounds::read(&input.negative_input, index);
-            a.absolute_difference(&b).store(&mut input.output, index);
-        }
     }
 }
 

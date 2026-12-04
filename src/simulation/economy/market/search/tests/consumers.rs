@@ -122,15 +122,16 @@ impl Kernel for CompareFirmQuotes {
         let member = ABSOLUTE_POS as u32;
         if member < firms.firm_count() {
             let actor = firms.firm(member);
+            let quote = comptime!(pricing::QuotePair::WORDS as u32) * member;
             match comptime!(input.parameters.market) {
                 MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                    input.prices[(2 * member) as usize] =
+                    input.prices[offset_word(quote, pricing::QuotePair::PRIMARY)] =
                         pricing::offer_price(&economy, actor, good_word(Good::Coal));
-                    input.prices[(2 * member + 1) as usize] =
+                    input.prices[offset_word(quote, pricing::QuotePair::SECONDARY)] =
                         pricing::offer_price(&economy, actor, good_word(Good::Wood));
                 }
                 _ => {
-                    input.prices[(2 * member) as usize] =
+                    input.prices[offset_word(quote, pricing::QuotePair::PRIMARY)] =
                         pricing::offer_price(&economy, actor, input.parameters.traded_good())
                 }
             }
@@ -147,7 +148,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
     let reference = device.empty(2 * firms.len());
-    let cells = simulation.economy.config.spatial_side.pow(2) as usize;
+    let cells = SpatialGrid::market(simulation.scenario.config()).cells() as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
@@ -250,9 +251,9 @@ impl Kernel for SampledOffers {
             let mut found = samples;
             while next < samples && found == samples {
                 let slot = pricing::FirmQuotes::new(1, input.firms).offer(rotation.member(next));
-                let mut price = input.spatial[slot as usize];
+                let mut price = input.spatial[offset_word(slot, pricing::QuotePair::PRIMARY)];
                 if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
-                    price |= input.spatial[(slot + 1) as usize];
+                    price |= input.spatial[offset_word(slot, pricing::QuotePair::SECONDARY)];
                 }
                 if price > 0 {
                     found = next;
@@ -412,7 +413,12 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
             for workgroup in [32, 64, 128, 256] {
                 probe.simulation.device.workgroup = workgroup;
                 assert_eq!(
-                    probe.outcome_with_workgroup(SearchExecution::ScalarFuel, workgroup)?,
+                    probe.actor_outcome(
+                        SearchExecution::ScalarFuel,
+                        workgroup,
+                        CacheRefresh::Reset,
+                        0
+                    )?,
                     expected,
                     "{good:?}, {case:?}, workgroup {workgroup}",
                 );
@@ -482,38 +488,33 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             _ => Good::Linen,
         };
         let mut state = scenario.initial()?;
+        let cash = match orders {
+            Orders::Wide => u64::MAX,
+            _ => 1_000_000,
+        };
+        let heating = match orders {
+            Orders::Wide => u64::from(u32::MAX),
+            _ => 9,
+        };
+        let purchased = match orders {
+            Orders::BuyerOverflow => u64::MAX,
+            _ => 0,
+        };
         for actor in 0..households {
-            state.set(Field::LivingMembers, actor, 3);
-            state.set(Field::FoodNeed, actor, 3);
-            state.set(Field::NutritionNeed, actor, 3);
-            state.set(Field::FoodPrice, actor, 1);
-            state.set(Field::Bread, actor, 100_000);
-            state.set(Field::inventory(good), actor, 0);
-            state.set(Field::Wood, actor, 0);
-            state.set(
-                Field::Cash,
-                actor,
-                match orders {
-                    Orders::Wide => u64::MAX,
-                    _ => 1_000_000,
-                },
-            );
-            state.set(
-                Field::HeatingNeed,
-                actor,
-                match orders {
-                    Orders::Wide => u64::from(u32::MAX),
-                    _ => 9,
-                },
-            );
-            state.set(
-                Field::Purchased,
-                actor,
-                match orders {
-                    Orders::BuyerOverflow => u64::MAX,
-                    _ => 0,
-                },
-            );
+            for (field, value) in [
+                (Field::LivingMembers, 3),
+                (Field::FoodNeed, 3),
+                (Field::NutritionNeed, 3),
+                (Field::FoodPrice, 1),
+                (Field::Bread, 100_000),
+                (Field::inventory(good), 0),
+                (Field::Wood, 0),
+                (Field::Cash, cash),
+                (Field::HeatingNeed, heating),
+                (Field::Purchased, purchased),
+            ] {
+                state.set(field, actor, value);
+            }
         }
         let peers = state
             .actors
@@ -524,27 +525,23 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             })
             .collect::<Vec<_>>();
         assert!(!peers.is_empty());
+        let quote = match orders {
+            Orders::SellerOverflow => 1_000,
+            _ => 1,
+        };
+        let till = match orders {
+            Orders::SellerOverflow => u64::MAX,
+            _ => 1000,
+        };
+        let field = scenario.fields() - crate::domain::RetailAccount::FIELDS + good as usize - 1;
         for peer in households..state.actors.len() {
             state.set(Field::inventory(good), peer, 0);
             state.set(Field::Wood, peer, 0);
-            let quote = match orders {
-                Orders::SellerOverflow => 1_000,
-                _ => 1,
-            };
-            let field =
-                scenario.fields() - crate::domain::RetailAccount::FIELDS + good as usize - 1;
             state.values[field * scenario.actors() + peer] = quote;
             state.set(Field::RetailOpen, peer, 3);
             state.set(Field::Price, peer, quote);
             state.set(Field::Sales, peer, 0);
-            state.set(
-                Field::Cash,
-                peer,
-                match orders {
-                    Orders::SellerOverflow => u64::MAX,
-                    _ => 1000,
-                },
-            );
+            state.set(Field::Cash, peer, till);
         }
         if let Orders::Mixed = orders {
             state.set(Field::inventory(good), peers[0], 3);
@@ -594,11 +591,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 }
                 _ => 0,
             };
-            assert_eq!(
-                expected[crate::simulation::storage::flags::FAULT_WORD],
-                faults,
-                "{orders:?}, round {round}"
-            );
+            assert_eq!(expected[FAULT_WORD], faults, "{orders:?}, round {round}");
             assert_eq!(reference.is_err(), faults != 0, "{orders:?}, round {round}");
             assert_eq!(&observed[..3], &expected[..3], "{orders:?}, round {round}");
             assert_eq!(
@@ -608,10 +601,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             );
             let expected_feedback = device.read(&full.market.work.feedback)?;
             let actual_feedback = device.read(&filtered.market.work.feedback)?;
-            assert_eq!(
-                actual_feedback[crate::simulation::storage::flags::FAULT_WORD],
-                expected_feedback[crate::simulation::storage::flags::FAULT_WORD]
-            );
+            assert_eq!(actual_feedback[FAULT_WORD], expected_feedback[FAULT_WORD]);
             assert_eq!(
                 &actual_feedback[CONTROL_WORDS..],
                 &expected_feedback[CONTROL_WORDS..],

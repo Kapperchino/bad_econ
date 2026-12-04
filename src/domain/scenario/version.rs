@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const SCENARIO_VERSION: u32 = 8;
@@ -45,13 +45,15 @@ impl TryFrom<u32> for ScenarioVersion {
     type Error = anyhow::Error;
 
     fn try_from(version: u32) -> Result<Self> {
-        match (Self::OLDEST..=SCENARIO_VERSION).contains(&version) {
-            true => Ok(Self(version)),
-            false => Err(anyhow!(
-                "scenario version {version} outside {}..={SCENARIO_VERSION}",
-                Self::OLDEST
-            )),
-        }
+        (Self::OLDEST..=SCENARIO_VERSION)
+            .contains(&version)
+            .then_some(Self(version))
+            .with_context(|| {
+                format!(
+                    "scenario version {version} outside {}..={SCENARIO_VERSION}",
+                    Self::OLDEST
+                )
+            })
     }
 }
 

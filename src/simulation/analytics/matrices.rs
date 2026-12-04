@@ -15,10 +15,9 @@ impl TryFrom<DeviceMatrix> for Square<DeviceMatrix> {
     type Error = anyhow::Error;
 
     fn try_from(matrix: DeviceMatrix) -> Result<Self> {
-        match matrix.rows == matrix.columns {
-            true => Ok(Self(matrix)),
-            false => Err(anyhow!("analytical matrix must be square")),
-        }
+        (matrix.rows == matrix.columns)
+            .then_some(Self(matrix))
+            .context("analytical matrix must be square")
     }
 }
 
@@ -44,15 +43,12 @@ pub struct UnitFactor {
 
 impl UnitFactor {
     pub fn new(numerator: u32, denominator: u32) -> Result<Self> {
-        match numerator > 0 && denominator > 0 {
-            true => Ok(Self {
+        (numerator > 0 && denominator > 0)
+            .then_some(Self {
                 numerator,
                 denominator,
-            }),
-            false => Err(anyhow!(
-                "unit factors require positive numerator and denominator"
-            )),
-        }
+            })
+            .context("unit factors require positive numerator and denominator")
     }
 }
 
@@ -66,15 +62,14 @@ impl DeviceMatrix {
         let cells = rows
             .checked_mul(columns)
             .context("analytical matrix size overflow")?;
-        match cells <= MAX_MATRIX_CELLS && rows <= MAX_DIMENSION && columns <= MAX_DIMENSION {
-            true => Ok(Self {
+        (cells <= MAX_MATRIX_CELLS && rows <= MAX_DIMENSION && columns <= MAX_DIMENSION)
+            .then(|| Self {
                 data: tensor::empty(device, [2, rows, columns]),
                 rows,
                 columns,
                 scale,
-            }),
-            false => Err(anyhow!("interval matrix exceeds its capacity")),
-        }
+            })
+            .context("interval matrix exceeds its capacity")
     }
 
     pub fn new(device: &Device, matrix: &SparseMatrix, scale: u32) -> Result<Self> {
@@ -155,41 +150,36 @@ impl DeviceMatrix {
     }
 
     pub fn product(&self, device: &Device, right: &Self) -> Result<Self> {
-        match self.columns == right.rows && self.scale == right.scale {
-            false => Err(anyhow!("matrix product dimensions or scales disagree")),
-            true => {
-                let output = Self::empty(device, self.rows, right.columns, self.scale)?;
-                let control = ControlBuffer::new(device);
-                let left = tensor::reshape(&self.data, [2, self.rows, self.columns]);
-                let right = tensor::reshape(&right.data, [2, right.rows, right.columns]);
-                tensor::matmul(device, &left, &right, &output.data)?;
-                VectorRescaling::launch_vectorized(
-                    device,
-                    &output.data,
-                    control.tensor(),
-                    self.scale.units(),
-                );
-                control.check(device)?;
-                Ok(output)
-            }
-        }
+        (self.columns == right.rows && self.scale == right.scale)
+            .then_some(())
+            .context("matrix product dimensions or scales disagree")?;
+        let output = Self::empty(device, self.rows, right.columns, self.scale)?;
+        let control = ControlBuffer::new(device);
+        let left = tensor::reshape(&self.data, [2, self.rows, self.columns]);
+        let right = tensor::reshape(&right.data, [2, right.rows, right.columns]);
+        tensor::matmul(device, &left, &right, &output.data)?;
+        VectorRescaling::launch_vectorized(
+            device,
+            &output.data,
+            control.tensor(),
+            self.scale.units(),
+        );
+        control.check(device)?;
+        Ok(output)
     }
 
     pub fn add(&self, device: &Device, right: &Self) -> Result<Self> {
-        match self.rows == right.rows && self.columns == right.columns && self.scale == right.scale
-        {
-            false => Err(anyhow!("matrix sum dimensions or scales disagree")),
-            true => {
-                let left = self.flattened();
-                let right = right.flattened();
-                Ok(Self {
-                    data: left.add(device, &right)?.data,
-                    rows: self.rows,
-                    columns: self.columns,
-                    scale: self.scale,
-                })
-            }
-        }
+        (self.rows == right.rows && self.columns == right.columns && self.scale == right.scale)
+            .then_some(())
+            .context("matrix sum dimensions or scales disagree")?;
+        let left = self.flattened();
+        let right = right.flattened();
+        Ok(Self {
+            data: left.add(device, &right)?.data,
+            rows: self.rows,
+            columns: self.columns,
+            scale: self.scale,
+        })
     }
 
     pub fn transpose(&self, device: &Device) -> Result<Self> {
@@ -217,38 +207,36 @@ impl DeviceMatrix {
         rows: &[UnitFactor],
         columns: &[UnitFactor],
     ) -> Result<Self> {
-        match rows.len() == self.rows && columns.len() == self.columns {
-            false => Err(anyhow!("unit factors do not match matrix dimensions")),
-            true => {
-                let encode = |factors: &[UnitFactor]| {
-                    minimum_buffer(
-                        factors
-                            .iter()
-                            .flat_map(|factor| [factor.numerator, factor.denominator])
-                            .collect(),
-                    )
-                };
-                let row_factors = device.tensor(&encode(rows));
-                let column_factors = device.tensor(&encode(columns));
-                let output = Self::empty(device, self.rows, self.columns, self.scale)?;
-                let control = ControlBuffer::new(device);
-                MatrixUnits::launch_elements(
-                    device,
-                    self.rows * self.columns,
-                    MatrixUnitsInputLaunch {
-                        input: self.data.buffer_arg(),
-                        row_factors: row_factors.buffer_arg(),
-                        column_factors: column_factors.buffer_arg(),
-                        output: output.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        rows: self.rows as u32,
-                        columns: self.columns as u32,
-                    },
-                );
-                control.check(device)?;
-                Ok(output)
-            }
-        }
+        (rows.len() == self.rows && columns.len() == self.columns)
+            .then_some(())
+            .context("unit factors do not match matrix dimensions")?;
+        let encode = |factors: &[UnitFactor]| {
+            minimum_buffer(
+                factors
+                    .iter()
+                    .flat_map(|factor| [factor.numerator, factor.denominator])
+                    .collect(),
+            )
+        };
+        let row_factors = device.tensor(&encode(rows));
+        let column_factors = device.tensor(&encode(columns));
+        let output = Self::empty(device, self.rows, self.columns, self.scale)?;
+        let control = ControlBuffer::new(device);
+        MatrixUnits::launch_elements(
+            device,
+            self.rows * self.columns,
+            MatrixUnitsInputLaunch {
+                input: self.data.buffer_arg(),
+                row_factors: row_factors.buffer_arg(),
+                column_factors: column_factors.buffer_arg(),
+                output: output.data.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                rows: self.rows as u32,
+                columns: self.columns as u32,
+            },
+        );
+        control.check(device)?;
+        Ok(output)
     }
 }
 
@@ -260,10 +248,9 @@ impl DeviceOperator {
         certificate: &Contraction,
         budget: SolveBudget,
     ) -> Result<Diagnostic<Square<DeviceMatrix>>> {
-        match self.rows == self.columns && certificate.weights.len() == self.rows {
-            true => Ok(()),
-            false => Err(anyhow!("analytical inverse dimensions are invalid")),
-        }?;
+        (self.rows == self.columns && certificate.weights.len() == self.rows)
+            .then_some(())
+            .context("analytical inverse dimensions are invalid")?;
         let output = DeviceMatrix::empty(device, self.rows, self.columns, Scale::try_from(scale)?)?;
         let result = (0..self.columns).try_fold(Diagnostic::Available(()), |result, column| {
             let solution = self.solve(

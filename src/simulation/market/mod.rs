@@ -5,7 +5,6 @@ mod preparation;
 mod provision;
 #[cfg(test)]
 mod reference;
-pub(super) mod scope;
 mod settlement;
 mod submission;
 
@@ -17,23 +16,23 @@ use crate::{
     simulation::{
         Device, Simulation, Trace,
         economy::{
-            EconomyStage, EconomySystem,
+            BlockInputLaunch, EconomyStage, EconomySystem, SettleBlocks,
             configuration::Feature,
             market::{
-                orders,
+                MarketStart, orders,
                 search::{self, ConsumerReserves},
             },
             parameters::{Discovery, EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
-            transport::railway::RouteAvailability,
+            transport::railway::{RouteAvailability, settlement::ResourceSelection},
         },
         gpu::control::ControlWords,
-        runtime::profiling::MarketProfile,
+        runtime::profiling::{MarketProfile, commercial_stage},
         storage::{
             buffers::PhaseBuffers,
             flags::{self, ControlLayout, EventStatus},
         },
-        system::{LaunchShape, System},
+        system::{AsBufferArg, LaunchShape, System},
     },
 };
 use anyhow::Result;
@@ -211,7 +210,7 @@ struct MarketRound<'a> {
     trace: Trace,
     count: usize,
     index: usize,
-    resources: crate::simulation::settlement::ResourceSelection,
+    resources: ResourceSelection,
     timing: StageTiming,
     parameters: EconomyParameters,
     profile: &'a MarketProfile,
@@ -258,19 +257,6 @@ impl CheckoutBatch {
 struct InputOrders {
     count: usize,
     routing: RouteAvailability,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct RoundContext {
-    pub(super) provisioning: Provisioning,
-    pub(super) round: usize,
-}
-
-impl RoundContext {
-    pub(super) fn enter(self, simulation: &mut Simulation) {
-        simulation.modes.provisioning = self.provisioning;
-        simulation.clock.matching_round = self.round;
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -337,11 +323,7 @@ impl Simulation {
             };
             match timing {
                 BidTiming::Untimed => collect(),
-                BidTiming::Daily => crate::simulation::runtime::profiling::commercial_stage(
-                    self,
-                    "ProducerOrders",
-                    collect,
-                ),
+                BidTiming::Daily => commercial_stage(self, "ProducerOrders", collect),
                 BidTiming::Round(profile) => {
                     profile.measure(&self.device, "COMMERCIAL", "ProducerOrders", collect)
                 }
@@ -487,8 +469,7 @@ impl Simulation {
     }
 
     fn observes_staple_requests(&self, market: Market) -> bool {
-        self.economy.config.separate_stores
-            == crate::simulation::economy::configuration::Feature::Enabled
+        self.economy.config.separate_stores == Feature::Enabled
             && matches!(market, Market::Household | Market::Input(Good::Flour))
     }
 
@@ -503,8 +484,7 @@ impl Simulation {
 
     fn market_has_freight(&self, market: Market) -> bool {
         !self.scenario.config().railway.companies.is_empty()
-            && market != Market::Input(Good::Construction)
-            && matches!(market, Market::Input(_))
+            && matches!(market, Market::Input(good) if good != Good::Construction)
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
@@ -562,13 +542,9 @@ impl<'a> MarketRound<'a> {
         let mut parameters = simulation.parameters(phase, market, 0, count)?;
         parameters.discovery = Discovery::Indexed;
         if matches!(profile, MarketProfile::Commercial(_))
-            && crate::simulation::economy::market::search::exchange::applies(
-                simulation.economy.config.commercial_networks,
-                market,
-            )
+            && search::exchange::applies(simulation.economy.config.commercial_networks, market)
         {
-            parameters.commercial_metrics =
-                crate::simulation::economy::configuration::Feature::Enabled;
+            parameters.commercial_metrics = Feature::Enabled;
         }
         if market == Market::Household {
             parameters.sort_count = count as u32;
@@ -584,7 +560,7 @@ impl<'a> MarketRound<'a> {
             trace,
             count,
             index: simulation.clock.matching_round,
-            resources: crate::simulation::settlement::ResourceSelection::MarketSuppliers,
+            resources: ResourceSelection::MarketSuppliers,
             timing: StageTiming::of(simulation.stage_timer(ProfileChannel::Stages)),
             parameters,
             profile,
@@ -600,7 +576,7 @@ impl<'a> MarketRound<'a> {
     ) -> Result<Self> {
         let mut round = Self::new(simulation, market, phase, trace, profile)?;
         round.initialize(simulation);
-        round.parameters.clock = round.clock(simulation, simulation.modes.market_replay);
+        round.parameters.clock = round.clock(simulation);
         Ok(round)
     }
 
@@ -617,8 +593,7 @@ impl<'a> MarketRound<'a> {
             profile,
         )?;
         profile.measure(&simulation.device, "SEARCH", "ContinueInput", || {
-            crate::simulation::economy::market::MarketStart::ContinueInput
-                .launch(simulation.market_buffers(), &round.parameters)
+            MarketStart::ContinueInput.launch(simulation.market_buffers(), &round.parameters)
         });
         Ok(Self {
             parameters: EconomyParameters {
@@ -632,7 +607,7 @@ impl<'a> MarketRound<'a> {
 
     fn routed(self) -> Self {
         Self {
-            resources: crate::simulation::settlement::ResourceSelection::RoutedInputs,
+            resources: ResourceSelection::RoutedInputs,
             ..self
         }
     }
@@ -650,13 +625,12 @@ impl<'a> MarketRound<'a> {
                     Market::Household,
                     Trace::Discard,
                     Provisioning::Minimum | Provisioning::Choice,
-                    crate::simulation::economy::configuration::Feature::Enabled
+                    Feature::Enabled
                 )
             )
     }
 
     fn initialize(&self, simulation: &Simulation) {
-        use crate::simulation::economy::market::MarketStart;
         let start = match (self.market, self.index, self.trace) {
             (Market::Household, 0, _) if self.pools_checkout(simulation) => {
                 MarketStart::PrepareCandidates
@@ -689,18 +663,15 @@ impl<'a> MarketRound<'a> {
         use EconomyStage::*;
         let device = &simulation.device;
         let groups = invocations.div_ceil(device.workgroup as usize);
+        let offset = match stage {
+            GroupExecute => orders::RANGE_DISPATCH,
+            _ => orders::SORT_DISPATCH,
+        };
         let dispatch = match stage {
-            GroupExecute => orders::dispatch(
-                &simulation.market.searches.dispatches,
-                orders::RANGE_DISPATCH,
-                groups,
-            ),
-            GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
-            | GroupRadixScatter | GroupRemainder | GroupRanges => orders::dispatch(
-                &simulation.market.searches.dispatches,
-                orders::SORT_DISPATCH,
-                groups,
-            ),
+            GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
+            | GroupRadixScatter | GroupRemainder | GroupRanges => {
+                orders::dispatch(&simulation.market.searches.dispatches, offset, groups)
+            }
             _ => device.count(invocations).into(),
         };
         match stage {
@@ -714,20 +685,14 @@ impl<'a> MarketRound<'a> {
             | GroupRanges
                 if device.capabilities.metal() && groups > 256 =>
             {
-                let offset = match stage {
-                    GroupExecute => orders::RANGE_DISPATCH,
-                    _ => orders::SORT_DISPATCH,
-                };
-                crate::simulation::economy::SettleBlocks::launch(
+                SettleBlocks::launch(
                     device,
                     LaunchShape::groups(device, 256),
-                    crate::simulation::economy::BlockInputLaunch {
+                    BlockInputLaunch {
                         economy: simulation
                             .market_buffers()
                             .launch_input(stage, &self.parameters),
-                        dispatches: crate::simulation::system::AsBufferArg::buffer_arg(
-                            &simulation.market.searches.dispatches,
-                        ),
+                        dispatches: simulation.market.searches.dispatches.buffer_arg(),
                         offset: offset as u32,
                     },
                 )

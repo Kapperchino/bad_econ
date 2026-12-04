@@ -473,24 +473,15 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
         MarketSearch::launch(
             device,
             LaunchShape::new(CubeCount::Static(groups, 1, 1), CubeDim::new_1d(32)),
-            SearchInputLaunch {
-                state: simulation.economy.state.buffer_arg(),
-                actors: simulation.economy.actors.buffer_arg(),
-                config: simulation.economy.config.commercial_launch(),
-                spatial: simulation.economy.spatial.buffer_arg(),
-                proposals: simulation.market.work.proposals.buffer_arg(),
-                searches: simulation.market.searches.requests.buffer_arg(),
-                successes: simulation.market.searches.successes.buffer_arg(),
-                scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.economy.control.buffer_arg(),
-                parameters: EconomyParameters {
+            simulation.search_input(
+                simulation.economy.config.commercial_launch(),
+                EconomyParameters {
                     scan,
                     ..probe.parameters
-                }
-                .launch(),
-                status_reset: StatusReset::Full,
-                program: SearchStage::Search.program(&simulation.economy.config),
-            },
+                },
+                StatusReset::Full,
+                SearchStage::Search.program(&simulation.economy.config),
+            ),
         );
         device.read_range(
             &simulation.market.work.proposals,
@@ -530,11 +521,7 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
     let local = 280;
     let alternate = 281;
     for firm in 1..=SUPPLIERS as usize {
-        probe.state.set(
-            Field::EnterpriseModel,
-            firm,
-            EnterpriseModel::Distributor as u64,
-        );
+        probe.state.set_code(firm, EnterpriseModel::Distributor);
         probe.state.set(Field::RetailOpen, firm, 100);
         probe.state.set(Field::Price, firm, 20);
     }
@@ -645,11 +632,7 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
     let mut simulation = Simulation::new(Scenario::new(config)?, probe.simulation.device)?;
     let mut state = simulation.download()?;
     for firm in 1..state.actors.len() {
-        state.set(
-            Field::EnterpriseModel,
-            firm,
-            EnterpriseModel::Distributor as u64,
-        );
+        state.set_code(firm, EnterpriseModel::Distributor);
         state.set(Field::RetailOpen, firm, 10);
         state.set(Field::Steel, firm, 10);
         state.set(Field::Wage, firm, 1);

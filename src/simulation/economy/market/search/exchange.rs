@@ -116,11 +116,6 @@ impl CustomerZones {
 }
 
 #[cube]
-fn opening_units(ledger: &Ledger<'_>, broker: u32) -> u32 {
-    minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD)
-}
-
-#[cube]
 fn record_listings(config: &EconomyConfig, broker: u32, dirty: bool, count: u32) {
     config.commercial().brokers[broker_field(config, broker, comptime!(BrokerField::LocalDirty))]
         .store(u32::cast_from(dirty));
@@ -411,13 +406,6 @@ fn net_of_referral(gross: Ticks) -> Ticks {
     minus(gross, referral_fee(gross))
 }
 
-#[cube]
-fn eligible_listings(all: u32, distributors: u32, factories: u32, farms: u32) -> u32 {
-    all | (distributors << code_word::<ListingClass>(ListingClass::Distributors))
-        | ((distributors | factories) << code_word::<ListingClass>(ListingClass::Factories))
-        | ((distributors | farms) << code_word::<ListingClass>(ListingClass::Farms))
-}
-
 #[derive(CubeType)]
 struct ListingClasses {
     distributors: u32,
@@ -435,7 +423,19 @@ impl ListingClasses {
         }
     }
 
-    fn include(&mut self, economy: &EconomyView<'_>, seller: u32, good: u32, slot: u32) {
+    fn publish(
+        &mut self,
+        economy: &EconomyView<'_>,
+        broker: u32,
+        good: u32,
+        row: usize,
+        slot: u32,
+    ) {
+        let config = economy.ledger.config;
+        let mut listing = Listing::at(config, broker, good, slot);
+        listing.resolve(economy, good);
+        listing.publish_terms(config, row, slot);
+        let seller = listing.seller;
         let output = economy.actors.kind(seller).output();
         self.distributors |= u32::cast_from(pricing::distributor(&economy.ledger, seller)) << slot;
         self.factories |=
@@ -456,7 +456,10 @@ impl ListingClasses {
     }
 
     fn eligible(&self, all: u32) -> u32 {
-        eligible_listings(all, self.distributors, self.factories, self.farms)
+        all | (self.distributors << code_word::<ListingClass>(ListingClass::Distributors))
+            | ((self.distributors | self.factories)
+                << code_word::<ListingClass>(ListingClass::Factories))
+            | ((self.distributors | self.farms) << code_word::<ListingClass>(ListingClass::Farms))
     }
 }
 
@@ -754,64 +757,6 @@ fn changed(config: &EconomyConfig, at: usize, value: u32) -> bool {
 }
 
 #[cube]
-fn held_route(
-    sellers: &Array<u32>,
-    firsts: &Array<u32>,
-    seconds: &Array<u32>,
-    thirds: &Array<u32>,
-    slot: u32,
-    proven: u32,
-) -> Listing {
-    Listing::route(
-        sellers[slot as usize],
-        Referral {
-            first: firsts[slot as usize],
-            second: seconds[slot as usize],
-            third: thirds[slot as usize],
-        },
-        proven,
-    )
-}
-
-#[cube]
-fn broker_margin(economy: &EconomyView<'_>, broker: u32, good: u32, quote: u32) -> u32 {
-    let config = economy.ledger.config;
-    let cost = economy.ledger.number_at(
-        pricing::cost_field(config, economy.actors.kind(broker).output(), good),
-        broker,
-    );
-    let basis = select(cost > 0, cost, config.opening_price(good - 1));
-    quote - min(quote, basis)
-}
-
-#[cube]
-fn broker_terms(
-    economy: &EconomyView<'_>,
-    broker: u32,
-    day: u32,
-    quoted: u32,
-    margin: u32,
-    own: &index::Supply,
-    rate: u32,
-    labor: &BrokerLabor,
-) -> Array<u32> {
-    let config = economy.ledger.config;
-    let freight_epoch = select(config.railway.has_routes(), day + 1, 0);
-    let mut values = Array::<u32>::new(comptime!(BROKER_TERMS));
-    values[0usize] = quoted;
-    values[1usize] = margin;
-    values[2usize] = own.available.extract(LOW_WORD);
-    values[3usize] = own.available.extract(HIGH_WORD);
-    values[4usize] = rate;
-    values[5usize] = labor.administration(labor.prior_orders, 1) as u32;
-    values[6usize] = economy.actors.x(broker);
-    values[7usize] = economy.actors.y(broker);
-    values[8usize] = freight_epoch;
-    values[9usize] = config.shipment_speed;
-    values
-}
-
-#[cube]
 fn recent_volume(
     config: &EconomyConfig,
     buyer: u32,
@@ -986,6 +931,32 @@ impl Listing {
             || (route == alternative && self.referral.third < other.referral.third);
         let preferred = self.seller < other.seller || (self.seller == other.seller && earlier);
         cost < other_cost || (cost == other_cost && preferred)
+    }
+
+    fn compete<H: HeldListings>(&self, held: &mut H, cost: u64) {
+        let count = held.count();
+        let mut worst = 0u32;
+        let mut same = u32::new(comptime!(DIRECT_LISTINGS as i64));
+        for prior in 0..count {
+            let previous = held.listing(prior);
+            if previous.seller == self.seller {
+                same = prior;
+            }
+            let weakest = held.listing(worst);
+            if weakest.precedes(held.rank(worst), &previous, held.rank(prior)) {
+                worst = prior;
+            }
+        }
+        let limit = comptime!(DIRECT_LISTINGS as u32);
+        let dest = select(same < limit, same, select(count < limit, count, worst));
+        let mut replace = dest == count;
+        if dest < count {
+            let previous = held.listing(dest);
+            replace = self.precedes(cost, &previous, held.rank(dest));
+        }
+        if replace {
+            held.hold(dest, self, cost);
+        }
     }
 
     fn forwarding_cost(
@@ -1194,6 +1165,310 @@ impl Kernel for InvalidatePortfolios {
     }
 }
 
+#[derive(CubeType)]
+struct DeskInputs {
+    settled: u32,
+    minutes: u32,
+    output: u32,
+    capacity: u32,
+}
+
+#[cube]
+impl DeskInputs {
+    fn load(ledger: &Ledger<'_>, broker: u32) -> Self {
+        let config = ledger.config;
+        DeskInputs {
+            settled: config.commercial().portfolios[relationships::portfolio(config, broker) + 2]
+                .load(),
+            minutes: ledger.number(Field::BasicLaborMinutes, broker),
+            output: ledger.number(Field::BasicOutputTicks, broker),
+            capacity: minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD),
+        }
+    }
+
+    fn record(&self, config: &EconomyConfig, row: usize) {
+        let brokers = &config.commercial().brokers;
+        brokers[row + comptime!(BrokerField::SettledBefore as usize)].store(self.settled);
+        brokers[row + comptime!(BrokerField::PriorOrders as usize)].store(self.settled);
+        brokers[row + comptime!(BrokerField::LaborMinutes as usize)].store(self.minutes);
+        brokers[row + comptime!(BrokerField::Output as usize)].store(self.output);
+        brokers[row + comptime!(BrokerField::Capacity as usize)].store(self.capacity);
+    }
+}
+
+#[derive(CubeType)]
+struct ListingTerms {
+    broker: u32,
+    good: u32,
+    rate: u32,
+    spare: Ticks,
+    own: index::Supply,
+    margin: u32,
+    labor: BrokerLabor,
+}
+
+#[cube]
+impl ListingTerms {
+    fn new(
+        economy: &EconomyView<'_>,
+        broker: u32,
+        good: u32,
+        spare: Ticks,
+        labor: BrokerLabor,
+    ) -> Self {
+        let config = economy.ledger.config;
+        let rate = relationships::commission_rate(config, broker);
+        let own = congestion::supply(economy, broker, good);
+        let cost = economy.ledger.number_at(
+            pricing::cost_field(config, economy.actors.kind(broker).output(), good),
+            broker,
+        );
+        let basis = select(cost > 0, cost, config.opening_price(good - 1));
+        let margin = own.quote - min(own.quote, basis);
+        ListingTerms {
+            broker,
+            good,
+            rate,
+            spare,
+            own,
+            margin,
+            labor,
+        }
+    }
+
+    fn words(&self, economy: &EconomyView<'_>, day: u32, quoted: u32) -> Array<u32> {
+        let config = economy.ledger.config;
+        let freight_epoch = select(config.railway.has_routes(), day + 1, 0);
+        let mut values = Array::<u32>::new(comptime!(BROKER_TERMS));
+        values[0usize] = quoted;
+        values[1usize] = self.margin;
+        values[2usize] = self.own.available.extract(LOW_WORD);
+        values[3usize] = self.own.available.extract(HIGH_WORD);
+        values[4usize] = self.rate;
+        values[5usize] = self.labor.administration(self.labor.prior_orders, 1) as u32;
+        values[6usize] = economy.actors.x(self.broker);
+        values[7usize] = economy.actors.y(self.broker);
+        values[8usize] = freight_epoch;
+        values[9usize] = config.shipment_speed;
+        values
+    }
+
+    fn accepts(&self, config: &EconomyConfig, supply: &index::Supply) -> bool {
+        let volume = minimum(self.spare, supply.available);
+        let revenue = commission(supply.quote, volume, self.rate);
+        supply.offered
+            && self
+                .labor
+                .serves(config, self.own.available, self.margin, volume, revenue)
+    }
+
+    fn forward<F: ForwardedListings>(
+        &self,
+        economy: &EconomyView<'_>,
+        listings: &mut F,
+        listing: &mut Listing,
+        relation: &Relationship,
+    ) {
+        let config = economy.ledger.config;
+        if listing.forwardable(config, self.broker) {
+            listing.resolve(economy, self.good);
+            let duplicate = listings.lists_directly(listing.seller);
+            let volume = minimum(listing.stock, self.spare);
+            let gross = commission(listing.ask, volume, self.rate);
+            let income = net_of_referral(gross);
+            if !duplicate
+                && self
+                    .labor
+                    .serves(config, self.own.available, self.margin, volume, income)
+            {
+                listing.forward(relation.peer, relation.volume);
+                let rank = listing.forwarding_cost(economy, self.broker, self.spare, income);
+                listings.accept(listing, rank);
+            }
+        }
+    }
+}
+
+#[cube]
+fn forwarding_partner(config: &EconomyConfig, relation: &Relationship, code: u32) -> bool {
+    relation.code == code
+        && relation.peer >= config.first_firm
+        && relation.peer < config.actors
+        && broker_slot(config, relation.peer) < config.brokers
+}
+
+#[cube]
+trait ForwardedListings: CubeType {
+    fn lists_directly(&self, seller: u32) -> bool;
+    fn accept(&mut self, listing: &mut Listing, rank: u64);
+}
+
+#[cube]
+trait HeldListings: CubeType {
+    fn count(&self) -> u32;
+    fn listing(&self, slot: u32) -> Listing;
+    fn rank(&self, slot: u32) -> u64;
+    fn hold(&mut self, slot: u32, listing: &Listing, rank: u64);
+}
+
+#[derive(CubeType)]
+struct BookListings<'a> {
+    config: &'a EconomyConfig,
+    broker: u32,
+    good: u32,
+    #[cube(comptime)]
+    output: u32,
+    ranks: Array<u64>,
+    count: u32,
+}
+
+#[cube]
+impl<'a> BookListings<'a> {
+    fn new(config: &'a EconomyConfig, broker: u32, good: u32, #[comptime] output: u32) -> Self {
+        BookListings::<'a> {
+            config,
+            broker,
+            good,
+            output,
+            ranks: Array::<u64>::new(comptime!(DIRECT_LISTINGS)),
+            count: 0u32,
+        }
+    }
+}
+
+#[cube]
+impl<'a> ForwardedListings for BookListings<'a> {
+    fn lists_directly(&self, seller: u32) -> bool {
+        let mut duplicate = false;
+        for prior in 0..comptime!(DIRECT_LISTINGS as u32) {
+            duplicate |= Listing::at(self.config, self.broker, self.good, prior).seller == seller;
+        }
+        duplicate
+    }
+
+    fn accept(&mut self, listing: &mut Listing, rank: u64) {
+        listing.compete::<BookListings<'a>>(self, rank);
+    }
+}
+
+#[cube]
+impl<'a> HeldListings for BookListings<'a> {
+    fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn listing(&self, slot: u32) -> Listing {
+        Listing::at(self.config, self.broker, self.good, self.output + slot)
+    }
+
+    fn rank(&self, slot: u32) -> u64 {
+        self.ranks[slot as usize]
+    }
+
+    fn hold(&mut self, slot: u32, listing: &Listing, rank: u64) {
+        listing.store(self.config, self.broker, self.good, self.output + slot);
+        self.ranks[slot as usize] = rank;
+        self.count += u32::cast_from(slot == self.count);
+    }
+}
+
+#[derive(CubeType)]
+struct LaneListings {
+    sellers: Array<u32>,
+    firsts: Array<u32>,
+    seconds: Array<u32>,
+    thirds: Array<u32>,
+    provens: Array<u32>,
+    ranks: Array<u64>,
+    count: u32,
+}
+
+#[cube]
+impl LaneListings {
+    fn new() -> Self {
+        LaneListings {
+            sellers: Array::<u32>::new(comptime!(DIRECT_LISTINGS)),
+            firsts: Array::<u32>::new(comptime!(DIRECT_LISTINGS)),
+            seconds: Array::<u32>::new(comptime!(DIRECT_LISTINGS)),
+            thirds: Array::<u32>::new(comptime!(DIRECT_LISTINGS)),
+            provens: Array::<u32>::new(comptime!(DIRECT_LISTINGS)),
+            ranks: Array::<u64>::new(comptime!(DIRECT_LISTINGS)),
+            count: 0u32,
+        }
+    }
+
+    fn route(&self, slot: u32, proven: u32) -> Listing {
+        Listing::route(
+            self.sellers[slot as usize],
+            Referral {
+                first: self.firsts[slot as usize],
+                second: self.seconds[slot as usize],
+                third: self.thirds[slot as usize],
+            },
+            proven,
+        )
+    }
+}
+
+#[cube]
+impl HeldListings for LaneListings {
+    fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn listing(&self, slot: u32) -> Listing {
+        self.route(slot, 0)
+    }
+
+    fn rank(&self, slot: u32) -> u64 {
+        self.ranks[slot as usize]
+    }
+
+    fn hold(&mut self, slot: u32, listing: &Listing, rank: u64) {
+        self.sellers[slot as usize] = listing.seller;
+        self.firsts[slot as usize] = listing.referral.first;
+        self.seconds[slot as usize] = listing.referral.second;
+        self.thirds[slot as usize] = listing.referral.third;
+        self.provens[slot as usize] = listing.proven;
+        self.ranks[slot as usize] = rank;
+        self.count += u32::cast_from(slot == self.count);
+    }
+}
+
+#[derive(CubeType)]
+struct LaneOffer<'a> {
+    direct: &'a Array<u32>,
+    accepted: bool,
+    rank: u64,
+}
+
+#[cube]
+impl<'a> LaneOffer<'a> {
+    fn new(direct: &'a Array<u32>) -> Self {
+        LaneOffer::<'a> {
+            direct,
+            accepted: false,
+            rank: 0u64,
+        }
+    }
+}
+
+#[cube]
+impl<'a> ForwardedListings for LaneOffer<'a> {
+    fn lists_directly(&self, seller: u32) -> bool {
+        let mut duplicate = false;
+        for prior in 0..comptime!(DIRECT_LISTINGS) {
+            duplicate |= self.direct[prior] == seller;
+        }
+        duplicate
+    }
+
+    fn accept(&mut self, _listing: &mut Listing, rank: u64) {
+        self.rank = rank;
+        self.accepted = true;
+    }
+}
+
 #[cube]
 pub(super) fn list(input: &mut SearchInput) {
     let config = &input.config;
@@ -1224,59 +1499,36 @@ pub(super) fn list(input: &mut SearchInput) {
         let ledger = &economy.ledger;
         if pricing::distributor(ledger, broker) && operating(ledger, broker) {
             let row = broker_row(config, broker);
-            let settled =
-                config.commercial().portfolios[relationships::portfolio(config, broker) + 2].load();
-            config.commercial().brokers[row + comptime!(BrokerField::SettledBefore as usize)]
-                .store(settled);
-            config.commercial().brokers[row + comptime!(BrokerField::PriorOrders as usize)]
-                .store(settled);
-            config.commercial().brokers[row + comptime!(BrokerField::LaborMinutes as usize)]
-                .store(ledger.number(Field::BasicLaborMinutes, broker));
-            config.commercial().brokers[row + comptime!(BrokerField::Output as usize)]
-                .store(ledger.number(Field::BasicOutputTicks, broker));
-            let opening = opening_units(ledger, broker);
-            config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
-                .store(opening);
+            let desk = DeskInputs::load(ledger, broker);
+            desk.record(config, row);
             let labor = BrokerLabor::load(config, broker);
-            let quoted = labor.quote(config, broker, input.parameters.day, opening);
+            let quoted = labor.quote(config, broker, input.parameters.day, desk.capacity);
             config.commercial().brokers[row + comptime!(BrokerField::QuotedUnits as usize)]
                 .store(quoted);
             let spare = ticks(quoted, 0);
             if !equal(spare, zero()) {
-                let good = input.parameters.traded_good();
-                let own = congestion::supply(&economy, broker, good);
-                let margin = broker_margin(&economy, broker, good, own.quote);
-                let rate = relationships::commission_rate(config, broker);
-                let terms = broker_terms(
-                    &economy,
-                    broker,
-                    input.parameters.day,
-                    quoted,
-                    margin,
-                    &own,
-                    rate,
-                    &labor,
-                );
+                let terms = ListingTerms::new(&economy, broker, good, spare, labor);
+                let words = terms.words(&economy, input.parameters.day, quoted);
                 for i in 0..BROKER_TERMS {
-                    let modified = book.track(config, comptime!(RouteFields::TERMS) + i, terms[i]);
+                    let modified = book.track(config, comptime!(RouteFields::TERMS) + i, words[i]);
                     dirty |= modified;
                 }
                 let mut suppliers = SetBits::new(topology(config, broker, good));
                 while suppliers.any() {
-                    let slot = suppliers.next();
-                    let relationship =
-                        Relationship::at(config, broker, input.parameters.day, slot, good);
+                    let relationship = Relationship::at(
+                        config,
+                        broker,
+                        input.parameters.day,
+                        suppliers.next(),
+                        good,
+                    );
                     let seller = relationship.peer;
                     if relationship.code == good
                         && count < comptime!(DIRECT_LISTINGS as u32)
                         && (seller < config.first_firm || operating(ledger, seller))
                     {
                         let supply = congestion::supply(&economy, seller, good);
-                        let volume = minimum(spare, supply.available);
-                        let revenue = commission(supply.quote, volume, rate);
-                        if supply.offered
-                            && labor.serves(config, own.available, margin, volume, revenue)
-                        {
+                        if terms.accepts(config, &supply) {
                             let next = Listing::direct(
                                 seller,
                                 supply.quote,
@@ -1366,30 +1618,17 @@ pub(super) fn list_plane(input: &mut SearchInput) {
         let economy = EconomyView::new(&mut input.state, &input.actors, config);
         let ledger = &economy.ledger;
         if pricing::distributor(ledger, broker) && operating(ledger, broker) {
-            let settled =
-                config.commercial().portfolios[relationships::portfolio(config, broker) + 2].load();
-            let minutes = ledger.number(Field::BasicLaborMinutes, broker);
-            let produced = ledger.number(Field::BasicOutputTicks, broker);
-            let opening = opening_units(ledger, broker);
+            let desk = DeskInputs::load(ledger, broker);
             if lane == 0 {
-                config.commercial().brokers[row + comptime!(BrokerField::SettledBefore as usize)]
-                    .store(settled);
-                config.commercial().brokers[row + comptime!(BrokerField::PriorOrders as usize)]
-                    .store(settled);
-                config.commercial().brokers[row + comptime!(BrokerField::LaborMinutes as usize)]
-                    .store(minutes);
-                config.commercial().brokers[row + comptime!(BrokerField::Output as usize)]
-                    .store(produced);
-                config.commercial().brokers[row + comptime!(BrokerField::Capacity as usize)]
-                    .store(opening);
+                desk.record(config, row);
             }
             let labor = BrokerLabor {
-                capacity: opening,
-                prior_orders: settled,
-                minutes: max(minutes, 1),
-                output: produced,
+                capacity: desk.capacity,
+                prior_orders: desk.settled,
+                minutes: max(desk.minutes, 1),
+                output: desk.output,
             };
-            let quoted = labor.quote(config, broker, input.parameters.day, opening);
+            let quoted = labor.quote(config, broker, input.parameters.day, desk.capacity);
             if lane == 0 {
                 config.commercial().brokers[row + comptime!(BrokerField::QuotedUnits as usize)]
                     .store(quoted);
@@ -1397,24 +1636,13 @@ pub(super) fn list_plane(input: &mut SearchInput) {
             quoted_units = quoted;
             let spare = ticks(quoted, 0);
             if !equal(spare, zero()) {
-                let own = congestion::supply(&economy, broker, good);
-                let margin = broker_margin(&economy, broker, good, own.quote);
-                let rate = relationships::commission_rate(config, broker);
-                let terms = broker_terms(
-                    &economy,
-                    broker,
-                    input.parameters.day,
-                    quoted,
-                    margin,
-                    &own,
-                    rate,
-                    &labor,
-                );
+                let terms = ListingTerms::new(&economy, broker, good, spare, labor);
+                let words = terms.words(&economy, input.parameters.day, quoted);
                 if lane < BROKER_TERM_LANES {
                     let modified = book.track(
                         config,
                         comptime!(RouteFields::TERMS) + lane as usize,
-                        terms[lane as usize],
+                        words[lane as usize],
                     );
                     dirty |= modified;
                 }
@@ -1433,12 +1661,9 @@ pub(super) fn list_plane(input: &mut SearchInput) {
                         && (seller < config.first_firm || operating(ledger, seller))
                     {
                         let supply = congestion::supply(&economy, seller, good);
-                        let offered = minimum(spare, supply.available);
-                        let revenue = commission(supply.quote, offered, rate);
                         ask = supply.quote;
                         stock = supply.available;
-                        eligible = supply.offered
-                            && labor.serves(config, own.available, margin, offered, revenue);
+                        eligible = terms.accepts(config, &supply);
                     }
                 }
                 let rank = plane_exclusive_sum(u32::cast_from(eligible));
@@ -1531,11 +1756,8 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
     if index < config.brokers {
         let broker = broker_at(config, index);
         let good = input.parameters.traded_good();
-        let partners = topology(
-            config,
-            broker,
-            relationships::code(good, comptime!(Connection::Broker)),
-        );
+        let code = relationships::code(good, comptime!(Connection::Broker));
+        let partners = topology(config, broker, code);
         let available = broker_value(config, broker, comptime!(BrokerField::QuotedUnits));
         let economy = EconomyView::new(&mut input.state, &input.actors, config);
         let book = RouteBook::new(config, broker, good);
@@ -1577,98 +1799,38 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
             }
         }
         if partners != 0 && available > 0 && dirty {
-            let rate = relationships::commission_rate(config, broker);
-            let spare = ticks(
-                broker_value(config, broker, comptime!(BrokerField::QuotedUnits)),
-                0,
-            );
-            let own = congestion::supply(&economy, broker, good);
-            let margin = broker_margin(&economy, broker, good, own.quote);
             let labor = BrokerLabor::load(config, broker);
-            let end = output + comptime!(DIRECT_LISTINGS as u32);
-            let members = comptime!(pass.sources());
-            let mut slot = u32::new(output as i64);
-            let mut ranks = Array::<u64>::new(comptime!(DIRECT_LISTINGS));
+            let terms = ListingTerms::new(&economy, broker, good, ticks(available, 0), labor);
+            let mut held = BookListings::new(config, broker, good, output);
             let mut peers = SetBits::new(partners);
             while peers.any() {
-                let index = peers.next();
-                let relation = Relationship::at(config, broker, input.parameters.day, index, good);
-                let other = relation.peer;
-                if relation.code == relationships::code(good, comptime!(Connection::Broker))
-                    && other >= config.first_firm
-                    && other < config.actors
-                    && broker_slot(config, other) < config.brokers
-                {
-                    for member in 0..members {
+                let relation =
+                    Relationship::at(config, broker, input.parameters.day, peers.next(), good);
+                if forwarding_partner(config, &relation, code) {
+                    for member in 0..comptime!(pass.sources()) {
                         let mut listing = Listing::at(
                             config,
-                            other,
+                            relation.peer,
                             good,
                             source_listing(member, comptime!(pass)),
                         );
-                        if listing.forwardable(config, broker) {
-                            listing.resolve(&economy, good);
-                            let mut duplicate = false;
-                            for prior in 0..comptime!(DIRECT_LISTINGS as u32) {
-                                duplicate |= Listing::at(config, broker, good, prior).seller
-                                    == listing.seller;
-                            }
-                            let volume = minimum(listing.stock, spare);
-                            let gross = commission(listing.ask, volume, rate);
-                            let income = net_of_referral(gross);
-                            if !duplicate
-                                && labor.serves(config, own.available, margin, volume, income)
-                            {
-                                listing.forward(other, relation.volume);
-                                let rank = listing.forwarding_cost(&economy, broker, spare, income);
-                                let mut worst = u32::new(output as i64);
-                                let mut same = u32::new(end as i64);
-                                for prior in output..slot {
-                                    let previous = Listing::at(config, broker, good, prior);
-                                    if previous.seller == listing.seller {
-                                        same = prior;
-                                    }
-                                    let weakest = Listing::at(config, broker, good, worst);
-                                    if weakest.precedes(
-                                        ranks[(worst - output) as usize],
-                                        &previous,
-                                        ranks[(prior - output) as usize],
-                                    ) {
-                                        worst = prior;
-                                    }
-                                }
-                                let dest =
-                                    select(same < end, same, select(slot < end, slot, worst));
-                                let mut replace = dest == slot;
-                                if dest < slot {
-                                    let previous = Listing::at(config, broker, good, dest);
-                                    replace = listing.precedes(
-                                        rank,
-                                        &previous,
-                                        ranks[(dest - output) as usize],
-                                    );
-                                }
-                                if replace {
-                                    listing.store(config, broker, good, dest);
-                                    ranks[(dest - output) as usize] = rank;
-                                    slot += u32::cast_from(dest == slot);
-                                }
-                            }
-                        }
+                        terms.forward::<BookListings<'_>>(
+                            &economy,
+                            &mut held,
+                            &mut listing,
+                            &relation,
+                        );
                     }
                 }
             }
             if comptime!(pass == Propagation::Third) {
-                let published = ((1u32 << (slot - output)) - 1) << output;
-                book.publish(config, published);
+                book.publish(config, ((1u32 << held.count) - 1) << output);
             }
         }
         if comptime!(pass == Propagation::Third) {
             config.commercial().brokers
                 [broker_field(config, broker, comptime!(BrokerField::Listings))]
             .fetch_or(book.published(config));
-        }
-        if comptime!(pass == Propagation::Third) {
             let row = broker_row(config, broker);
             let all = broker_value(config, broker, comptime!(BrokerField::Listings));
             let mut listings = SetBits::new(all);
@@ -1678,15 +1840,10 @@ pub(super) fn share(input: &mut SearchInput, #[comptime] pass: Propagation) {
             }
             let mut classes = ListingClasses::none();
             while listings.any() {
-                let slot = listings.next();
-                let mut listing = Listing::at(config, broker, good, slot);
-                listing.resolve(&economy, good);
-                listing.publish_terms(config, row, slot);
-                classes.include(&economy, listing.seller, good, slot);
+                classes.publish(&economy, broker, good, row, listings.next());
             }
-            let eligible = classes.eligible(all);
             config.commercial().brokers[row + comptime!(BrokerField::EligibleListings as usize)]
-                .store(eligible);
+                .store(classes.eligible(all));
         }
     }
 }
@@ -1758,72 +1915,48 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
             }
         }
         if partners != 0 && available > 0 && dirty {
-            let rate = relationships::commission_rate(config, broker);
-            let spare = ticks(available, 0);
-            let own = congestion::supply(&economy, broker, good);
-            let margin = broker_margin(&economy, broker, good, own.quote);
             let labor = BrokerLabor::load(config, broker);
+            let terms = ListingTerms::new(&economy, broker, good, ticks(available, 0), labor);
             let members = comptime!(pass.sources());
             let mut own_sellers = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
             for prior in 0..comptime!(DIRECT_LISTINGS as u32) {
                 own_sellers[prior as usize] = Listing::at(config, broker, good, prior).seller;
             }
-            let mut sellers = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
-            let mut firsts = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
-            let mut seconds = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
-            let mut thirds = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
-            let mut provens = Array::<u32>::new(comptime!(DIRECT_LISTINGS));
-            let mut ranks = Array::<u64>::new(comptime!(DIRECT_LISTINGS));
-            let mut slot = 0u32;
+            let mut held = LaneListings::new();
             let total = partners.count_ones() * members;
             let mut batch = 0u32;
             while batch < total {
                 let candidate = batch + lane;
-                let mut accepted = false;
+                let mut offer = LaneOffer::new(&own_sellers);
                 let mut listing = Listing::route(NO_ACTOR, Referral::direct(), 0);
-                let mut rank = 0u64;
                 if candidate < total {
-                    let partner = candidate / members;
                     let mut remaining = partners;
-                    for _ in 0..partner {
+                    for _ in 0..candidate / members {
                         remaining &= remaining - 1;
                     }
-                    let position = remaining.trailing_zeros();
-                    let relation =
-                        Relationship::at(config, broker, input.parameters.day, position, good);
-                    let other = relation.peer;
-                    if relation.code == code
-                        && other >= config.first_firm
-                        && other < config.actors
-                        && broker_slot(config, other) < config.brokers
-                    {
-                        let fetched = Listing::at(
+                    let relation = Relationship::at(
+                        config,
+                        broker,
+                        input.parameters.day,
+                        remaining.trailing_zeros(),
+                        good,
+                    );
+                    if forwarding_partner(config, &relation, code) {
+                        listing.adopt_route(&Listing::at(
                             config,
-                            other,
+                            relation.peer,
                             good,
                             source_listing(candidate % members, comptime!(pass)),
+                        ));
+                        terms.forward::<LaneOffer<'_>>(
+                            &economy,
+                            &mut offer,
+                            &mut listing,
+                            &relation,
                         );
-                        listing.adopt_route(&fetched);
-                        if listing.forwardable(config, broker) {
-                            listing.resolve(&economy, good);
-                            let mut duplicate = false;
-                            for prior in 0..comptime!(DIRECT_LISTINGS) {
-                                duplicate |= own_sellers[prior] == listing.seller;
-                            }
-                            let volume = minimum(listing.stock, spare);
-                            let gross = commission(listing.ask, volume, rate);
-                            let income = net_of_referral(gross);
-                            if !duplicate
-                                && labor.serves(config, own.available, margin, volume, income)
-                            {
-                                listing.forward(other, relation.volume);
-                                rank = listing.forwarding_cost(&economy, broker, spare, income);
-                                accepted = true;
-                            }
-                        }
                     }
                 }
-                let flags = u32::cast_from(accepted);
+                let flags = u32::cast_from(offer.accepted);
                 for source in 0..comptime!(PORTFOLIO_SLOTS as u32) {
                     if plane_shuffle(flags, source) != 0 {
                         let candidate = Listing::route(
@@ -1835,62 +1968,25 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
                             },
                             plane_shuffle(listing.proven, source),
                         );
-                        let cost = (u64::cast_from(plane_shuffle((rank >> 32) as u32, source))
-                            << 32)
-                            | u64::cast_from(plane_shuffle(rank as u32, source));
-                        let mut worst = 0u32;
-                        let mut same = u32::new(comptime!(DIRECT_LISTINGS as i64));
-                        for prior in 0..slot {
-                            let previous =
-                                held_route(&sellers, &firsts, &seconds, &thirds, prior, 0);
-                            if previous.seller == candidate.seller {
-                                same = prior;
-                            }
-                            let weakest =
-                                held_route(&sellers, &firsts, &seconds, &thirds, worst, 0);
-                            if weakest.precedes(
-                                ranks[worst as usize],
-                                &previous,
-                                ranks[prior as usize],
-                            ) {
-                                worst = prior;
-                            }
-                        }
-                        let limit = comptime!(DIRECT_LISTINGS as u32);
-                        let dest = select(same < limit, same, select(slot < limit, slot, worst));
-                        let mut replace = dest == slot;
-                        if dest < slot {
-                            let previous =
-                                held_route(&sellers, &firsts, &seconds, &thirds, dest, 0);
-                            replace = candidate.precedes(cost, &previous, ranks[dest as usize]);
-                        }
-                        if replace {
-                            sellers[dest as usize] = candidate.seller;
-                            firsts[dest as usize] = candidate.referral.first;
-                            seconds[dest as usize] = candidate.referral.second;
-                            thirds[dest as usize] = candidate.referral.third;
-                            provens[dest as usize] = candidate.proven;
-                            ranks[dest as usize] = cost;
-                            slot += u32::cast_from(dest == slot);
-                        }
+                        let cost =
+                            (u64::cast_from(plane_shuffle((offer.rank >> 32) as u32, source))
+                                << 32)
+                                | u64::cast_from(plane_shuffle(offer.rank as u32, source));
+                        candidate.compete::<LaneListings>(&mut held, cost);
                     }
                 }
                 batch += comptime!(PORTFOLIO_SLOTS as u32);
             }
-            if lane < slot {
-                held_route(
-                    &sellers,
-                    &firsts,
-                    &seconds,
-                    &thirds,
-                    lane,
-                    provens[lane as usize],
-                )
-                .store(config, broker, good, output + lane);
+            if lane < held.count {
+                held.route(lane, held.provens[lane as usize]).store(
+                    config,
+                    broker,
+                    good,
+                    output + lane,
+                );
             }
             if comptime!(pass == Propagation::Third) && lane == 0 {
-                let published = ((1u32 << slot) - 1) << output;
-                book.publish(config, published);
+                book.publish(config, ((1u32 << held.count) - 1) << output);
             }
         }
         if comptime!(pass == Propagation::Third) {
@@ -1910,17 +2006,13 @@ pub(super) fn share_plane(input: &mut SearchInput, #[comptime] pass: Propagation
             let row = broker_row(config, broker);
             let mut classes = ListingClasses::none();
             if (all >> lane) & 1 != 0 {
-                let mut listing = Listing::at(config, broker, good, lane);
-                listing.resolve(&economy, good);
-                listing.publish_terms(config, row, lane);
-                classes.include(&economy, listing.seller, good, lane);
+                classes.publish(&economy, broker, good, row, lane);
             }
             let totals = classes.across_plane();
             if lane == 0 {
-                let eligible = totals.eligible(all);
                 config.commercial().brokers
                     [row + comptime!(BrokerField::EligibleListings as usize)]
-                .store(eligible);
+                .store(totals.eligible(all));
             }
         }
     }
@@ -3334,11 +3426,14 @@ impl SellerRecovery {
     }
 }
 
-pub(in crate::simulation) fn pending_seller_retries(
-    simulation: &mut Simulation,
-) -> anyhow::Result<usize> {
+fn pending_seller_retries(simulation: &mut Simulation) -> anyhow::Result<usize> {
     let timer = simulation.stage_timer(ProfileChannel::Recovery);
-    let pending = seller_retries(simulation)?;
+    let config = &simulation.economy.config;
+    let pending = simulation.device.read_range(
+        &config.price_table,
+        PriceTable::of(config).counter(Counter::SellerRetries),
+        1,
+    )?[0] as usize;
     if let Some(elapsed) = timer.elapsed() {
         eprintln!(
             "RECOVERY_READ day={} ns={}",
@@ -3349,17 +3444,7 @@ pub(in crate::simulation) fn pending_seller_retries(
     Ok(pending)
 }
 
-fn seller_retries(simulation: &Simulation) -> anyhow::Result<usize> {
-    let config = &simulation.economy.config;
-    let retry = simulation.device.read_range(
-        &config.price_table,
-        PriceTable::of(config).counter(Counter::SellerRetries),
-        1,
-    )?;
-    Ok(retry[0] as usize)
-}
-
-pub(in crate::simulation) fn schedule_seller_retries(simulation: &Simulation, count: usize) {
+fn schedule_seller_retries(simulation: &Simulation, count: usize) {
     let config = &simulation.economy.config;
     let device = &simulation.device;
     PrepareSellerRetries::launch(
@@ -3860,11 +3945,11 @@ impl Kernel for ClearAccounts {
 fn broker_rows(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
     let config = &simulation.economy.config;
     let rows = BrokerTable::of(config).rows();
-    match rows.is_empty() {
-        true => Ok(Vec::new()),
-        false => simulation
+    match rows.len() {
+        0 => Ok(Vec::new()),
+        len => simulation
             .device
-            .read_range(&config.broker_table, rows.start, rows.len()),
+            .read_range(&config.broker_table, rows.start, len),
     }
 }
 

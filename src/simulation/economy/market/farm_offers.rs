@@ -437,13 +437,7 @@ impl Kernel for PublishBids {
                         config.commercial_networks,
                         CommercialNetworks::Enabled
                     )) {
-                        let terms = household_production::TradeFields::new(
-                            &economy.actors,
-                            config,
-                            firm,
-                            parameters.traded_good(),
-                        );
-                        let price = economy.ledger.number_at(terms.price, firm);
+                        let price = pricing::posted_price(&economy, firm, parameters.traded_good());
                         unit_price = select(
                             price > 0,
                             price,

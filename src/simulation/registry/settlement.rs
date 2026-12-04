@@ -7,7 +7,7 @@ use super::{
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
 use crate::runtime::ProfileChannel;
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
 mod moves;
@@ -459,16 +459,15 @@ fn shareholder_rows(
         false => identities.iter().enumerate().fold(
             (BTreeSet::new(), unindexed),
             |(mut scanned, mut missing), (index, identity)| {
-                match missing.remove(identity) {
-                    true => scanned.insert(index),
-                    false => false,
-                };
+                if missing.remove(identity) {
+                    scanned.insert(index);
+                }
                 (scanned, missing)
             },
         ),
     };
-    match missing.is_empty() {
-        true => Ok(indexed.into_iter().chain(scanned).collect()),
-        false => Err(anyhow!("settlement shareholder is missing")),
-    }
+    missing
+        .is_empty()
+        .then(|| indexed.into_iter().chain(scanned).collect())
+        .context("settlement shareholder is missing")
 }

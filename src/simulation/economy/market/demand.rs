@@ -1,4 +1,8 @@
-use crate::domain::enterprise::{EnterpriseModel, EnterpriseState, FoodAccess};
+use crate::domain::{
+    Economy, RetailAccount,
+    enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
+    food::{FlourMill, FoodIncome},
+};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
 
@@ -134,7 +138,7 @@ impl PurchaseRequest {
             let held = economy.ledger.stock_with_transit(good, id).record(control);
             let gap = positive(order.wanted, held);
             if comptime!(
-                config.food_income == crate::domain::food::FoodIncome::PurchasingPower
+                config.food_income == FoodIncome::PurchasingPower
                     && matches!(
                         parameters.market,
                         MarketFlag::Input(_) | MarketFlag::Household
@@ -155,7 +159,7 @@ impl PurchaseRequest {
             order.wanted = gap;
             if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
                 let dealer = pricing::distributor(&economy.ledger, id);
-                let mill = comptime!(config.economy == crate::domain::Economy::Industrial)
+                let mill = comptime!(config.economy == Economy::Industrial)
                     && kind.output() == good_word(Good::Flour)
                     && !dealer
                     && economy.ledger.number(Field::FirstInput, id) == good;
@@ -221,11 +225,7 @@ impl PurchaseRequest {
         );
         if pricing::merchant(&economy.ledger, id) {
             let secondary = economy.ledger.value_at(
-                pricing::retail_field(
-                    config,
-                    good,
-                    comptime!(crate::domain::RetailAccount::Demand),
-                ),
+                pricing::retail_field(config, good, comptime!(RetailAccount::Demand)),
                 id,
             );
             search = good == k.output() || !equal(secondary, zero());
@@ -297,10 +297,7 @@ impl PurchaseRequest {
                 search = true;
                 wanted = maximum(
                     wanted,
-                    ticks(
-                        comptime!(crate::domain::food::FlourMill::SteamMill.grain_per_batch()),
-                        0,
-                    ),
+                    ticks(comptime!(FlourMill::SteamMill.grain_per_batch()), 0),
                 );
             }
             let days = if comptime!(config.home_mode == Feature::Enabled) {
@@ -358,7 +355,7 @@ impl<'a> ProducerReplenishment<'a> {
             trial: trial_packet(ledger, id, output_good),
             capacity: times32(economy.actors.capacity(id), horizon),
             input: ledger.number(Field::InputTicks, id),
-            profitable: comptime!(config.economy != crate::domain::Economy::Industrial)
+            profitable: comptime!(config.economy != Economy::Industrial)
                 || config.price_response == 0
                 || pricing::FirmPricing::new(id, output_good, control).covers_batch(ledger),
             control,
@@ -386,17 +383,16 @@ pub(in crate::simulation::economy) fn trial_packet(
     good: u32,
 ) -> Ticks {
     let config = ledger.config;
-    let empty = comptime!(
-        config.economy == crate::domain::Economy::Industrial
-            && config.home_mode == Feature::Enabled
-    ) && ledger
-        .code::<EnterpriseModel>(firm)
-        .is(EnterpriseModel::Producer)
-        && ledger
-            .code::<EnterpriseState>(firm)
-            .is(EnterpriseState::Operating)
-        && !farming::FarmSite::new(firm, good).is_farm(ledger)
-        && equal(ledger.value_at(good, firm), zero())
-        && equal(ledger.value(Field::Pipeline, firm), zero());
+    let empty =
+        comptime!(config.economy == Economy::Industrial && config.home_mode == Feature::Enabled)
+            && ledger
+                .code::<EnterpriseModel>(firm)
+                .is(EnterpriseModel::Producer)
+            && ledger
+                .code::<EnterpriseState>(firm)
+                .is(EnterpriseState::Operating)
+            && !farming::FarmSite::new(firm, good).is_farm(ledger)
+            && equal(ledger.value_at(good, firm), zero())
+            && equal(ledger.value(Field::Pipeline, firm), zero());
     ticks(u32::cast_from(empty), 0)
 }

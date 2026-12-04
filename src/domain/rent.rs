@@ -1,7 +1,7 @@
 use super::Field;
 use super::codes::{StateCode, word_codes};
 use super::policy::policy_document;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub const FIRM_RENT_GRACE_DAYS: u32 = 30;
@@ -42,12 +42,10 @@ impl TryFrom<RentDocument> for RentPolicy {
 
     fn try_from(document: RentDocument) -> Result<Self> {
         let policy = document.policy();
-        match [policy.household_daily, policy.firm_daily]
+        [policy.household_daily, policy.firm_daily]
             .into_iter()
             .all(|amount| amount <= 1_000_000)
-        {
-            true => Ok(policy),
-            false => Err(anyhow!("daily rent exceeds one million cash ticks")),
-        }
+            .then_some(policy)
+            .context("daily rent exceeds one million cash ticks")
     }
 }

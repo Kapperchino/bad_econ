@@ -203,9 +203,10 @@ fn proposal_and_decision_kernels_match_independent_policy_formulas() -> Result<(
             let scale = 1_000_000u128;
             let previous = u128::from(before.get(Field::PriceQuote, firm));
             let quote = u128::from(before.get(Field::Price, firm));
-            let precise = match (previous + scale / 2) / scale == quote {
-                true => previous,
-                false => quote * scale,
+            let precise = if (previous + scale / 2) / scale == quote {
+                previous
+            } else {
+                quote * scale
             };
             let imbalance = (i128::from(before.get(Field::Unfilled, firm)) - i128::from(excess))
                 * 32

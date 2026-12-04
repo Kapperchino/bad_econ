@@ -1,5 +1,5 @@
 use super::{ActorKind, Good, State, enterprise::EnterpriseModel};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,16 +13,12 @@ pub struct Company {
 impl Company {
     pub fn new(company: Self) -> Result<Self> {
         let sites = company.sites.iter().copied().collect::<BTreeSet<_>>();
-        match company.identity > 0
+        (company.identity > 0
             && sites.contains(&company.identity)
             && !sites.contains(&0)
-            && sites.len() == company.sites.len()
-        {
-            true => Ok(company),
-            false => Err(anyhow!(
-                "a company requires unique sites including its founding site"
-            )),
-        }
+            && sites.len() == company.sites.len())
+        .then_some(company)
+        .context("a company requires unique sites including its founding site")
     }
 
     pub fn initialize(&self, state: &mut State) -> Result<()> {
@@ -166,12 +162,9 @@ impl<'a> CompanyRegistry<'a> {
                             .shares
                             .iter()
                             .any(|share| share.household == owner.identity);
-                    match admitted {
-                        true => (),
-                        false => Err(anyhow!(
-                            "company facilities must be distinct and share company ownership"
-                        ))?,
-                    }
+                    admitted.then_some(()).context(
+                        "company facilities must be distinct and share company ownership",
+                    )?;
                 }
             }
         }

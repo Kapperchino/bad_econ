@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -26,10 +26,9 @@ impl TryFrom<u32> for PerMille {
     type Error = anyhow::Error;
 
     fn try_from(value: u32) -> Result<Self> {
-        match value <= Self::SCALE {
-            true => Ok(Self(value)),
-            false => Err(anyhow!("per-mille value {value} exceeds {}", Self::SCALE)),
-        }
+        (value <= Self::SCALE)
+            .then_some(Self(value))
+            .with_context(|| format!("per-mille value {value} exceeds {}", Self::SCALE))
     }
 }
 

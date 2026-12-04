@@ -1,21 +1,11 @@
-use super::{estimates, fixtures::dense_matrix, support};
+use super::{
+    estimates::{self, available},
+    fixtures::dense_matrix as dense,
+    support,
+};
 
 use anyhow::{Result, anyhow};
 use bad_econ::simulation::analytics::*;
-
-fn dense(
-    rows: usize,
-    columns: usize,
-    numerators: &[u32],
-    denominators: &[u32],
-) -> Result<SparseMatrix> {
-    dense_matrix(
-        rows,
-        columns,
-        numerators.iter().copied(),
-        denominators.iter().copied(),
-    )
-}
 
 fn grain_goods() -> Result<SparseMatrix> {
     dense(2, 2, &[1, 1, 0, 0], &[2, 1, 1, 1])
@@ -28,13 +18,6 @@ fn grain_reproduction() -> Result<SparseMatrix> {
 }
 fn grain_training() -> Result<SparseMatrix> {
     dense(1, 1, &[1], &[4])
-}
-
-fn available(values: Diagnostic<ApproximateValues>) -> Result<ApproximateValues> {
-    match values {
-        Diagnostic::Available(values) => Ok(values),
-        diagnostic => Err(anyhow!("unexpected diagnostic: {diagnostic:?}")),
-    }
 }
 
 fn contains(interval: Interval, numerator: u64, denominator: u64) {
@@ -72,10 +55,7 @@ fn lean_coupled_step_uses_old_blocks_and_normalizes_both_blocks() -> Result<()> 
         contains(*interval, numerator, 23);
     }
     let reference = DeviceVector::from_ticks(&device, &[40_000, 108_000, 40_000, 28_000])?;
-    let normalized = match reference.normalize(&device, 2, 1000)? {
-        Diagnostic::Available(value) => value,
-        _ => Err(anyhow!("normalization unavailable"))?,
-    };
+    let normalized = available(reference.normalize(&device, 2, 1000)?)?;
     estimates::assert_ticks(&normalized.read(&device)?, &[1000, 2700, 1000, 700]);
     Ok(())
 }

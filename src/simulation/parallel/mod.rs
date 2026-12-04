@@ -9,7 +9,7 @@ use super::{
     storage::words::ceildiv,
     system::{AsBufferArg, LaunchShape, System},
 };
-use crate::simulation::capabilities::PlaneOps;
+use crate::simulation::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
@@ -442,19 +442,28 @@ impl ScanMode {
     }
 }
 
+fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
+    match (
+        cfg!(all(target_os = "macos", target_arch = "x86_64")),
+        planes.min,
+    ) {
+        (false, 1..) => planes.width(),
+        _ => PlaneWidth::Varying,
+    }
+}
+
 #[cube]
 pub(super) fn scan_prefix(value: u32, #[comptime] mode: ScanMode) -> PrefixSum<u32> {
     match mode {
         ScanMode::Shared => prefix_sum::<u32>(value),
         ScanMode::Plane => {
             let hardware = comptime::hardware_properties().comptime();
-            let width = match comptime!(
-                !cfg!(all(target_os = "macos", target_arch = "x86_64"))
-                    && hardware.plane_size_min > 0
-                    && hardware.plane_size_min == hardware.plane_size_max
-            ) {
-                true => u32::new(comptime!(i64::from(hardware.plane_size_min))),
-                false => PLANE_DIM,
+            let width = match comptime!(scan_planes(PlaneSizes {
+                min: hardware.plane_size_min,
+                max: hardware.plane_size_max,
+            })) {
+                PlaneWidth::Fixed(width) => u32::new(comptime!(i64::from(width))),
+                PlaneWidth::Varying => PLANE_DIM,
             };
             let inclusive = plane_inclusive_sum(value);
             let mut preceding = 0u32;

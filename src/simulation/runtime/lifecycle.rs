@@ -143,8 +143,8 @@ impl Simulation {
         let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
         faults.remove(FaultFlags::CLAIM_CAPACITY);
         faults.into_result()?;
-        match capacity {
-            true => {
+        capacity
+            .then(|| -> Result<()> {
                 let words = self.device.read_range(
                     &self.economy.control,
                     flags::CLAIM_CAPACITY_LOW_WORD,
@@ -154,9 +154,8 @@ impl Simulation {
                     std::num::NonZeroU64::new(u64::from(words[0]) | (u64::from(words[1]) << 32))
                         .context("freight capacity demand is empty")?;
                 Err(ClaimCapacityDemand { records }.into())
-            }
-            false => Ok(()),
-        }
+            })
+            .unwrap_or(Ok(()))
     }
 
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {

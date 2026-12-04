@@ -1,5 +1,5 @@
 use super::*;
-use crate::simulation::{gpu::tensor::copy, runtime::profiling::MarketProfile};
+use crate::simulation::gpu::tensor::copy;
 use anyhow::{Context, anyhow};
 use cubecl::profile::TimingMethod;
 
@@ -104,16 +104,15 @@ impl OrderSearch<'_> {
                         .context("missing frozen search GPU timestamps")?;
                     let result = device.read(prices)?;
                     let flags = device.read(&simulation.economy.control)?;
-                    match expected.get_or_insert_with(|| result.clone()) == &result
-                        && expected_control.get_or_insert_with(|| flags.clone()) == &flags
-                    {
-                        true => (),
-                        false => Err(anyhow!(
-                            "frozen search results diverged for {:?} round {} at {stage:?}",
-                            self.round.market,
-                            self.round.index
-                        ))?,
-                    }
+                    (expected.get_or_insert_with(|| result.clone()) == &result
+                        && expected_control.get_or_insert_with(|| flags.clone()) == &flags)
+                        .then_some(())
+                        .with_context(|| {
+                            format!(
+                                "frozen search results diverged for {:?} round {} at {stage:?}",
+                                self.round.market, self.round.index
+                            )
+                        })?;
                     match method {
                         TimingMethod::Device => (),
                         TimingMethod::System => {

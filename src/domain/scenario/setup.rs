@@ -6,7 +6,7 @@ use crate::{
         resources, supply,
     },
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,12 +52,9 @@ impl Scenario {
             .cloned()
             .map(|store| (store.firm, store))
             .collect::<BTreeMap<_, _>>();
-        match merchants.len() == config.merchants().count() {
-            true => (),
-            false => Err(anyhow!(
-                "stores and distributors must have distinct firm identities"
-            ))?,
-        }
+        (merchants.len() == config.merchants().count())
+            .then_some(())
+            .context("stores and distributors must have distinct firm identities")?;
         let production = supply::StartingProduction::new(&config, &merchants);
         let initial_employment =
             employment::InitialEmployment::new(&config, &production, &merchants);
@@ -120,10 +117,9 @@ impl Scenario {
             .config
             .map_size
             .div_ceil(scenario.config.search_radius);
-        match side <= 256 && ring <= 65 {
-            true => Ok(scenario),
-            false => Err(anyhow!("scenario exceeds transit or spatial capacity")),
-        }
+        (side <= 256 && ring <= 65)
+            .then_some(scenario)
+            .context("scenario exceeds transit or spatial capacity")
     }
 
     pub(super) fn set_railway(&mut self, config: railway::RailwayConfig) -> Result<()> {

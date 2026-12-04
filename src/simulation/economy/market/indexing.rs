@@ -1,4 +1,4 @@
-use crate::domain::enterprise::EnterpriseState;
+use crate::domain::{RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
 use crate::simulation::system::Pipeline;
 
@@ -105,7 +105,7 @@ pub(super) fn discoverable(
                                         pricing::retail_field(
                                             economy.ledger.config,
                                             good,
-                                            comptime!(crate::domain::RetailAccount::Demand),
+                                            comptime!(RetailAccount::Demand),
                                         ),
                                         firm,
                                     ),
@@ -116,6 +116,47 @@ pub(super) fn discoverable(
             }
         }
         MarketFlag::Payroll | MarketFlag::Distribution => false,
+    }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn market_grid(config: &EconomyConfig) -> SpatialGrid {
+    SpatialGrid {
+        side: config.spatial_side,
+        tile: config.search_radius,
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct SellerSlots {
+    cells: u32,
+    segments: SpatialSegments,
+}
+
+#[cube]
+impl SellerSlots {
+    pub(in crate::simulation::economy) fn new(config: &EconomyConfig) -> SellerSlots {
+        let cells = market_grid(config).cell_count();
+        SellerSlots {
+            cells,
+            segments: SpatialSegments::new(cells, config.actors),
+        }
+    }
+
+    fn has_cell_start(&self, cell: u32) -> bool {
+        cell <= self.cells
+    }
+
+    fn cell_start(&self, cell: u32) -> usize {
+        cell as usize
+    }
+
+    fn ranked_seller(&self, rank: u32) -> usize {
+        (self.segments.total(SpatialSegment::Sellers) + rank) as usize
+    }
+
+    pub(in crate::simulation::economy) fn discovery_quote(&self, block: u32) -> usize {
+        (self.segments.discovery() + block) as usize
     }
 }
 
@@ -157,7 +198,7 @@ fn index_block(config: &EconomyConfig, block: u32) -> usize {
 
 #[cube]
 fn index_segment(config: &EconomyConfig, parameters: &EconomyParameters) -> SegmentCells {
-    let cells = config.spatial_side * config.spatial_side;
+    let cells = market_grid(config).cell_count();
     let good = parameters.traded_good();
     let households =
         good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Disabled);
@@ -192,11 +233,11 @@ pub(in crate::simulation::economy) fn index_offsets(
     parameters: &EconomyParameters,
     cell: u32,
 ) {
-    let cells = config.spatial_side * config.spatial_side;
-    if cell <= cells {
+    let slots = SellerSlots::new(config);
+    if slots.has_cell_start(cell) {
         let segment = index_segment(config, parameters);
         let member = spatial[segment.cell(cell)];
-        spatial[cell as usize] = index_offset(config, scratch, member);
+        spatial[slots.cell_start(cell)] = index_offset(config, scratch, member);
     }
 }
 
@@ -208,7 +249,7 @@ pub(in crate::simulation::economy) fn index_fill(
     parameters: &EconomyParameters,
     member: u32,
 ) {
-    let cells = config.spatial_side * config.spatial_side;
+    let slots = SellerSlots::new(config);
     let segment = index_segment(config, parameters);
     let members = spatial[segment.total()];
     if member < members {
@@ -218,9 +259,7 @@ pub(in crate::simulation::economy) fn index_fill(
         }
         if scratch[index_rank(config, member)] > previous {
             let offset = index_offset(config, scratch, member + 1);
-            let sellers = SpatialSegments::new(cells, config.actors);
-            spatial[(sellers.total(SpatialSegment::Sellers) + offset) as usize] =
-                spatial[segment.member(member)];
+            spatial[slots.ranked_seller(offset)] = spatial[segment.member(member)];
         }
     }
 }
@@ -240,14 +279,11 @@ pub(in crate::simulation::economy) fn index_prices(
     let mut member = block * DISCOVERY_BLOCK + UNIT_POS;
     while member < min((block + 1) * DISCOVERY_BLOCK, count) {
         let actor = sellers.seller(member);
-        let terms = household_production::TradeFields::new(&economy.actors, config, actor, good);
-        quote = min(quote, ledger.number_at(terms.price, actor));
+        quote = min(quote, pricing::posted_price(economy, actor, good));
         member += CUBE_DIM;
     }
     let minimum = parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum));
     if UNIT_POS == 0 && block * DISCOVERY_BLOCK < count {
-        let segments =
-            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
-        spatial[(segments.discovery() + block) as usize] = minimum;
+        spatial[SellerSlots::new(config).discovery_quote(block)] = minimum;
     }
 }

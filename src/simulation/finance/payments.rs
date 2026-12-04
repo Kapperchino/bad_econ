@@ -173,12 +173,11 @@ pub fn post_bank_payments(
         .windows(2)
         .all(|pair| pair[0].identity < pair[1].identity)
         && payments.iter().all(|payment| payment.identity > 0);
-    match distinct_instruments && bounded && ordered {
-        true => Ok(()),
-        false => Err(anyhow!(
-            "bank payments require disjoint deposit/reserve instruments and canonical unique identities"
-        )),
-    }?;
+    (distinct_instruments && bounded && ordered)
+        .then_some(())
+        .context(
+            "bank payments require disjoint deposit/reserve instruments and canonical unique identities",
+        )?;
     let records = payments.iter().map(PaymentRecord::from).collect::<Vec<_>>();
     let input = device.record_tensor(&records);
     let events = device.empty((payments.len() * EVENT_WORDS).max(MIN_BUFFER_WORDS));

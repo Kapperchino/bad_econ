@@ -299,9 +299,10 @@ fn controls(
         (
             KeyCode::Tab,
             UiAction::Inspect(
-                match keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-                    true => ActorSelection::Previous,
-                    false => ActorSelection::Next,
+                if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+                    ActorSelection::Previous
+                } else {
+                    ActorSelection::Next
                 },
             ),
         ),

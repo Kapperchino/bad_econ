@@ -23,7 +23,7 @@ use super::{
     storage::layout::MIN_BUFFER_WORDS,
     system::{AsBufferArg, System},
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::components::instructions::ReduceOperationConfig;
@@ -107,25 +107,19 @@ impl SparseMatrix {
             && entries
                 .iter()
                 .all(|entry| entry.row < rows && entry.column < columns && entry.denominator > 0);
-        match admitted {
-            false => Err(anyhow!(
-                "invalid sparse matrix shape, coordinate, denominator, or capacity"
-            )),
-            true => {
-                entries.sort_by_key(|entry| (entry.row, entry.column));
-                match entries
-                    .windows(2)
-                    .all(|pair| (pair[0].row, pair[0].column) != (pair[1].row, pair[1].column))
-                {
-                    true => Ok(Self {
-                        rows,
-                        columns,
-                        entries,
-                    }),
-                    false => Err(anyhow!("sparse matrix has duplicate coordinates")),
-                }
-            }
-        }
+        admitted
+            .then_some(())
+            .context("invalid sparse matrix shape, coordinate, denominator, or capacity")?;
+        entries.sort_by_key(|entry| (entry.row, entry.column));
+        entries
+            .windows(2)
+            .all(|pair| (pair[0].row, pair[0].column) != (pair[1].row, pair[1].column))
+            .then_some(Self {
+                rows,
+                columns,
+                entries,
+            })
+            .context("sparse matrix has duplicate coordinates")
     }
 
     pub fn rows(&self) -> usize {
@@ -170,36 +164,34 @@ impl SparseMatrix {
             && reproduction.columns == m
             && training.rows == m
             && training.columns == m;
-        match shapes {
-            false => Err(anyhow!("coupled account block dimensions disagree")),
-            true => {
-                let entries = goods
-                    .entries
-                    .iter()
-                    .map(|entry| Coefficient {
-                        row: entry.column,
-                        column: entry.row,
-                        ..*entry
-                    })
-                    .chain(labor.entries.iter().map(|entry| Coefficient {
-                        row: entry.column,
-                        column: n + entry.row,
-                        ..*entry
-                    }))
-                    .chain(reproduction.entries.iter().map(|entry| Coefficient {
-                        row: n + entry.column,
-                        column: entry.row,
-                        ..*entry
-                    }))
-                    .chain(training.entries.iter().map(|entry| Coefficient {
-                        row: n + entry.column,
-                        column: n + entry.row,
-                        ..*entry
-                    }))
-                    .collect();
-                Self::new(n + m, n + m, entries)
-            }
-        }
+        shapes
+            .then_some(())
+            .context("coupled account block dimensions disagree")?;
+        let entries = goods
+            .entries
+            .iter()
+            .map(|entry| Coefficient {
+                row: entry.column,
+                column: entry.row,
+                ..*entry
+            })
+            .chain(labor.entries.iter().map(|entry| Coefficient {
+                row: entry.column,
+                column: n + entry.row,
+                ..*entry
+            }))
+            .chain(reproduction.entries.iter().map(|entry| Coefficient {
+                row: n + entry.column,
+                column: entry.row,
+                ..*entry
+            }))
+            .chain(training.entries.iter().map(|entry| Coefficient {
+                row: n + entry.column,
+                column: n + entry.row,
+                ..*entry
+            }))
+            .collect();
+        Self::new(n + m, n + m, entries)
     }
 }
 
@@ -296,12 +288,9 @@ struct TickEstimate(f32);
 
 impl TickEstimate {
     fn new(value: f32) -> Result<Self> {
-        match value.is_finite() && (0.0..u64::MAX as f32).contains(&value) {
-            true => Ok(Self(value)),
-            false => Err(anyhow!(
-                "analytical estimate is outside the finite tick range"
-            )),
-        }
+        (value.is_finite() && (0.0..u64::MAX as f32).contains(&value))
+            .then_some(Self(value))
+            .context("analytical estimate is outside the finite tick range")
     }
 
     fn admit(ticks: u64) -> Result<u64> {
@@ -344,16 +333,13 @@ impl TryFrom<ContractionDefinition> for Contraction {
 
 impl Contraction {
     pub fn new(numerator: u32, denominator: u32, weights: Vec<u32>) -> Result<Self> {
-        match numerator < denominator && weights.iter().all(|&weight| weight > 0) {
-            true => Ok(Self {
+        (numerator < denominator && weights.iter().all(|&weight| weight > 0))
+            .then_some(Self {
                 numerator,
                 denominator,
                 weights,
-            }),
-            false => Err(anyhow!(
-                "contraction requires positive weights and 0 <= numerator < denominator"
-            )),
-        }
+            })
+            .context("contraction requires positive weights and 0 <= numerator < denominator")
     }
 }
 
@@ -381,16 +367,17 @@ impl SolveBudget {
     const MAX_ITERATIONS: u32 = 100_000;
 
     pub fn new(iterations: u32, weighted_tolerance: u64) -> Result<Self> {
-        match iterations <= Self::MAX_ITERATIONS {
-            true => Ok(Self {
+        (iterations <= Self::MAX_ITERATIONS)
+            .then_some(Self {
                 iterations,
                 weighted_tolerance,
-            }),
-            false => Err(anyhow!(
-                "analytical iteration budget exceeds {}",
-                Self::MAX_ITERATIONS
-            )),
-        }
+            })
+            .with_context(|| {
+                format!(
+                    "analytical iteration budget exceeds {}",
+                    Self::MAX_ITERATIONS
+                )
+            })
     }
 
     pub fn iterations(self) -> u32 {
@@ -406,20 +393,18 @@ pub struct DeviceVector {
 
 impl DeviceVector {
     pub fn from_ticks(device: &Device, values: &[u64]) -> Result<Self> {
-        match values.len() <= MAX_DIMENSION {
-            true => {
-                let estimates = values
-                    .iter()
-                    .map(|&value| TickEstimate::new(value as f32).map(|estimate| estimate.0))
-                    .collect::<Result<Vec<_>>>()?;
-                let bounds = [estimates.as_slice(), estimates.as_slice()].concat();
-                Ok(Self {
-                    data: tensor::floats(device, [2, values.len()], &bounds),
-                    length: values.len(),
-                })
-            }
-            false => Err(anyhow!("analytical vector exceeds dimension limit")),
-        }
+        (values.len() <= MAX_DIMENSION)
+            .then_some(())
+            .context("analytical vector exceeds dimension limit")?;
+        let estimates = values
+            .iter()
+            .map(|&value| TickEstimate::new(value as f32).map(|estimate| estimate.0))
+            .collect::<Result<Vec<_>>>()?;
+        let bounds = [estimates.as_slice(), estimates.as_slice()].concat();
+        Ok(Self {
+            data: tensor::floats(device, [2, values.len()], &bounds),
+            length: values.len(),
+        })
     }
 
     fn basis(device: &Device, length: usize, index: usize, ticks: u64) -> Result<Self> {
@@ -457,64 +442,51 @@ impl DeviceVector {
             .map(|index| {
                 let lower = values[index];
                 let upper = values[self.length + index];
-                match lower.is_finite()
+                (lower.is_finite()
                     && upper.is_finite()
                     && lower >= 0.0
                     && lower <= upper
-                    && upper < u64::MAX as f32
-                {
-                    true => Ok(Interval {
+                    && upper < u64::MAX as f32)
+                    .then(|| Interval {
                         lower: lower.floor() as u64,
                         upper: upper.ceil() as u64,
-                    }),
-                    false => Err(anyhow!(
-                        "analytical result is outside the finite tick range"
-                    )),
-                }
+                    })
+                    .context("analytical result is outside the finite tick range")
             })
             .collect()
     }
 
     pub fn add(&self, device: &Device, other: &Self) -> Result<Self> {
-        match self.length == other.length {
-            false => Err(anyhow!("analytical vector dimensions disagree")),
-            true => {
-                let output = Self::empty(device, self.length);
-                let control = ControlBuffer::new(device);
-                Addition {
-                    left: &self.data,
-                    right: &other.data,
-                    output: &output.data,
-                    control: control.tensor(),
-                }
-                .launch(device);
-                control.check(device)?;
-                Ok(output)
-            }
+        (self.length == other.length)
+            .then_some(())
+            .context("analytical vector dimensions disagree")?;
+        let output = Self::empty(device, self.length);
+        let control = ControlBuffer::new(device);
+        Addition {
+            left: &self.data,
+            right: &other.data,
+            output: &output.data,
+            control: control.tensor(),
         }
+        .launch(device);
+        control.check(device)?;
+        Ok(output)
     }
 
     pub fn dot(&self, device: &Device, other: &Self, scale: u32) -> Result<Self> {
         let scale = Scale::try_from(scale)?;
-        match self.length == other.length {
-            false => Err(anyhow!("dot product requires equal dimensions")),
-            true => {
-                let output = Self::empty(device, 1);
-                let control = ControlBuffer::new(device);
-                let left = tensor::reshape(&self.data, [2, 1, self.length]);
-                let right = tensor::reshape(&other.data, [2, self.length, 1]);
-                let product = tensor::reshape(&output.data, [2, 1, 1]);
-                tensor::matmul(device, &left, &right, &product)?;
-                VectorRescaling::launch_vectorized(
-                    device,
-                    &output.data,
-                    control.tensor(),
-                    scale.units(),
-                );
-                control.check(device)?;
-                Ok(output)
-            }
-        }
+        (self.length == other.length)
+            .then_some(())
+            .context("dot product requires equal dimensions")?;
+        let output = Self::empty(device, 1);
+        let control = ControlBuffer::new(device);
+        let left = tensor::reshape(&self.data, [2, 1, self.length]);
+        let right = tensor::reshape(&other.data, [2, self.length, 1]);
+        let product = tensor::reshape(&output.data, [2, 1, 1]);
+        tensor::matmul(device, &left, &right, &product)?;
+        VectorRescaling::launch_vectorized(device, &output.data, control.tensor(), scale.units());
+        control.check(device)?;
+        Ok(output)
     }
 
     pub fn normalize(
@@ -524,26 +496,24 @@ impl DeviceVector {
         scale: u32,
     ) -> Result<Diagnostic<Self>> {
         let scale = Scale::try_from(scale)?;
-        match reference < self.length {
-            false => Err(anyhow!("normalization requires an existing reference")),
-            true => {
-                let output = Self::empty(device, self.length);
-                let control = ControlBuffer::new(device);
-                VectorNormalization::launch_elements(
-                    device,
-                    self.length,
-                    VectorNormalizationInputLaunch {
-                        input: self.data.buffer_arg(),
-                        output: output.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        length: self.length as u32,
-                        reference: reference as u32,
-                        scale: scale.get(),
-                    },
-                );
-                Ok(AnalyticStatus::reported(status(device, &control)?).flagged(output))
-            }
-        }
+        (reference < self.length)
+            .then_some(())
+            .context("normalization requires an existing reference")?;
+        let output = Self::empty(device, self.length);
+        let control = ControlBuffer::new(device);
+        VectorNormalization::launch_elements(
+            device,
+            self.length,
+            VectorNormalizationInputLaunch {
+                input: self.data.buffer_arg(),
+                output: output.data.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                length: self.length as u32,
+                reference: reference as u32,
+                scale: scale.get(),
+            },
+        );
+        Ok(AnalyticStatus::reported(status(device, &control)?).flagged(output))
     }
 }
 
@@ -660,81 +630,76 @@ impl DeviceOperator {
             && rhs.length == self.rows
             && initial.length == self.rows
             && certificate.weights.len() == self.rows;
-        match admitted {
-            false => Err(anyhow!("analytical solve dimensions are invalid")),
-            true => {
-                let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
-                let control = ControlBuffer::new(device);
-                self.certificate(device, certificate, &control)?;
-                let mut buffers = solver::IterationBuffers::new(device, initial);
-                let iterations = match self.rows {
-                    0 => 0,
-                    _ => budget.iterations,
-                };
-                (0..iterations).try_for_each(|_| {
-                    buffers.step(device, self, rhs, control.tensor())?;
-                    buffers.advance();
-                    Ok::<_, anyhow::Error>(())
-                })?;
-                buffers.step(device, self, rhs, control.tensor())?;
-                let residuals = tensor::empty(device, [self.rows]);
-                SolutionResidual::launch_elements(
-                    device,
-                    self.rows,
-                    SolutionResidualInputLaunch {
-                        product: buffers.next.buffer_arg(),
-                        estimate: buffers.current.buffer_arg(),
-                        weights: weights.buffer_arg(),
-                        output: residuals.buffer_arg(),
-                        rows: self.rows as u32,
-                    },
-                );
-                let residuals = TensorHandle::new_contiguous(
-                    [self.rows],
-                    residuals.handle,
-                    f32::elem_type_native(),
-                );
-                let norm = reduction::reduce(
-                    device,
-                    &residuals,
-                    0,
-                    ReduceOperationConfig::Max,
-                    f32::elem_type_native(),
-                )?;
-                let error = tensor::empty(device, [1]);
-                SolutionError::launch_single(
-                    device,
-                    SolutionErrorInputLaunch {
-                        norm: norm.into_arg().into_buffer_arg(),
-                        error: error.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        numerator: certificate.numerator,
-                        denominator: certificate.denominator,
-                        tolerance: budget.weighted_tolerance as f32,
-                    },
-                );
-                let output = DeviceVector::empty(device, self.rows);
-                SolutionBounds::launch_elements(
-                    device,
-                    self.rows,
-                    SolutionBoundsInputLaunch {
-                        estimate: buffers.current.buffer_arg(),
-                        weights: weights.buffer_arg(),
-                        error: error.buffer_arg(),
-                        output: output.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        rows: self.rows as u32,
-                    },
-                );
-                control.check(device)?;
-                Ok(DeviceSolution {
-                    values: output,
-                    control,
-                    error,
-                    iterations,
-                })
-            }
-        }
+        admitted
+            .then_some(())
+            .context("analytical solve dimensions are invalid")?;
+        let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
+        let control = ControlBuffer::new(device);
+        self.certificate(device, certificate, &control)?;
+        let mut buffers = solver::IterationBuffers::new(device, initial);
+        let iterations = match self.rows {
+            0 => 0,
+            _ => budget.iterations,
+        };
+        (0..iterations).try_for_each(|_| {
+            buffers.step(device, self, rhs, control.tensor())?;
+            buffers.advance();
+            Ok::<_, anyhow::Error>(())
+        })?;
+        buffers.step(device, self, rhs, control.tensor())?;
+        let residuals = tensor::empty(device, [self.rows]);
+        SolutionResidual::launch_elements(
+            device,
+            self.rows,
+            SolutionResidualInputLaunch {
+                product: buffers.next.buffer_arg(),
+                estimate: buffers.current.buffer_arg(),
+                weights: weights.buffer_arg(),
+                output: residuals.buffer_arg(),
+                rows: self.rows as u32,
+            },
+        );
+        let residuals =
+            TensorHandle::new_contiguous([self.rows], residuals.handle, f32::elem_type_native());
+        let norm = reduction::reduce(
+            device,
+            &residuals,
+            0,
+            ReduceOperationConfig::Max,
+            f32::elem_type_native(),
+        )?;
+        let error = tensor::empty(device, [1]);
+        SolutionError::launch_single(
+            device,
+            SolutionErrorInputLaunch {
+                norm: norm.into_arg().into_buffer_arg(),
+                error: error.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                numerator: certificate.numerator,
+                denominator: certificate.denominator,
+                tolerance: budget.weighted_tolerance as f32,
+            },
+        );
+        let output = DeviceVector::empty(device, self.rows);
+        SolutionBounds::launch_elements(
+            device,
+            self.rows,
+            SolutionBoundsInputLaunch {
+                estimate: buffers.current.buffer_arg(),
+                weights: weights.buffer_arg(),
+                error: error.buffer_arg(),
+                output: output.data.buffer_arg(),
+                control: control.tensor().buffer_arg(),
+                rows: self.rows as u32,
+            },
+        );
+        control.check(device)?;
+        Ok(DeviceSolution {
+            values: output,
+            control,
+            error,
+            iterations,
+        })
     }
 }
 

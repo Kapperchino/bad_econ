@@ -555,7 +555,8 @@ impl<'a> EmptySuppliers<'a> {
         let config = self.config;
         let sellers = SpatialView::new(self.spatial, config);
         let scratch = self.scratch;
-        let cells = config.spatial_side * config.spatial_side;
+        let grid = indexing::market_grid(config);
+        let cells = grid.cell_count();
         let count = self.count;
         let rotation = buyer.rotation % max(count, 1);
         for position in block * BLOCK..min((block + 1) * BLOCK, count) {
@@ -573,8 +574,7 @@ impl<'a> EmptySuppliers<'a> {
                 let mut length = count;
                 let mut cell_rotation = rotation;
                 if cells > 1 {
-                    cell =
-                        sy / config.search_radius * config.spatial_side + sx / config.search_radius;
+                    cell = grid.cell_at(sx, sy);
                     let begin = sellers.cell_start(cell);
                     length = sellers.cell_end(cell) - begin;
                     relative = member - begin;

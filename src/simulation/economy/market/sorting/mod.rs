@@ -1,4 +1,5 @@
 use super::orders::{self, ScratchRegion, scratch_slot};
+use crate::domain::{Good, Market};
 use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::lanes::{grid_cube, grid_cubes, grid_position};
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
@@ -7,7 +8,11 @@ use crate::simulation::parallel::search::{
 };
 use crate::simulation::{
     Device,
-    economy::{market::search::INPUT_BUYERS_FIELD, parameters::EconomyParameters},
+    economy::{
+        configuration::Feature,
+        market::search::INPUT_BUYERS_FIELD,
+        parameters::{Discovery, EconomyParameters},
+    },
     parallel,
     storage::{
         flags::{CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
@@ -62,16 +67,11 @@ impl Radix {
 }
 
 impl SortKeys {
-    pub fn for_market(
-        market: crate::domain::Market,
-        households: u32,
-        home_mode: crate::simulation::economy::configuration::Feature,
-    ) -> Self {
-        use crate::domain::{Good, Market};
+    pub fn for_market(market: Market, households: u32, home_mode: Feature) -> Self {
         match market {
             Market::Labor => Self::Firms { households },
             Market::Input(Good::Grain) | Market::Consumer(Good::Grain)
-                if home_mode == crate::simulation::economy::configuration::Feature::Enabled =>
+                if home_mode == Feature::Enabled =>
             {
                 Self::Actors
             }
@@ -123,6 +123,11 @@ impl SortPlan {
 }
 
 pub(in crate::simulation) const INPUT_TILE: usize = 2048;
+
+#[cube]
+pub(in crate::simulation::economy) fn preceding(slot: u32) -> usize {
+    (max(slot, 1) - 1) as usize
+}
 
 pub(in crate::simulation) fn sort_input_tile(
     device: &Device,
@@ -222,7 +227,7 @@ impl<'a> TileOrders for InputTileOrders<'a> {
         let key = keys[slot as usize];
         let peer = pair_high(key);
         let rotated = pair_low(key) + self.rotation;
-        let previous = keys[(max(slot, 1) - 1) as usize];
+        let previous = keys[preceding(slot)];
         let first = slot == 0 || pair_high(previous) != peer;
         scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
         scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] =
@@ -459,27 +464,6 @@ fn sort_radix(
     SortPlan::with_radix(parameters, keys, radix).output()
 }
 
-#[cfg(test)]
-fn encode(
-    device: &Device,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    dispatches: &CubeTensor,
-    parameters: &EconomyParameters,
-    histogram: parallel::HistogramScan,
-) {
-    encode_keys(
-        device,
-        scratch,
-        control,
-        dispatches,
-        parameters,
-        histogram,
-        SortKeys::Actors,
-        Radix::Nibble,
-    );
-}
-
 fn encode_keys(
     device: &Device,
     scratch: &CubeTensor,
@@ -493,9 +477,7 @@ fn encode_keys(
     let mut parameters = *parameters;
     let count = parameters.count as usize;
     let capacity = match (parameters.discovery, parameters.sort_count) {
-        (crate::simulation::economy::parameters::Discovery::Indexed, 1..) => {
-            parameters.sort_count as usize
-        }
+        (Discovery::Indexed, 1..) => parameters.sort_count as usize,
         _ => count,
     };
     let key_span = keys.span(parameters.count).max(1);

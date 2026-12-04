@@ -9,9 +9,9 @@ use crate::{
     arithmetic::{DrawKey, DrawPurpose, hex},
     domain::{
         Actor, ActorKind, ActorRows, BASE_FIELDS, Economy, Good, InitialTotals, Market, Population,
-        Position, ProductionMethod, ProductionSite, ResourceRegion, State, Technique, calendar,
-        cohorts, employment, enterprise, finance, food, industry, landlords, prices, railway,
-        resources, supply,
+        Position, ProductionMethod, ProductionSite, State, Technique, calendar, cohorts,
+        employment, enterprise, finance, food, industry, landlords, prices, railway, resources,
+        supply,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -138,9 +138,6 @@ impl Scenario {
     pub fn opening_totals(&self) -> &InitialTotals {
         &self.totals
     }
-    pub fn resource_regions(&self) -> &[ResourceRegion] {
-        self.resources.regions()
-    }
     pub fn has_resource(&self, good: Good, position: Position) -> bool {
         self.resources.has_resource(good, position)
     }
@@ -166,9 +163,11 @@ impl Scenario {
     }
     pub(super) fn operating_capacity(&self, state: &State, index: usize) -> u32 {
         let actor = state.actors.at(index);
-        match enterprise::EnterpriseModel::at(state, index).is_merchant() {
-            true => actor.capacity,
-            false => self.geographic_capacity(&actor),
+        match enterprise::EnterpriseModel::at(state, index) {
+            enterprise::EnterpriseModel::Distributor | enterprise::EnterpriseModel::Store => {
+                actor.capacity
+            }
+            enterprise::EnterpriseModel::Producer => self.geographic_capacity(&actor),
         }
     }
     pub(crate) fn demographic_records(&self) -> DemographicRecords {
@@ -316,22 +315,24 @@ impl Scenario {
             {
                 Err(anyhow!("steam milling requires a medium or large mill"))
             }
-            Some(method) => match self.config.research.as_ref().is_some_and(|research| {
-                research
-                    .labs
-                    .iter()
-                    .any(|lab| lab.owner == actor.identity && lab.methods.contains(&method))
-            }) {
-                true => Ok(food::upgraded_recipe(&self.config, method, good, technique)),
-                false => Err(anyhow!("production method is not configured for this firm")),
-            },
+            Some(method) => self
+                .config
+                .research
+                .as_ref()
+                .is_some_and(|research| {
+                    research
+                        .labs
+                        .iter()
+                        .any(|lab| lab.owner == actor.identity && lab.methods.contains(&method))
+                })
+                .then(|| food::upgraded_recipe(&self.config, method, good, technique))
+                .context("production method is not configured for this firm"),
         }
     }
     pub(super) fn actor(&self, index: usize) -> Actor {
-        match self.initial_actors.get(index) {
-            Some(actor) => actor,
-            None => self.generate_actor(index),
-        }
+        self.initial_actors
+            .get(index)
+            .unwrap_or_else(|| self.generate_actor(index))
     }
     fn generate_actor(&self, row: usize) -> Actor {
         let mut actor = self.source_actor(self.source(row));

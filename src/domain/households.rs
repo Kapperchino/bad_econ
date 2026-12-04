@@ -1,6 +1,6 @@
 use super::PerMille;
 use crate::arithmetic::{DrawKey, DrawPurpose};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,11 +42,8 @@ pub struct HouseholdPolicy {
 
 impl HouseholdPolicy {
     pub fn new(policy: Self, reserved_minutes: u32) -> Result<Self> {
-        match policy.rest_minutes <= reserved_minutes {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "household coefficients must lie in 0..=1000 and rest must fit reserved time"
-            )),
-        }
+        (policy.rest_minutes <= reserved_minutes)
+            .then_some(policy)
+            .context("household coefficients must lie in 0..=1000 and rest must fit reserved time")
     }
 }

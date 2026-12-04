@@ -4,7 +4,7 @@ use crate::domain::{
     PerMille, Population, RentPolicy, ResourceMap, bargaining, company, demography, enterprise,
     finance, food, property, railway, research, supply,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
@@ -214,17 +214,18 @@ impl ScenarioConfig {
             config.delivery_penalty <= 10_000,
             (1..=1_048_576).contains(&config.batch_size),
         ];
-        match bounds.into_iter().all(std::convert::identity) {
-            true => Ok(config),
-            false => Err(anyhow!("scenario parameter outside DeterministicV1 bounds")),
-        }
+        bounds
+            .into_iter()
+            .all(std::convert::identity)
+            .then_some(config)
+            .context("scenario parameter outside DeterministicV1 bounds")
     }
 
     pub(super) fn baseline(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
-        match (1..=1_000_000_000).contains(&households) {
-            true => (),
-            false => Err(anyhow!("scenario parameter outside DeterministicV1 bounds"))?,
-        }
+        (1..=1_000_000_000)
+            .contains(&households)
+            .then_some(())
+            .context("scenario parameter outside DeterministicV1 bounds")?;
         let firms = (households / 100).clamp(3, 20_000);
         let map_size = match households {
             0..=10_000 => 1000,

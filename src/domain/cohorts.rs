@@ -122,10 +122,7 @@ impl CohortRows {
                     && plan.settlement.worker(source as usize).is_none()
             }
         };
-        let role = match farmer {
-            true => Role::Farmer,
-            false => Role::Worker,
-        };
+        let role = if farmer { Role::Farmer } else { Role::Worker };
         let limit = match role {
             Role::Farmer => plan.sizes.farmers,
             Role::Worker => plan.sizes.workers,
@@ -151,9 +148,10 @@ impl CohortRows {
             },
             employer: scenario.initial_employment().employer(source as usize),
         };
-        let row = match rental_site || plan.individuals.contains(&actor.identity) || weight > 1 {
-            true => self.rows.len(),
-            false => *self.open.entry(key).or_insert(self.rows.len()),
+        let row = if rental_site || plan.individuals.contains(&actor.identity) || weight > 1 {
+            self.rows.len()
+        } else {
+            *self.open.entry(key).or_insert(self.rows.len())
         };
         if row == self.rows.len() {
             self.rows.push(Cohort {
@@ -204,9 +202,10 @@ impl CohortRows {
             .try_fold(self, |rows, group| {
                 rows.insert(plan, group.first, group.count)
             })?;
-        match span.stop < span.population {
-            true => grouped.insert(plan, span.stop, 1),
-            false => Ok(grouped),
+        if span.stop < span.population {
+            grouped.insert(plan, span.stop, 1)
+        } else {
+            Ok(grouped)
         }
     }
 }
@@ -222,10 +221,9 @@ impl CohortLayout {
     pub fn new(scenario: &Scenario) -> Result<Self> {
         let config = scenario.config();
         let sizes = config.cohort_sizes;
-        match sizes.workers.get().max(sizes.farmers.get()) <= 16_384 {
-            true => (),
-            false => Err(anyhow!("cohort sizes must be in 1..=16384"))?,
-        }
+        (sizes.workers.get().max(sizes.farmers.get()) <= 16_384)
+            .then_some(())
+            .context("cohort sizes must be in 1..=16384")?;
         let count = config.population_size();
         let sites = (count..count + config.firms)
             .map(|firm| scenario.source_actor(firm as usize))
@@ -285,9 +283,10 @@ impl CohortLayout {
                 .collect::<BTreeSet<_>>()
         });
         let settlement = InitialSettlement::new(config);
-        let index = match config.population.is_some() || !config.demography.people.is_empty() {
-            true => MemberIndex::Recorded,
-            false => MemberIndex::Searched,
+        let index = if config.population.is_some() || !config.demography.people.is_empty() {
+            MemberIndex::Recorded
+        } else {
+            MemberIndex::Searched
         };
         let grant_ids: BTreeSet<_> = config
             .land_access
@@ -309,12 +308,11 @@ impl CohortLayout {
         let minimum_rows = u64::from(farmers.div_ceil(sizes.farmers.get()))
             + u64::from((count - farmers.min(count)).div_ceil(sizes.workers.get()))
             + u64::from(config.firms);
-        match minimum_rows * stride as u64 > u64::from(u32::MAX) {
-            true => Err(anyhow!(
-                "population exceeds GPU address space at these cohort sizes; increase worker and farmer cohort sizes"
-            ))?,
-            false => (),
-        }
+        (minimum_rows * stride as u64 <= u64::from(u32::MAX))
+            .then_some(())
+            .context(
+                "population exceeds GPU address space at these cohort sizes; increase worker and farmer cohort sizes",
+            )?;
         let plan = CohortPlan {
             scenario,
             sizes,
@@ -518,14 +516,10 @@ struct WorkerRun {
 }
 
 fn last_matching(low: u32, high: u32, matches: &impl Fn(u32) -> bool) -> u32 {
-    match low < high {
-        false => low,
-        true => {
-            let middle = (low + high).div_ceil(2);
-            match matches(middle) {
-                true => last_matching(middle, high, matches),
-                false => last_matching(low, middle - 1, matches),
-            }
-        }
+    let middle = (low < high).then(|| (low + high).div_ceil(2));
+    match middle.map(|middle| (middle, matches(middle))) {
+        None => low,
+        Some((middle, true)) => last_matching(middle, high, matches),
+        Some((middle, false)) => last_matching(low, middle - 1, matches),
     }
 }

@@ -73,12 +73,6 @@ pub(super) enum BreadCount {
     Unindexed = 2,
 }
 
-impl BreadCount {
-    pub(super) const fn row(self) -> u32 {
-        self as u32
-    }
-}
-
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum InputColumn {

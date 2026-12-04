@@ -639,12 +639,11 @@ fn verify(
                             (current - crosshair_left).abs() <= 12.0,
                             "crosshair stays near the cursor during playback"
                         );
-                        match display.snapshot.day.saturating_sub(start_day) >= 2 {
-                            true => {
-                                verification.click = VerificationClick::Move(UiAction::ToggleRun);
-                                VerificationState::AwaitOverviewPause
-                            }
-                            false => verification.state,
+                        if display.snapshot.day.saturating_sub(start_day) >= 2 {
+                            verification.click = VerificationClick::Move(UiAction::ToggleRun);
+                            VerificationState::AwaitOverviewPause
+                        } else {
+                            verification.state
                         }
                     }
                     VerificationState::AwaitOverviewPause
@@ -690,9 +689,10 @@ fn verify(
                         presentation.assert_grid(chart.spec().menu);
                         let first = chart.spec().menu.charts()[0];
                         verification.click = VerificationClick::Move(UiAction::Chart(first));
-                        match first == chart {
-                            true => VerificationState::AwaitChart(chart),
-                            false => VerificationState::AwaitCategoryChart(chart),
+                        if first == chart {
+                            VerificationState::AwaitChart(chart)
+                        } else {
+                            VerificationState::AwaitCategoryChart(chart)
                         }
                     }
                     VerificationState::AwaitCategoryChart(chart)
@@ -931,15 +931,16 @@ fn capture_verified_frame(
         _ => {
             let next = chart.next();
             let menu = next.spec().menu;
-            (verification.click, verification.state) = match menu == chart.spec().menu {
-                true => (
+            (verification.click, verification.state) = if menu == chart.spec().menu {
+                (
                     VerificationClick::Move(UiAction::Chart(next)),
                     VerificationState::AwaitChart(next),
-                ),
-                false => (
+                )
+            } else {
+                (
                     VerificationClick::Move(UiAction::Menu(menu)),
                     VerificationState::AwaitMenu(next),
-                ),
+                )
             };
         }
     }
@@ -1027,12 +1028,10 @@ fn save_verified_frame(image: &Image, label: &str) -> Result<std::path::PathBuf>
     let pixels =
         Context::context(image.clone().try_into_dynamic(), "read rendered frame")?.into_rgb8();
     let first = Context::context(pixels.pixels().next(), "empty rendered frame")?;
-    match pixels.pixels().any(|pixel| pixel != first) {
-        true => Ok(()),
-        false => Err(anyhow::anyhow!(
-            "rendered frame contains only a flat color: {first:?}"
-        )),
-    }?;
+    Context::with_context(
+        pixels.pixels().any(|pixel| pixel != first).then_some(()),
+        || format!("rendered frame contains only a flat color: {first:?}"),
+    )?;
     let path = std::env::temp_dir().join(format!("bad-econ-viewer-{label}.ppm"));
     let mut file = std::fs::File::create(&path)?;
     write!(file, "P6\n{} {}\n255\n", pixels.width(), pixels.height())?;

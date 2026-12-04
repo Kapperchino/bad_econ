@@ -1,5 +1,8 @@
+use super::batch::{BatchAction, Batches};
+use super::submission::MarketBuyers;
 use super::{
-    FreightActivity, FreightExecution, MarketReplay, MatchingState, ProvisionMarket, Provisioning,
+    CheckoutQueue, FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketRound,
+    MatchingState, ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
 use crate::runtime::ProfileChannel;
@@ -7,11 +10,15 @@ use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::staple_households::HouseholdMarketOpen,
+        market::{
+            search::exchange::{self, SellerRecovery},
+            staple_households::HouseholdMarketOpen,
+        },
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
-    gpu::control::ControlWords,
+    gpu::{control::ControlWords, tensor::word_slice},
+    runtime::lifecycle::StapleCapacityDemand,
     settlement,
     storage::flags::{CONTROL_WORDS, FAULT_WORD, FaultFlags},
 };
@@ -58,10 +65,7 @@ impl ProvisionMarket {
                 &simulation.market.work.proposals,
             );
             #[cfg(test)]
-            if !matches!(
-                simulation.modes.market_execution,
-                super::MarketExecution::Grouped
-            ) {
+            if !matches!(simulation.modes.market_execution, MarketExecution::Grouped) {
                 simulation.fault_check()?;
             }
         }
@@ -108,15 +112,15 @@ impl ProvisionMarket {
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
-        if let (Provisioning::Standard, super::MarketExecution::Grouped) =
+        if let (Provisioning::Standard, MarketExecution::Grouped) =
             (self.provisioning, simulation.modes.market_execution)
         {
-            let recovery = economy::market::search::exchange::SellerRecovery::for_market(
+            let recovery = SellerRecovery::for_market(
                 simulation.economy.config.commercial_networks,
                 market,
                 rounds,
             );
-            let measure = recovery == economy::market::search::exchange::SellerRecovery::Collect
+            let measure = recovery == SellerRecovery::Collect
                 && simulation.profiling(ProfileChannel::Recovery);
             let buyers = recovery.prepare(simulation)?;
             let start = measure.then(std::time::Instant::now);
@@ -127,7 +131,7 @@ impl ProvisionMarket {
                     Phase::ProvisionPurchase,
                     trace,
                     evidence,
-                    super::submission::MarketBuyers::SellerRetries(buyers),
+                    MarketBuyers::SellerRetries(buyers),
                 )?;
             }
             if let Some(start) = start {
@@ -154,11 +158,7 @@ impl Simulation {
     fn clear_staple_observations(&self) {
         use economy::market::staple_feedback::fixed_words;
         let actors = self.economy.config.actors as usize;
-        let reset = crate::simulation::gpu::tensor::word_slice(
-            &self.market.work.feedback,
-            fixed_words(actors),
-            actors + 1,
-        );
+        let reset = word_slice(&self.market.work.feedback, fixed_words(actors), actors + 1);
         self.device.clear(&reset);
     }
 
@@ -211,7 +211,7 @@ impl Simulation {
     fn continue_checkout(
         &mut self,
         capacity: usize,
-        queue: super::CheckoutQueue,
+        queue: CheckoutQueue,
     ) -> Result<MatchingState> {
         use crate::simulation::{
             economy::{
@@ -221,7 +221,7 @@ impl Simulation {
             },
             runtime::profiling::MarketProfile,
         };
-        let mut round = super::MarketRound::new(
+        let mut round = MarketRound::new(
             self,
             Market::Household,
             Phase::ProvisionPurchase,
@@ -240,7 +240,7 @@ impl Simulation {
                 .settlement_rotation;
             self.clock.matching_round += 1;
         }
-        let table = crate::simulation::gpu::tensor::word_slice(
+        let table = word_slice(
             &self.economy.config.market_table,
             CHECKOUT_CLOCK_START,
             CheckoutClock::WORDS,
@@ -265,9 +265,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         use crate::simulation::runtime::profiling::commercial_stage;
-        commercial_stage(self, "DailyBrokerAccounts", || {
-            economy::market::search::exchange::begin_day(self)
-        });
+        commercial_stage(self, "DailyBrokerAccounts", || exchange::begin_day(self));
         commercial_stage(self, "FreightQuotes", || self.refresh_freight_quotes());
         commercial_stage(self, "WholesaleQuotes", || {
             economy::market::search::wholesale::publish(self.gpu())
@@ -301,7 +299,7 @@ impl Simulation {
             .config
             .railway
             .replace_route_availability(availability);
-        let batches = super::batch::Batches::plan(self, trace);
+        let batches = Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
             .filter(|request| match (request.market, request.provisioning) {
@@ -310,11 +308,9 @@ impl Simulation {
                 _ => true,
             })
             .try_for_each(|request| match batches.action(request.market) {
-                super::batch::BatchAction::Clear(batch) => {
-                    batch.clear(self, trace, request.provisioning)
-                }
-                super::batch::BatchAction::Skip => Ok(()),
-                super::batch::BatchAction::Market => request.clear(self, trace, evidence),
+                BatchAction::Clear(batch) => batch.clear(self, trace, request.provisioning),
+                BatchAction::Skip => Ok(()),
+                BatchAction::Market => request.clear(self, trace, evidence),
             });
         self.modes.provisioning = Provisioning::Standard;
         if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
@@ -349,22 +345,17 @@ impl Simulation {
         let capacity = faults.contains(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
         faults.remove(FaultFlags::STAPLE_OBSERVATION_CAPACITY);
         faults.into_result()?;
-        match capacity {
-            true => Err::<(), anyhow::Error>(
-                crate::simulation::runtime::lifecycle::StapleCapacityDemand.into(),
-            ),
-            false => Ok(()),
-        }?;
+        (!capacity).then_some(()).ok_or(StapleCapacityDemand)?;
         self.modes.market_replay = MarketReplay::Reusable;
         Ok(())
     }
     fn measure_freight_activity(&mut self) -> Result<FreightActivity> {
-        match self.scenario.config().railway.companies.len() {
-            0 => Ok(FreightActivity::Dormant),
-            _ => Ok(FreightActivity::observed(
+        Ok(match self.scenario.config().railway.companies.len() {
+            0 => FreightActivity::Dormant,
+            _ => FreightActivity::observed(
                 self.economy.config.railway.operating_counts(&self.device)?,
-            )),
-        }
+            ),
+        })
     }
 }
 
@@ -372,16 +363,33 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::domain::{
-        Experiment, Field, RetailAccount, Scenario,
-        enterprise::{EnterpriseModel, EnterpriseState},
+        Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position, RetailAccount,
+        Scenario, ScenarioConfig, State, Technique,
+        commerce::*,
+        enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
+    };
+    use crate::simulation::{
+        CopyDirection, encode, gpu::tensor::state_values, storage::layout::TICK_WORDS,
     };
 
-    #[test]
-    fn brokered_input_pays_commission_and_records_the_direct_trade_on_gpu() -> Result<()> {
-        use crate::domain::{
-            FirmSeed, HouseholdSeed, Population, Position, Technique, commerce::*,
-            enterprise::CommercialNetworks,
-        };
+    const SITE: Position = Position { x: 500, y: 500 };
+
+    pub(super) fn upload(simulation: &Simulation, state: &State) {
+        let words = encode(&state_values(
+            &state.values,
+            state.actors.len(),
+            simulation.economy.config.state_stride as usize,
+        ));
+        simulation
+            .device
+            .write(&simulation.economy.state, bytemuck::cast_slice(&words));
+    }
+
+    fn brokered_config(
+        goods: &[Good],
+        at: impl Fn(usize) -> Position,
+        distributors: &[u64],
+    ) -> Result<ScenarioConfig> {
         let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
             .config()
             .clone();
@@ -389,18 +397,19 @@ mod tests {
         config.population = Some(Population {
             households: vec![HouseholdSeed {
                 identity: 1,
-                position: Position { x: 500, y: 500 },
+                position: SITE,
                 cash: 1000,
                 inventories: [0; Good::COUNT],
                 fatigue: 0,
             }],
-            firms: [(2, Good::Tools), (3, Good::Tools), (4, Good::Cloth)]
-                .into_iter()
-                .map(|(identity, good)| FirmSeed {
-                    identity,
+            firms: goods
+                .iter()
+                .enumerate()
+                .map(|(slot, &good)| FirmSeed {
+                    identity: slot as u64 + 2,
                     good,
                     owner: 1,
-                    position: Position { x: 500, y: 500 },
+                    position: at(slot),
                     cash: 10000,
                     inventories: [0; Good::COUNT],
                     capacity: 1,
@@ -410,77 +419,80 @@ mod tests {
                 })
                 .collect(),
         });
-        config.distributors = [3]
-            .into_iter()
-            .map(|firm| crate::domain::enterprise::MerchantSite {
+        config.distributors = distributors
+            .iter()
+            .map(|&firm| MerchantSite {
                 firm,
                 good: Good::Tools,
                 handling_minutes: 60,
                 units_per_shift: 1,
                 reserve_days: 3,
-                margin_per_mille: crate::domain::PerMille::literal(100),
+                margin_per_mille: PerMille::literal(100),
             })
             .collect();
-        let scenario = Scenario::new(config)?;
-        let seller = scenario.index_of(2).unwrap();
-        let broker = scenario.index_of(3).unwrap();
-        let buyer = scenario.index_of(4).unwrap();
-        let mut initial = scenario.initial()?;
-        let count = initial.actors.len();
-        for firm in [seller, broker, buyer] {
-            initial.set(
-                Field::EnterpriseStatus,
-                firm,
-                EnterpriseState::Operating as u64,
-            );
-            initial.set(Field::FirstInput, firm, 0);
-            initial.set(Field::SecondInput, firm, 0);
-        }
-        initial.set(Field::FirstInput, buyer, Good::Tools as u64);
-        initial.set(Field::Tools, seller, 200);
-        initial.set(
-            Field::EnterpriseModel,
-            broker,
-            EnterpriseModel::Distributor as u64,
-        );
-        initial.set(Field::RetailOpen, broker, 100);
-        initial.set(Field::Cash, broker, 0);
-        initial.commercial_history =
-            vec![0; (count - scenario.population_rows()) * PORTFOLIO_WORDS];
-        let slot = (broker - scenario.population_rows()) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
-        initial.commercial_history[slot..slot + RELATIONSHIP_WORDS].copy_from_slice(&[
-            Good::Tools as u32,
-            seller as u32,
+        Ok(config)
+    }
+
+    fn relate(history: &mut [u32], row: usize, good: u32, counterparty: usize) {
+        let at = row + PORTFOLIO_HEADER;
+        history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+            good,
+            counterparty as u32,
             0,
             100,
             0,
             0,
             0,
         ]);
-        let device = crate::simulation::tests::device(64)?;
-        let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-        device.write(
+    }
+
+    fn trade(scenario: &Scenario, initial: &State, day: u64) -> Result<State> {
+        let mut simulation =
+            Simulation::new(scenario.clone(), crate::simulation::tests::device(64)?)?;
+        simulation.device.write(
             &simulation
                 .economy
                 .config
-                .portfolio_buffer(crate::simulation::CopyDirection::Save)
+                .portfolio_buffer(CopyDirection::Save)
                 .unwrap(),
             &initial.commercial_history,
         );
-        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-            &initial.values,
-            count,
-            simulation.economy.config.state_stride as usize,
-        ));
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
-        simulation.clock.day = 31 - buyer as u64;
+        upload(&simulation, initial);
+        simulation.clock.day = day;
         simulation.device_market(
             Market::Input(Good::Tools),
             Phase::ProvisionPurchase,
             Trace::Discard,
             &mut PhaseEvidence::default(),
         )?;
-        let state = simulation.download()?;
+        simulation.download()
+    }
+
+    #[test]
+    fn brokered_input_pays_commission_and_records_the_direct_trade_on_gpu() -> Result<()> {
+        let goods = [Good::Tools, Good::Tools, Good::Cloth];
+        let scenario = Scenario::new(brokered_config(&goods, |_| SITE, &[3])?)?;
+        let seller = scenario.index_of(2).unwrap();
+        let broker = scenario.index_of(3).unwrap();
+        let buyer = scenario.index_of(4).unwrap();
+        let mut initial = scenario.initial()?;
+        let count = initial.actors.len();
+        for firm in [seller, broker, buyer] {
+            initial.set_code(firm, EnterpriseState::Operating);
+            initial.set(Field::FirstInput, firm, 0);
+            initial.set(Field::SecondInput, firm, 0);
+        }
+        initial.set(Field::FirstInput, buyer, Good::Tools as u64);
+        initial.set(Field::Tools, seller, 200);
+        initial.set_code(broker, EnterpriseModel::Distributor);
+        initial.set(Field::RetailOpen, broker, 100);
+        initial.set(Field::Cash, broker, 0);
+        initial.commercial_history =
+            vec![0; (count - scenario.population_rows()) * PORTFOLIO_WORDS];
+        let row = (broker - scenario.population_rows()) * PORTFOLIO_WORDS;
+        let tools = Good::Tools as u32;
+        relate(&mut initial.commercial_history, row, tools, seller);
+        let state = trade(&scenario, &initial, 31 - buyer as u64)?;
         let activity = state.brokerage(&scenario, broker).unwrap();
         assert!(activity.units > 0);
         assert_eq!(activity.commission, 2 * activity.units);
@@ -505,64 +517,22 @@ mod tests {
 
     #[test]
     fn remote_members_share_capacity_and_pay_multiple_referrers_on_gpu() -> Result<()> {
-        use crate::domain::{
-            FirmSeed, HouseholdSeed, Population, Position, Technique, commerce::*,
-            enterprise::CommercialNetworks,
+        let goods = [
+            Good::Tools,
+            Good::Tools,
+            Good::Cloth,
+            Good::Tools,
+            Good::Cloth,
+            Good::Tools,
+        ];
+        let at = |slot| match slot {
+            1 => Position { x: 150, y: 150 },
+            5 => Position { x: 850, y: 850 },
+            _ => SITE,
         };
-        let mut config = Scenario::baseline(1, 42, Experiment::Baseline)?
-            .config()
-            .clone();
-        config.commercial_networks = CommercialNetworks::Enabled;
+        let mut config = brokered_config(&goods, at, &[3, 5, 7])?;
         config.firms = 6;
         config.wage = 1;
-        let site = Position { x: 500, y: 500 };
-        config.population = Some(Population {
-            households: vec![HouseholdSeed {
-                identity: 1,
-                position: site,
-                cash: 1000,
-                inventories: [0; Good::COUNT],
-                fatigue: 0,
-            }],
-            firms: [
-                Good::Tools,
-                Good::Tools,
-                Good::Cloth,
-                Good::Tools,
-                Good::Cloth,
-                Good::Tools,
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(slot, good)| FirmSeed {
-                identity: slot as u64 + 2,
-                good,
-                owner: 1,
-                position: match slot {
-                    1 => Position { x: 150, y: 150 },
-                    5 => Position { x: 850, y: 850 },
-                    _ => site,
-                },
-                cash: 10000,
-                inventories: [0; Good::COUNT],
-                capacity: 1,
-                technique: Technique::new(60, 1, 10).expect("valid recipe"),
-                wage: 1,
-                price: 80,
-            })
-            .collect(),
-        });
-        config.distributors = [3, 5, 7]
-            .into_iter()
-            .map(|firm| crate::domain::enterprise::MerchantSite {
-                firm,
-                good: Good::Tools,
-                handling_minutes: 60,
-                units_per_shift: 1,
-                reserve_days: 3,
-                margin_per_mille: crate::domain::PerMille::literal(100),
-            })
-            .collect();
         let scenario = Scenario::new(config)?;
         let seller = scenario.index_of(2).unwrap();
         let broker = scenario.index_of(3).unwrap();
@@ -572,11 +542,7 @@ mod tests {
         let mut initial = scenario.initial()?;
         let actors = initial.actors.len();
         for firm in scenario.population_rows()..actors {
-            initial.set(
-                Field::EnterpriseStatus,
-                firm,
-                EnterpriseState::Operating as u64,
-            );
+            initial.set_code(firm, EnterpriseState::Operating);
             initial.set(Field::FirstInput, firm, 0);
             initial.set(Field::SecondInput, firm, 0);
         }
@@ -586,62 +552,26 @@ mod tests {
         }
         initial.set(Field::Tools, seller, 200);
         for venue in [broker, relay, parent] {
-            initial.set(
-                Field::EnterpriseModel,
-                venue,
-                EnterpriseModel::Distributor as u64,
-            );
+            initial.set_code(venue, EnterpriseModel::Distributor);
             initial.set(Field::Cash, venue, 0);
             initial.set(Field::RetailOpen, venue, 100);
         }
         initial.set(Field::RetailOpen, broker, 21);
         initial.commercial_history =
             vec![0; (actors - scenario.population_rows()) * PORTFOLIO_WORDS];
-        let trade = Good::Tools as u32;
+        let trade_good = Good::Tools as u32;
         for (buyer, counterparty, good) in [
-            (parent, seller, trade),
-            (relay, parent, trade + Good::COUNT as u32),
-            (broker, relay, trade + Good::COUNT as u32),
-            (buyers[0], broker, trade + Good::COUNT as u32),
-            (buyers[1], broker, trade + Good::COUNT as u32),
+            (parent, seller, trade_good),
+            (relay, parent, trade_good + Good::COUNT as u32),
+            (broker, relay, trade_good + Good::COUNT as u32),
+            (buyers[0], broker, trade_good + Good::COUNT as u32),
+            (buyers[1], broker, trade_good + Good::COUNT as u32),
         ] {
             let row = (buyer - scenario.population_rows()) * PORTFOLIO_WORDS;
-            let at = row + PORTFOLIO_HEADER;
-            initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
-                good,
-                counterparty as u32,
-                0,
-                100,
-                0,
-                0,
-                0,
-            ]);
+            relate(&mut initial.commercial_history, row, good, counterparty);
             initial.commercial_history[row] = 41;
         }
-        let device = crate::simulation::tests::device(64)?;
-        let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-        device.write(
-            &simulation
-                .economy
-                .config
-                .portfolio_buffer(crate::simulation::CopyDirection::Save)
-                .unwrap(),
-            &initial.commercial_history,
-        );
-        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-            &initial.values,
-            actors,
-            simulation.economy.config.state_stride as usize,
-        ));
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
-        simulation.clock.day = 2;
-        simulation.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            Trace::Discard,
-            &mut PhaseEvidence::default(),
-        )?;
-        let state = simulation.download()?;
+        let state = trade(&scenario, &initial, 2)?;
         let local = state.brokerage(&scenario, broker).unwrap();
         let middle = state.brokerage(&scenario, relay).unwrap();
         let upstream = state.brokerage(&scenario, parent).unwrap();
@@ -714,12 +644,8 @@ mod tests {
                 );
             } else {
                 let price = 2 + (actor % 23) as u64;
-                initial.set(Field::EnterpriseModel, actor, EnterpriseModel::Store as u64);
-                initial.set(
-                    Field::EnterpriseStatus,
-                    actor,
-                    EnterpriseState::Operating as u64,
-                );
+                initial.set_code(actor, EnterpriseModel::Store);
+                initial.set_code(actor, EnterpriseState::Operating);
                 initial.set(Field::RetailOpen, actor, 20);
                 initial.set(Field::Sales, actor, 0);
                 initial.set(Field::Price, actor, price);
@@ -727,20 +653,15 @@ mod tests {
                 initial.set(Field::Flour, actor, actor as u64 % 7);
                 initial.set(Field::Grain, actor, 5);
                 for good in [Good::Bread, Good::Flour, Good::Grain] {
-                    initial.values[(retail + good as usize - 1) * actors + actor] = price;
+                    initial.values[(retail + good.index()) * actors + actor] = price;
                 }
             }
         }
         let device = crate::simulation::tests::device(64)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut reference = Simulation::new(scenario, device.clone())?;
-        let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-            &initial.values,
-            actors,
-            actual.economy.config.state_stride as usize,
-        ));
         for simulation in [&actual, &reference] {
-            device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
+            upload(simulation, &initial);
         }
         for market in [
             Market::Household,
@@ -777,12 +698,12 @@ mod tests {
                 device.read_range(
                     &actual.market.work.feedback,
                     CONTROL_WORDS,
-                    actors * crate::simulation::storage::layout::TICK_WORDS
+                    actors * TICK_WORDS
                 )?,
                 device.read_range(
                     &reference.market.work.feedback,
                     CONTROL_WORDS,
-                    actors * crate::simulation::storage::layout::TICK_WORDS
+                    actors * TICK_WORDS
                 )?
             );
             if market == Market::Input(Good::Flour) {
@@ -815,17 +736,14 @@ mod seller_feedback_canary {
     use super::*;
     use crate::{
         domain::{
-            Experiment, Field, FirmSeed, HouseholdSeed, Population, Position, RetailAccount,
-            Scenario, Technique,
+            Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position,
+            RetailAccount, Scenario, ScenarioConfig, State, StateColumn, Technique,
             enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
         },
         simulation::{
             Device,
-            market::{CheckoutQueue, MatchingState},
-            storage::{
-                flags::CONTROL_WORDS,
-                layout::{ProposalLayout, TICK_WORDS},
-            },
+            capabilities::Backend,
+            storage::layout::{ProposalLayout, TICK_WORDS},
         },
     };
 
@@ -849,100 +767,125 @@ mod seller_feedback_canary {
             }
         }
 
-        fn shelves(self) -> [(u32, u64); 3] {
+        fn shelves(self) -> [Shelf; 3] {
             match self {
                 Self::AlternateStore => [(10, 5), (11, 24), (1001, 24)],
                 Self::NamedEmpty => [(10, 5), (1000, 24), (1001, 24)],
                 Self::TwoShortfalls => [(10, 9), (11, 2), (12, 24)],
             }
+            .map(|(price, stock)| Shelf { price, stock })
+        }
+    }
+
+    pub(super) struct Shelf {
+        pub(super) price: u32,
+        pub(super) stock: u64,
+    }
+
+    pub(super) struct BreadStores {
+        pub(super) shelves: [Shelf; 3],
+        pub(super) funded: usize,
+        pub(super) rationed: usize,
+        pub(super) ration: u64,
+    }
+
+    impl BreadStores {
+        pub(super) fn open(
+            self,
+            device: &Device,
+            configure: impl FnOnce(&mut ScenarioConfig),
+            prepare: impl FnOnce(&mut State),
+        ) -> Result<Simulation> {
+            let mut config = Scenario::industrial(HOUSEHOLDS as u32, 42, Experiment::Baseline)?
+                .config()
+                .clone();
+            config.coverage = 1;
+            config.firms = 3;
+            config.search_radius = config.map_size;
+            config.commercial_networks = CommercialNetworks::Disabled;
+            config.rent = None;
+            config.research = None;
+            config.railway = Default::default();
+            config.distributors.clear();
+            configure(&mut config);
+            let position = Position { x: 500, y: 500 };
+            config.stores = (FIRST_STORE..=THIRD_STORE)
+                .map(|row| MerchantSite {
+                    firm: row as u64 + 1,
+                    good: Good::Bread,
+                    handling_minutes: 1,
+                    units_per_shift: 24,
+                    reserve_days: 1,
+                    margin_per_mille: PerMille::literal(250),
+                })
+                .collect();
+            config.population = Some(Population {
+                households: (0..HOUSEHOLDS)
+                    .map(|row| HouseholdSeed {
+                        identity: row as u64 + 1,
+                        position,
+                        cash: if row < self.funded { 100 } else { 0 },
+                        inventories: [0; Good::COUNT],
+                        fatigue: 0,
+                    })
+                    .collect(),
+                firms: self
+                    .shelves
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, shelf)| FirmSeed {
+                        identity: (FIRST_STORE + index + 1) as u64,
+                        owner: 1,
+                        position,
+                        good: Good::Bread,
+                        cash: 1000,
+                        inventories: Good::food([0, 0, shelf.stock]),
+                        capacity: 1,
+                        technique: Technique::new(1, 1, 2).expect("valid bread recipe"),
+                        wage: 1,
+                        price: shelf.price,
+                    })
+                    .collect(),
+            });
+            let scenario = Scenario::new(config)?;
+            let mut state = scenario.initial()?;
+            for buyer in 0..HOUSEHOLDS {
+                let ration = u64::from(buyer < self.rationed) * self.ration;
+                state.set(Field::FoodNeed, buyer, ration);
+                state.set(Field::NutritionNeed, buyer, ration);
+                state.set(Field::LandPlots, buyer, 0);
+            }
+            prepare(&mut state);
+            for seller in FIRST_STORE..=THIRD_STORE {
+                state.set_code(seller, EnterpriseState::Operating);
+                state.set(Field::RetailOpen, seller, 24);
+            }
+            let mut simulation = Simulation::new(scenario, device.clone())?;
+            super::tests::upload(&simulation, &state);
+            simulation.modes.provisioning = Provisioning::Choice;
+            Ok(simulation)
         }
     }
 
     fn fixture(device: &Device, case: Case) -> Result<Simulation> {
-        let mut config = Scenario::industrial(HOUSEHOLDS as u32, 42, Experiment::Baseline)?
-            .config()
-            .clone();
-        config.coverage = 1;
-        config.firms = 3;
-        config.search_radius = config.map_size;
-        config.commercial_networks = CommercialNetworks::Disabled;
-        config.rent = None;
-        config.research = None;
-        config.railway = Default::default();
-        config.distributors.clear();
-        let position = Position { x: 500, y: 500 };
-        config.stores = (FIRST_STORE..=THIRD_STORE)
-            .map(|row| MerchantSite {
-                firm: row as u64 + 1,
-                good: Good::Bread,
-                handling_minutes: 1,
-                units_per_shift: 24,
-                reserve_days: 1,
-                margin_per_mille: crate::domain::PerMille::literal(250),
-            })
-            .collect();
-        config.population = Some(Population {
-            households: (0..HOUSEHOLDS)
-                .map(|row| HouseholdSeed {
-                    identity: row as u64 + 1,
-                    position,
-                    cash: if row < 2 { 100 } else { 0 },
-                    inventories: [0; Good::COUNT],
-                    fatigue: 0,
-                })
-                .collect(),
-            firms: case
-                .shelves()
-                .into_iter()
-                .enumerate()
-                .map(|(index, (price, stock))| FirmSeed {
-                    identity: (FIRST_STORE + index + 1) as u64,
-                    owner: 1,
-                    position,
-                    good: Good::Bread,
-                    cash: 1000,
-                    inventories: Good::food([0, 0, stock]),
-                    capacity: 1,
-                    technique: Technique::new(1, 1, 2).expect("valid bread recipe"),
-                    wage: 1,
-                    price,
-                })
-                .collect(),
-        });
-        let scenario = Scenario::new(config)?;
-        let mut state = scenario.initial()?;
-        for buyer in 0..HOUSEHOLDS {
-            let ration = if buyer < 3 { case.ration() } else { 0 };
-            state.set(Field::FoodNeed, buyer, ration);
-            state.set(Field::NutritionNeed, buyer, ration);
-            state.set(Field::LandPlots, buyer, 0);
+        BreadStores {
+            shelves: case.shelves(),
+            funded: 2,
+            rationed: 3,
+            ration: case.ration(),
         }
-        for seller in FIRST_STORE..=THIRD_STORE {
-            state.set(
-                Field::EnterpriseStatus,
-                seller,
-                EnterpriseState::Operating as u64,
-            );
-            state.set(Field::RetailOpen, seller, 24);
-        }
-        let mut simulation = Simulation::new(scenario, device.clone())?;
-        let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-            &state.values,
-            state.actors.len(),
-            simulation.economy.config.state_stride as usize,
-        ));
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
-        simulation.modes.provisioning = Provisioning::Choice;
-        Ok(simulation)
+        .open(device, |_| (), |_| ())
+    }
+
+    fn metal() -> Result<Device> {
+        let device = Device::headless(64)?;
+        assert_eq!(device.capabilities.backend, Backend::Metal);
+        Ok(device)
     }
 
     #[test]
     fn observed_partial_bread_orders() -> Result<()> {
-        let device = Device::headless(64)?;
-        assert_eq!(
-            device.capabilities.backend,
-            crate::simulation::capabilities::Backend::Metal
-        );
+        let device = metal()?;
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             for trace in [Trace::Discard, Trace::Record] {
@@ -976,7 +919,7 @@ mod seller_feedback_canary {
                 let mut first_buyer_bread =
                     [state.get(Field::Bread, 0), state.get(Field::Bread, 1)];
                 first_buyer_bread.sort();
-                let first_stock = case.shelves()[0].1;
+                let first_stock = case.shelves()[0].stock;
                 assert_eq!(first_buyer_bread, [1, 2 * case.ration()]);
                 assert_eq!(state.get(Field::Sales, FIRST_STORE), first_stock);
                 assert_eq!(state.get(Field::Cash, FIRST_STORE), 1000 + 10 * first_stock);
@@ -997,13 +940,13 @@ mod seller_feedback_canary {
                 .clear(&mut full, trace, &mut PhaseEvidence::default())?;
                 full.fault_check()?;
                 let records = full.download()?;
-                let order_field = full.scenario.fields() - RetailAccount::FIELDS
-                    + RetailAccount::Orders as usize * Good::COUNT
-                    + Good::Bread as usize
-                    - 1;
+                let order_field = StateColumn::Retail {
+                    account: RetailAccount::Orders,
+                    good: Good::Bread,
+                    fields: full.scenario.fields(),
+                };
                 let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
-                let orders = stores
-                    .map(|seller| records.values[order_field * records.actors.len() + seller]);
+                let orders = stores.map(|seller| records.get(order_field, seller));
                 let missing =
                     stores.map(|seller| records.get(Field::PrimaryRetailUnfilled, seller));
                 let sales = stores.map(|seller| records.get(Field::Sales, seller));
@@ -1046,11 +989,7 @@ mod seller_feedback_canary {
     }
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
-        let device = Device::headless(64)?;
-        assert_eq!(
-            device.capabilities.backend,
-            crate::simulation::capabilities::Backend::Metal
-        );
+        let device = metal()?;
         for trace in [Trace::Discard, Trace::Record] {
             let mut simulation = fixture(&device, Case::AlternateStore)?;
             let mut initial = simulation.download()?;
@@ -1061,23 +1000,19 @@ mod seller_feedback_canary {
                 initial.set(Field::NutritionNeed, household, 4);
                 initial.set(Field::HouseholdBudget, household, 960);
             }
-            let count = initial.actors.len();
-            let flour = Good::Flour as usize - 1;
-            let retail = simulation.scenario.fields() - RetailAccount::FIELDS;
-            let quote_field = retail + RetailAccount::Quote as usize * Good::COUNT + flour;
-            let orders_field = retail + RetailAccount::Orders as usize * Good::COUNT + flour;
+            let fields = simulation.scenario.fields();
+            let flour = |account| StateColumn::Retail {
+                account,
+                good: Good::Flour,
+                fields,
+            };
             let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
             for ((seller, stock), quote) in stores.into_iter().zip([5, 24, 24]).zip([10, 11, 1001])
             {
                 initial.set(Field::Flour, seller, stock);
-                initial.values[quote_field * count + seller] = quote;
+                initial.set(flour(RetailAccount::Quote), seller, quote);
             }
-            let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-                &initial.values,
-                count,
-                simulation.economy.config.state_stride as usize,
-            ));
-            device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
+            super::tests::upload(&simulation, &initial);
             ProvisionMarket {
                 market: Market::Input(Good::Flour),
                 provisioning: Provisioning::Standard,
@@ -1087,7 +1022,7 @@ mod seller_feedback_canary {
             let state = simulation.download()?;
             let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
             purchases.sort();
-            let orders = stores.map(|seller| state.values[orders_field * count + seller]);
+            let orders = stores.map(|seller| state.get(flour(RetailAccount::Orders), seller));
             let sales = stores.map(|seller| state.get(Field::Sales, seller));
             let stock = stores.map(|seller| state.get(Field::Flour, seller));
             eprintln!(
@@ -1104,11 +1039,7 @@ mod seller_feedback_canary {
     #[test]
     fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
         use crate::simulation::economy::market::staple_feedback::{RECORD_WORDS, fixed_words};
-        let device = Device::headless(64)?;
-        assert_eq!(
-            device.capabilities.backend,
-            crate::simulation::capabilities::Backend::Metal
-        );
+        let device = metal()?;
         let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;
@@ -1134,8 +1065,6 @@ mod continuation {
             market::{orders, search::INPUT_RAIL_WORD},
             transport::railway::RouteAvailability,
         },
-        encode,
-        gpu::tensor,
         storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
     };
     use anyhow::Result;
@@ -1191,14 +1120,7 @@ mod continuation {
                         for firm in firms {
                             state.set(Field::RailOperating, firm, 0);
                         }
-                        simulation.device.write(
-                            &simulation.economy.state,
-                            bytemuck::cast_slice(&encode(&tensor::state_values(
-                                &state.values,
-                                state.actors.len(),
-                                simulation.economy.config.state_stride as usize,
-                            ))),
-                        );
+                        super::tests::upload(simulation, &state);
                     }
                 }
                 actual.phase(phase, Trace::Discard)?;
@@ -1218,12 +1140,9 @@ mod continuation {
 
 #[cfg(test)]
 mod shop_knowledge {
+    use super::seller_feedback_canary::{BreadStores, Shelf};
     use super::*;
-    use crate::domain::{
-        Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position, Scenario,
-        ShopDiscovery, State, Technique,
-        enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
-    };
+    use crate::domain::{Field, ShopDiscovery, State};
     use crate::simulation::Device;
 
     const HOUSEHOLDS: usize = 4096;
@@ -1255,80 +1174,22 @@ mod shop_knowledge {
     }
 
     fn fixture(device: &Device) -> Result<Simulation> {
-        let mut config = Scenario::industrial(HOUSEHOLDS as u32, 42, Experiment::Baseline)?
-            .config()
-            .clone();
-        config.coverage = 1;
-        config.firms = 3;
-        config.search_radius = config.map_size;
-        config.commercial_networks = CommercialNetworks::Disabled;
-        config.rent = None;
-        config.research = None;
-        config.railway = Default::default();
-        config.distributors.clear();
-        config.behavior.shop_discovery = ShopDiscovery::try_from(0)?;
-        let position = Position { x: 500, y: 500 };
-        config.stores = (DEAR..=MIDDLE)
-            .map(|row| MerchantSite {
-                firm: row as u64 + 1,
-                good: Good::Bread,
-                handling_minutes: 1,
-                units_per_shift: 24,
-                reserve_days: 1,
-                margin_per_mille: PerMille::literal(250),
-            })
-            .collect();
-        config.population = Some(Population {
-            households: (0..HOUSEHOLDS)
-                .map(|row| HouseholdSeed {
-                    identity: row as u64 + 1,
-                    position,
-                    cash: if row < SHOPPERS { 100 } else { 0 },
-                    inventories: [0; Good::COUNT],
-                    fatigue: 0,
-                })
-                .collect(),
-            firms: [12, 10, 11]
-                .into_iter()
-                .enumerate()
-                .map(|(index, price)| FirmSeed {
-                    identity: (DEAR + index + 1) as u64,
-                    owner: 1,
-                    position,
-                    good: Good::Bread,
-                    cash: 1000,
-                    inventories: Good::food([0, 0, 24]),
-                    capacity: 1,
-                    technique: Technique::new(1, 1, 2).expect("valid bread recipe"),
-                    wage: 1,
-                    price,
-                })
-                .collect(),
-        });
-        let scenario = Scenario::new(config)?;
-        let mut state = scenario.initial()?;
-        for buyer in 0..HOUSEHOLDS {
-            let ration = if buyer < SHOPPERS { 2 } else { 0 };
-            state.set(Field::FoodNeed, buyer, ration);
-            state.set(Field::NutritionNeed, buyer, ration);
-            state.set(Field::LandPlots, buyer, 0);
+        let unaware = ShopDiscovery::try_from(0)?;
+        BreadStores {
+            shelves: [12, 10, 11].map(|price| Shelf { price, stock: 24 }),
+            funded: SHOPPERS,
+            rationed: SHOPPERS,
+            ration: 2,
         }
-        (0..SHOPPERS)
-            .filter(|buyer| buyer % 2 == 0)
-            .for_each(|buyer| state.set(Field::BreadShop, buyer, DEAR as u64 + 1));
-        for seller in DEAR..=MIDDLE {
-            state.set_code(seller, EnterpriseState::Operating);
-            state.set(Field::RetailOpen, seller, 24);
-        }
-        let mut simulation = Simulation::new(scenario, device.clone())?;
-        let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
-            &state.values,
-            state.actors.len(),
-            simulation.economy.config.state_stride as usize,
-        ));
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
-        simulation.modes.provisioning = Provisioning::Choice;
-        Ok(simulation)
+        .open(
+            device,
+            |config| config.behavior.shop_discovery = unaware,
+            |state| {
+                (0..SHOPPERS)
+                    .filter(|buyer| buyer % 2 == 0)
+                    .for_each(|buyer| state.set(Field::BreadShop, buyer, DEAR as u64 + 1))
+            },
+        )
     }
 
     fn shop(device: &Device, information: Information, trace: Trace) -> Result<State> {

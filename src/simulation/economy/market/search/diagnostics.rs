@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::TickLayout;
 use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
 use crate::simulation::storage::rows::word_layout;
@@ -14,41 +15,28 @@ pub(in crate::simulation) struct ProcurementReport {
     pub(in crate::simulation) sampled_alternative_units: u128,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
-struct WideWord {
-    low: u32,
-    high: u32,
-}
-
-impl WideWord {
-    fn value(self) -> u64 {
-        u64::from(self.low) | (u64::from(self.high) << 32)
-    }
-
-    fn units(self) -> u128 {
-        u128::from(self.value())
-    }
+fn units(word: TickLayout) -> u128 {
+    u128::from(u64::from(word))
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ClosingStock {
-    physical: WideWord,
-    sellable: WideWord,
+    physical: TickLayout,
+    sellable: TickLayout,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BuyerRecord {
-    wanted: WideWord,
-    delivered: WideWord,
-    budget: WideWord,
+    wanted: TickLayout,
+    delivered: TickLayout,
+    budget: TickLayout,
 }
 
 word_layout!(struct Alternative {
     seller: u32 => SELLER,
-    units: WideWord => UNITS,
+    units: TickLayout => UNITS,
     margin_rejected: u32 => MARGIN_REJECTED,
 });
 
@@ -64,8 +52,8 @@ struct StockTotals {
 impl StockTotals {
     fn add(self, stock: &ClosingStock) -> Self {
         Self {
-            physical: self.physical + stock.physical.units(),
-            sellable: self.sellable + stock.sellable.units(),
+            physical: self.physical + units(stock.physical),
+            sellable: self.sellable + units(stock.sellable),
         }
     }
 }
@@ -80,8 +68,8 @@ struct DemandTotals {
 
 impl DemandTotals {
     fn add(self, record: &BuyerRecord) -> Self {
-        let wanted = record.wanted.value();
-        let units = record.delivered.value();
+        let wanted = u64::from(record.wanted);
+        let units = u64::from(record.delivered);
         Self {
             demand: self.demand + u128::from(wanted),
             shipped: self.shipped + u128::from(units),
@@ -106,11 +94,11 @@ struct BakeryFills {
 
 impl BakeryFills {
     fn requested(self, record: &BuyerRecord) -> Self {
-        let wanted = record.wanted.value();
+        let wanted = u64::from(record.wanted);
         Self {
             buyers: self.buyers + usize::from(wanted > 0),
             demand: self.demand + u128::from(wanted),
-            shipped: self.shipped + record.delivered.units(),
+            shipped: self.shipped + units(record.delivered),
             ..self
         }
     }
@@ -123,53 +111,6 @@ impl BakeryFills {
                 + usize::from(rejected && choice.seller == NO_ACTOR),
             ..self
         }
-    }
-}
-
-struct ProcurementLine<'a> {
-    day: u64,
-    good: Good,
-    demand: &'a DemandTotals,
-    stock: &'a StockTotals,
-    report: &'a ProcurementReport,
-}
-
-impl std::fmt::Display for ProcurementLine<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "PROCUREMENT day={} good={:?} demand={} shipped={} buyers={} satisfied={} inventory={} sellable={} physical_gap={} alternative_units={}",
-            self.day,
-            self.good,
-            self.demand.demand,
-            self.demand.shipped,
-            self.demand.buyers,
-            self.demand.satisfied,
-            self.stock.physical,
-            self.stock.sellable,
-            self.report.scarcity_lower_bound,
-            self.report.sampled_alternative_units
-        )
-    }
-}
-
-struct StapleFlourFills<'a> {
-    day: u64,
-    fills: &'a BakeryFills,
-}
-
-impl std::fmt::Display for StapleFlourFills<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "STAPLE_FLOUR_FILLS day={} buyers={} requested={} shipped={} closing_probe_margin_rejected_buyers={} closing_probe_margin_rejected_without_alternative={}",
-            self.day,
-            self.fills.buyers,
-            self.fills.demand,
-            self.fills.shipped,
-            self.fills.margin_rejected,
-            self.fills.margin_without_alternative,
-        )
     }
 }
 
@@ -238,7 +179,7 @@ impl Procurement {
         let sellers = stock
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.sellable.value() > 0)
+            .filter(|(_, row)| u64::from(row.sellable) > 0)
             .map(|(actor, _)| actor as u32)
             .collect::<Vec<_>>();
         let demand = records
@@ -275,17 +216,25 @@ impl Procurement {
         };
         let day = sim.clock.day + 1;
         eprintln!(
-            "{}",
-            ProcurementLine {
-                day,
-                good,
-                demand: &demand,
-                stock: &stocked,
-                report: &report,
-            }
+            "PROCUREMENT day={day} good={good:?} demand={} shipped={} buyers={} satisfied={} inventory={} sellable={} physical_gap={} alternative_units={}",
+            demand.demand,
+            demand.shipped,
+            demand.buyers,
+            demand.satisfied,
+            stocked.physical,
+            stocked.sellable,
+            report.scarcity_lower_bound,
+            report.sampled_alternative_units
         );
         if let Some(fills) = &bakery {
-            eprintln!("{}", StapleFlourFills { day, fills });
+            eprintln!(
+                "STAPLE_FLOUR_FILLS day={day} buyers={} requested={} shipped={} closing_probe_margin_rejected_buyers={} closing_probe_margin_rejected_without_alternative={}",
+                fills.buyers,
+                fills.demand,
+                fills.shipped,
+                fills.margin_rejected,
+                fills.margin_without_alternative,
+            );
         }
         Ok(report)
     }
@@ -331,7 +280,6 @@ impl Procurement {
 }
 
 fn bakery_rows(sim: &Simulation) -> anyhow::Result<Vec<usize>> {
-    use crate::domain::enterprise::EnterpriseModel;
     let first = sim.economy.config.first_firm as usize;
     let actors = sim.economy.config.actors as usize;
     let models = sim.device.read_range(
@@ -356,12 +304,12 @@ fn sampled_alternatives(choices: &[Alternative], stock: &[ClosingStock], actors:
         .iter()
         .filter(|choice| choice.seller != NO_ACTOR)
         .fold(vec![0u128; actors], |mut wanted, choice| {
-            wanted[choice.seller as usize] += choice.units.units();
+            wanted[choice.seller as usize] += units(choice.units);
             wanted
         })
         .into_iter()
         .zip(stock)
-        .map(|(quantity, row)| quantity.min(row.sellable.units()))
+        .map(|(quantity, row)| quantity.min(units(row.sellable)))
         .sum()
 }
 

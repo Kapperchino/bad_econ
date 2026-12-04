@@ -16,6 +16,25 @@ pub(super) use crate::tests::support::device;
 use crate::{domain::*, ledger::Decision};
 use anyhow::{Context, Result};
 
+fn registry_plan(
+    scenario: &Scenario,
+    gpu: &Simulation,
+    records: &[PendingRecord],
+) -> Result<Option<registry::RegistryPlan>> {
+    registry::RegistryPlan::new(scenario, &gpu.metadata, &gpu.runtimes.migrations, records)
+}
+
+fn pending_requests(
+    gpu: &Simulation,
+    requests: &[RequestWord],
+) -> Result<registry::records::PendingRecords> {
+    gpu.device.write(
+        &gpu.runtimes.enterprise_requests,
+        bytemuck::cast_slice(requests),
+    );
+    registry::records::PendingRecords::from_dense(requests, &vec![0; requests.len()])
+}
+
 struct WorkerReference {
     actor: usize,
     identity: u64,
@@ -258,14 +277,13 @@ fn estate_fixture(scenario: &Scenario, day: u64, deceased: &[usize]) -> Result<S
         let row = scenario
             .index_of(person.household)
             .context("estate fixture household")?;
-        match deceased.contains(&row) {
-            true => {
-                person.state = LivingState::Deceased {
-                    day,
-                    cause: DeathCause::Background,
-                }
+        if deceased.contains(&row) {
+            person.state = LivingState::Deceased {
+                day,
+                cause: DeathCause::Background,
             }
-            false => living[row] += u64::from(matches!(person.state, LivingState::Living)),
+        } else {
+            living[row] += u64::from(matches!(person.state, LivingState::Living));
         }
     }
     for (row, count) in living.into_iter().enumerate() {
@@ -404,19 +422,8 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
     requests[0] = RequestWord::bare(RequestKind::Estate);
     requests[1] = RequestWord::targeting(RequestKind::Move, destination);
-    gpu.device.write(
-        &gpu.runtimes.enterprise_requests,
-        bytemuck::cast_slice(&requests),
-    );
-    let pending =
-        registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-    let plan = registry::RegistryPlan::new(
-        &scenario,
-        &gpu.metadata,
-        &gpu.runtimes.migrations,
-        &pending.records,
-    )?
-    .context("sparse settlement")?;
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending.records)?.context("sparse settlement")?;
     gpu.commit_registry(plan, &pending.records)?;
     let settled = gpu.download()?;
     assert_eq!(settled.actors.at(destination).owner, 3);
@@ -681,13 +688,8 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
                 RegistryAudit::Full,
             )?,
             None => {
-                let plan = registry::RegistryPlan::new(
-                    &scenario,
-                    &gpu.metadata,
-                    &gpu.runtimes.migrations,
-                    &pending.records,
-                )?
-                .context("parent estates must use sparse GPU settlement")?;
+                let plan = registry_plan(&scenario, &gpu, &pending.records)?
+                    .context("parent estates must use sparse GPU settlement")?;
                 gpu.commit_registry(plan, &pending.records)?;
             }
         }
@@ -965,13 +967,8 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             let before = gpu.download()?;
             let budget = gpu.device.memory_budget;
             gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
-            let plan = registry::RegistryPlan::new(
-                &scenario,
-                &gpu.metadata,
-                &gpu.runtimes.migrations,
-                &entries.transitions,
-            )?
-            .expect("supported transitions");
+            let plan = registry_plan(&scenario, &gpu, &entries.transitions)?
+                .expect("supported transitions");
             assert!(
                 gpu.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)
                     .is_err()
@@ -979,13 +976,8 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             gpu.device.memory_budget = budget;
             assert_eq!(gpu.download()?, before);
         }
-        let plan = registry::RegistryPlan::new(
-            &scenario,
-            &gpu.metadata,
-            &gpu.runtimes.migrations,
-            &entries.transitions,
-        )?
-        .expect("supported transitions");
+        let plan =
+            registry_plan(&scenario, &gpu, &entries.transitions)?.expect("supported transitions");
         let previous_state = gpu.economy.state.clone();
         let previous_audited = gpu.recovery.audited.clone();
         let previous_stride = gpu.economy.config.state_stride;
@@ -1100,31 +1092,16 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
         requests[8] = RequestWord::targeting(RequestKind::Invest, firm + 1);
         requests[firm] = RequestWord::bare(RequestKind::Close);
         requests[firm + 2] = RequestWord::new(RequestKind::Expand, 3);
-        let pending =
-            registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-        gpu.device.write(
-            &gpu.runtimes.enterprise_requests,
-            bytemuck::cast_slice(&requests),
-        );
-        let plan = registry::RegistryPlan::new(
-            &scenario,
-            &gpu.metadata,
-            &gpu.runtimes.migrations,
-            &pending.records,
-        )?
-        .context("sparse settlements")?;
+        let pending = pending_requests(&gpu, &requests)?;
+        let plan =
+            registry_plan(&scenario, &gpu, &pending.records)?.context("sparse settlements")?;
         let budget = gpu.device.memory_budget;
         gpu.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
         assert!(gpu.commit_registry(plan, &pending.records).is_err());
         gpu.device.memory_budget = budget;
         assert_eq!(gpu.download()?, initial);
-        let plan = registry::RegistryPlan::new(
-            &scenario,
-            &gpu.metadata,
-            &gpu.runtimes.migrations,
-            &pending.records,
-        )?
-        .context("sparse settlements")?;
+        let plan =
+            registry_plan(&scenario, &gpu, &pending.records)?.context("sparse settlements")?;
         let readback = gpu.readback_bytes();
         gpu.commit_registry(plan, &pending.records)?;
         assert!(gpu.readback_bytes() - readback < 20 * scenario.fields() as u64 * 8);
@@ -1176,19 +1153,8 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     let mut requests = vec![RequestWord::NONE; expected.actors.len()];
     requests[2] = RequestWord::targeting(RequestKind::Invest, 9);
     requests[9] = RequestWord::bare(RequestKind::Close);
-    let pending =
-        registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-    gpu.device.write(
-        &gpu.runtimes.enterprise_requests,
-        bytemuck::cast_slice(&requests),
-    );
-    let plan = registry::RegistryPlan::new(
-        &scenario,
-        &gpu.metadata,
-        &gpu.runtimes.migrations,
-        &pending.records,
-    )?
-    .context("company settlement")?;
+    let pending = pending_requests(&gpu, &requests)?;
+    let plan = registry_plan(&scenario, &gpu, &pending.records)?.context("company settlement")?;
     gpu.commit_registry(plan, &pending.records)?;
     enterprise::transitions(&mut expected, &scenario, &requests)?;
     let actual = gpu.download()?;
@@ -1862,10 +1828,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
             "seed {seed} with profit {} and reserve {reserve}",
             i128::from(closing) - i128::from(opening)
         );
-        let price = match sold {
-            true => 281,
-            false => 0,
-        };
+        let price = if sold { 281 } else { 0 };
         assert_eq!(actual.get(Field::Cash, 4), 10_000 - price);
         assert_eq!(actual.get(Field::Cash, 1), price / 4);
         assert_eq!(actual.get(Field::Cash, 2), price - price / 4);

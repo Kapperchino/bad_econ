@@ -1,13 +1,12 @@
 use super::codes::{WordCode, word_codes};
 use super::policy::policy_document;
 use super::{Field, Good, PerMille, State};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use super::calendar::DAYS_PER_YEAR;
 pub const PROBABILITY_SCALE: u64 = 1_000_000_000_000;
-pub const EXPOSURE_SCALE: u32 = 1000;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,12 +149,11 @@ impl TryFrom<MortalityDocument> for MortalityProfile {
                 .iter()
                 .all(|&rate| rate <= 4000),
         ];
-        match admitted.into_iter().all(std::convert::identity) {
-            true => Ok(profile),
-            false => Err(anyhow!(
-                "invalid mortality profile version, units, or rates"
-            )),
-        }
+        admitted
+            .into_iter()
+            .all(std::convert::identity)
+            .then_some(profile)
+            .context("invalid mortality profile version, units, or rates")
     }
 }
 
@@ -208,12 +206,11 @@ impl TryFrom<DemographicDocument> for DemographicPolicy {
                 .iter()
                 .all(|&need| (1..=2000).contains(&need)),
         ];
-        match valid.into_iter().all(std::convert::identity) {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "invalid demographic ages, fertility, or food requirements"
-            )),
-        }
+        valid
+            .into_iter()
+            .all(std::convert::identity)
+            .then_some(policy)
+            .context("invalid demographic ages, fertility, or food requirements")
     }
 }
 
@@ -287,27 +284,26 @@ impl DemographicPolicy {
                 && (1..u64::MAX).contains(&person.identity)
         }) && identities.len() == seeds.len()
             && identities.is_disjoint(&actors);
-        match valid {
-            true => Ok(seeds
-                .into_iter()
-                .map(|seed| Person {
-                    identity: seed.identity,
-                    household: seed.household,
-                    age_days: seed.age_days,
-                    sex: seed.sex,
-                    state: LivingState::Living,
-                    employer: None,
-                    work_minutes: 0,
-                    fatigue: households[&seed.household],
-                    famine_exposure: 0,
-                    cold_exposure: 0,
-                    birth_cooldown: 0,
-                })
-                .collect()),
-            false => Err(anyhow!(
-                "person identities, ages, or household membership are invalid"
-            )),
-        }
+        valid
+            .then(|| {
+                seeds
+                    .into_iter()
+                    .map(|seed| Person {
+                        identity: seed.identity,
+                        household: seed.household,
+                        age_days: seed.age_days,
+                        sex: seed.sex,
+                        state: LivingState::Living,
+                        employer: None,
+                        work_minutes: 0,
+                        fatigue: households[&seed.household],
+                        famine_exposure: 0,
+                        cold_exposure: 0,
+                        birth_cooldown: 0,
+                    })
+                    .collect()
+            })
+            .context("person identities, ages, or household membership are invalid")
     }
 }
 
@@ -500,17 +496,13 @@ impl<'a> PersonRegistry<'a> {
                     .is_none_or(|identity| actors.get(&identity).is_some_and(|kind| kind.is_firm()))
                 && living_state
         });
-        match valid
+        (valid
             && state.initial_population <= state.people.len() as u64
-            && actors.len() == state.actors.len()
-        {
-            true => Ok(Self {
-                people: &state.people,
-            }),
-            false => Err(anyhow!(
-                "invalid person registry identity, membership, mortality, or time budget"
-            )),
-        }
+            && actors.len() == state.actors.len())
+        .then_some(Self {
+            people: &state.people,
+        })
+        .context("invalid person registry identity, membership, mortality, or time budget")
     }
 }
 
@@ -558,9 +550,10 @@ impl CohortPopulation {
             .ok_or_else(|| anyhow!("initial identity range overflow"))?;
         for person in std::mem::take(&mut state.people) {
             let row = households[&person.household];
-            let born = match seeds.is_empty() {
-                true => !(first..end).contains(&person.identity),
-                false => !seeds.contains(&person.identity),
+            let born = if seeds.is_empty() {
+                !(first..end).contains(&person.identity)
+            } else {
+                !seeds.contains(&person.identity)
             };
             state.set(
                 CohortBirths,
@@ -647,14 +640,10 @@ impl CohortPopulation {
             .identities()
             .iter()
             .collect::<std::collections::HashSet<_>>();
-        match registry == u128::from(state.initial_population) + births
-            && identities.len() == state.actors.len()
-        {
-            true => Ok(Self),
-            false => Err(anyhow!(
-                "cohort births, deaths and living population do not balance"
-            )),
-        }
+        (registry == u128::from(state.initial_population) + births
+            && identities.len() == state.actors.len())
+        .then_some(Self)
+        .context("cohort births, deaths and living population do not balance")
     }
 
     fn observation(state: &State) -> PopulationObservation {

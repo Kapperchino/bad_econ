@@ -6,9 +6,9 @@ impl Simulation {
     pub fn property_snapshot(
         &mut self,
     ) -> Result<Option<crate::domain::property::PropertySnapshot>> {
-        match self.scenario.config().property.is_some() {
-            false => Ok(None),
-            true => {
+        match self.scenario.config().property {
+            None => Ok(None),
+            Some(_) => {
                 let state = self.download()?;
                 crate::domain::property::PropertySnapshot::from_state(&self.scenario, &state)
             }

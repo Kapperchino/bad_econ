@@ -6,8 +6,8 @@ use bad_econ::{
         Technique, enterprise,
     },
     simulation::{
-        Simulation,
-        analytics::{Coefficient, SparseMatrix},
+        Device, Simulation,
+        analytics::{Coefficient, DeviceMatrix, SparseMatrix},
     },
 };
 
@@ -206,17 +206,17 @@ impl WoodFirms {
 pub(super) fn dense_matrix(
     rows: usize,
     columns: usize,
-    numerators: impl IntoIterator<Item = u32>,
-    denominators: impl IntoIterator<Item = u32>,
+    numerators: &[u32],
+    denominators: &[u32],
 ) -> Result<SparseMatrix> {
     SparseMatrix::new(
         rows,
         columns,
         numerators
-            .into_iter()
+            .iter()
             .zip(denominators)
             .enumerate()
-            .map(|(index, (numerator, denominator))| Coefficient {
+            .map(|(index, (&numerator, &denominator))| Coefficient {
                 row: index / columns,
                 column: index % columns,
                 numerator,
@@ -229,10 +229,30 @@ pub(super) fn dense_matrix(
 pub(super) fn uniform_matrix(
     rows: usize,
     columns: usize,
-    numerators: impl IntoIterator<Item = u32>,
+    numerators: &[u32],
     denominator: u32,
 ) -> Result<SparseMatrix> {
-    dense_matrix(rows, columns, numerators, std::iter::repeat(denominator))
+    dense_matrix(
+        rows,
+        columns,
+        numerators,
+        &vec![denominator; numerators.len()],
+    )
+}
+
+pub(super) fn device_matrix(
+    device: &Device,
+    rows: usize,
+    columns: usize,
+    numerators: &[u32],
+    denominator: u32,
+    scale: u32,
+) -> Result<DeviceMatrix> {
+    DeviceMatrix::new(
+        device,
+        &uniform_matrix(rows, columns, numerators, denominator)?,
+        scale,
+    )
 }
 
 pub(crate) fn add_bread_shops(

@@ -6,7 +6,7 @@ use crate::{
         Technique, codes::WordCode, company, enterprise, food, industry, landlords,
     },
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
 impl Scenario {
     pub(in crate::domain) fn empty_opening_state(&self, next_identity: u64) -> State {
@@ -93,13 +93,10 @@ impl Scenario {
                 .position(|entry| entry.firm == ownership.firm)
                 .context("unknown ownership firm")?;
             for share in &ownership.shares {
-                match self
-                    .index_of(share.household)
+                self.index_of(share.household)
                     .is_some_and(|index| state.actors.kind(index).is_household())
-                {
-                    true => (),
-                    false => Err(anyhow!("ownership references a missing household"))?,
-                }
+                    .then_some(())
+                    .context("ownership references a missing household")?;
             }
             state.ownership[index] = ownership.clone();
         }
@@ -149,10 +146,9 @@ impl Scenario {
             let firm = self
                 .index_of(merchant.firm)
                 .context("unknown merchant identity")?;
-            match state.actors.kind(firm) == ActorKind::Firm(merchant.good) {
-                true => (),
-                false => Err(anyhow!("merchant inventory good must match its firm"))?,
-            }
+            (state.actors.kind(firm) == ActorKind::Firm(merchant.good))
+                .then_some(())
+                .context("merchant inventory good must match its firm")?;
             state.set_code(firm, model);
             state.set(Field::StockCoverage, firm, merchant.reserve_days.into());
             state.set(Field::RetailMargin, firm, merchant.margin_per_mille.into());

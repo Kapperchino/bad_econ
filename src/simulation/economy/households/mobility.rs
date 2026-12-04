@@ -1,7 +1,7 @@
 use crate::domain::codes::word_codes;
 use crate::simulation::economy::*;
 use crate::simulation::enterprise::EntryQuoteMode;
-use crate::simulation::storage::rows::{RecordView, RecordViewMut, WordWindow, word_layout};
+use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -33,11 +33,6 @@ fn local_needs_base(config: &EconomyConfig, destination: u32) -> usize {
 }
 
 #[cube]
-fn firm_sites(config: &EconomyConfig) -> SpatialSegments {
-    SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors)
-}
-
-#[cube]
 fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
     sample * (length / samples) + sample * (length % samples) / samples
 }
@@ -62,9 +57,9 @@ impl LocalNeeds {
 
     fn new(economy: &mut EconomyView<'_>, spatial: &[u32], destination: u32, day: u32) -> Self {
         let config = economy.ledger.config;
-        let sites = firm_sites(config);
-        let length = spatial[sites.total(SpatialSegment::Firms) as usize];
-        let firms = WordWindow::at(spatial, sites.members(SpatialSegment::Firms));
+        let sites = SpatialView::new(spatial, config);
+        let length = sites.firm_count();
+        let firms = sites.firms();
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
         let mut needs = LocalNeeds {
             bread: config.maximum_price + 1,
@@ -126,11 +121,9 @@ pub(in crate::simulation) fn prepare_quotes(
 ) {
     let config = economy.ledger.config;
     let member = ABSOLUTE_POS as u32;
-    let sites = firm_sites(config);
-    if comptime!(config.home_mode == Feature::Enabled)
-        && member < spatial[sites.total(SpatialSegment::Firms) as usize]
-    {
-        let destination = WordWindow::at(spatial, sites.members(SpatialSegment::Firms)).get(member);
+    let sites = SpatialView::new(spatial, config);
+    if comptime!(config.home_mode == Feature::Enabled) && member < sites.firm_count() {
+        let destination = sites.firm(member);
         LocalNeeds::new(economy, spatial, destination, day).store(quotes, config, destination);
     }
 }
@@ -196,9 +189,9 @@ pub(in crate::simulation::economy) fn work_target(
     #[comptime] quote_mode: EntryQuoteMode,
 ) -> u32 {
     let config = economy.ledger.config;
-    let sites = firm_sites(config);
-    let length = spatial[sites.total(SpatialSegment::Firms) as usize];
-    let firms = WordWindow::at(spatial, sites.members(SpatialSegment::Firms));
+    let sites = SpatialView::new(spatial, config);
+    let length = sites.firm_count();
+    let firms = sites.firms();
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
     let employer = economy.ledger.number(Field::Employer, household);
     let rural = economy.ledger.number(Field::LandPlots, household) > 0;

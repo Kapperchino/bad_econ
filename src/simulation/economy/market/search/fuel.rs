@@ -45,7 +45,7 @@ impl SearchInput {
                 || demand_columns.get(SearchColumn::WantedLow, id) != 0
                 || demand_columns.get(SearchColumn::WantedHigh, id) != 0;
             if active {
-                let cells = config.spatial_side * config.spatial_side;
+                let cells = indexing::market_grid(config).cell_count();
                 let sellers = SpatialView::new(spatial, config);
                 let indexed = comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
                     && sellers.seller_count() <= empty::LIMIT;
@@ -346,14 +346,8 @@ impl SearchInput {
                     if missing_supply {
                         price = empty_price;
                         if indexed {
-                            let terms = household_production::TradeFields::new(
-                                &economy.actors,
-                                economy.ledger.config,
-                                chosen,
-                                parameters.traded_good(),
-                            );
-                            let quote = economy.ledger.number_at(terms.price, chosen);
-                            price = quote;
+                            price =
+                                pricing::posted_price(&*economy, chosen, parameters.traded_good());
                         }
                     }
                     let affordable = minimum(wanted, divide(purchasing_power, max(price, 1)));

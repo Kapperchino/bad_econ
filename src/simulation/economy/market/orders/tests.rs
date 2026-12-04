@@ -5,6 +5,7 @@ use crate::{
     domain::Phase,
     simulation::{
         Device,
+        economy::EconomyStage,
         parallel::ScanMode,
         storage::{
             codes::no_actor,
@@ -70,7 +71,7 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
 fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Result<()> {
     use crate::{
         domain::{Experiment, Good, Market, Scenario},
-        simulation::{Simulation, economy::market::search, storage::layout::ProposalLayout},
+        simulation::{Simulation, economy::market::search},
     };
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
@@ -89,71 +90,41 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let mut successes = vec![0; simulation.market.searches.successes.meta.num_elements()];
     successes[0] = 1;
     successes[search_counts_offset(count) + search_blocks(count) - 1] = 1;
-    simulation
-        .device
-        .write(&simulation.economy.control, &control);
-    simulation
-        .device
-        .write(&simulation.market.work.scratch, &scratch);
-    simulation
-        .device
-        .write(&simulation.market.work.proposals, &proposals);
-    simulation
-        .device
-        .write(&simulation.market.searches.successes, &successes);
-    simulation.device.write(
-        &simulation.market.searches.requests,
-        &vec![0; simulation.market.searches.requests.meta.num_elements()],
-    );
-    for stage in [
-        crate::simulation::economy::EconomyStage::GroupCompactFill,
-        crate::simulation::economy::EconomyStage::GroupRanges,
+    let requests = vec![0; simulation.market.searches.requests.meta.num_elements()];
+    for (buffer, words) in [
+        (&simulation.economy.control, &control),
+        (&simulation.market.work.scratch, &scratch),
+        (&simulation.market.work.proposals, &proposals),
+        (&simulation.market.searches.successes, &successes),
+        (&simulation.market.searches.requests, &requests),
     ] {
+        simulation.device.write(buffer, words);
+    }
+    let preserved = || -> Result<()> {
+        for (buffer, words) in [
+            (&simulation.market.work.scratch, &scratch),
+            (&simulation.economy.control, &control),
+            (&simulation.market.work.proposals, &proposals),
+        ] {
+            assert_eq!(&simulation.device.read(buffer)?, words);
+        }
+        Ok(())
+    };
+    for stage in [EconomyStage::GroupCompactFill, EconomyStage::GroupRanges] {
         simulation.run_stage(stage, count, &parameters, &simulation.market.work.proposals);
-        assert_eq!(
-            simulation.device.read(&simulation.market.work.scratch)?,
-            scratch
-        );
-        assert_eq!(
-            simulation.device.read(&simulation.economy.control)?,
-            control
-        );
-        assert_eq!(
-            simulation.device.read(&simulation.market.work.proposals)?,
-            proposals
-        );
+        preserved()?;
     }
     search::MarketSearch::launch_elements(
         &simulation.device,
         count,
-        search::SearchInputLaunch {
-            state: simulation.economy.state.buffer_arg(),
-            actors: simulation.economy.actors.buffer_arg(),
-            config: simulation.economy.config.launch(),
-            spatial: simulation.economy.spatial.buffer_arg(),
-            proposals: simulation.market.work.proposals.buffer_arg(),
-            searches: simulation.market.searches.requests.buffer_arg(),
-            successes: simulation.market.searches.successes.buffer_arg(),
-            scratch: simulation.market.work.scratch.buffer_arg(),
-            control: simulation.economy.control.buffer_arg(),
-            parameters: parameters.launch(),
-            program: search::SearchStage::Compact.program(&simulation.economy.config),
-            status_reset: search::StatusReset::Full,
-        },
+        simulation.search_input(
+            simulation.economy.config.launch(),
+            parameters,
+            search::StatusReset::Full,
+            search::SearchStage::Compact.program(&simulation.economy.config),
+        ),
     );
-    assert_eq!(
-        simulation.device.read(&simulation.market.work.scratch)?,
-        scratch
-    );
-    assert_eq!(
-        simulation.device.read(&simulation.economy.control)?,
-        control
-    );
-    assert_eq!(
-        simulation.device.read(&simulation.market.work.proposals)?,
-        proposals
-    );
-    Ok(())
+    preserved()
 }
 
 #[test]
@@ -245,7 +216,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
                 FeedbackSource::Constructed,
             );
             simulation.feedback_operation(
-                crate::simulation::economy::EconomyStage::RecordFeedback,
+                EconomyStage::RecordFeedback,
                 count,
                 &EconomyParameters {
                     discovery,
@@ -278,12 +249,6 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         );
     }
     Ok(())
-}
-
-struct SortBuffers {
-    scratch: CubeTensor,
-    control: CubeTensor,
-    dispatches: CubeTensor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,18 +384,14 @@ impl ProposalCase {
                 + 512
         ]);
         let proposals = device.tensor(&proposals);
-        let buffers = SortBuffers {
-            scratch: device.tensor(&vec![NO_ACTOR; scratch_words(count)]),
-            control: device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)])),
-            dispatches: device
-                .client
-                .memory_dedicated_allocation(144, |_| device.empty(36)),
-        };
+        let scratch = device.tensor(&vec![NO_ACTOR; scratch_words(count)]);
+        let control = device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)]));
+        let dispatches = SearchBuffers::dispatch_buffer(device);
         let parameters = EconomyParameters {
-            clock: crate::simulation::economy::parameters::MarketClock::Scalars,
+            clock: MarketClock::Scalars,
             scan: self.scan,
-            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
-            empty_orders: crate::simulation::economy::parameters::EmptyOrderMode::Settle,
+            commercial_metrics: Feature::Disabled,
+            empty_orders: EmptyOrderMode::Settle,
             day: 0,
             matching_round: 0,
             settlement_rotation: self.rotation as u32,
@@ -448,7 +409,7 @@ impl ProposalCase {
         let launch = |stage| {
             let dispatch = match stage {
                 ProposalStage::RecordSearch | ProposalStage::CompactSearch => dispatch(
-                    &buffers.dispatches,
+                    &dispatches,
                     SEARCH_COMPACT_DISPATCH,
                     count.div_ceil(device.workgroup as usize),
                 ),
@@ -461,14 +422,14 @@ impl ProposalCase {
                     proposals: proposals.buffer_arg(),
                     searches: searches.buffer_arg(),
                     successes: successes.buffer_arg(),
-                    scratch: buffers.scratch.buffer_arg(),
-                    control: buffers.control.buffer_arg(),
+                    scratch: scratch.buffer_arg(),
+                    control: control.buffer_arg(),
                     parameters: parameters.launch(),
                     stage,
                 },
             );
         };
-        prepare_dispatch(device, &buffers.control, &buffers.dispatches, count);
+        prepare_dispatch(device, &control, &dispatches, count);
         launch(ProposalStage::RecordSearch);
         parallel::scan(
             device,
@@ -477,21 +438,17 @@ impl ProposalCase {
             search_blocks(count),
         );
         launch(ProposalStage::CompactSearch);
-        self.check_output(device, &buffers, &expected)?;
+        self.check_output(device, &scratch, &control, &expected)?;
         launch(ProposalStage::CountDirect);
         parallel::scan(
             device,
-            &buffers.scratch,
+            &scratch,
             ScratchRegion::Totals.start(count),
             count.div_ceil(device.workgroup as usize),
         );
         launch(ProposalStage::FillDirect);
-        self.check_output(device, &buffers, &expected)?;
-        let statuses = device.read_range(
-            &buffers.scratch,
-            ScratchRegion::Statuses.start(count),
-            count,
-        )?;
+        self.check_output(device, &scratch, &control, &expected)?;
+        let statuses = device.read_range(&scratch, ScratchRegion::Statuses.start(count), count)?;
         assert_eq!(statuses, vec![EventStatus::Inactive as u32; count]);
         Ok(())
     }
@@ -499,12 +456,13 @@ impl ProposalCase {
     fn check_output(
         &self,
         device: &Device,
-        buffers: &SortBuffers,
+        scratch: &CubeTensor,
+        control: &CubeTensor,
         expected: &[SortItem],
     ) -> Result<()> {
-        let constructed = ControlWords::single(device, &buffers.control, CONSTRUCTED_EVENTS_WORD)?;
+        let constructed = ControlWords::single(device, control, CONSTRUCTED_EVENTS_WORD)?;
         assert_eq!(constructed as usize, expected.len());
-        let scratch = device.read(&buffers.scratch)?;
+        let scratch = device.read(scratch)?;
         let actual = (0..expected.len())
             .map(|slot| SortItem {
                 key: scratch[slot],

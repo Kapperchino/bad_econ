@@ -1,6 +1,6 @@
 use super::{Device, gpu::batch, storage::rows::word_layout};
 use crate::ledger::TickLayout;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 
 mod kernels;
 pub mod negotiation;
@@ -148,11 +148,8 @@ impl TryFrom<&BargainingRequest> for RequestLayout {
             && request.household.refusal_denominator().is_some()
             && request.wage.payable().is_some()
             && request.factors.within_scale();
-        match admitted {
-            false => Err(anyhow!(
-                "invalid bargaining domain, selected income bracket, or fixed-width denominator"
-            )),
-            true => Ok(Self {
+        admitted
+            .then_some(Self {
                 threshold: request.income.gross_threshold.into(),
                 net_at_threshold: request.income.net_at_threshold.into(),
                 target: request.income.target_net.into(),
@@ -180,8 +177,10 @@ impl TryFrom<&BargainingRequest> for RequestLayout {
                 alternatives: request.factors.alternatives,
                 concentration: request.factors.concentration,
                 replacements: request.factors.replacements,
-            }),
-        }
+            })
+            .context(
+                "invalid bargaining domain, selected income bracket, or fixed-width denominator",
+            )
     }
 }
 

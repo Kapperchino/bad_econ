@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     domain::Phase,
     simulation::{
-        economy::parameters::Discovery,
+        economy::parameters::{EmptyOrderMode, MarketClock},
         gpu::control::ControlWords,
-        storage::flags::{CONSTRUCTED_EVENTS_WORD, FAULT_WORD, MarketFlag},
+        storage::flags::{FAULT_WORD, MarketFlag},
     },
 };
 use anyhow::Result;
@@ -20,9 +20,7 @@ impl SortBuffers {
         Self {
             scratch: device.empty(orders::scratch_words(capacity)),
             control: device.empty(orders::SEARCH_CONTROL_WORDS),
-            dispatches: device
-                .client
-                .memory_dedicated_allocation(144, |_| device.empty(36)),
+            dispatches: orders::SearchBuffers::dispatch_buffer(device),
         }
     }
 
@@ -83,6 +81,22 @@ struct SortCase {
     fault: Fault,
 }
 
+struct StableOrder {
+    keys: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl StableOrder {
+    fn new(input: &[u32], active: usize) -> Self {
+        let mut order = (0..active).collect::<Vec<_>>();
+        order.sort_by_key(|&index| input[index]);
+        Self {
+            keys: order.iter().map(|&index| input[index]).collect(),
+            items: order.iter().map(|&index| index as u32).collect(),
+        }
+    }
+}
+
 #[test]
 fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_gpu() -> Result<()>
 {
@@ -121,43 +135,32 @@ fn byte_radix_matches_nibble_stability_parity_faults_and_restored_dispatches_on_
                     byte.reset_keys(&device, &case, keys);
                     let dispatches = device.read(&byte.dispatches)?;
                     let parameters = case.parameters();
-                    let nibble_source = sort_radix(
-                        &device,
-                        &nibble.scratch,
-                        &nibble.control,
-                        &nibble.dispatches,
-                        &parameters,
-                        keys,
-                        Radix::Nibble,
-                    ) as usize;
-                    let byte_source = sort_radix(
-                        &device,
-                        &byte.scratch,
-                        &byte.control,
-                        &byte.dispatches,
-                        &parameters,
-                        keys,
-                        Radix::Byte,
-                    ) as usize;
+                    let [nibble_source, byte_source] =
+                        [(&nibble, Radix::Nibble), (&byte, Radix::Byte)].map(|(buffers, radix)| {
+                            sort_radix(
+                                &device,
+                                &buffers.scratch,
+                                &buffers.control,
+                                &buffers.dispatches,
+                                &parameters,
+                                keys,
+                                radix,
+                            ) as usize
+                        });
                     assert_eq!(device.read(&byte.dispatches)?, dispatches);
                     assert_eq!(device.read(&byte.control)?, device.read(&nibble.control)?);
                     let nibble_words = device.read(&nibble.scratch)?;
                     let byte_words = device.read(&byte.scratch)?;
                     match fault {
                         Fault::Clear => {
-                            let mut order = (0..active).collect::<Vec<_>>();
-                            order.sort_by_key(|&index| input[index]);
-                            let expected_keys =
-                                order.iter().map(|&index| input[index]).collect::<Vec<_>>();
-                            let expected_items =
-                                order.iter().map(|&index| index as u32).collect::<Vec<_>>();
+                            let expected = StableOrder::new(&input, active);
                             for (words, source) in
                                 [(&nibble_words, nibble_source), (&byte_words, byte_source)]
                             {
-                                assert_eq!(words[source..source + active], expected_keys);
+                                assert_eq!(words[source..source + active], expected.keys);
                                 assert_eq!(
                                     words[source + capacity..source + capacity + active],
-                                    expected_items
+                                    expected.items
                                 );
                                 assert_eq!(words[words.len() - 16..], [u32::MAX; 16]);
                             }
@@ -213,15 +216,11 @@ fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
             keys,
         ) as usize;
         let words = device.read(&buffers.scratch)?;
-        let mut order = (0..case.active).collect::<Vec<_>>();
-        order.sort_by_key(|&index| input[index]);
-        assert_eq!(
-            words[source..source + case.active],
-            order.iter().map(|&index| input[index]).collect::<Vec<_>>()
-        );
+        let expected = StableOrder::new(&input, case.active);
+        assert_eq!(words[source..source + case.active], expected.keys);
         assert_eq!(
             words[source + capacity..source + capacity + case.active],
-            order.iter().map(|&index| index as u32).collect::<Vec<_>>()
+            expected.items
         );
     }
     Ok(())
@@ -230,10 +229,10 @@ fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
 impl SortCase {
     fn parameters(&self) -> EconomyParameters {
         EconomyParameters {
-            clock: crate::simulation::economy::parameters::MarketClock::Scalars,
-            commercial_metrics: crate::simulation::economy::configuration::Feature::Disabled,
+            clock: MarketClock::Scalars,
+            commercial_metrics: Feature::Disabled,
             scan: self.scan,
-            empty_orders: crate::simulation::economy::parameters::EmptyOrderMode::Settle,
+            empty_orders: EmptyOrderMode::Settle,
             day: self.active as u32,
             matching_round: 0,
             settlement_rotation: self.active as u32,
@@ -254,13 +253,15 @@ impl SortCase {
         let input = actual.reset(device, self);
         expected.reset(device, self);
         let parameters = self.parameters();
-        encode(
+        encode_keys(
             device,
             &expected.scratch,
             &expected.control,
             &expected.dispatches,
             &parameters,
             parallel::HistogramScan::Complete,
+            SortKeys::Actors,
+            Radix::Nibble,
         );
         let source = sort_keys(
             device,
@@ -280,23 +281,20 @@ impl SortCase {
             SortPlan::with_radix(&parameters, SortKeys::Actors, Radix::Nibble).output() as usize;
         match self.fault {
             Fault::Clear => {
-                let mut order = (0..self.active).collect::<Vec<_>>();
-                order.sort_by_key(|&index| input[index]);
-                let expected_keys = order.iter().map(|&index| input[index]).collect::<Vec<_>>();
-                let expected_items = order.iter().map(|&index| index as u32).collect::<Vec<_>>();
-                assert_eq!(actual[source..source + self.active], expected_keys);
+                let order = StableOrder::new(&input, self.active);
+                assert_eq!(actual[source..source + self.active], order.keys);
                 assert_eq!(
                     expected[reference_source..reference_source + self.active],
-                    expected_keys
+                    order.keys
                 );
                 assert_eq!(
                     actual[source + self.capacity..source + self.capacity + self.active],
-                    expected_items
+                    order.items
                 );
                 assert_eq!(
                     expected[reference_source + self.capacity
                         ..reference_source + self.capacity + self.active],
-                    expected_items
+                    order.items
                 );
             }
             Fault::Latched | Fault::Pending => {
@@ -343,10 +341,6 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
 
 #[test]
 fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Result<()> {
-    use crate::simulation::{
-        economy::market::search::INPUT_BUYERS_FIELD,
-        storage::{flags::EventStatus, layout::ProposalLayout},
-    };
     let device = crate::simulation::tests::device(64)?;
     let capacity = 2 * INPUT_TILE + 1;
     let buffers = SortBuffers::new(&device, capacity);
@@ -380,8 +374,8 @@ fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Res
             )
         });
         buffers.reset(&device, &case);
-        let mut clock = vec![0; crate::domain::Good::COUNT + 2];
-        clock[crate::domain::Good::COUNT + 1] = parameters.settlement_rotation;
+        let mut clock = vec![0; Good::COUNT + 2];
+        clock[Good::COUNT + 1] = parameters.settlement_rotation;
         sort_input_tile(
             &device,
             &device.tensor(&jobs),

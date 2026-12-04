@@ -233,6 +233,27 @@ fn bitonic_empty_sort_matches_scalar_morton_ties_and_original_stocked_order_on_g
     Ok(())
 }
 
+impl SearchProbe {
+    fn place(
+        &mut self,
+        actors: std::ops::Range<usize>,
+        at: impl Fn(usize) -> Position,
+    ) -> Result<()> {
+        let device = &self.simulation.device;
+        let count = self.state.actors.len();
+        let mut table = device.read(&self.simulation.economy.actors)?;
+        for actor in actors {
+            let mut record = self.state.actors.at(actor);
+            record.position = at(actor);
+            table[ActorLayout::X * count + actor] = record.position.x;
+            table[ActorLayout::Y * count + actor] = record.position.y;
+            self.state.actors.set(actor, record);
+        }
+        device.write(&self.simulation.economy.actors, &table);
+        Ok(())
+    }
+}
+
 #[test]
 fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -> Result<()> {
     for good in [Good::Coal, Good::Linen] {
@@ -240,25 +261,13 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
             SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Consumer(good), 193)?;
         let count = probe.state.actors.len();
         let map = probe.simulation.economy.config.map_size;
-        let mut actors = probe
-            .simulation
-            .device
-            .read(&probe.simulation.economy.actors)?;
+        probe.place(0..count, |_| Position {
+            x: map - 1,
+            y: map - 1,
+        })?;
         for actor in 0..count {
-            let mut record = probe.state.actors.at(actor);
-            record.position = Position {
-                x: map - 1,
-                y: map - 1,
-            };
-            actors[ActorLayout::X * count + actor] = record.position.x;
-            actors[ActorLayout::Y * count + actor] = record.position.y;
-            probe.state.actors.set(actor, record);
             probe.state.set(Field::Price, actor, 1);
         }
-        probe
-            .simulation
-            .device
-            .write(&probe.simulation.economy.actors, &actors);
         for radius in [map, map.div_ceil(4)] {
             probe.simulation.economy.config.search_radius = radius;
             for rotation in [0, 31, 192] {
@@ -294,45 +303,36 @@ fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result
         let count = probe.state.actors.len();
         let map = probe.simulation.economy.config.map_size;
         let radius = map.div_ceil(3);
-        let side = map.div_ceil(radius);
-        let cells = (side * side) as usize;
-        let mut actors = probe
-            .simulation
-            .device
-            .read(&probe.simulation.economy.actors)?;
+        let grid = SpatialGrid {
+            side: map.div_ceil(radius),
+            tile: radius,
+        };
+        let layout = SpatialIndexLayout {
+            market: grid,
+            query: grid,
+            actors: count,
+        };
+        let cells = layout.cells();
+        probe.place(0..count, |actor| match actor {
+            0 => Position {
+                x: radius - 1,
+                y: radius - 1,
+            },
+            _ => Position {
+                x: (actor as u32 * 97) % map,
+                y: (actor as u32 * 193) % map,
+            },
+        })?;
         for actor in 0..count {
-            let mut record = probe.state.actors.at(actor);
-            record.position = match actor {
-                0 => Position {
-                    x: radius - 1,
-                    y: radius - 1,
-                },
-                _ => Position {
-                    x: (actor as u32 * 97) % map,
-                    y: (actor as u32 * 193) % map,
-                },
-            };
-            actors[ActorLayout::X * count + actor] = record.position.x;
-            actors[ActorLayout::Y * count + actor] = record.position.y;
-            probe.state.actors.set(actor, record);
             probe.state.set(Field::Price, actor, 1);
         }
-        probe
-            .simulation
-            .device
-            .write(&probe.simulation.economy.actors, &actors);
         probe.simulation.economy.config.search_radius = radius;
-        probe.simulation.economy.config.spatial_side = side;
+        probe.simulation.economy.config.spatial_side = grid.side;
         for active in [0usize, 1, 511] {
             let mut members = (1..=active).collect::<Vec<_>>();
-            let cell = |actor| {
-                let position = probe.state.actors.at(actor).position;
-                (position.y / radius * side + position.x / radius) as usize
-            };
+            let cell = |actor| grid.cell(probe.state.actors.at(actor).position) as usize;
             members.sort_by_key(|&actor| (cell(actor), actor));
-            let segment = cells + 1 + count;
-            let mut spatial =
-                vec![0; 3 * segment + count.div_ceil(DISCOVERY_BLOCK as usize) + 1 + count];
+            let mut spatial = vec![0; layout.query_offsets()];
             for (position, &actor) in members.iter().enumerate() {
                 spatial[cell(actor) + 1] += 1;
                 spatial[cells + 1 + position] = actor as u32;
@@ -340,7 +340,7 @@ fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result
             for cell in 1..=cells {
                 spatial[cell] += spatial[cell - 1];
             }
-            let query = 3 * segment + count.div_ceil(DISCOVERY_BLOCK as usize) + 1;
+            let query = layout.query_members();
             spatial[query..query + count]
                 .copy_from_slice(&(0..count as u32).rev().collect::<Vec<_>>());
             probe.simulation.economy.spatial = probe.simulation.device.tensor(&spatial);
@@ -392,7 +392,7 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
                 rotation % suppliers + 1
             );
             let actual =
-                probe.outcome_with_cache(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain)?;
+                probe.actor_outcome(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain, 0)?;
             assert_eq!(actual, expected);
             let header = probe.simulation.device.read_range(
                 &probe.simulation.market.searches.requests,
@@ -431,44 +431,27 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
             )?;
             let count = probe.state.actors.len();
             let last_word = (suppliers - 1) / 32;
-            let mut actors = probe
-                .simulation
-                .device
-                .read(&probe.simulation.economy.actors)?;
-            for actor in 0..count {
-                let x = match (ties, actor) {
+            let map = probe.simulation.economy.config.map_size;
+            probe.place(0..count, |actor| Position {
+                x: match (ties, actor) {
                     (_, 0) => 0,
-                    (Ties::Empty, _) => probe.simulation.economy.config.map_size - 1,
+                    (Ties::Empty, _) => map - 1,
                     _ => 0,
-                };
-                let mut record = probe.state.actors.at(actor);
-                record.position = Position { x, y: 0 };
-                actors[ActorLayout::X * count + actor] = x;
-                actors[ActorLayout::Y * count + actor] = 0;
-                probe.state.actors.set(actor, record);
+                },
+                y: 0,
+            })?;
+            for actor in 0..count {
                 let member = actor.saturating_sub(1) as u32;
                 let price = match ties {
                     Ties::Empty => 1,
-                    Ties::FirstWord => match member {
-                        1 | 7 | 31 => 1,
-                        _ => 10_000,
-                    },
-                    Ties::LastWord => match member / 32 == last_word {
-                        true => 1,
-                        false => 10_000,
-                    },
-                    Ties::CrossWord => match [0, suppliers - 1].contains(&member) {
-                        true => 1,
-                        false => 10_000,
-                    },
+                    Ties::FirstWord if matches!(member, 1 | 7 | 31) => 1,
+                    Ties::LastWord if member / 32 == last_word => 1,
+                    Ties::CrossWord if [0, suppliers - 1].contains(&member) => 1,
+                    _ => 10_000,
                 };
                 probe.state.set(Field::Price, actor, price);
             }
             probe.simulation.economy.config.search_radius = 1;
-            probe
-                .simulation
-                .device
-                .write(&probe.simulation.economy.actors, &actors);
             let cases = [5000, 5000, 10_000, 5000]
                 .into_iter()
                 .flat_map(|cash| {
@@ -486,10 +469,11 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
             for ((cash, rotation), expected) in cases.into_iter().zip(expected) {
                 probe.state.set(Field::Cash, 0, cash);
                 probe.parameters.settlement_rotation = rotation;
-                let actual = probe.outcome_with_cache(
+                let actual = probe.actor_outcome(
                     SearchExecution::ScalarFuel,
                     64,
                     CacheRefresh::Retain,
+                    0,
                 )?;
                 assert_eq!(
                     actual, expected,
@@ -554,22 +538,15 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
     let mut probe =
         SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(Good::Linen), 511)?;
     let count = probe.state.actors.len();
-    let mut actors = probe
-        .simulation
-        .device
-        .read(&probe.simulation.economy.actors)?;
+    let map = probe.simulation.economy.config.map_size;
+    probe.place(0..count, |actor| match actor {
+        510 => Position {
+            x: map - 1,
+            y: map - 1,
+        },
+        _ => Position { x: 0, y: 0 },
+    })?;
     for actor in 0..count {
-        let mut record = probe.state.actors.at(actor);
-        record.position = match actor {
-            510 => Position {
-                x: probe.simulation.economy.config.map_size - 1,
-                y: probe.simulation.economy.config.map_size - 1,
-            },
-            _ => Position { x: 0, y: 0 },
-        };
-        actors[ActorLayout::X * count + actor] = record.position.x;
-        actors[ActorLayout::Y * count + actor] = record.position.y;
-        probe.state.actors.set(actor, record);
         probe.state.set(
             Field::Price,
             actor,
@@ -579,10 +556,6 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
             },
         );
     }
-    probe
-        .simulation
-        .device
-        .write(&probe.simulation.economy.actors, &actors);
     let mut expected = Vec::new();
     for stocks in &cases {
         probe.state.set(Field::Linen, 510, stocks.distant);
@@ -595,7 +568,7 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
         probe.state.set(Field::Linen, 511, stocks.unaffordable);
         probe.state.set(Field::Linen, 1, stocks.reachable);
         let actual =
-            probe.outcome_with_cache(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain)?;
+            probe.actor_outcome(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain, 0)?;
         assert_eq!(actual, expected);
         let requests = probe
             .simulation
@@ -617,10 +590,10 @@ fn compacted_stocked_suppliers_preserve_original_rotation_order_on_gpu() -> Resu
     let stocked = [1usize, 2, 32, 33, 65, 129, 130, 257, 383, 385];
     let count = probe.state.actors.len();
     let map = probe.simulation.economy.config.map_size;
-    let mut actors = probe
-        .simulation
-        .device
-        .read(&probe.simulation.economy.actors)?;
+    probe.place(1..count, |actor| Position {
+        x: (actor as u32 * 97) % map,
+        y: (actor as u32 * 193) % map,
+    })?;
     for actor in 1..count {
         let available = match stocked.binary_search(&actor) {
             Ok(_) => 100,
@@ -630,19 +603,7 @@ fn compacted_stocked_suppliers_preserve_original_rotation_order_on_gpu() -> Resu
         probe
             .state
             .set(Field::Price, actor, 1 + (511 - actor) as u64);
-        let mut record = probe.state.actors.at(actor);
-        record.position = Position {
-            x: (actor as u32 * 97) % map,
-            y: (actor as u32 * 193) % map,
-        };
-        actors[ActorLayout::X * count + actor] = record.position.x;
-        actors[ActorLayout::Y * count + actor] = record.position.y;
-        probe.state.actors.set(actor, record);
     }
-    probe
-        .simulation
-        .device
-        .write(&probe.simulation.economy.actors, &actors);
     for cash in [3, 5000] {
         probe.state.set(Field::Cash, 0, cash);
         for rotation in [0, 31, 128, 257, 384, 1024] {

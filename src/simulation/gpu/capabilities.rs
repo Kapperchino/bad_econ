@@ -31,9 +31,10 @@ pub struct PlaneSizes {
 
 impl PlaneSizes {
     pub fn width(self) -> PlaneWidth {
-        match self.min == self.max {
-            true => PlaneWidth::Fixed(self.min),
-            false => PlaneWidth::Varying,
+        if self.min == self.max {
+            PlaneWidth::Fixed(self.min)
+        } else {
+            PlaneWidth::Varying
         }
     }
 }
@@ -70,9 +71,10 @@ impl Capabilities {
                 min: properties.hardware.plane_size_min,
                 max: properties.hardware.plane_size_max,
             },
-            plane_ops: match properties.features.plane.contains(Plane::Ops) {
-                true => PlaneOps::Supported,
-                false => PlaneOps::Unsupported,
+            plane_ops: if properties.features.plane.contains(Plane::Ops) {
+                PlaneOps::Supported
+            } else {
+                PlaneOps::Unsupported
             },
         }
     }

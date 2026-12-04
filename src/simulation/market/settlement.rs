@@ -113,58 +113,49 @@ impl MarketRound<'_> {
     fn sort_orders(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
         self.profile
             .measure(&simulation.device, "SORT", EconomyStage::GroupSort, || {
-                self.sort_keys(simulation, observed, limit)
-            })
-    }
-
-    fn sort_keys(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) -> u32 {
-        let sort_keys = SortKeys::for_market(
-            self.market,
-            simulation.scenario.population_rows() as u32,
-            simulation.economy.config.home_mode,
-        );
-        match (
-            self.pools_checkout(simulation),
-            self.index,
-            limit,
-            simulation.device.capabilities.backend,
-            observed,
-            self.parameters.clock,
-            self.profile,
-        ) {
-            (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _, _, _) => {
-                sorting::sort_checkout(
-                    &simulation.device,
-                    &simulation.market.work.scratch,
-                    &simulation.economy.control,
-                    self.count as u32,
+                let sort_keys = SortKeys::for_market(
+                    self.market,
+                    simulation.scenario.population_rows() as u32,
+                    simulation.economy.config.home_mode,
                 );
-                orders::ScratchRegion::AlternatePeers.start(self.count) as u32
-            }
-            (_, _, _, _, Some(1..=INPUT_TILE), _, _) => {
-                self.sort_input_tile(simulation);
-                0
-            }
-            (.., MarketClock::Device, _) | (.., MarketProfile::Enabled(_)) => sorting::sort_keys(
-                &simulation.device,
-                &simulation.market.work.scratch,
-                &simulation.economy.control,
-                &simulation.market.searches.dispatches,
-                &EconomyParameters {
-                    sort_count: limit as u32,
-                    ..self.parameters
-                },
-                sort_keys,
-            ),
-            (.., MarketClock::Scalars, _) => sorting::sort_keys(
-                &simulation.device,
-                &simulation.market.work.scratch,
-                &simulation.economy.control,
-                &simulation.market.searches.dispatches,
-                &self.parameters,
-                sort_keys,
-            ),
-        }
+                match (
+                    self.pools_checkout(simulation),
+                    self.index,
+                    limit,
+                    simulation.device.capabilities.backend,
+                    observed,
+                ) {
+                    (true, 1.., 0..=sorting::CHECKOUT_TILE, Backend::Metal, _) => {
+                        sorting::sort_checkout(
+                            &simulation.device,
+                            &simulation.market.work.scratch,
+                            &simulation.economy.control,
+                            self.count as u32,
+                        );
+                        orders::ScratchRegion::AlternatePeers.start(self.count) as u32
+                    }
+                    (.., Some(1..=INPUT_TILE)) => {
+                        self.sort_input_tile(simulation);
+                        0
+                    }
+                    _ => sorting::sort_keys(
+                        &simulation.device,
+                        &simulation.market.work.scratch,
+                        &simulation.economy.control,
+                        &simulation.market.searches.dispatches,
+                        &EconomyParameters {
+                            sort_count: match (self.parameters.clock, self.profile) {
+                                (MarketClock::Device, _) | (_, MarketProfile::Enabled(_)) => {
+                                    limit as u32
+                                }
+                                (MarketClock::Scalars, _) => self.parameters.sort_count,
+                            },
+                            ..self.parameters
+                        },
+                        sort_keys,
+                    ),
+                }
+            })
     }
 
     pub(super) fn sort_input_tile(&self, simulation: &Simulation) {

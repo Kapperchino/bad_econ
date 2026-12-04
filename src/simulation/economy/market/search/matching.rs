@@ -83,12 +83,7 @@ impl SearchInput {
                         .proposal
                         .input_score(&*economy, parameters, id, wanted);
                 } else {
-                    if comptime!(matches!(
-                        config.commercial_networks,
-                        crate::domain::enterprise::CommercialNetworks::Enabled
-                            | crate::domain::enterprise::CommercialNetworks::Relationships
-                            | crate::domain::enterprise::CommercialNetworks::Information
-                    )) {
+                    if comptime!(!config.commercial_networks.is_disabled()) {
                         selection.score = selection
                             .proposal
                             .input_score(&*economy, parameters, id, wanted);
@@ -110,15 +105,13 @@ impl SearchInput {
             let mut broker_score = zero();
             let mut compare_market = false;
             if comptime!(
-                matches!(
-                    config.commercial_networks,
-                    crate::domain::enterprise::CommercialNetworks::Enabled
-                        | crate::domain::enterprise::CommercialNetworks::Relationships
-                        | crate::domain::enterprise::CommercialNetworks::Information
-                ) && matches!(
-                    parameters.market,
-                    MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-                )
+                !config.commercial_networks.is_disabled()
+                    && matches!(
+                        parameters.market,
+                        MarketFlag::Input(
+                            InputMarket::Grain | InputMarket::Flour | InputMarket::Other
+                        )
+                    )
             ) {
                 let commercial = exchange::consider(&*economy, parameters, &buyer, &mut selection);
                 broker = commercial.broker;
@@ -148,16 +141,7 @@ impl SearchInput {
                 && selection.proposal.peer == NO_ACTOR
             {
                 let trade = grain::search(
-                    &*economy,
-                    &*spatial,
-                    &*searches,
-                    scratch,
-                    control,
-                    parameters,
-                    id,
-                    wanted,
-                    purchasing_power,
-                    buyer_access,
+                    &*economy, &*spatial, &*searches, scratch, control, parameters, &buyer,
                 );
                 selection.proposal.peer = trade.seller;
                 selection.proposal.quantity = trade.quantity;
@@ -414,14 +398,9 @@ impl SearchInput {
                         || missing_supply
                         || lt(broker_score, selection.score));
                 let paid = deferred
-                    && comptime!(
-                        config.commercial_networks
-                            == crate::domain::enterprise::CommercialNetworks::Enabled
-                    );
-                if comptime!(
-                    config.commercial_networks
-                        == crate::domain::enterprise::CommercialNetworks::Information
-                ) && deferred
+                    && comptime!(config.commercial_networks == CommercialNetworks::Enabled);
+                if comptime!(config.commercial_networks == CommercialNetworks::Information)
+                    && deferred
                 {
                     let introduced = exchange::introduction(config, &economy.actors, id, broker);
                     selection.proposal.assign(&introduced);

@@ -1,6 +1,7 @@
-use super::scope::SubmissionScope;
 use super::settlement::SettlementOrders;
-use super::{FreightExecution, InputOrders, MarketRound, StageTiming};
+use super::{
+    BidRequest, BidTiming, CheckoutQueue, FreightExecution, InputOrders, MarketRound, StageTiming,
+};
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::Backend;
 use crate::{
@@ -9,7 +10,10 @@ use crate::{
         Simulation, Trace,
         economy::{
             EconomyStage,
-            market::{search::OrderCollection, sorting::INPUT_TILE},
+            configuration::CHECKOUT_BATCH_ROUNDS,
+            market::{
+                MarketStart, orders::FeedbackSource, search::OrderCollection, sorting::INPUT_TILE,
+            },
             parameters::MarketClock,
             transport::railway::RouteAvailability,
         },
@@ -21,6 +25,14 @@ use crate::{
 use anyhow::Result;
 
 const DIRECT_INPUT_TILE: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubmissionScope {
+    SingleInput,
+    SellerRecovery { capacity: usize },
+    PrepareOrders,
+    FullMarket,
+}
 
 pub(super) enum MarketBuyers {
     All,
@@ -59,11 +71,7 @@ pub(super) struct InputActivity {
 }
 
 impl MarketRound<'_> {
-    pub(super) fn clock(
-        &self,
-        simulation: &Simulation,
-        replay: super::MarketReplay,
-    ) -> MarketClock {
+    pub(super) fn clock(&self, simulation: &Simulation) -> MarketClock {
         match (
             self.trace,
             self.count,
@@ -78,7 +86,7 @@ impl MarketRound<'_> {
                 StageTiming::Disabled,
                 Backend::Wgpu | Backend::Metal,
             ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
-                replay.clock(self.market)
+                simulation.modes.market_replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
         }
@@ -148,7 +156,10 @@ impl MarketRound<'_> {
                 .routed()
                 .prepare_bounded_input(simulation, capacity, routing)
                 .map(MarketSubmission::settled),
-            SubmissionScope::PrepareOrders => self.submit_sparse_input(simulation),
+            SubmissionScope::PrepareOrders => {
+                self.prepare_orders(simulation, OrderCollection::InputTile)?;
+                self.settle_observed_input(simulation)
+            }
             SubmissionScope::FullMarket => self
                 .prepare_and_settle(simulation)
                 .map(MarketSubmission::settled),
@@ -158,17 +169,15 @@ impl MarketRound<'_> {
     pub(super) fn submit_checkout_continuation(
         self,
         simulation: &mut Simulation,
-        queue: super::CheckoutQueue,
+        queue: CheckoutQueue,
     ) -> Result<()> {
         let mut round = self;
-        for _ in 0..crate::simulation::economy::configuration::CHECKOUT_BATCH_ROUNDS {
-            crate::simulation::economy::market::MarketStart::ContinueCheckout
-                .launch(simulation.market_buffers(), &round.parameters);
+        for _ in 0..CHECKOUT_BATCH_ROUNDS {
+            MarketStart::ContinueCheckout.launch(simulation.market_buffers(), &round.parameters);
             round.parameters.sort_source = match queue {
-                super::CheckoutQueue::Bitmap => self.prepare_and_settle(simulation)?,
-                super::CheckoutQueue::Tile => self.checkout_tile(simulation),
+                CheckoutQueue::Bitmap => self.prepare_and_settle(simulation)?,
+                CheckoutQueue::Tile => self.checkout_tile(simulation),
             };
-            use crate::simulation::economy::market::orders::FeedbackSource;
             let source = match (
                 simulation.records_market_feedback(self.market),
                 simulation.observes_staple_requests(self.market),
@@ -191,8 +200,8 @@ impl MarketRound<'_> {
     ) -> Result<u32> {
         simulation.collect_producer_bids(
             self.market,
-            super::BidRequest::Continue(self.parameters),
-            super::BidTiming::Round(self.profile),
+            BidRequest::Continue(self.parameters),
+            BidTiming::Round(self.profile),
         )?;
         self.prepare_bounded_input(
             simulation,
@@ -237,27 +246,24 @@ impl MarketRound<'_> {
         self.settle_orders(simulation, SettlementOrders::FullMarket)
     }
 
-    fn submit_sparse_input(self, simulation: &mut Simulation) -> Result<MarketSubmission> {
-        self.prepare_orders(simulation, OrderCollection::InputTile)?;
-        self.settle_observed_input(simulation)
-    }
-
     pub(super) fn settle_observed_input(
         self,
         simulation: &mut Simulation,
     ) -> Result<MarketSubmission> {
         let activity = simulation.observe_input_orders()?;
         let orders = activity.orders;
-        let sort_source = match (orders.count, self.parameters.clock) {
-            (0, _) => 0,
-            (count, MarketClock::Device) => self.settle_sparse_input(
+        let sort_source = match orders.count {
+            0 => 0,
+            count => self.settle_sparse_input(
                 simulation,
-                InputOrders {
-                    count: input_capacity(count, self.count),
-                    routing: orders.routing,
+                match self.parameters.clock {
+                    MarketClock::Device => InputOrders {
+                        count: input_capacity(count, self.count),
+                        routing: orders.routing,
+                    },
+                    MarketClock::Scalars => orders,
                 },
             )?,
-            (_, MarketClock::Scalars) => self.settle_sparse_input(simulation, orders)?,
         };
         Ok(MarketSubmission {
             sort_source,

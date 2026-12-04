@@ -1,22 +1,11 @@
-use super::{estimates, fixtures::uniform_matrix, support};
+use super::{
+    estimates,
+    fixtures::{device_matrix as matrix, uniform_matrix as sparse},
+    support,
+};
 
 use anyhow::Result;
-use bad_econ::simulation::{Device, analytics::*};
-
-fn sparse(rows: usize, columns: usize, values: &[u32], denominator: u32) -> Result<SparseMatrix> {
-    uniform_matrix(rows, columns, values.iter().copied(), denominator)
-}
-
-fn matrix(
-    device: &Device,
-    rows: usize,
-    columns: usize,
-    values: &[u32],
-    denominator: u32,
-    scale: u32,
-) -> Result<DeviceMatrix> {
-    DeviceMatrix::new(device, &sparse(rows, columns, values, denominator)?, scale)
-}
+use bad_econ::simulation::analytics::*;
 
 #[test]
 fn lean_inventory_horizon_telescopes_research_and_signed_stock_changes() -> Result<()> {

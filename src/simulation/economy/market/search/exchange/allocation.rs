@@ -4,6 +4,7 @@ use crate::simulation::{
     Device, DeviceEconomy,
     economy::market::sorting::{self, SortKeys},
     parallel::{self, ScanHierarchy, bits::SetBits},
+    storage::rows::{WordOffset, WordWindow},
     system::{LaunchShape, System},
 };
 use burn_wgpu::CubeTensor;
@@ -361,6 +362,11 @@ impl Kernel for PrepareDiscovery {
 }
 
 #[cube]
+fn request_priority(parameters: &EconomyParameters, buyer: u32) -> u32 {
+    (buyer + parameters.count - parameters.settlement_rotation) % parameters.count
+}
+
+#[cube]
 fn rotated_buyer(config: &EconomyConfig, parameters: &EconomyParameters, slot: u32) -> u32 {
     let firms = config.actors - config.first_firm;
     let start = max(parameters.settlement_rotation, config.first_firm) - config.first_firm;
@@ -397,17 +403,12 @@ impl Kernel for RequestFlags {
                 if requests <= comptime!(SMALL_BATCH) {
                     let initial =
                         broker_value(&input.config, broker, comptime!(BrokerField::RequestHead));
-                    let priority = (buyer + input.parameters.count
-                        - input.parameters.settlement_rotation)
-                        % input.parameters.count;
+                    let priority = request_priority(&input.parameters, buyer);
                     let mut prior = 0u64;
                     let mut orders = 0u32;
                     let mut peer = initial;
                     while peer < input.config.actors {
-                        let other = (peer + input.parameters.count
-                            - input.parameters.settlement_rotation)
-                            % input.parameters.count;
-                        if other < priority {
+                        if request_priority(&input.parameters, peer) < priority {
                             orders += 1;
                             prior += u64::cast_from(read(
                                 &input.config,
@@ -727,8 +728,8 @@ impl Kernel for GroupRequests {
                         }
                     }
                     GroupLayout::Buyers => {
-                        input.scratch[(input.config.commercial().brokers[start].load() + ordinal)
-                            as usize] = buyer;
+                        let span = WordOffset::new(input.config.commercial().brokers[start].load());
+                        input.scratch[span.word(ordinal)] = buyer;
                     }
                 }
             }
@@ -740,10 +741,9 @@ impl Kernel for GroupRequests {
 #[cube]
 fn allocate_plane(
     config: &EconomyConfig,
-    scratch: &[u32],
+    requests: &WordWindow<'_>,
     parameters: &EconomyParameters,
     broker: u32,
-    start: u32,
     count: u32,
     labor: &BrokerLabor,
 ) {
@@ -752,7 +752,7 @@ fn allocate_plane(
         let rotation = parameters.settlement_rotation;
         let mut key = max_word();
         if lane < count {
-            key = scratch[(start + lane) as usize] - rotation;
+            key = requests.get(lane) - rotation;
         }
         let mut span = 2u32;
         while span / 2 < count {
@@ -782,10 +782,9 @@ fn allocate_plane(
 #[cube]
 fn allocate_tile(
     config: &EconomyConfig,
-    scratch: &[u32],
+    requests: &WordWindow<'_>,
     parameters: &EconomyParameters,
     broker: u32,
-    start: u32,
     count: u32,
     labor: &BrokerLabor,
 ) {
@@ -795,8 +794,8 @@ fn allocate_tile(
     let mut priority = 0u32;
     let mut wanted = 0u32;
     if UNIT_POS < count {
-        buyer = scratch[(start + UNIT_POS) as usize];
-        priority = (buyer + parameters.count - parameters.settlement_rotation) % parameters.count;
+        buyer = requests.get(UNIT_POS);
+        priority = request_priority(parameters, buyer);
         wanted = read(config, buyer, comptime!(Column::RequestQuantity));
         priorities[UNIT_POS as usize] = priority;
         amounts[UNIT_POS as usize] = wanted;
@@ -847,7 +846,10 @@ impl Kernel for AllocateGroups {
         let mut job = grid_cube() as u32;
         while job < jobs {
             let broker = input.scratch[scratch_slot(BROKER_JOBS, firms, job) as usize];
-            let start = broker_value(&input.config, broker, comptime!(BrokerField::RetryStart));
+            let requests = WordWindow::at(
+                &input.scratch,
+                broker_value(&input.config, broker, comptime!(BrokerField::RetryStart)),
+            );
             let count = broker_value(&input.config, broker, comptime!(BrokerField::RequestCount));
             let labor = BrokerLabor::load(&input.config, broker);
             if comptime!(input.parameters.scan == parallel::ScanMode::Plane)
@@ -855,20 +857,18 @@ impl Kernel for AllocateGroups {
             {
                 allocate_plane(
                     &input.config,
-                    &input.scratch,
+                    &requests,
                     &input.parameters,
                     broker,
-                    start,
                     count,
                     &labor,
                 );
             } else if count <= min(CUBE_DIM, comptime!(SMALL_BATCH)) {
                 allocate_tile(
                     &input.config,
-                    &input.scratch,
+                    &requests,
                     &input.parameters,
                     broker,
-                    start,
                     count,
                     &labor,
                 );
@@ -884,11 +884,8 @@ impl Kernel for AllocateGroups {
                         let mut orders = 0u32;
                         let mut index = UNIT_POS;
                         while index < count {
-                            let buyer = input.scratch[(start + index) as usize];
-                            let priority = (buyer + input.parameters.count
-                                - input.parameters.settlement_rotation)
-                                % input.parameters.count;
-                            if priority <= pivot {
+                            let buyer = requests.get(index);
+                            if request_priority(&input.parameters, buyer) <= pivot {
                                 units += u64::cast_from(read(
                                     &input.config,
                                     buyer,
@@ -917,10 +914,8 @@ impl Kernel for AllocateGroups {
                 }
                 let mut index = UNIT_POS;
                 while index < count {
-                    let buyer = input.scratch[(start + index) as usize];
-                    let priority = (buyer + input.parameters.count
-                        - input.parameters.settlement_rotation)
-                        % input.parameters.count;
+                    let buyer = requests.get(index);
+                    let priority = request_priority(&input.parameters, buyer);
                     let wanted = read(&input.config, buyer, comptime!(Column::RequestQuantity));
                     let partial = labor.grant(before, preceding, wanted);
                     let accepted = select(

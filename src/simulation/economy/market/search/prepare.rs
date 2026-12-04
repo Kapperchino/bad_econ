@@ -219,8 +219,7 @@ impl SearchInput {
                     if comptime!(
                         round == PreparationRound::Capture
                             && matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))
-                            && config.food_income
-                                == crate::domain::food::FoodIncome::PurchasingPower
+                            && config.food_income == FoodIncome::PurchasingPower
                     ) && !searching
                         && k.is_household()
                     {

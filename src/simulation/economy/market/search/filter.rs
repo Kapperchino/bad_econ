@@ -2,7 +2,6 @@ use super::*;
 use crate::simulation::economy::market::orders::{
     COMPACTION_BLOCK, WIDE_ORDERS_WORD, filtered_count,
 };
-use crate::simulation::economy::parameters::EmptyOrderMode;
 
 const PREFIX_BUYERS: u32 = 8192;
 
@@ -30,14 +29,10 @@ pub(super) fn sample_order(
         && units > 0
         && units <= u32::MAX / comptime!(PREFIX_BUYERS)
     {
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            config,
-            seller,
-            parameters.traded_good(),
+        let cost = times32(
+            units,
+            pricing::posted_price(economy, seller, parameters.traded_good()),
         );
-        let quote = ledger.number_at(terms.price, seller);
-        let cost = times32(units, quote);
         if !lt(ledger.value(Field::Cash, actor), cost) {
             let slot = prefix_slot(successes, config.actors, seller);
             successes[slot].fetch_add(units);
@@ -220,7 +215,7 @@ pub(super) fn finish(
 ) {
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && control[WIDE_ORDERS_WORD].load() == 0
-        && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
+        && control[FAULT_WORD].load() == 0
     {
         let sellers = SpatialView::new(spatial, config);
         let member = grid_position() as u32;

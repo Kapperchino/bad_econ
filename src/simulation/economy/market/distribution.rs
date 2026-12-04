@@ -1,6 +1,6 @@
 use super::staple_feedback::{FeedbackRecord, StapleJournal};
 use crate::domain::codes::word_codes;
-use crate::domain::{RetailAccount, enterprise::EnterpriseState};
+use crate::domain::{Economy, RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 
@@ -34,9 +34,7 @@ pub(in crate::simulation::economy) fn resale_ceiling(
     good: u32,
 ) -> u32 {
     let ledger = &economy.ledger;
-    let resale =
-        household_production::TradeFields::new(&economy.actors, ledger.config, buyer, good);
-    let ask = ledger.number_at(resale.price, buyer);
+    let ask = pricing::posted_price(economy, buyer, good);
     let handling = ceildiv(
         ledger.number(Field::Wage, buyer) * ledger.number(Field::BasicLaborMinutes, buyer),
         max(ledger.number(Field::BasicOutputTicks, buyer), 1),
@@ -63,7 +61,7 @@ impl FlourClearance {
             marked_down: false,
         };
         if comptime!(
-            config.economy == crate::domain::Economy::Industrial
+            config.economy == Economy::Industrial
                 && config.home_mode == Feature::Enabled
                 && config.separate_stores == Feature::Enabled
         ) && good == good_word(Good::Flour)

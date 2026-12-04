@@ -35,12 +35,10 @@ pub(in crate::simulation) enum FreightExecution {
 }
 
 impl FreightExecution {
-    fn initial(self, trace: Trace) -> settlement::Execution {
+    fn initial(self, trace: Trace) -> Execution {
         match (trace, self) {
-            (Trace::Discard, Self::Buffered) => {
-                settlement::Execution::Buffered(settlement::Wave::Initial)
-            }
-            _ => settlement::Execution::Immediate(settlement::Wave::Initial),
+            (Trace::Discard, Self::Buffered) => Execution::Buffered(Wave::Initial),
+            _ => Execution::Immediate(Wave::Initial),
         }
     }
 }

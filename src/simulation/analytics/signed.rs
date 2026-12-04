@@ -43,10 +43,10 @@ pub type DeviceSignedMatrix = Signed<DeviceMatrix>;
 
 impl<T: SignedOperand> Signed<T> {
     pub fn difference(positive: T, negative: T) -> Result<Self> {
-        match positive.agrees(&negative) {
-            true => Ok(Self { positive, negative }),
-            false => Err(anyhow!(T::MISMATCH)),
-        }
+        positive
+            .agrees(&negative)
+            .then_some(Self { positive, negative })
+            .context(T::MISMATCH)
     }
 
     pub fn map<U: SignedOperand>(
@@ -113,21 +113,6 @@ impl Signed<DeviceVector> {
 
     pub fn scale_units(&self, device: &Device, factors: &[UnitFactor]) -> Result<Self> {
         self.map(|part| part.scale_units(device, factors))
-    }
-
-    pub fn absolute(&self, device: &Device) -> Result<DeviceVector> {
-        let output = DeviceVector::empty(device, self.positive.length);
-        sensitivity::AbsoluteValue::launch_elements(
-            device,
-            self.positive.length,
-            sensitivity::AbsoluteValueInputLaunch {
-                positive_input: self.positive.data.buffer_arg(),
-                negative_input: self.negative.data.buffer_arg(),
-                output: output.data.buffer_arg(),
-                length: self.positive.length as u32,
-            },
-        );
-        Ok(output)
     }
 
     pub fn read(&self, device: &Device) -> Result<Vec<SignedInterval>> {

@@ -615,9 +615,10 @@ fn dark_mode_switch(parent: &mut ChildSpawnerCommands) {
 }
 
 fn change_appearance(event: On<ValueChange<bool>>, mut settings: ResMut<AppearanceSettings>) {
-    settings.selection = Appearance::Override(match event.value {
-        true => Theme::Dark,
-        false => Theme::Light,
+    settings.selection = Appearance::Override(if event.value {
+        Theme::Dark
+    } else {
+        Theme::Light
     });
 }
 

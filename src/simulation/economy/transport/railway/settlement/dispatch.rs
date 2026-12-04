@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
+use crate::simulation::storage::rows::WordWindow;
 use crate::simulation::system::{Kernel, LaunchShape};
 
 #[derive(CubeType, CubeLaunch)]
@@ -110,6 +111,22 @@ pub struct FreightLaunch<'a> {
     pub scratch: &'a CubeTensor,
     pub control: &'a CubeTensor,
     pub parameters: &'a EconomyParameters,
+}
+
+#[cfg(test)]
+impl<'a> FreightLaunch<'a> {
+    pub fn of(
+        simulation: &'a crate::simulation::Simulation,
+        parameters: &'a EconomyParameters,
+    ) -> Self {
+        Self {
+            spatial: &simulation.economy.spatial,
+            proposals: &simulation.market.work.proposals,
+            scratch: &simulation.market.work.scratch,
+            control: &simulation.economy.control,
+            parameters,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -450,7 +467,7 @@ impl FreightSettlementInput {
                 segments.members(SpatialSegment::Sellers),
                 segments.members(SpatialSegment::Firms),
             );
-            resource = self.spatial[(members + index) as usize];
+            resource = WordWindow::at(&self.spatial, members).get(index);
         } else if index < layout.sellers + layout.carriers {
             let slot = index - layout.sellers;
             if layout.indexed {

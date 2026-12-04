@@ -150,10 +150,9 @@ impl FaultFlags {
         )
     }
     pub fn into_result(self) -> Result<()> {
-        match self.is_empty() {
-            true => Ok(()),
-            false => Err(anyhow!("compute fault: {self:?}")),
-        }
+        self.is_empty()
+            .then_some(())
+            .ok_or_else(|| anyhow!("compute fault: {self:?}"))
     }
 }
 

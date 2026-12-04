@@ -20,7 +20,7 @@ use super::{
 };
 use crate::arithmetic::hex;
 use crate::domain::{Good, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
 use kernels::AdoptionCode;
@@ -553,22 +553,16 @@ impl ResearchRuntime {
             && snapshot.table_hash == RESEARCH_TABLE_HASH
             && snapshot.words.len() == runtime.state_words
             && snapshot.configuration_hash == runtime.configuration_hash;
-        match admitted {
-            false => Err(anyhow!(
-                "research checkpoint profile, table, configuration or shape mismatch"
-            )),
-            true => {
-                device.write(&runtime.state, &snapshot.words);
-                runtime.run(device, &runtime.dummy, &[ResearchStage::Audit], 0)?;
-                match runtime.summary(device)? == snapshot.summary {
-                    true => {
-                        runtime.save_audited(device)?;
-                        Ok(runtime)
-                    }
-                    false => Err(anyhow!("research checkpoint summary mismatch")),
-                }
-            }
-        }
+        admitted
+            .then_some(())
+            .context("research checkpoint profile, table, configuration or shape mismatch")?;
+        device.write(&runtime.state, &snapshot.words);
+        runtime.run(device, &runtime.dummy, &[ResearchStage::Audit], 0)?;
+        (runtime.summary(device)? == snapshot.summary)
+            .then_some(())
+            .context("research checkpoint summary mismatch")?;
+        runtime.save_audited(device)?;
+        Ok(runtime)
     }
 
     fn run(
@@ -685,12 +679,9 @@ impl ResearchRuntime {
             .capacity_limits
             .iter()
             .all(|limit| actors.at(limit.actor).capacity == limit.maximum);
-        match unchanged {
-            true => (),
-            false => Err(anyhow!(
-                "research checkpoint profile, table, configuration or shape mismatch"
-            ))?,
-        }
+        unchanged
+            .then_some(())
+            .context("research checkpoint profile, table, configuration or shape mismatch")?;
         Ok(Self {
             state_stride,
             header: Header {
@@ -699,21 +690,6 @@ impl ResearchRuntime {
             },
             ..self.clone()
         })
-    }
-
-    pub fn before_phase(
-        &self,
-        device: &Device,
-        main: &CubeTensor,
-        phase: Phase,
-        day: u64,
-    ) -> Result<()> {
-        self.run(
-            device,
-            main,
-            Self::before_stages(phase),
-            u32::try_from(day)?,
-        )
     }
 
     fn before_stages(phase: Phase) -> &'static [ResearchStage] {
@@ -736,10 +712,6 @@ impl ResearchRuntime {
             Phase::Audit => &[ResearchStage::Audit],
             _ => &[],
         }
-    }
-
-    pub fn phase(&self, device: &Device, main: &CubeTensor, phase: Phase, day: u64) -> Result<()> {
-        self.run(device, main, Self::phase_stages(phase), u32::try_from(day)?)
     }
 
     pub(super) fn enqueue_before_phase(

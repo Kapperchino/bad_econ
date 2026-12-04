@@ -1,7 +1,13 @@
 pub(in crate::simulation) use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
-use crate::domain::codes::word_codes;
+use crate::domain::{
+    Economy,
+    codes::word_codes,
+    enterprise::{CommercialNetworks, EnterpriseModel},
+    food::FoodIncome,
+};
 use crate::simulation::economy::configuration::Configuration;
+use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
 use crate::simulation::system::Kernel;
 use crate::simulation::{
@@ -37,11 +43,10 @@ mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
 pub(in crate::simulation) use layout::SearchColumn;
 use layout::*;
-pub(in crate::simulation::economy) use stage::SupplierSearch;
 use stage::*;
 pub(in crate::simulation) use stage::{
     ExchangeSlots, Grid, LaunchContext, OrderCollection, Population, ProgramOptions, SearchBuyers,
-    SearchProgram, SearchRound, SearchStage, ShopDirectory, StatusReset, Workgroup,
+    SearchRound, SearchStage, ShopDirectory, StatusReset, Workgroup,
 };
 mod filter;
 mod fuel;
@@ -52,7 +57,6 @@ pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation::economy) mod relationships;
 pub(in crate::simulation) use index::{SupplyRecord, SupplySource};
-pub(in crate::simulation) use local::LOCAL_SIDE;
 mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
 pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
@@ -310,7 +314,7 @@ impl SearchInput {
 
     fn compact_orders(&mut self) {
         let mut economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
-        if self.control[crate::simulation::storage::flags::FAULT_WORD].load() == 0 {
+        if self.control[FAULT_WORD].load() == 0 {
             compact(
                 &self.proposals,
                 &self.searches,
@@ -340,10 +344,7 @@ impl SearchInput {
                             peer,
                             comptime!(scheduler::Posting::CheckActor),
                         );
-                        if comptime!(
-                            self.parameters.empty_orders
-                                == crate::simulation::economy::parameters::EmptyOrderMode::FeedbackOnly
-                        ) {
+                        if comptime!(self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
                             let position = SettlementRotation::new(
                                 self.parameters.settlement_rotation,
                                 self.parameters.count,
@@ -404,10 +405,8 @@ pub(in crate::simulation::economy) fn record_wide_order(
     parameters: &EconomyParameters,
     quantity: Ticks,
 ) {
-    if comptime!(
-        parameters.empty_orders
-            == crate::simulation::economy::parameters::EmptyOrderMode::FeedbackOnly
-    ) && (quantity.extract(HIGH_WORD) > 0 || equal(quantity, zero()))
+    if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
+        && (quantity.extract(HIGH_WORD) > 0 || equal(quantity, zero()))
     {
         control[orders::WIDE_ORDERS_WORD].fetch_or(select(
             quantity.extract(HIGH_WORD) > 0,

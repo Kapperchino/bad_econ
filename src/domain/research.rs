@@ -1,5 +1,5 @@
 use super::{ActorRows, Good};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -161,12 +161,9 @@ impl ResearchConfig {
                 && researchers.insert(lab.researcher)
                 && lab.mastered & !lab.discovered == 0
                 && lab.adopted & !(lab.mastered & lab.permitted) == 0;
-            match admitted {
-                true => (),
-                false => Err(anyhow!(
-                    "labs require distinct firms/researchers and coherent access states"
-                ))?,
-            }
+            admitted
+                .then_some(())
+                .context("labs require distinct firms/researchers and coherent access states")?;
             lab.projects.sort_by_key(|project| project.identity);
             for project in &lab.projects {
                 let admitted = project.identity > 0
@@ -180,12 +177,9 @@ impl ResearchConfig {
                     && project.exposure <= RESEARCH_SCALE
                     && project.exposure_signal <= 16 * RESEARCH_SCALE
                     && project.inputs.iter().all(|&input| input <= 1_000_000);
-                match admitted {
-                    true => (),
-                    false => Err(anyhow!(
-                        "research project exceeds identity or fixed-point policy bounds"
-                    ))?,
-                }
+                admitted
+                    .then_some(())
+                    .context("research project exceeds identity or fixed-point policy bounds")?;
             }
         }
         let mut machines = BTreeSet::new();
@@ -198,10 +192,9 @@ impl ResearchConfig {
                 && machine.wear_per_packet <= RESEARCH_SCALE
                 && machine.maintenance_ticks <= 1_000_000
                 && machine.restoration_per_tick <= RESEARCH_SCALE;
-            match admitted {
-                true => (),
-                false => Err(anyhow!("equipment exceeds actor or service bounds"))?,
-            }
+            admitted
+                .then_some(())
+                .context("equipment exceeds actor or service bounds")?;
         }
         let mut stocks = BTreeSet::new();
         for stock in &config.natural_stocks {
@@ -211,12 +204,9 @@ impl ResearchConfig {
                 && stock.stock <= stock.capacity
                 && stock.renewal_rate <= RESEARCH_SCALE
                 && (1..=1_000_000).contains(&stock.extraction_per_packet);
-            match admitted {
-                true => (),
-                false => Err(anyhow!(
-                    "natural stock exceeds actor or renewable-stock bounds"
-                ))?,
-            }
+            admitted
+                .then_some(())
+                .context("natural stock exceeds actor or renewable-stock bounds")?;
         }
         let mut strikers = BTreeSet::new();
         for strike in &config.strikes {
@@ -232,12 +222,9 @@ impl ResearchConfig {
             let admitted = actor(strike.household)?.kind.is_household()
                 && strikers.insert(strike.household)
                 && fractions.into_iter().all(|value| value <= RESEARCH_SCALE);
-            match admitted {
-                true => (),
-                false => Err(anyhow!(
-                    "strike policy exceeds household or fraction bounds"
-                ))?,
-            }
+            admitted
+                .then_some(())
+                .context("strike policy exceeds household or fraction bounds")?;
         }
         let count = config.labs.len()
             + config
@@ -249,10 +236,9 @@ impl ResearchConfig {
             + config.equipment.len()
             + config.natural_stocks.len()
             + config.strikes.len();
-        match count <= MAX_RESEARCH_RECORDS {
-            true => Ok(config),
-            false => Err(anyhow!("research institution exceeds record capacity")),
-        }
+        (count <= MAX_RESEARCH_RECORDS)
+            .then_some(config)
+            .context("research institution exceeds record capacity")
     }
 }
 

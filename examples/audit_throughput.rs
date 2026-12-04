@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use bad_econ::{
     cli::{BenchmarkFile, Trials, canonical},
     domain::{Experiment, ObservationSnapshot, Scenario},
@@ -62,18 +62,18 @@ fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
         repeats: args.repeats,
     }
     .milliseconds_per_repeat(|mut repeats| {
-        repeats.try_for_each(|_| match simulation.observe()? == expected {
-            true => Ok(()),
-            false => Err(anyhow!("audit snapshot changed across observations")),
+        repeats.try_for_each(|_| {
+            (simulation.observe()? == expected)
+                .then_some(())
+                .context("audit snapshot changed across observations")
         })?;
         simulation.device.sync()
     })
     .collect::<Result<Vec<_>>>()?;
     let after = simulation.download()?.digest();
-    match before == after {
-        true => Ok(()),
-        false => Err(anyhow!("audit observations changed simulation state")),
-    }?;
+    (before == after)
+        .then_some(())
+        .context("audit observations changed simulation state")?;
     eprintln!("{households} households: {milliseconds:?} ms/observation");
     canonical(&ObservationReport {
         households,

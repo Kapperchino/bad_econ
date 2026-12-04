@@ -1,11 +1,17 @@
 use super::*;
 
-pub(in crate::simulation) const LOCAL_SIDE: u32 = 128;
+#[cube]
+fn local_grid(config: &EconomyConfig) -> SpatialGrid {
+    let tile = ceildiv(config.map_size, comptime!(QUERY_GRID));
+    SpatialGrid {
+        side: ceildiv(config.map_size, tile),
+        tile,
+    }
+}
 
 #[cube]
 fn tile(config: &EconomyConfig, actors: &ActorTable<'_>, buyer: u32) -> u32 {
-    let width = ceildiv(config.map_size, comptime!(LOCAL_SIDE));
-    actors.y(buyer) / width * ceildiv(config.map_size, width) + actors.x(buyer) / width
+    local_grid(config).cell_at(actors.x(buyer), actors.y(buyer))
 }
 
 #[cube]
@@ -19,9 +25,7 @@ pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &[u32], buyer: u3
 pub(super) fn index_pickups(input: &mut SearchInput) {
     let config = &input.config;
     let cell = grid_position() as u32;
-    let width = ceildiv(config.map_size, comptime!(LOCAL_SIDE));
-    let side = ceildiv(config.map_size, width);
-    if cell < side * side {
+    if cell < local_grid(config).cell_count() {
         let tiles = QueryTiles::new(&input.spatial, config);
         let first = tiles.start(cell);
         let end = tiles.end(cell);
@@ -58,10 +62,8 @@ pub(in crate::simulation::economy) fn staple(
     if dealer
         && (good == good_word(Good::Grain)
             || (good == good_word(Good::Bread) && comptime!(config.home_mode == Feature::Enabled))
-            || (comptime!(matches!(
-                config.commercial_networks,
-                crate::domain::enterprise::CommercialNetworks::Enabled
-            )) && good != good_word(Good::Construction)
+            || (comptime!(config.commercial_networks == CommercialNetworks::Enabled)
+                && good != good_word(Good::Construction)
                 && good != good_word(Good::Housing)
                 && good != good_word(Good::Railway)))
     {
@@ -82,7 +84,7 @@ pub(in crate::simulation::economy) fn staple(
         && comptime!(
             matches!(parameters.market, MarketFlag::Input(_))
                 && config.home_mode == Feature::Enabled
-                && config.economy == crate::domain::Economy::Industrial
+                && config.economy == Economy::Industrial
         )
         && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
     {
@@ -98,7 +100,7 @@ pub(in crate::simulation::economy) fn staple(
             let slot = end - 1 - remaining.trailing_zeros();
             let seller = tiles.member(slot);
             if actors.distance(buyer, seller) == 0
-                && super::super::indexing::discoverable(economy, parameters, seller)
+                && indexing::discoverable(economy, parameters, seller)
             {
                 let offer = OfferRequest::located(
                     economy,
@@ -166,13 +168,7 @@ impl SearchInput {
         let existing = self.proposals[base + ProposalLayout::ACTOR];
         let mut best = max_word();
         if existing != NO_ACTOR {
-            let terms = household_production::TradeFields::new(
-                &economy.actors,
-                config,
-                existing,
-                self.parameters.traded_good(),
-            );
-            best = economy.ledger.number_at(terms.price, existing);
+            best = pricing::posted_price(&economy, existing, self.parameters.traded_good());
         }
         let mut member = first + (self.parameters.settlement_rotation + buyer) % max(count, 1);
         let mut quotes = 0u32;

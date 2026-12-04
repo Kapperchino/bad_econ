@@ -6,7 +6,7 @@ use super::{
     railway,
 };
 use crate::arithmetic::{PROFILE, hex, table_hash};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -191,14 +191,12 @@ impl CheckpointFields {
         let add_freight = missing.end == LEGACY_USED_FIELDS;
         let shipping = Good::COUNT * scenario.ring() * count;
         let added = missing.len() * count + usize::from(add_freight) * shipping;
-        match (self.version >= 25 || self.scenario.people.is_none())
+        ((self.version >= 25 || self.scenario.people.is_none())
             && count >= scenario.actors()
             && self.state.values.len() == expected - added
-            && self.checksum == Checkpoint::checksum(&self.scenario, &self.state)?
-        {
-            true => (),
-            false => Err(anyhow!("invalid legacy checkpoint shape or checksum"))?,
-        }
+            && self.checksum == Checkpoint::checksum(&self.scenario, &self.state)?)
+        .then_some(())
+        .context("invalid legacy checkpoint shape or checksum")?;
         let offset = missing.start * count;
         self.state.values.splice(
             offset..offset,
@@ -243,13 +241,11 @@ impl CheckpointFields {
             _ => LEGACY_USED_FIELDS,
         };
         let missing = (USED_FIELDS - first_missing) * count;
-        match count >= scenario.actors()
+        (count >= scenario.actors()
             && state.values.len() == scenario.state_len_for(count) - missing
-            && self.checksum == Checkpoint::checksum(&self.scenario, state)?
-        {
-            true => (),
-            false => Err(anyhow!("invalid legacy checkpoint shape or checksum"))?,
-        }
+            && self.checksum == Checkpoint::checksum(&self.scenario, state)?)
+        .then_some(())
+        .context("invalid legacy checkpoint shape or checksum")?;
         let offset = first_missing * count;
         state
             .values
@@ -319,12 +315,9 @@ impl CheckpointFields {
     }
 
     fn restore_bread_shops(mut self) -> Result<Self> {
-        match self.checksum == Checkpoint::checksum(&self.scenario, &self.state)? {
-            true => (),
-            false => Err(anyhow!(
-                "invalid checkpoint checksum before adding bread shops"
-            ))?,
-        }
+        (self.checksum == Checkpoint::checksum(&self.scenario, &self.state)?)
+            .then_some(())
+            .context("invalid checkpoint checksum before adding bread shops")?;
         let count = self.state.actors.len();
         let offset = Field::BreadShop as usize * count;
         self.state
@@ -345,13 +338,11 @@ impl CheckpointFields {
             super::enterprise::CommercialNetworks::Enabled => Some(2 * Good::COUNT * count),
             _ => None,
         };
-        match count >= scenario.actors()
+        (count >= scenario.actors()
             && state.values.len() == scenario.state_len_for(count) + columns.unwrap_or(0)
-            && self.checksum == Checkpoint::checksum(&self.scenario, state)?
-        {
-            true => (),
-            false => Err(anyhow!("invalid commercial checkpoint shape or checksum"))?,
-        }
+            && self.checksum == Checkpoint::checksum(&self.scenario, state)?)
+        .then_some(())
+        .context("invalid commercial checkpoint shape or checksum")?;
         if let Some(extra) = columns {
             let base =
                 scenario.fields() - super::RetailAccount::FIELDS - super::CommercialAccount::FIELDS;
@@ -371,14 +362,12 @@ impl CheckpointFields {
         let shape = state.commercial_history.is_empty()
             || (!scenario.config().commercial_networks.is_disabled()
                 && state.commercial_history.len() == firms * stride);
-        match shape
+        (shape
             && actors >= scenario.actors()
             && state.values.len() == scenario.state_len_for(actors)
-            && self.checksum == Checkpoint::checksum(&self.scenario, state)?
-        {
-            true => (),
-            false => Err(anyhow!("invalid commercial portfolio shape or checksum"))?,
-        }
+            && self.checksum == Checkpoint::checksum(&self.scenario, state)?)
+        .then_some(())
+        .context("invalid commercial portfolio shape or checksum")?;
         state.commercial_history = commerce::migrate_portfolio(&state.commercial_history, stride);
         self.version = CHECKPOINT_VERSION;
         self.checksum = Checkpoint::checksum(&self.scenario, state)?;

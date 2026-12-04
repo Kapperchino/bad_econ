@@ -133,9 +133,10 @@ pub(crate) enum Axis {
 
 impl Axis {
     pub(crate) fn between(from: Position, to: Position) -> Self {
-        match from.y == to.y {
-            true => Self::Horizontal,
-            false => Self::Vertical,
+        if from.y == to.y {
+            Self::Horizontal
+        } else {
+            Self::Vertical
         }
     }
 
@@ -258,16 +259,17 @@ impl ActorRows {
     }
     #[cfg(test)]
     pub(crate) fn rental_changes(&self, current: &Self) -> Vec<usize> {
-        match self.rental_prefix_matches(current) {
-            true => Vec::new(),
-            false => (0..self.len().min(current.len()))
+        if self.rental_prefix_matches(current) {
+            Vec::new()
+        } else {
+            (0..self.len().min(current.len()))
                 .filter(|&index| {
                     self.x[index] != current.x[index]
                         || self.y[index] != current.y[index]
                         || self.kind[index] != current.kind[index]
                         || self.owner[index] != current.owner[index]
                 })
-                .collect(),
+                .collect()
         }
     }
     #[cfg(feature = "compute")]
@@ -327,12 +329,13 @@ impl ActorRows {
             self.owner.push(actor.owner);
             self.capacity.push(actor.capacity);
         }
-        self.first_firm = match self.first_firm < start {
-            true => self.first_firm,
-            false => self.kind[start..]
+        self.first_firm = if self.first_firm < start {
+            self.first_firm
+        } else {
+            self.kind[start..]
                 .iter()
                 .position(|kind| kind.is_firm())
-                .map_or(self.len(), |offset| start + offset),
+                .map_or(self.len(), |offset| start + offset)
         };
     }
     #[inline]
@@ -389,7 +392,7 @@ impl<'de> Deserialize<'de> for ActorRows {
             capacity: Vec<u32>,
         }
         let rows = Rows::deserialize(deserializer)?;
-        match [
+        [
             rows.x.len(),
             rows.y.len(),
             rows.kind.len(),
@@ -398,24 +401,20 @@ impl<'de> Deserialize<'de> for ActorRows {
         ]
         .into_iter()
         .all(|len| len == rows.identity.len())
-        {
-            true => Ok(Self {
-                firms: rows.kind.iter().filter(|kind| kind.is_firm()).count(),
-                first_firm: rows
-                    .kind
-                    .iter()
-                    .position(|kind| kind.is_firm())
-                    .unwrap_or(rows.kind.len()),
-                identity: rows.identity,
-                x: rows.x,
-                y: rows.y,
-                kind: rows.kind,
-                owner: rows.owner,
-                capacity: rows.capacity,
-            }),
-            false => Err(serde::de::Error::custom(
-                "actor rows have different lengths",
-            )),
-        }
+        .then(|| Self {
+            firms: rows.kind.iter().filter(|kind| kind.is_firm()).count(),
+            first_firm: rows
+                .kind
+                .iter()
+                .position(|kind| kind.is_firm())
+                .unwrap_or(rows.kind.len()),
+            identity: rows.identity,
+            x: rows.x,
+            y: rows.y,
+            kind: rows.kind,
+            owner: rows.owner,
+            capacity: rows.capacity,
+        })
+        .ok_or_else(|| serde::de::Error::custom("actor rows have different lengths"))
     }
 }

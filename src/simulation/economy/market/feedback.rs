@@ -111,13 +111,7 @@ fn observe_staple(
         || status.contains(comptime!(EventStatus::Rejected))
     {
         let actors = economy.ledger.config.actors;
-        let terms = household_production::TradeFields::new(
-            &economy.actors,
-            economy.ledger.config,
-            seller,
-            parameters.traded_good(),
-        );
-        let price = economy.ledger.number_at(terms.price, seller);
+        let price = pricing::posted_price(economy, seller, parameters.traded_good());
         let demand = Columns::<SearchColumn>::new(requests, actors);
         let wanted = ticks(
             demand.get(SearchColumn::WantedLow, actor),

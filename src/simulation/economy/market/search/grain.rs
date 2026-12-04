@@ -92,17 +92,14 @@ pub(super) fn search(
     cache: &[u32],
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
-    buyer: u32,
-    wanted: Ticks,
-    cash: Ticks,
-    access: u32,
+    buyer: &MatchingBuyer,
 ) -> Trade {
     let config = economy.ledger.config;
     let sellers = SpatialView::single_cell(spatial, config);
     let length = max(sellers.seller_count(), 1);
-    let stride = supplier_stride(&economy.actors, parameters, buyer, length);
+    let stride = supplier_stride(&economy.actors, parameters, buyer.id, length);
     let inverse = inverse_stride(length, stride);
-    let start = (parameters.settlement_rotation + buyer) % length;
+    let start = (parameters.settlement_rotation + buyer.id) % length;
     let mut first = Array::<u64>::new(GRAIN_MARKET_QUOTES as usize);
     #[unroll]
     for i in 0..GRAIN_MARKET_QUOTES as usize {
@@ -118,16 +115,14 @@ pub(super) fn search(
             Columns::<InputColumn>::new(searches, config.actors).get(InputColumn::GrainFirms, slot);
         let seller = sellers.seller(member);
         let supply = index::Supply::load(cache, member);
-        if !lt(cash, ticks(max(supply.quote, 1), 0)) {
-            let distance = economy.actors.distance(buyer, seller);
-            let offer = OfferRequest {
-                buyer,
-                seller,
-                trip: distance,
-                buyer_access: access,
-                demand: BuyerDemand::new(wanted, cash),
-            }
-            .with_supply(economy, control, parameters, &supply);
+        if !lt(
+            buyer.demand.purchasing_power,
+            ticks(max(supply.quote, 1), 0),
+        ) {
+            let distance = economy.actors.distance(buyer.id, seller);
+            let offer = buyer
+                .request(seller, distance)
+                .with_supply(economy, control, parameters, &supply);
             if offer.empty || offer.eligible {
                 let offset = (member + length - start) % length;
                 let rank = u32::cast_from(
@@ -206,15 +201,10 @@ pub(super) fn search(
         );
         let seller = sellers.seller(member);
         let supply = index::Supply::load(cache, member);
-        let trip = economy.actors.distance(buyer, seller);
-        let offer = OfferRequest {
-            buyer,
-            seller,
-            trip,
-            buyer_access: access,
-            demand: BuyerDemand::new(wanted, cash),
-        }
-        .with_supply(economy, control, parameters, &supply);
+        let trip = economy.actors.distance(buyer.id, seller);
+        let offer = buyer
+            .request(seller, trip)
+            .with_supply(economy, control, parameters, &supply);
         trade.seller = seller;
         trade.quantity = offer.quantity;
         trade.trip = trip;

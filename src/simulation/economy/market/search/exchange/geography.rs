@@ -62,16 +62,6 @@ impl Sample {
 }
 
 #[cube]
-fn market_salt(input: &SearchInput, broker: u32) -> u32 {
-    salt(
-        broker,
-        input.parameters.traded_good(),
-        input.config.checkout_seed,
-        input.parameters.day,
-    )
-}
-
-#[cube]
 pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, demand: u32) {
     let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
     let at = CustomerZones::of(broker_row(&input.config, broker))
@@ -81,7 +71,12 @@ pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, de
     if low > u32::MAX - demand {
         customers[at + comptime!(CustomerZone::DEMAND + 1)].fetch_add(1);
     }
-    let salt = market_salt(input, broker);
+    let salt = salt(
+        broker,
+        input.parameters.traded_good(),
+        input.config.checkout_seed,
+        input.parameters.day,
+    );
     let candidate = Sample::new(buyer, demand, salt);
     let mut selecting = true;
     while selecting {

@@ -921,13 +921,7 @@ fn freight_execution(
                 device: &device,
                 ..simulation.gpu()
             },
-            FreightLaunch {
-                spatial: &simulation.economy.spatial,
-                proposals: &simulation.market.work.proposals,
-                scratch: &simulation.market.work.scratch,
-                control: &simulation.economy.control,
-                parameters: &parameters,
-            },
+            FreightLaunch::of(&simulation, &parameters),
             stage,
             wave.get(),
             ResourceSelection::AllFirms,
@@ -1318,13 +1312,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
                 device: &device,
                 ..simulation.gpu()
             },
-            FreightLaunch {
-                spatial: &simulation.economy.spatial,
-                proposals: &simulation.market.work.proposals,
-                scratch: &simulation.market.work.scratch,
-                control: &simulation.economy.control,
-                parameters: &parameters,
-            },
+            FreightLaunch::of(&simulation, &parameters),
             Stage::AdmitClaims,
             Execution::Buffered(Wave::Initial),
             ResourceSelection::AllFirms,
@@ -1405,13 +1393,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             device: &device,
             ..simulation.gpu()
         },
-        FreightLaunch {
-            spatial: &simulation.economy.spatial,
-            proposals: &simulation.market.work.proposals,
-            scratch: &simulation.market.work.scratch,
-            control: &simulation.economy.control,
-            parameters: &parameters,
-        },
+        FreightLaunch::of(&simulation, &parameters),
         Stage::Snapshot,
     );
     let initial_dispatches = device.read(&buffers.dispatches)?;
@@ -1463,13 +1445,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
                     device: &device,
                     ..simulation.gpu()
                 },
-                FreightLaunch {
-                    spatial: &simulation.economy.spatial,
-                    proposals: &simulation.market.work.proposals,
-                    scratch: &simulation.market.work.scratch,
-                    control: &simulation.economy.control,
-                    parameters: &parameters,
-                },
+                FreightLaunch::of(&simulation, &parameters),
                 stage,
                 Execution::Buffered(Wave::Retry),
                 ResourceSelection::AllFirms,
@@ -1516,13 +1492,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             device: &device,
             ..simulation.gpu()
         },
-        FreightLaunch {
-            spatial: &simulation.economy.spatial,
-            proposals: &simulation.market.work.proposals,
-            scratch: &simulation.market.work.scratch,
-            control: &simulation.economy.control,
-            parameters: &parameters,
-        },
+        FreightLaunch::of(&simulation, &parameters),
         Stage::Queue,
         Execution::Buffered(Wave::Retry),
         ResourceSelection::AllFirms,
@@ -1542,13 +1512,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         device.write(&buffers.progress, &[7, 3]);
         launch_buffered(
             simulation.gpu(),
-            FreightLaunch {
-                spatial: &simulation.economy.spatial,
-                proposals: &simulation.market.work.proposals,
-                scratch: &simulation.market.work.scratch,
-                control: &simulation.economy.control,
-                parameters: &parameters,
-            },
+            FreightLaunch::of(&simulation, &parameters),
             Stage::Snapshot,
             Execution::Buffered(Wave::Initial),
             ResourceSelection::RoutedInputs,

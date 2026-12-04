@@ -17,7 +17,7 @@ use crate::simulation::{
     },
     system::{AsBufferArg, Kernel, System},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 tick_layout!(
     struct CohortTotals {
@@ -456,10 +456,8 @@ pub(super) fn observation(words: &[u32], initial_population: u64) -> Result<Popu
         occupations: totals.occupations.map(u64::from),
     };
     let classified = observation.living + observation.deaths.iter().sum::<u64>();
-    match initial_population + observation.births == classified
-        && observation.occupations.iter().sum::<u64>() == observation.living
-    {
-        true => Ok(observation),
-        false => Err(anyhow::anyhow!("cohort population does not balance")),
-    }
+    (initial_population + observation.births == classified
+        && observation.occupations.iter().sum::<u64>() == observation.living)
+        .then_some(observation)
+        .context("cohort population does not balance")
 }

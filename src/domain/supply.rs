@@ -429,9 +429,10 @@ impl StartingDemand {
                     ),
                 };
                 let crop = plots * u64::from(annual_yield_per_plot);
-                let surplus = match config.version.supports(ScenarioFeature::HouseholdMilling) {
-                    false => crop,
-                    true => crop - crop.div_ceil(u64::from(food::WheatHusbandry::GROSS_PARTS)),
+                let surplus = if config.version.supports(ScenarioFeature::HouseholdMilling) {
+                    crop - crop.div_ceil(u64::from(food::WheatHusbandry::GROSS_PARTS))
+                } else {
+                    crop
                 };
                 let bread = config.food.map_or(surplus, |food| food.bread(surplus));
                 (bread / 365).min(
@@ -440,11 +441,12 @@ impl StartingDemand {
                 )
             }
         };
-        let baking_flour = match config.version.supports(ScenarioFeature::HouseholdMilling) {
-            false => 0,
-            true => config
+        let baking_flour = if config.version.supports(ScenarioFeature::HouseholdMilling) {
+            config
                 .food
-                .map_or(harvest, |policy| policy.inputs(Good::Bread, harvest)),
+                .map_or(harvest, |policy| policy.inputs(Good::Bread, harvest))
+        } else {
+            0
         };
         let household_grain = config.food.map_or(baking_flour, |policy| {
             policy.inputs(Good::Flour, baking_flour)

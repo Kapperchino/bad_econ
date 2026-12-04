@@ -192,7 +192,7 @@ fn consolidate(economy: &mut EconomyView<'_>, spatial: &[u32], control: &[Atomic
             if Code::<ConsolidationState>::load(statuses[offset as usize])
                 .is(ConsolidationState::Ready)
             {
-                let farm = config.grain_farms[(start + offset) as usize];
+                let farm = WordWindow::at(&config.grain_farms, start).get(offset);
                 let output = economy.ledger.number(Field::OutputTicks, farm);
                 let required = economy.ledger.number(Field::PendingCapacity, farm);
                 let replacement = divide_up(

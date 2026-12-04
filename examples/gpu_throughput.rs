@@ -186,12 +186,13 @@ fn measure(people: u32, preflight_days: u32, args: &Arguments) -> Result<Measure
     let readback_bytes = simulation.readback_bytes() - readback_before;
     let read_calls = Device::thread_readback_calls() - calls_before;
     let final_state_hash = simulation.download()?.digest();
-    match final_state_hash == expected_hash {
-        true => Ok(()),
-        false => Err(anyhow!(
-            "preflight state hash {expected_hash} differs from measured hash {final_state_hash}"
-        )),
-    }?;
+    (final_state_hash == expected_hash)
+        .then_some(())
+        .with_context(|| {
+            format!(
+                "preflight state hash {expected_hash} differs from measured hash {final_state_hash}"
+            )
+        })?;
     let report = canonical(&ThroughputReport {
         people,
         seed: args.seed,

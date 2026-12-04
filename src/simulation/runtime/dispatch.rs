@@ -55,16 +55,13 @@ impl Simulation {
                 phase: phase as u32,
                 actor: 0,
                 purpose: crate::arithmetic::DrawPurpose::SettlementRotation.word(),
-                index: match market != Market::Input(crate::domain::Good::Grain)
+                index: if market != Market::Input(crate::domain::Good::Grain)
                     || self.clock.matching_round < MATCHING_ROUNDS
                 {
-                    true => {
-                        u64::from(market.code()) * MATCHING_ROUNDS as u64
-                            + self.clock.matching_round as u64
-                    }
-                    false => {
-                        ((u64::from(market.code()) + 1) << 32) | self.clock.matching_round as u64
-                    }
+                    u64::from(market.code()) * MATCHING_ROUNDS as u64
+                        + self.clock.matching_round as u64
+                } else {
+                    ((u64::from(market.code()) + 1) << 32) | self.clock.matching_round as u64
                 },
             }
             .draw()

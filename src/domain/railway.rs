@@ -2,7 +2,7 @@ use super::{
     ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn, actors::Axis,
     property::PropertyConfig,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -204,15 +204,13 @@ impl RailwayConfig {
                 .firm_actors()
                 .find(|actor| actor.identity == connection.firm)
                 .ok_or_else(|| anyhow!("rail connection requires an existing firm"))?;
-            match identities.contains(&connection.company)
+            (identities.contains(&connection.company)
                 && stations.contains(&connection.station)
-                && connections.insert(connection.firm)
-            {
-                true => (),
-                false => Err(anyhow!(
-                    "rail connection requires a known operator, a network station, and a unique firm"
-                ))?,
-            }
+                && connections.insert(connection.firm))
+            .then_some(())
+            .context(
+                "rail connection requires a known operator, a network station, and a unique firm",
+            )?;
             let existing = config.segments.iter().any(|segment| {
                 segment.company == connection.company
                     && ((segment.from == firm.position && segment.to == connection.station)
@@ -267,7 +265,7 @@ impl RailwayConfig {
                 .div_ceil(u64::from(config.length_unit.max(1)))
             })
             .sum::<u64>();
-        match identities.len() == config.companies.len()
+        (identities.len() == config.companies.len()
             && rates
             && sharing
             && segments
@@ -276,20 +274,19 @@ impl RailwayConfig {
             && config.length_unit > 0
             && (1..=100_000).contains(&config.units_per_level)
             && units <= 100_000
-            && config.stations().len() <= 256
-        {
-            true => Ok(config),
-            false => Err(anyhow!(
-                "invalid railway companies, track endpoints, rates, materials, or network bounds"
-            )),
-        }
+            && config.stations().len() <= 256)
+            .then_some(config)
+            .context(
+                "invalid railway companies, track endpoints, rates, materials, or network bounds",
+            )
     }
 
     pub(crate) fn route_storage(&self, stations: usize) -> RouteStorage {
         let dense = self.companies.len() * stations;
-        match dense >= 4096 && self.segments.len() * 4 < dense {
-            true => RouteStorage::Indexed,
-            false => RouteStorage::Dense,
+        if dense >= 4096 && self.segments.len() * 4 < dense {
+            RouteStorage::Indexed
+        } else {
+            RouteStorage::Dense
         }
     }
 
@@ -324,15 +321,11 @@ impl RailwayConfig {
             let segments = counts.get(&actor.identity).copied().unwrap_or(0);
             let built = state.get(Field::RailBuilt, index);
             let operating = state.get(Field::RailOperating, index);
-            match built <= segments
+            (built <= segments
                 && (operating == 0 || operating == built)
-                && state.get(Field::FreightEscrow, index) == 0
-            {
-                true => (),
-                false => Err(anyhow!(
-                    "invalid railway construction, operation, or unpaid freight"
-                ))?,
-            }
+                && state.get(Field::FreightEscrow, index) == 0)
+                .then_some(())
+                .context("invalid railway construction, operation, or unpaid freight")?;
         }
         Ok(())
     }
@@ -454,12 +447,10 @@ impl RailGeography {
             }
             geography.segments.push(path);
         }
-        match geography.regions.len() <= 100_000
-            && geography.segments.iter().map(Vec::len).sum::<usize>() <= 200_000
-        {
-            true => Ok(geography),
-            false => Err(anyhow!("railway network exceeds regional capacity bounds")),
-        }
+        (geography.regions.len() <= 100_000
+            && geography.segments.iter().map(Vec::len).sum::<usize>() <= 200_000)
+            .then_some(geography)
+            .context("railway network exceeds regional capacity bounds")
     }
 
     pub fn blocks(&self, initial_actors: usize) -> usize {
@@ -490,24 +481,20 @@ impl RailGeography {
                 state.values[self.coordinate(scenario, state, RailCapacityField::Level, region)];
             let stock = state.values
                 [self.coordinate(scenario, state, RailCapacityField::Available, region)];
-            match level <= 1000
-                && stock <= level * u64::from(scenario.config().railway.units_per_level)
-            {
-                true => stocks[record.company] += stock,
-                false => Err(anyhow!("invalid regional railway capacity"))?,
-            }
+            (level <= 1000
+                && stock <= level * u64::from(scenario.config().railway.units_per_level))
+            .then_some(())
+            .context("invalid regional railway capacity")?;
+            stocks[record.company] += stock;
         }
         for (company, stock) in scenario.config().railway.companies.iter().zip(stocks) {
             let firm = state
                 .actors
                 .index_of(company.firm)
                 .ok_or_else(|| anyhow!("unknown railway operator"))?;
-            match state.get(Field::Railway, firm) == stock {
-                true => (),
-                false => Err(anyhow!(
-                    "regional rail supply disagrees with railway inventory"
-                ))?,
-            }
+            (state.get(Field::Railway, firm) == stock)
+                .then_some(())
+                .context("regional rail supply disagrees with railway inventory")?;
         }
         Ok(())
     }

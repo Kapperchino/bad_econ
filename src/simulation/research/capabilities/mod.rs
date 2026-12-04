@@ -6,7 +6,7 @@ use super::super::{
     storage::segments::Segmented,
     system::{AsBufferArg, System},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -31,65 +31,61 @@ impl CapabilityGraph {
             && edges
                 .iter()
                 .all(|edge| edge.prerequisite < nodes as u32 && edge.dependent < nodes as u32);
-        match admitted {
-            true => {
-                edges.sort_unstable();
-                edges.dedup();
-                Ok(Self { nodes, edges })
-            }
-            false => Err(anyhow!("capability graph exceeds index or size bounds")),
-        }
+        admitted
+            .then_some(())
+            .context("capability graph exceeds index or size bounds")?;
+        edges.sort_unstable();
+        edges.dedup();
+        Ok(Self { nodes, edges })
     }
 
     pub fn closure(&self, device: &Device, seeds: &[u32]) -> Result<CapabilityClosure> {
-        match seeds.len() == self.nodes {
-            false => Err(anyhow!("capability seed/mask shape mismatch")),
-            true => {
-                let adjacency =
-                    self.edges
-                        .iter()
-                        .fold(vec![Vec::new(); self.nodes], |mut adjacency, edge| {
-                            adjacency[edge.dependent as usize].push(edge.prerequisite);
-                            adjacency
-                        });
-                let segmented = Segmented::new(&adjacency, |neighbors| neighbors.iter().copied());
-                let offsets = segmented.offsets(0).collect::<Vec<_>>();
-                let seed = device.tensor(non_empty(seeds));
-                let offsets = device.tensor(&offsets);
-                let sources = device.tensor(non_empty(&segmented.entries));
-                let mut current = device.empty(self.nodes.max(1));
-                let mut next = device.empty(self.nodes.max(1));
-                ClosureInitialization::launch_elements(
-                    device,
-                    self.nodes,
-                    ClosureInitializationInputLaunch {
-                        seed: seed.buffer_arg(),
-                        output: current.buffer_arg(),
-                        nodes: self.nodes as u32,
-                    },
-                );
-                propagate_until_stable(device, self.nodes, |changed| {
-                    ClosurePropagation::launch_elements(
-                        device,
-                        self.nodes,
-                        ClosurePropagationInputLaunch {
-                            seed: seed.buffer_arg(),
-                            offsets: offsets.buffer_arg(),
-                            sources: sources.buffer_arg(),
-                            previous: current.buffer_arg(),
-                            next: next.buffer_arg(),
-                            changed: changed.buffer_arg(),
-                            nodes: self.nodes as u32,
-                        },
-                    );
-                    std::mem::swap(&mut current, &mut next);
-                })?;
-                Ok(CapabilityClosure {
-                    values: current,
-                    nodes: self.nodes,
-                })
-            }
-        }
+        (seeds.len() == self.nodes)
+            .then_some(())
+            .context("capability seed/mask shape mismatch")?;
+        let adjacency =
+            self.edges
+                .iter()
+                .fold(vec![Vec::new(); self.nodes], |mut adjacency, edge| {
+                    adjacency[edge.dependent as usize].push(edge.prerequisite);
+                    adjacency
+                });
+        let segmented = Segmented::new(&adjacency, |neighbors| neighbors.iter().copied());
+        let offsets = segmented.offsets(0).collect::<Vec<_>>();
+        let seed = device.tensor(non_empty(seeds));
+        let offsets = device.tensor(&offsets);
+        let sources = device.tensor(non_empty(&segmented.entries));
+        let mut current = device.empty(self.nodes.max(1));
+        let mut next = device.empty(self.nodes.max(1));
+        ClosureInitialization::launch_elements(
+            device,
+            self.nodes,
+            ClosureInitializationInputLaunch {
+                seed: seed.buffer_arg(),
+                output: current.buffer_arg(),
+                nodes: self.nodes as u32,
+            },
+        );
+        propagate_until_stable(device, self.nodes, |changed| {
+            ClosurePropagation::launch_elements(
+                device,
+                self.nodes,
+                ClosurePropagationInputLaunch {
+                    seed: seed.buffer_arg(),
+                    offsets: offsets.buffer_arg(),
+                    sources: sources.buffer_arg(),
+                    previous: current.buffer_arg(),
+                    next: next.buffer_arg(),
+                    changed: changed.buffer_arg(),
+                    nodes: self.nodes as u32,
+                },
+            );
+            std::mem::swap(&mut current, &mut next);
+        })?;
+        Ok(CapabilityClosure {
+            values: current,
+            nodes: self.nodes,
+        })
     }
 }
 

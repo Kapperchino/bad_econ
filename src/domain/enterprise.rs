@@ -3,7 +3,7 @@ use super::codes::{OrderedCode, StateCode, word_codes};
 use super::policy::policy_document;
 use super::{Field, PerMille, State};
 use crate::arithmetic::{DrawKey, DrawPurpose};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 word_codes! {
@@ -21,14 +21,6 @@ word_codes! {
 pub enum EntrepreneurialInterest {
     Uninterested = 0,
     Interested = 1,
-}
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ExpansionDisposition {
-    Maintain = 0,
-    Expand = 1,
 }
 }
 
@@ -70,9 +62,10 @@ impl BusinessScale {
     }
 
     fn from_capacity(capacity: u64) -> Self {
-        match capacity < u64::from(Self::INDUSTRIAL_CAPACITY) {
-            true => Self::SmallBusiness,
-            false => Self::Industrial,
+        if capacity < u64::from(Self::INDUSTRIAL_CAPACITY) {
+            Self::SmallBusiness
+        } else {
+            Self::Industrial
         }
     }
 }
@@ -100,27 +93,13 @@ impl TryFrom<ExpansionDocument> for ExpansionPolicy {
 
     fn try_from(document: ExpansionDocument) -> Result<Self> {
         let policy = document.policy();
-        match policy.small_business_per_mille <= policy.industrial_per_mille {
-            true => Ok(policy),
-            false => Err(anyhow!(
-                "expansion probabilities require 0 <= small business <= industrial <= 1000"
-            )),
-        }
+        (policy.small_business_per_mille <= policy.industrial_per_mille)
+            .then_some(policy)
+            .context("expansion probabilities require 0 <= small business <= industrial <= 1000")
     }
 }
 
 impl ExpansionPolicy {
-    pub fn disposition(self, seed: u64, owner: u64, scale: BusinessScale) -> ExpansionDisposition {
-        let threshold = match scale {
-            BusinessScale::SmallBusiness => self.small_business_per_mille,
-            BusinessScale::Industrial => self.industrial_per_mille,
-        };
-        match Self::draw(seed, owner) < threshold.get() {
-            true => ExpansionDisposition::Expand,
-            false => ExpansionDisposition::Maintain,
-        }
-    }
-
     pub fn draw(seed: u64, owner: u64) -> u32 {
         (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
@@ -147,9 +126,10 @@ impl EntrepreneurshipPolicy {
 
     pub fn interest(self, seed: u64, household: u64) -> EntrepreneurialInterest {
         let draw = DrawKey::opening(seed, household, DrawPurpose::EntrepreneurialInterest).draw();
-        match draw % 1000 < u64::from(self.interested_per_mille) {
-            true => EntrepreneurialInterest::Interested,
-            false => EntrepreneurialInterest::Uninterested,
+        if draw % 1000 < u64::from(self.interested_per_mille) {
+            EntrepreneurialInterest::Interested
+        } else {
+            EntrepreneurialInterest::Uninterested
         }
     }
 }
@@ -272,15 +252,11 @@ impl Ownership {
             .iter()
             .map(|share| share.household)
             .collect::<std::collections::BTreeSet<_>>();
-        match total == 1_000_000
+        (total == 1_000_000
             && unique.len() == ownership.shares.len()
-            && ownership.shares.iter().all(|share| share.units > 0)
-        {
-            true => Ok(ownership),
-            false => Err(anyhow!(
-                "ownership requires unique households and one million share units"
-            )),
-        }
+            && ownership.shares.iter().all(|share| share.units > 0))
+        .then_some(ownership)
+        .context("ownership requires unique households and one million share units")
     }
 }
 
@@ -312,18 +288,14 @@ impl TryFrom<LandDocument> for LandAccess {
             .iter()
             .map(|grant| grant.household)
             .collect::<std::collections::BTreeSet<_>>();
-        match allocated <= u64::from(land.total_plots)
+        (allocated <= u64::from(land.total_plots)
             && unique.len() == land.allocations.len()
             && land
                 .allocations
                 .iter()
-                .all(|grant| grant.household > 0 && grant.plots <= 1000)
-        {
-            true => Ok(land),
-            false => Err(anyhow!(
-                "land allocations exceed finite land or repeat a household"
-            )),
-        }
+                .all(|grant| grant.household > 0 && grant.plots <= 1000))
+        .then_some(land)
+        .context("land allocations exceed finite land or repeat a household")
     }
 }
 
@@ -341,10 +313,9 @@ impl TryFrom<ConditionsDocument> for WorkingConditions {
 
     fn try_from(document: ConditionsDocument) -> Result<Self> {
         let conditions = document.policy();
-        match conditions.safety_provision <= 900 {
-            true => Ok(conditions),
-            false => Err(anyhow!("working conditions exceed per-mille bounds")),
-        }
+        (conditions.safety_provision <= 900)
+            .then_some(conditions)
+            .context("working conditions exceed per-mille bounds")
     }
 }
 
@@ -421,19 +392,16 @@ impl TryFrom<MerchantDocument> for MerchantSite {
 
     fn try_from(document: MerchantDocument) -> Result<Self> {
         let merchant = document.policy();
-        match (1..=480).contains(&merchant.handling_minutes)
+        let reserve_limit = if merchant.good.is_crop() {
+            super::calendar::DAYS_PER_YEAR
+        } else {
+            30
+        };
+        ((1..=480).contains(&merchant.handling_minutes)
             && (1..=100).contains(&merchant.units_per_shift)
-            && (1..=match merchant.good.is_crop() {
-                false => 30,
-                true => super::calendar::DAYS_PER_YEAR,
-            })
-                .contains(&merchant.reserve_days)
-        {
-            true => Ok(merchant),
-            false => Err(anyhow!(
-                "merchant staffing, stock coverage, or margin is invalid"
-            )),
-        }
+            && (1..=reserve_limit).contains(&merchant.reserve_days))
+        .then_some(merchant)
+        .context("merchant staffing, stock coverage, or margin is invalid")
     }
 }
 
@@ -480,22 +448,19 @@ impl<'a> OwnershipRegistry<'a> {
                         .get(&share.household)
                         .is_some_and(|kind| kind.is_household())
                 });
-            match valid {
-                true => (),
-                false => Err(anyhow!("invalid ownership registry membership"))?,
-            }
+            valid
+                .then_some(())
+                .context("invalid ownership registry membership")?;
         }
-        match firms.len()
+        (firms.len()
             == state
                 .actors
                 .iter()
                 .filter(|actor| actor.kind.is_firm())
-                .count()
-        {
-            true => Ok(Self {
-                ownership: &state.ownership,
-            }),
-            false => Err(anyhow!("every firm requires one ownership record")),
-        }
+                .count())
+        .then_some(Self {
+            ownership: &state.ownership,
+        })
+        .context("every firm requires one ownership record")
     }
 }

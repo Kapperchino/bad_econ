@@ -101,24 +101,6 @@ impl Bounds {
             upper: divide_product(self.upper, right.upper, divisor.lower, control).upper,
         }
     }
-
-    pub fn absolute_difference(&self, right: &Bounds) -> Bounds {
-        Bounds {
-            lower: max(
-                positive(self.lower, right.upper),
-                positive(right.lower, self.upper),
-            ),
-            upper: max(
-                positive(self.upper, right.lower),
-                positive(right.upper, self.lower),
-            ),
-        }
-    }
-}
-
-#[cube]
-fn positive(left: f32, right: f32) -> f32 {
-    max(left - right, 0.0)
 }
 
 #[cube]

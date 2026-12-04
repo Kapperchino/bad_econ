@@ -181,10 +181,9 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let spatial = self.spatial;
         let economy = self.economy;
         let config = economy.ledger.config;
-        let cells = config.spatial_side * config.spatial_side;
-        let sites = SpatialSegments::new(cells, config.actors);
-        let length = spatial[sites.total(SpatialSegment::Firms) as usize];
-        let firms = WordWindow::at(spatial, sites.members(SpatialSegment::Firms));
+        let sites = SpatialView::new(spatial, config);
+        let length = sites.firm_count();
+        let firms = sites.firms();
         let samples = pricing::QuoteSamples::new(length, parameters.day + household);
         let cash = economy.ledger.value(Field::Cash, household);
         let mut selected = good;
@@ -196,11 +195,11 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             #[unroll]
             for output in [Good::Coal as u32, Good::Wood as u32] {
                 let price = match comptime!(quotes) {
-                    QuoteSource::Indexed | QuoteSource::Masked => {
-                        let slot = pricing::FirmQuotes::new(cells, length).offer(rotated)
-                            + u32::cast_from(output == Good::Wood as u32);
-                        spatial[slot as usize]
-                    }
+                    QuoteSource::Indexed | QuoteSource::Masked => WordWindow::at(
+                        spatial,
+                        pricing::FirmQuotes::new(sites.cells(), length).offer(rotated),
+                    )
+                    .get(u32::cast_from(output == Good::Wood as u32)),
                     QuoteSource::FromLedger => pricing::offer_price(economy, seller, output),
                 };
                 if price > 0

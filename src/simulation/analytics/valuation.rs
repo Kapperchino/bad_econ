@@ -60,16 +60,12 @@ impl ValuationRequest {
         account: &DeviceAccounts,
     ) -> Result<Vec<ValuationRecord>> {
         let activities = self.activities.iter().copied().collect::<BTreeSet<_>>();
-        match activities.len() == self.activities.len()
+        (activities.len() == self.activities.len()
             && activities
                 .iter()
-                .all(|&activity| activity < analysis.goods.rows())
-        {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "valuation activities must be distinct goods indices"
-            )),
-        }?;
+                .all(|&activity| activity < analysis.goods.rows()))
+        .then_some(())
+        .context("valuation activities must be distinct goods indices")?;
         let capabilities = self
             .capabilities
             .as_ref()

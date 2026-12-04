@@ -19,10 +19,10 @@ struct WorkgroupSize(u32);
 
 impl WorkgroupSize {
     fn new(size: u32) -> Result<Self> {
-        match WORKGROUP_SIZES.contains(&size) {
-            true => Ok(Self(size)),
-            false => Err(anyhow!("workgroup must be one of {WORKGROUP_SIZES:?}")),
-        }
+        WORKGROUP_SIZES
+            .contains(&size)
+            .then_some(Self(size))
+            .with_context(|| format!("workgroup must be one of {WORKGROUP_SIZES:?}"))
     }
 }
 
@@ -164,16 +164,12 @@ impl Device {
     }
     pub fn import(setup: WgpuSetup, workgroup: u32) -> Result<Self> {
         let workgroup = WorkgroupSize::new(workgroup)?;
-        match setup
+        setup
             .device
             .features()
             .contains(wgpu::Features::SHADER_INT64)
-        {
-            true => (),
-            false => Err(anyhow!(
-                "CubeK integer reductions require GPU SHADER_INT64 support"
-            ))?,
-        }
+            .then_some(())
+            .context("CubeK integer reductions require GPU SHADER_INT64 support")?;
         let name = format!("{} / {:?}", setup.adapter.get_info().name, setup.backend);
         let memory_budget = MemoryBudget::gpu(&setup.adapter);
         let options = burn_wgpu::RuntimeOptions::with_tasks_max(
@@ -277,12 +273,11 @@ impl Device {
         words: usize,
     ) -> CubeTensor {
         let bytes = (words * WORD_BYTES) as u64;
-        let mut handle = match previous.handle.size() >= bytes {
-            true => previous.handle.clone(),
-            false => {
-                let capacity = words + words / 32;
-                self.empty(capacity).handle
-            }
+        let mut handle = if previous.handle.size() >= bytes {
+            previous.handle.clone()
+        } else {
+            let capacity = words + words / 32;
+            self.empty(capacity).handle
         };
         handle.offset_end = Some(handle.size() - bytes);
         CubeTensor::new_contiguous(
@@ -344,14 +339,15 @@ impl Device {
                 let end = start
                     .checked_add(words)
                     .context("readback range overflow")?;
-                match end <= available {
-                    true => Ok(handle
-                        .offset_start((start * WORD_BYTES) as u64)
-                        .offset_end(bytes - (end * WORD_BYTES) as u64)),
-                    false => Err(anyhow!(
-                        "readback range {start}..{end} exceeds {available} words"
-                    )),
-                }
+                (end <= available)
+                    .then(|| {
+                        handle
+                            .offset_start((start * WORD_BYTES) as u64)
+                            .offset_end(bytes - (end * WORD_BYTES) as u64)
+                    })
+                    .with_context(|| {
+                        format!("readback range {start}..{end} exceeds {available} words")
+                    })
             })
             .collect::<Result<Vec<_>>>()?;
         READS.set(READS.get() + 1);
@@ -403,12 +399,9 @@ impl Device {
         let end = start
             .checked_add(length)
             .context("readback range overflow")?;
-        match end <= available {
-            true => Ok(()),
-            false => Err(anyhow!(
-                "readback range {start}..{end} exceeds {available} elements"
-            )),
-        }?;
+        (end <= available).then_some(()).with_context(|| {
+            format!("readback range {start}..{end} exceeds {available} elements")
+        })?;
         let maximum = MAX_READBACK_WORDS / (BYTES / WORD_BYTES);
         let direct = DIRECT_READBACK_WORDS / (BYTES / WORD_BYTES);
         let chunk = match (self.capabilities.backend, length) {
@@ -470,13 +463,12 @@ impl Device {
         additional_bytes: u64,
     ) -> Result<cubecl::MemoryUsage> {
         let usage = self.memory_usage();
-        match usage.bytes_reserved.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
-            true => Ok(usage),
-            false => {
-                self.sync()?;
-                self.client.memory_cleanup()?;
-                Ok(self.memory_usage())
-            }
+        if usage.bytes_reserved.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
+            Ok(usage)
+        } else {
+            self.sync()?;
+            self.client.memory_cleanup()?;
+            Ok(self.memory_usage())
         }
     }
     pub(in crate::simulation) fn admit(

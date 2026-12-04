@@ -1,11 +1,51 @@
 use super::*;
-use crate::domain::{Experiment, Scenario};
+use crate::domain::{Experiment, Scenario, company::Company};
 use crate::simulation::Simulation;
 use anyhow::Result;
 
+fn operators(scenario: &Scenario, state: &crate::domain::State) -> Vec<usize> {
+    scenario
+        .config()
+        .railway
+        .companies
+        .iter()
+        .map(|company| {
+            state
+                .actors
+                .firm_indices()
+                .find(|&index| state.actors.at(index).identity == company.firm)
+                .expect("railway operator")
+        })
+        .collect()
+}
+
+fn unify_operators(config: &mut crate::domain::ScenarioConfig) -> Result<()> {
+    let company = Company::new(Company {
+        identity: config.railway.companies[0].firm,
+        sites: config
+            .railway
+            .companies
+            .iter()
+            .map(|company| company.firm)
+            .collect(),
+    })?;
+    for firm in &mut config
+        .population
+        .as_mut()
+        .expect("explicit population")
+        .firms
+    {
+        if company.sites.contains(&firm.identity) {
+            firm.owner = 2;
+        }
+    }
+    config.companies.push(company);
+    Ok(())
+}
+
 #[test]
 fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()> {
-    use crate::domain::{Checkpoint, company::Company};
+    use crate::domain::Checkpoint;
 
     for first in [0usize, 1] {
         let mut config: crate::domain::ScenarioConfig =
@@ -17,26 +57,7 @@ fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()
         let destination = primary.to;
         config.railway.segments.truncate(1);
         config.railway.segments.extend([primary, secondary]);
-        let company = Company::new(Company {
-            identity: config.railway.companies[0].firm,
-            sites: config
-                .railway
-                .companies
-                .iter()
-                .map(|company| company.firm)
-                .collect(),
-        })?;
-        for firm in &mut config
-            .population
-            .as_mut()
-            .expect("explicit population")
-            .firms
-        {
-            if company.sites.contains(&firm.identity) {
-                firm.owner = 2;
-            }
-        }
-        config.companies.push(company);
+        unify_operators(&mut config)?;
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
         for company in &scenario.config().railway.companies {
@@ -108,19 +129,7 @@ fn unchanged_railway_companies_reuse_buffers_and_refresh_remapped_sites_on_gpu()
             assert!(crate::simulation::gpu::tensor::same_buffer(before, after));
         }
     }
-    let operators = scenario
-        .config()
-        .railway
-        .companies
-        .iter()
-        .map(|company| {
-            state
-                .actors
-                .firm_indices()
-                .find(|&index| state.actors.at(index).identity == company.firm)
-                .expect("railway operator")
-        })
-        .collect::<Vec<_>>();
+    let operators = operators(&scenario, &state);
     let first = state.actors.at(operators[0]);
     let second = state.actors.at(operators[1]);
     state.actors.set(operators[0], second);
@@ -193,19 +202,7 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
         "../../../../../scenarios/railway.json"
     ))?)?;
     let mut state = scenario.initial()?;
-    let operators = scenario
-        .config()
-        .railway
-        .companies
-        .iter()
-        .map(|company| {
-            state
-                .actors
-                .firm_indices()
-                .find(|&index| state.actors.at(index).identity == company.firm)
-                .expect("railway operator")
-        })
-        .collect::<Vec<_>>();
+    let operators = operators(&scenario, &state);
     for &firm in &operators {
         state.set(Field::RailBuilt, firm, 1);
         state.set(Field::RailOperating, firm, 1);
@@ -293,7 +290,7 @@ fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -
 #[test]
 fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on_gpu() -> Result<()>
 {
-    use crate::domain::{Checkpoint, company::Company, railway::RailSharing};
+    use crate::domain::{Checkpoint, railway::RailSharing};
     use crate::simulation::encode;
 
     let mut config: crate::domain::ScenarioConfig =
@@ -406,7 +403,6 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
 fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu() -> Result<()> {
     use crate::domain::{
         Checkpoint,
-        company::Company,
         railway::{RailAgreement, RailSharing},
     };
     use crate::simulation::encode;
@@ -442,44 +438,13 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
                     carrier: config.railway.companies[0].firm,
                 }),
                 Access::Unified => {
-                    let company = Company::new(Company {
-                        identity: config.railway.companies[0].firm,
-                        sites: config
-                            .railway
-                            .companies
-                            .iter()
-                            .map(|company| company.firm)
-                            .collect(),
-                    })?;
-                    for firm in &mut config
-                        .population
-                        .as_mut()
-                        .expect("explicit population")
-                        .firms
-                    {
-                        if company.sites.contains(&firm.identity) {
-                            firm.owner = 2;
-                        }
-                    }
-                    config.companies.push(company);
+                    unify_operators(&mut config)?;
                 }
                 _ => (),
             }
             let scenario = Scenario::new(config)?;
             let mut state = scenario.initial()?;
-            let operators = scenario
-                .config()
-                .railway
-                .companies
-                .iter()
-                .map(|company| {
-                    state
-                        .actors
-                        .firm_indices()
-                        .find(|&index| state.actors.at(index).identity == company.firm)
-                        .expect("railway operator")
-                })
-                .collect::<Vec<_>>();
+            let operators = operators(&scenario, &state);
             for &firm in &operators {
                 state.set(Field::RailBuilt, firm, 1);
                 state.set(Field::RailOperating, firm, 1);

@@ -35,10 +35,10 @@ pub(super) fn order_shops(input: &mut SearchInput) {
             i += CUBE_DIM;
         }
         if UNIT_POS == 0 {
-            let sentinel = count > 0 && pair_high(keys[(max(count, 1) - 1) as usize]) == u32::MAX;
+            let sentinel = count > 0 && pair_high(keys[sorting::preceding(count)]) == u32::MAX;
             ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
                 BreadColumn::Counts,
-                comptime!(BreadCount::Unindexed.row()),
+                comptime!(BreadCount::Unindexed as u32),
                 u32::cast_from(sentinel),
             );
             input.control[BREAD_INDEX_WORD].store(u32::cast_from(!sentinel));
@@ -51,7 +51,7 @@ pub(super) fn indexed(input: &SearchInput) -> bool {
     SpatialView::single_cell(&input.spatial, &input.config).seller_count()
         <= comptime!(SHOP_LIMIT as u32)
         && Columns::<BreadColumn>::new(&input.searches, input.config.actors)
-            .get(BreadColumn::Counts, comptime!(BreadCount::Unindexed.row()))
+            .get(BreadColumn::Counts, comptime!(BreadCount::Unindexed as u32))
             == 0
 }
 
@@ -106,12 +106,12 @@ pub(super) fn list_offers(input: &mut SearchInput, #[comptime] listing: OfferLis
             let mut counts = ColumnsMut::<BreadColumn>::new(&mut input.searches, actors);
             counts.set(
                 BreadColumn::Counts,
-                comptime!(BreadCount::Stocked.row()),
+                comptime!(BreadCount::Stocked as u32),
                 totals & 0xffff,
             );
             counts.set(
                 BreadColumn::Counts,
-                comptime!(BreadCount::Empty.row()),
+                comptime!(BreadCount::Empty as u32),
                 totals >> 16,
             );
         }
@@ -185,7 +185,7 @@ fn cheapest(
     let stores = stores_index.seller_count();
     let lists = Columns::<BreadColumn>::new(&input.searches, actors);
     let shops = Columns::<ShopColumn>::new(&input.searches, actors);
-    let count = lists.get(BreadColumn::Counts, comptime!(list.count().row()));
+    let count = lists.get(BreadColumn::Counts, comptime!(list.count() as u32));
     let cursor = (input.parameters.settlement_rotation + buyer) % max(stores, 1);
     let mut pickup = Pickup {
         known: Choice::new(stores),

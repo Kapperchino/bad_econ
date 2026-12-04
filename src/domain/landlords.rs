@@ -169,14 +169,16 @@ impl RentalTree {
                 };
                 let coordinate = axis.coordinate(position);
                 let split = axis.coordinate(site.position);
-                let (near, far) = match coordinate < split {
-                    true => (lower, upper),
-                    false => (upper, lower),
+                let (near, far) = if coordinate < split {
+                    (lower, upper)
+                } else {
+                    (upper, lower)
                 };
                 let nearest = near.nearest(position, start, count, best.min(candidate));
-                match coordinate.abs_diff(split) <= nearest.distance {
-                    true => far.nearest(position, start, count, nearest),
-                    false => nearest,
+                if coordinate.abs_diff(split) <= nearest.distance {
+                    far.nearest(position, start, count, nearest)
+                } else {
+                    nearest
                 }
             }
         }
@@ -345,82 +347,79 @@ impl RentalRegistry {
                     _ => false,
                 }
             });
-        match current {
-            false => {
-                *self = Self::new(scenario, state);
-                RentalRefresh::Changed
-            }
-            true => {
-                let timer = StageTimer::start(ProfileChannel::Stages);
-                let moves = changes
-                    .iter()
-                    .filter_map(|&index| {
-                        let assignment = RentalTenant::new(index, &state.actors.at(index))
-                            .assignment(scenario, &self.regions);
-                        (self.assignments[index] != assignment).then_some(RentalMove {
-                            actor: index,
-                            previous: self.assignments[index],
-                            current: assignment,
-                        })
+        if current {
+            let timer = StageTimer::start(ProfileChannel::Stages);
+            let moves = changes
+                .iter()
+                .filter_map(|&index| {
+                    let assignment = RentalTenant::new(index, &state.actors.at(index))
+                        .assignment(scenario, &self.regions);
+                    (self.assignments[index] != assignment).then_some(RentalMove {
+                        actor: index,
+                        previous: self.assignments[index],
+                        current: assignment,
                     })
-                    .collect::<Vec<_>>();
-                let mode = match moves.len() {
-                    0 => RentalRefreshMode::Current,
-                    1..=255 => RentalRefreshMode::Sparse,
-                    _ => RentalRefreshMode::Dense,
-                };
-                timer.trace(|milliseconds| {
-                    eprintln!(
-                        "RENTALS_PART MovePlan {milliseconds:.3} actors={} moves={} accounts={} tenants={}",
-                        changes.len(),
-                        moves.len(),
-                        self.accounts.len(),
-                        self.assignments.len()
-                    )
-                });
-                let applying = timer.restarted();
-                let refresh = match mode {
-                    RentalRefreshMode::Current => RentalRefresh::Current,
-                    RentalRefreshMode::Sparse => {
-                        for movement in moves {
-                            if let Some(account) = movement.previous {
-                                let tenants = &mut self.accounts[account].tenants;
-                                let position = tenants
-                                    .binary_search(&movement.actor)
-                                    .expect("assigned tenant");
-                                tenants.remove(position);
-                            }
-                            if let Some(account) = movement.current {
-                                let tenants = &mut self.accounts[account].tenants;
-                                let position = tenants
-                                    .binary_search(&movement.actor)
-                                    .expect_err("new tenant");
-                                tenants.insert(position, movement.actor);
-                            }
-                            self.assignments[movement.actor] = movement.current;
+                })
+                .collect::<Vec<_>>();
+            let mode = match moves.len() {
+                0 => RentalRefreshMode::Current,
+                1..=255 => RentalRefreshMode::Sparse,
+                _ => RentalRefreshMode::Dense,
+            };
+            timer.trace(|milliseconds| {
+                eprintln!(
+                    "RENTALS_PART MovePlan {milliseconds:.3} actors={} moves={} accounts={} tenants={}",
+                    changes.len(),
+                    moves.len(),
+                    self.accounts.len(),
+                    self.assignments.len()
+                )
+            });
+            let applying = timer.restarted();
+            let refresh = match mode {
+                RentalRefreshMode::Current => RentalRefresh::Current,
+                RentalRefreshMode::Sparse => {
+                    for movement in moves {
+                        if let Some(account) = movement.previous {
+                            let tenants = &mut self.accounts[account].tenants;
+                            let position = tenants
+                                .binary_search(&movement.actor)
+                                .expect("assigned tenant");
+                            tenants.remove(position);
                         }
-                        RentalRefresh::Changed
+                        if let Some(account) = movement.current {
+                            let tenants = &mut self.accounts[account].tenants;
+                            let position = tenants
+                                .binary_search(&movement.actor)
+                                .expect_err("new tenant");
+                            tenants.insert(position, movement.actor);
+                        }
+                        self.assignments[movement.actor] = movement.current;
                     }
-                    RentalRefreshMode::Dense => {
-                        for movement in moves {
-                            self.assignments[movement.actor] = movement.current;
-                        }
-                        for account in &mut self.accounts {
-                            account.tenants.clear();
-                        }
-                        for (actor, &assignment) in self.assignments.iter().enumerate() {
-                            if let Some(account) = assignment {
-                                self.accounts[account].tenants.push(actor);
-                            }
-                        }
-                        RentalRefresh::Changed
+                    RentalRefresh::Changed
+                }
+                RentalRefreshMode::Dense => {
+                    for movement in moves {
+                        self.assignments[movement.actor] = movement.current;
                     }
-                };
-                applying.trace(|milliseconds| {
-                    eprintln!("RENTALS_PART MoveApply {milliseconds:.3} mode={mode:?}")
-                });
-                refresh
-            }
+                    for account in &mut self.accounts {
+                        account.tenants.clear();
+                    }
+                    for (actor, &assignment) in self.assignments.iter().enumerate() {
+                        if let Some(account) = assignment {
+                            self.accounts[account].tenants.push(actor);
+                        }
+                    }
+                    RentalRefresh::Changed
+                }
+            };
+            applying.trace(|milliseconds| {
+                eprintln!("RENTALS_PART MoveApply {milliseconds:.3} mode={mode:?}")
+            });
+            refresh
+        } else {
+            *self = Self::new(scenario, state);
+            RentalRefresh::Changed
         }
     }
 

@@ -226,13 +226,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                     device: &device,
                     ..simulation.gpu()
                 },
-                FreightLaunch {
-                    spatial: &simulation.economy.spatial,
-                    proposals: &simulation.market.work.proposals,
-                    scratch: &simulation.market.work.scratch,
-                    control: &simulation.economy.control,
-                    parameters: &parameters,
-                },
+                FreightLaunch::of(&simulation, &parameters),
                 stage,
             )
         };

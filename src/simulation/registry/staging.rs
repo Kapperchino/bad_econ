@@ -5,7 +5,7 @@ use crate::simulation::{
     decode,
     storage::{
         layout::TICK_WORDS,
-        rows::{RecordViewMut, SelectedRows, word_layout},
+        rows::{RecordViewMut, SelectedRows, WordOffset, word_layout},
     },
 };
 
@@ -62,9 +62,10 @@ impl Kernel for LivingRowPacking {
         let word = ABSOLUTE_POS;
         if word < input.packed.len() {
             let first = word as u32 * comptime!(u32::BITS);
+            let rows = WordOffset::new(input.offset + first);
             let mut mask = 0u32;
             for bit in 0..min(input.actors - first, comptime!(u32::BITS)) {
-                let living = input.state[(input.offset + first + bit) as usize];
+                let living = input.state[rows.word(bit)];
                 mask |= u32::cast_from(!equal(living, zero())) << bit;
             }
             input.packed[word] = mask;

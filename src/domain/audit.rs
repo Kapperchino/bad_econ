@@ -4,7 +4,7 @@ use super::{
     HousingState, ProductionMethod, Scenario, ScenarioConfig, State, StateColumn, Technique,
     company, demography, employment, enterprise, industry, landlords, property, research,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 pub(crate) struct StateAudit<'a> {
     pub(super) state: &'a State,
@@ -16,10 +16,9 @@ impl<'a> StateAudit<'a> {
         company::CompanyRegistry::new(state)?;
         let shape = state.actors.len() >= scenario.actors()
             && state.values.len() == scenario.state_len_for(state.actors.len());
-        match shape {
-            true => Ok(()),
-            false => Err(anyhow!("state shape does not match scenario")),
-        }?;
+        shape
+            .then_some(())
+            .context("state shape does not match scenario")?;
         match scenario.demographic_records() {
             DemographicRecords::Cohorts => {
                 demography::CohortPopulation::new(state)?;
@@ -83,12 +82,9 @@ impl<'a> StateAudit<'a> {
                 "invalid actor registry: {actor:?}; identity={original}, capacity={capacity}, position={position}, ownership={owner}"
             )),
         }?;
-        match (0..state.actors.len())
+        (0..state.actors.len())
             .find_map(|index| ActorRow::new(scenario, state, index).violation())
-        {
-            None => Ok(()),
-            Some(violation) => Err(violation),
-        }?;
+            .map_or(Ok(()), Err)?;
         match StateInvariant::ALL
             .into_iter()
             .find(|invariant| !invariant.holds(scenario, state))
@@ -491,16 +487,19 @@ impl<'s> ActorRow<'s> {
             }
             (ActorKind::Firm(good), false) => {
                 ProductionMethod::optional(state.get(Field::ActiveMethod, i))
-                    .and_then(|method| match i < scenario.actors() {
-                        true => scenario.production_recipe(i, method),
-                        false => Ok(industry::Recipe {
-                            technique: Technique::new(
-                                state.get(Field::LaborMinutes, i) as u32,
-                                state.get(Field::InputTicks, i) as u32,
-                                state.get(Field::OutputTicks, i) as u32,
-                            )?,
-                            inputs: good.inputs(),
-                        }),
+                    .and_then(|method| {
+                        if i < scenario.actors() {
+                            scenario.production_recipe(i, method)
+                        } else {
+                            Ok(industry::Recipe {
+                                technique: Technique::new(
+                                    state.get(Field::LaborMinutes, i) as u32,
+                                    state.get(Field::InputTicks, i) as u32,
+                                    state.get(Field::OutputTicks, i) as u32,
+                                )?,
+                                inputs: good.inputs(),
+                            })
+                        }
                     })
                     .is_ok_and(|recipe| {
                         state.get(Field::LaborMinutes, i)

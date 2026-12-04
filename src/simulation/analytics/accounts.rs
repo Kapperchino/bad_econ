@@ -20,17 +20,14 @@ pub struct ResearchModel {
 
 impl AccountModel {
     pub fn new(goods: SparseMatrix, labor: SparseMatrix) -> Result<Self> {
-        match goods.rows == goods.columns && goods.rows == labor.columns && labor.rows > 0 {
-            true => Ok(Self {
+        (goods.rows == goods.columns && goods.rows == labor.columns && labor.rows > 0)
+            .then_some(Self {
                 goods,
                 labor,
                 reproduction: None,
                 research: None,
-            }),
-            false => Err(anyhow!(
-                "goods and occupational account dimensions disagree"
-            )),
-        }
+            })
+            .context("goods and occupational account dimensions disagree")
     }
 
     pub fn with_reproduction(
@@ -45,18 +42,13 @@ impl AccountModel {
     }
 
     pub fn with_research(mut self, inputs: SparseMatrix, hours: SparseMatrix) -> Result<Self> {
-        match inputs.rows == self.goods.rows
+        (inputs.rows == self.goods.rows
             && hours.rows == self.labor.rows
-            && inputs.columns == hours.columns
-        {
-            true => {
-                self.research = Some(ResearchModel { inputs, hours });
-                Ok(self)
-            }
-            false => Err(anyhow!(
-                "research input and occupational-hour dimensions disagree"
-            )),
-        }
+            && inputs.columns == hours.columns)
+            .then_some(())
+            .context("research input and occupational-hour dimensions disagree")?;
+        self.research = Some(ResearchModel { inputs, hours });
+        Ok(self)
     }
 
     pub fn upload(&self, device: &Device) -> Result<DeviceAccounts> {
@@ -283,36 +275,32 @@ pub fn comparator(
         &context.convention,
     ];
     let scale = Scale::try_from(scale)?;
-    match requirement.length == 1 && labels.iter().all(|label| !label.trim().is_empty()) {
-        false => Err(anyhow!(
-            "comparator requires complete context and a scalar requirement"
-        )),
-        true => {
-            let living = TickEstimate::admit(living)?;
-            let output = device.empty(ComparisonWords::WORDS);
-            let control = ControlBuffer::new(device);
-            ValueComparison::launch(
-                device,
-                LaunchShape::groups(device, 1),
-                ValueComparisonInputLaunch {
-                    requirement: requirement.data.buffer_arg(),
-                    output: output.buffer_arg(),
-                    control: control.tensor().buffer_arg(),
-                    living_low: living as u32,
-                    living_high: (living >> 32) as u32,
-                    scale: scale.get(),
-                },
-            );
-            let status = AnalyticStatus::reported(status(device, &control)?);
-            let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
-                &device.read(&output)?,
-            ));
-            Ok(ComparatorReport {
-                context,
-                surplus: comparison.surplus.into(),
-                rate: status.flagged(comparison.rate.into()),
-                rate_scale: scale.get(),
-            })
-        }
-    }
+    (requirement.length == 1 && labels.iter().all(|label| !label.trim().is_empty()))
+        .then_some(())
+        .context("comparator requires complete context and a scalar requirement")?;
+    let living = TickEstimate::admit(living)?;
+    let output = device.empty(ComparisonWords::WORDS);
+    let control = ControlBuffer::new(device);
+    ValueComparison::launch(
+        device,
+        LaunchShape::groups(device, 1),
+        ValueComparisonInputLaunch {
+            requirement: requirement.data.buffer_arg(),
+            output: output.buffer_arg(),
+            control: control.tensor().buffer_arg(),
+            living_low: living as u32,
+            living_high: (living >> 32) as u32,
+            scale: scale.get(),
+        },
+    );
+    let status = AnalyticStatus::reported(status(device, &control)?);
+    let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
+        &device.read(&output)?,
+    ));
+    Ok(ComparatorReport {
+        context,
+        surplus: comparison.surplus.into(),
+        rate: status.flagged(comparison.rate.into()),
+        rate_scale: scale.get(),
+    })
 }
