@@ -1,7 +1,6 @@
 use super::*;
 use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
-use crate::simulation::economy::settlement::SortedOrders;
 use crate::simulation::storage::rows::word_layout;
 use crate::simulation::system::System;
 use burn_wgpu::CubeTensor;

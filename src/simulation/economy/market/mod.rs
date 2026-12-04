@@ -32,13 +32,6 @@ word_layout!(
 
 const CHECKOUT_CURSOR_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::CURSOR;
 
-#[cube]
-pub(in crate::simulation::economy) fn offset_word(base: u32, #[comptime] offset: usize) -> usize {
-    match offset {
-        0 => base as usize,
-        _ => (base + comptime!(offset as u32)) as usize,
-    }
-}
 const CHECKOUT_ROTATIONS_WORD: usize = CHECKOUT_CLOCK_START + CheckoutClock::ROTATIONS;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

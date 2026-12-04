@@ -1,4 +1,3 @@
-use super::offset_word;
 use crate::domain::codes::word_codes;
 use crate::domain::enterprise::{EnterpriseModel, EnterpriseState};
 use crate::simulation::economy::*;

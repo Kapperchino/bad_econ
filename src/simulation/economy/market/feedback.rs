@@ -1,6 +1,6 @@
 use super::staple_feedback::{FeedbackRecord, StapleJournal, StapleOrder, unfilled_offset};
 use crate::domain::enterprise::FoodAccess;
-use crate::simulation::economy::{search::SearchColumn, settlement::SortedOrders, *};
+use crate::simulation::economy::{search::SearchColumn, *};
 use crate::simulation::storage::{codes::code_word, rows::Columns};
 
 #[allow(

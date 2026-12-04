@@ -1,6 +1,5 @@
 use super::*;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::economy::settlement::SortedOrders;
 use crate::simulation::{
     Device, DeviceEconomy,
     economy::market::sorting::{self, SortKeys},

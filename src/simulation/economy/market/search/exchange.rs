@@ -9,9 +9,7 @@ use crate::domain::{
 };
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::PlaneWidth;
-use crate::simulation::economy::settlement::{
-    INPUT_SLOTS, SortedOrders, input_cost_field, input_good_field,
-};
+use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::simulation::parallel::bits::{SetBits, pack_pair};
 use crate::simulation::storage::codes::code_word;
 use crate::simulation::system::{LaunchShape, System};

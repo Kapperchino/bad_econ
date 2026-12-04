@@ -1,9 +1,7 @@
 use super::super::layout::StationAccess;
 use super::super::routing::{RouteCursor, TrackAccess};
 use super::*;
-use crate::simulation::economy::settlement::{
-    INPUT_SLOTS, SortedOrders, input_cost_field, input_good_field,
-};
+use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> usize {

@@ -1,5 +1,4 @@
 use super::*;
-use crate::simulation::economy::settlement::SortedOrders;
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::system::{Kernel, LaunchShape};
 
@@ -295,11 +294,10 @@ impl FreightParticipants {
         active: u32,
         #[comptime] selection: ResourceSelection,
     ) -> Self {
-        let segments =
-            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
-        let firms = spatial[segments.total(SpatialSegment::Firms) as usize];
+        let sites = SpatialView::new(spatial, config);
+        let firms = sites.firm_count();
         let home = good == comptime!(Good::Bread as u32) || good == comptime!(Good::Grain as u32);
-        let suppliers = spatial[segments.total(SpatialSegment::Sellers) as usize];
+        let suppliers = sites.seller_count();
         let indexed = comptime!(selection != ResourceSelection::AllFirms)
             && !home
             && good != comptime!(Good::Railway as u32)

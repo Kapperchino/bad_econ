@@ -1,5 +1,4 @@
 use super::*;
-use crate::simulation::economy::settlement::SortedOrders;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high};
 
 const SHOP_LIMIT: usize = 2048;

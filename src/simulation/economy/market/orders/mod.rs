@@ -5,7 +5,6 @@ use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
         parameters::*,
-        settlement::SortedOrders,
     },
     parallel::{
         self,
@@ -14,19 +13,20 @@ use crate::simulation::{
     storage::{
         codes::{code_word, max_word},
         flags::*,
-        layout::{ProposalLayout, SpatialSegment, SpatialSegments},
+        layout::ProposalLayout,
         rows::word_layout,
+        scratch::SortedOrders,
+        spatial::SpatialView,
         words::ceildiv,
     },
     system::{AsBufferArg, Kernel, System},
 };
 use cubecl::prelude::*;
 
-mod scratch;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::simulation) use scratch::{
+pub(in crate::simulation) use crate::simulation::storage::scratch::{
     ScratchRegion, alternate_source, scratch_slot, scratch_words,
 };
 
@@ -482,11 +482,10 @@ impl<'a> OrderRanges<'a> {
         config: &EconomyConfig,
         member: u32,
     ) {
-        let sellers =
-            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
+        let sellers = SpatialView::new(spatial, config);
         let orders = active(self.control, self.parameters);
-        if orders > 0 && member < spatial[sellers.total(SpatialSegment::Sellers) as usize] {
-            let peer = spatial[(sellers.members(SpatialSegment::Sellers) + member) as usize];
+        if orders > 0 && member < sellers.seller_count() {
+            let peer = sellers.seller(member);
             let start = peer_bound(
                 &*self.scratch,
                 SortedOrders::of(self.parameters),

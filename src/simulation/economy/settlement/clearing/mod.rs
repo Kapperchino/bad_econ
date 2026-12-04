@@ -1,4 +1,4 @@
-use super::{INPUT_SLOTS, InputGoods, SortedOrders, input_cost_field, input_good_field};
+use super::{INPUT_SLOTS, InputGoods, input_cost_field, input_good_field};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;

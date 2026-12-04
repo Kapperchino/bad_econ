@@ -1,4 +1,4 @@
-use super::{ScratchRegion, parameters::EconomyParameters, scratch_slot};
+use super::{ScratchRegion, SortedOrders, scratch_slot};
 use crate::domain::Field;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
@@ -37,31 +37,6 @@ impl InputGoods {
             first: ledger.number(Field::FirstInput, peer),
             second: ledger.number(Field::SecondInput, peer),
         }
-    }
-}
-
-#[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct SortedOrders {
-    source: u32,
-    count: u32,
-}
-
-#[cube]
-impl SortedOrders {
-    pub(in crate::simulation::economy) fn new(source: u32, count: u32) -> SortedOrders {
-        SortedOrders { source, count }
-    }
-
-    pub(in crate::simulation::economy) fn of(parameters: &EconomyParameters) -> SortedOrders {
-        SortedOrders::new(parameters.sort_source, parameters.count)
-    }
-
-    pub(in crate::simulation::economy) fn peer(&self, position: u32) -> usize {
-        (self.source + position) as usize
-    }
-
-    pub(in crate::simulation::economy) fn buyer(&self, position: u32) -> usize {
-        (self.source + self.count + position) as usize
     }
 }
 

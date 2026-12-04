@@ -118,11 +118,10 @@ impl Kernel for CompareFirmQuotes {
     fn execute(mut input: CompareFirmQuotesInput) {
         let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
         pricing::index_offer_prices(&economy, &mut input.spatial, &input.parameters);
-        let cells = input.config.spatial_side * input.config.spatial_side;
-        let segment = 2 * (cells + 1 + input.config.actors);
+        let firms = SpatialView::new(&input.spatial, &input.config);
         let member = ABSOLUTE_POS as u32;
-        if member < input.spatial[(segment + cells) as usize] {
-            let actor = input.spatial[(segment + cells + 1 + member) as usize];
+        if member < firms.firm_count() {
+            let actor = firms.firm(member);
             match comptime!(input.parameters.market) {
                 MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                     input.prices[(2 * member) as usize] =

@@ -1,4 +1,5 @@
-use crate::simulation::storage::rows::ColumnIndex;
+use super::rows::ColumnIndex;
+use crate::simulation::economy::parameters::EconomyParameters;
 use cubecl::prelude::*;
 
 #[repr(u32)]
@@ -52,4 +53,29 @@ pub(in crate::simulation) fn scratch_slot(
 #[cube]
 pub(in crate::simulation) fn alternate_source(source: u32, count: u32) -> u32 {
     2 * count - source
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation) struct SortedOrders {
+    source: u32,
+    count: u32,
+}
+
+#[cube]
+impl SortedOrders {
+    pub(in crate::simulation) fn new(source: u32, count: u32) -> SortedOrders {
+        SortedOrders { source, count }
+    }
+
+    pub(in crate::simulation) fn of(parameters: &EconomyParameters) -> SortedOrders {
+        SortedOrders::new(parameters.sort_source, parameters.count)
+    }
+
+    pub(in crate::simulation) fn peer(&self, position: u32) -> usize {
+        (self.source + position) as usize
+    }
+
+    pub(in crate::simulation) fn buyer(&self, position: u32) -> usize {
+        (self.source + self.count + position) as usize
+    }
 }

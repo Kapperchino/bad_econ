@@ -40,7 +40,8 @@ use super::{
         },
         layout::*,
         movements::{fixed_good_column, indexed_good_column},
-        rows::WordWindow,
+        rows::{WordWindow, offset_word},
+        scratch::{ScratchRegion, SortedOrders, alternate_source, scratch_slot},
         spatial::{QueryTiles, SegmentCells, SpatialView},
         state::*,
         words::*,
@@ -61,7 +62,7 @@ use configuration::{EconomyConfig, Feature};
 use cubecl::prelude::*;
 use events::{EventStorage, construct};
 use market::demand::{PurchaseRequest, trial_packet};
-use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD, ScratchRegion, alternate_source, scratch_slot};
+use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 use parameters::{Discovery, EconomyParameters};
 use policy::*;
 use proposals::MarketProposal;

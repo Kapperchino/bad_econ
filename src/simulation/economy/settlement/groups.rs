@@ -1,5 +1,4 @@
 use super::super::*;
-use super::SortedOrders;
 use crate::simulation::parallel::{
     search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
     sort::{BitonicStep, BitonicStepExpand, MergeRun, bitonic_network},

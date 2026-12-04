@@ -280,6 +280,14 @@ impl WordOffset {
     }
 }
 
+#[cube]
+pub fn offset_word(base: u32, #[comptime] offset: usize) -> usize {
+    match offset {
+        0 => base as usize,
+        _ => (base + comptime!(offset as u32)) as usize,
+    }
+}
+
 #[derive(CubeType)]
 pub struct WordWindow<'a> {
     words: &'a [u32],
