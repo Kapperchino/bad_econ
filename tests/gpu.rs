@@ -71,7 +71,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     let reserved = client
         .memory_report(cubecl::MemoryScope::Device)
         .usage()
-        .bytes_reserved;
+        .reserved_bytes;
     let error = Simulation::new(scenario, device)
         .err()
         .context("scenario should exceed the selected device budget")?;
@@ -84,7 +84,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
         client
             .memory_report(cubecl::MemoryScope::Device)
             .usage()
-            .bytes_reserved,
+            .reserved_bytes,
         reserved
     );
     Ok(())
@@ -98,7 +98,7 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     constrained.advance()?;
     let mut reference =
         Simulation::from_checkpoint(constrained.checkpoint()?, support::device(64)?)?;
-    let before = constrained.memory_usage().bytes_reserved;
+    let before = constrained.memory_usage().reserved_bytes;
     let budget = constrained
         .scenario
         .memory_estimate()
@@ -107,7 +107,7 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
         .device
         .empty((budget as usize + 32 * 1024 * 1024) / size_of::<u32>());
     constrained.device.sync()?;
-    let inflated = constrained.memory_usage().bytes_reserved;
+    let inflated = constrained.memory_usage().reserved_bytes;
     drop(spare);
     assert!(inflated > budget);
     constrained.device.memory_budget = MemoryBudget::Reported {
@@ -116,7 +116,7 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     for _ in 0..2 {
         constrained.advance()?;
         reference.advance()?;
-        assert!(constrained.memory_usage().bytes_reserved <= budget);
+        assert!(constrained.memory_usage().reserved_bytes <= budget);
         assert_eq!(constrained.download()?, reference.download()?);
     }
     drop(reference);
@@ -157,7 +157,7 @@ fn growing_gpu_readbacks_preserve_ranges_and_bound_cached_staging() -> Result<()
         .memory_report(cubecl::MemoryScope::Device)
         .usage();
     assert!(
-        after.bytes_reserved <= before.bytes_reserved + 96 * 1024 * 1024,
+        after.reserved_bytes <= before.reserved_bytes + 96 * 1024 * 1024,
         "{after:?}"
     );
     Ok(())

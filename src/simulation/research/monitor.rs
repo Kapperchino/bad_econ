@@ -93,7 +93,7 @@ impl<'a> ResearchView<'a> {
                     .record(self.control);
                 }
             }
-            store(self.output, id as u32, total);
+            store(&mut self.output, id as u32, total);
         }
     }
 

@@ -1614,7 +1614,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     let mut limited = device.clone();
     let requested = ClaimAllocation::new(initial_capacity as u64, &buffered.economy.config)?;
     limited.memory_budget = crate::simulation::MemoryBudget::Dedicated {
-        available_bytes: device.memory_usage().bytes_reserved + requested.bytes(),
+        available_bytes: device.memory_usage().reserved_bytes + requested.bytes(),
     };
     reserve_claims_for_replay(
         &limited,

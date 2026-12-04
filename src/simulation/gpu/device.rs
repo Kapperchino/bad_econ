@@ -463,7 +463,7 @@ impl Device {
         additional_bytes: u64,
     ) -> Result<cubecl::MemoryUsage> {
         let usage = self.memory_usage();
-        if usage.bytes_reserved.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
+        if usage.reserved_bytes.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
             Ok(usage)
         } else {
             self.sync()?;
@@ -482,7 +482,7 @@ impl Device {
     }
 
     pub(in crate::simulation) fn headroom(&self, bytes: u64) -> Result<u64> {
-        let reserved = self.reclaim_memory(bytes)?.bytes_reserved;
+        let reserved = self.reclaim_memory(bytes)?.reserved_bytes;
         Ok(self
             .memory_budget
             .bytes()
@@ -490,7 +490,7 @@ impl Device {
     }
 
     pub(in crate::simulation) fn has_room(&self, bytes: u64) -> bool {
-        self.memory_usage().bytes_reserved.saturating_add(bytes) <= self.memory_budget.bytes()
+        self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
 
     pub(in crate::simulation) fn count(&self, count: usize) -> CubeCount {
@@ -549,7 +549,7 @@ mod tests {
                 .memory_report(cubecl::MemoryScope::Device)
                 .streams
                 .iter()
-                .map(|stream| stream.pools.persistent.usage.bytes_reserved)
+                .map(|stream| stream.pools.persistent.usage.reserved_bytes)
                 .sum::<u64>()
         };
         let before = reserved();

@@ -6,10 +6,8 @@ use bad_econ::{
 use clap::Parser;
 use cubecl::{features::Plane, ir::UIntKind, prelude::*, std::tensor::TensorHandle};
 use cubek::reduce::{
-    ReduceDtypes, ReduceStrategy,
-    components::instructions::ReduceOperationConfig,
-    launch::{RoutineStrategy, VectorizationStrategy},
-    routines::{BlueprintStrategy, cube::CubeStrategy, plane::PlaneStrategy, unit::UnitStrategy},
+    ReduceOperation,
+    kernels::{Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy},
 };
 use serde::Serialize;
 use std::{num::NonZeroU32, path::PathBuf};
@@ -26,31 +24,19 @@ struct Arguments {
 
 #[derive(Clone, Copy, Debug)]
 enum Kernel {
+    Rule,
     Unit,
-    Plane,
-    Cube,
-    CubePlane,
+    PlaneShuffle,
+    CubeStaged,
 }
 
 impl Kernel {
-    fn strategy(self) -> ReduceStrategy {
-        let routine = match self {
-            Self::Unit => RoutineStrategy::Unit(BlueprintStrategy::Inferred(UnitStrategy)),
-            Self::Plane => RoutineStrategy::Plane(BlueprintStrategy::Inferred(PlaneStrategy {
-                independent: false,
-            })),
-            Self::Cube | Self::CubePlane => {
-                RoutineStrategy::Cube(BlueprintStrategy::Inferred(CubeStrategy {
-                    use_planes: matches!(self, Self::CubePlane),
-                }))
-            }
-        };
-        ReduceStrategy {
-            routine,
-            vectorization: VectorizationStrategy {
-                parallel_output_vectorization: true,
-            },
-            autotune_level: Default::default(),
+    fn strategy(self) -> ReduceOpStrategy {
+        match self {
+            Self::Rule => ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile),
+            Self::Unit => ReduceOpStrategy::Specific(ReduceKernel::Unit),
+            Self::PlaneShuffle => ReduceOpStrategy::Specific(ReduceKernel::PlaneShuffle),
+            Self::CubeStaged => ReduceOpStrategy::Specific(ReduceKernel::CubeStaged),
         }
     }
 }
@@ -72,8 +58,8 @@ struct ReductionCase {
     name: &'static str,
     shape: Vec<usize>,
     axis: usize,
-    dtypes: ReduceDtypes,
-    operation: ReduceOperationConfig,
+    elements: ReduceElements,
+    operation: ReduceOperation,
 }
 
 impl ReductionCase {
@@ -82,14 +68,14 @@ impl ReductionCase {
             name,
             shape,
             axis,
-            dtypes: ReduceDtypes {
+            elements: ReduceElements {
                 input: f32::elem_type_native(),
-                output: f32::elem_type_native(),
-                accumulation: f32::elem_type_native(),
+                accumulator: f32::elem_type_native(),
+                out: f32::elem_type_native(),
             },
             operation: match axis {
-                0 => ReduceOperationConfig::Max,
-                _ => ReduceOperationConfig::Sum,
+                0 => ReduceOperation::Max,
+                _ => ReduceOperation::Sum,
             },
         }
     }
@@ -99,21 +85,21 @@ impl ReductionCase {
             name,
             shape,
             axis: 0,
-            dtypes: ReduceDtypes {
+            elements: ReduceElements {
                 input: u32::elem_type_native(),
-                output: dtype,
-                accumulation: dtype,
+                accumulator: dtype,
+                out: dtype,
             },
             operation: match dtype {
-                ElemType::UInt(UIntKind::U64) => ReduceOperationConfig::Sum,
-                _ => ReduceOperationConfig::All,
+                ElemType::UInt(UIntKind::U64) => ReduceOperation::Sum,
+                _ => ReduceOperation::All,
             },
         }
     }
 
     fn input(&self, device: &Device) -> TensorHandle {
         let elements = self.shape.iter().product::<usize>();
-        let handle = match self.dtypes.input {
+        let handle = match self.elements.input {
             ElemType::Float(_) => device
                 .client
                 .create_from_slice(bytemuck::cast_slice(&vec![1.0f32; elements])),
@@ -121,7 +107,7 @@ impl ReductionCase {
                 .client
                 .create_from_slice(bytemuck::cast_slice(&vec![1u32; elements])),
         };
-        TensorHandle::new_contiguous(self.shape.clone(), handle, self.dtypes.input)
+        TensorHandle::new_contiguous(self.shape.clone(), handle, self.elements.input)
     }
 
     fn output(&self, device: &Device) -> TensorHandle {
@@ -130,8 +116,8 @@ impl ReductionCase {
         let elements = shape.iter().product::<usize>();
         TensorHandle::new_contiguous(
             shape,
-            device.client.empty(elements * self.dtypes.output.size()),
-            self.dtypes.output,
+            device.client.empty(elements * self.elements.out.size()),
+            self.elements.out,
         )
     }
 
@@ -142,11 +128,16 @@ impl ReductionCase {
             .features
             .plane
             .contains(Plane::Ops)
-            && self.dtypes.accumulation.size() == 4;
+            && self.elements.accumulator.size() == 4;
         if plane_support {
-            &[Kernel::Unit, Kernel::Plane, Kernel::Cube, Kernel::CubePlane]
+            &[
+                Kernel::Rule,
+                Kernel::Unit,
+                Kernel::PlaneShuffle,
+                Kernel::CubeStaged,
+            ]
         } else {
-            &[Kernel::Unit, Kernel::Cube]
+            &[Kernel::Rule, Kernel::Unit]
         }
     }
 
@@ -158,15 +149,15 @@ impl ReductionCase {
         output: &TensorHandle,
         trials: Trials,
     ) -> Result<serde_json::Value> {
+        let reduction = Reduce::new(kernel.strategy());
         let launch = || {
-            cubek::reduce::reduce(
+            reduction.execute(
                 &device.client,
                 input.clone().binding(),
                 output.clone().binding(),
                 self.axis,
-                kernel.strategy(),
                 self.operation,
-                self.dtypes,
+                self.elements,
             )
         };
         launch()?;
@@ -188,7 +179,7 @@ impl ReductionCase {
             case: self.name,
             shape: &self.shape,
             axis: self.axis,
-            dtype: format!("{:?}", self.dtypes),
+            dtype: format!("{:?}", self.elements),
             operation: format!("{:?}", self.operation),
             device: &device.name,
             kernel: format!("{kernel:?}"),
@@ -199,10 +190,10 @@ impl ReductionCase {
 
     fn check(&self, bytes: &[u8]) -> Result<()> {
         let expected = match self.operation {
-            ReduceOperationConfig::Sum => self.shape[self.axis],
+            ReduceOperation::Sum => self.shape[self.axis],
             _ => 1,
         };
-        let valid = match self.dtypes.output {
+        let valid = match self.elements.out {
             ElemType::Float(_) => bytemuck::cast_slice::<u8, f32>(bytes)
                 .iter()
                 .all(|&value| value == expected as f32),

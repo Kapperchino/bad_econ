@@ -26,7 +26,7 @@ use super::{
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
-use cubek::reduce::components::instructions::ReduceOperationConfig;
+use cubek::reduce::ReduceOperation;
 use kernels::{AnalyticStatus, ReciprocalStatus};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -585,7 +585,7 @@ impl DeviceOperator {
             device,
             &input,
             0,
-            ReduceOperationConfig::All,
+            ReduceOperation::All,
             u32::elem_type_native(),
         )?;
         CertificateStatus::launch_single(
@@ -665,7 +665,7 @@ impl DeviceOperator {
             device,
             &residuals,
             0,
-            ReduceOperationConfig::Max,
+            ReduceOperation::Max,
             f32::elem_type_native(),
         )?;
         let error = tensor::empty(device, [1]);

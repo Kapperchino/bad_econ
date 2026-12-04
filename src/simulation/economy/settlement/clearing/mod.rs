@@ -73,7 +73,7 @@ fn event_settlement(
         comptime!(EventStorage::Local),
     );
     settle(
-        economy.ledger.words,
+        &mut economy.ledger.words,
         &event[..],
         control,
         0,

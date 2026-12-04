@@ -334,7 +334,7 @@ impl LaborTruncation {
                     device,
                     &weighted,
                     2,
-                    ReduceOperationConfig::Sum,
+                    ReduceOperation::Sum,
                     f32::elem_type_native(),
                 )?;
                 let norms = TensorHandle::new_contiguous(
@@ -346,7 +346,7 @@ impl LaborTruncation {
                     device,
                     &norms,
                     0,
-                    ReduceOperationConfig::Max,
+                    ReduceOperation::Max,
                     f32::elem_type_native(),
                 )?;
                 TailBound::launch_single(

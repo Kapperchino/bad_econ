@@ -16,16 +16,9 @@ use cubecl::{
     std::tensor::TensorHandle,
 };
 use cubek::reduce::{
-    ReduceDtypes, ReduceStrategy,
-    components::instructions::ReduceOperationConfig,
-    launch::{RoutineStrategy, VectorizationStrategy},
-    routines::{BlueprintStrategy, cube::CubeStrategy, plane::PlaneStrategy, unit::UnitStrategy},
+    ReduceOperation,
+    kernels::{Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy},
 };
-
-enum ReductionLayout {
-    Contiguous,
-    Strided,
-}
 
 enum ReductionPlanes {
     Available,
@@ -33,8 +26,8 @@ enum ReductionPlanes {
 }
 
 impl ReductionPlanes {
-    fn new(device: &Device, dtypes: ReduceDtypes) -> Self {
-        let supported_types = [dtypes.input, dtypes.output, dtypes.accumulation]
+    fn new(device: &Device, elements: ReduceElements) -> Self {
+        let supported_types = [elements.input, elements.accumulator, elements.out]
             .iter()
             .all(|dtype| {
                 matches!(
@@ -47,13 +40,19 @@ impl ReductionPlanes {
             false => Self::Unavailable,
         }
     }
+
+    fn strategy(self) -> ReduceOpStrategy {
+        match self {
+            Self::Available => ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile),
+            Self::Unavailable => ReduceOpStrategy::Specific(ReduceKernel::Unit),
+        }
+    }
 }
 
 struct ReductionShape {
     output: Vec<usize>,
     length: usize,
     elements: usize,
-    layout: ReductionLayout,
 }
 
 impl ReductionShape {
@@ -64,43 +63,11 @@ impl ReductionShape {
             .context("reduction axis exceeds tensor rank")?;
         output[axis] = 1;
         let elements = output.iter().product();
-        let layout = match input.strides()[axis] {
-            1 => ReductionLayout::Contiguous,
-            _ => ReductionLayout::Strided,
-        };
         Ok(Self {
             output,
             length,
             elements,
-            layout,
         })
-    }
-
-    fn strategy(&self, device: &Device, dtypes: ReduceDtypes) -> ReduceStrategy {
-        let plane_size = device.capabilities.planes.max.max(1) as usize;
-        let planes = ReductionPlanes::new(device, dtypes);
-        let routine = match (self.length, &self.layout, planes) {
-            (length, _, _) if length < plane_size => {
-                RoutineStrategy::Unit(BlueprintStrategy::Inferred(UnitStrategy))
-            }
-            (_, ReductionLayout::Contiguous, ReductionPlanes::Available)
-                if self.elements >= plane_size =>
-            {
-                RoutineStrategy::Plane(BlueprintStrategy::Inferred(PlaneStrategy {
-                    independent: false,
-                }))
-            }
-            (_, _, planes) => RoutineStrategy::Cube(BlueprintStrategy::Inferred(CubeStrategy {
-                use_planes: matches!(planes, ReductionPlanes::Available),
-            })),
-        };
-        ReduceStrategy {
-            routine,
-            vectorization: VectorizationStrategy {
-                parallel_output_vectorization: true,
-            },
-            autotune_level: Default::default(),
-        }
     }
 }
 
@@ -108,29 +75,27 @@ pub(in crate::simulation) fn reduce(
     device: &Device,
     input: &TensorHandle,
     axis: usize,
-    operation: ReduceOperationConfig,
+    operation: ReduceOperation,
     dtype: ElemType,
 ) -> Result<TensorHandle> {
     let shape = ReductionShape::new(input, axis)?;
-    let dtypes = ReduceDtypes {
+    let elements = ReduceElements {
         input: input.dtype,
-        output: dtype,
-        accumulation: dtype,
+        accumulator: dtype,
+        out: dtype,
     };
     let output = match (shape.length, shape.elements) {
         (0, _) | (_, 0) => {
             let identity = match (dtype, operation) {
-                (ElemType::Float(_), ReduceOperationConfig::Min) => {
-                    u64::from(f32::INFINITY.to_bits())
-                }
-                (ElemType::Float(_), ReduceOperationConfig::Max) => {
+                (ElemType::Float(_), ReduceOperation::Min) => u64::from(f32::INFINITY.to_bits()),
+                (ElemType::Float(_), ReduceOperation::Max) => {
                     u64::from(f32::NEG_INFINITY.to_bits())
                 }
-                (ElemType::Float(_), ReduceOperationConfig::All | ReduceOperationConfig::Prod) => {
+                (ElemType::Float(_), ReduceOperation::All | ReduceOperation::Prod) => {
                     u64::from(1.0f32.to_bits())
                 }
-                (_, ReduceOperationConfig::Min) => u64::MAX,
-                (_, ReduceOperationConfig::All | ReduceOperationConfig::Prod) => 1,
+                (_, ReduceOperation::Min) => u64::MAX,
+                (_, ReduceOperation::All | ReduceOperation::Prod) => 1,
                 _ => 0,
             };
             let bytes = identity.to_le_bytes();
@@ -142,20 +107,18 @@ pub(in crate::simulation) fn reduce(
             )
         }
         _ => {
-            let strategy = shape.strategy(device, dtypes);
             let output = TensorHandle::new_contiguous(
                 shape.output,
                 device.client.empty(shape.elements * dtype.size()),
                 dtype,
             );
-            cubek::reduce::reduce(
+            Reduce::new(ReductionPlanes::new(device, elements).strategy()).execute(
                 &device.client,
                 input.clone().binding(),
                 output.clone().binding(),
                 axis,
-                strategy,
                 operation,
-                dtypes,
+                elements,
             )?;
             output
         }
@@ -187,7 +150,7 @@ pub(in crate::simulation) fn sum_ticks(
         device,
         &words,
         axis,
-        ReduceOperationConfig::Sum,
+        ReduceOperation::Sum,
         u64::elem_type_native(),
     )?;
     let mut shape = input.shape().to_vec();
@@ -390,7 +353,7 @@ pub(in crate::simulation) fn original_summary(
             },
         );
         let total = match operation {
-            ReduceOperationConfig::Sum => sum_ticks(device, &values, 0, control)?,
+            ReduceOperation::Sum => sum_ticks(device, &values, 0, control)?,
             _ => reduce(device, &values, 0, operation, u64::elem_type_native())?,
         };
         ColumnStore::launch_elements(
@@ -470,25 +433,25 @@ impl Kernel for ColumnStore {
 }
 
 #[cfg(test)]
-fn summary_operation(metric: u32) -> ReduceOperationConfig {
+fn summary_operation(metric: u32) -> ReduceOperation {
     use crate::domain::Good;
     use crate::simulation::storage::layout::SummaryLayout as S;
     match metric {
-        S::MINIMUM_WAGE | S::MINIMUM_PRICE => ReduceOperationConfig::Min,
-        S::MAXIMUM_WAGE | S::MAXIMUM_PRICE => ReduceOperationConfig::Max,
+        S::MINIMUM_WAGE | S::MINIMUM_PRICE => ReduceOperation::Min,
+        S::MAXIMUM_WAGE | S::MAXIMUM_PRICE => ReduceOperation::Max,
         value
             if (S::WAGE_MINIMA..S::WAGE_MINIMA + Good::COUNT as u32).contains(&value)
                 || (S::PRICE_MINIMA..S::PRICE_MINIMA + Good::COUNT as u32).contains(&value) =>
         {
-            ReduceOperationConfig::Min
+            ReduceOperation::Min
         }
         value
             if (S::WAGE_MAXIMA..S::WAGE_MAXIMA + Good::COUNT as u32).contains(&value)
                 || (S::PRICE_MAXIMA..S::PRICE_MAXIMA + Good::COUNT as u32).contains(&value) =>
         {
-            ReduceOperationConfig::Max
+            ReduceOperation::Max
         }
-        _ => ReduceOperationConfig::Sum,
+        _ => ReduceOperation::Sum,
     }
 }
 
@@ -590,7 +553,7 @@ mod tests {
                 strides,
                 f32::elem_type_native(),
             );
-            for operation in [ReduceOperationConfig::Sum, ReduceOperationConfig::Max] {
+            for operation in [ReduceOperation::Sum, ReduceOperation::Max] {
                 let output = reduce(&device, &input, 1, operation, f32::elem_type_native())?;
                 let bytes = device.client.read_one(output.handle)?;
                 let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -598,11 +561,11 @@ mod tests {
                     let column = (0..case.length)
                         .map(|index| values[row * strides[0] + index * strides[1]] as f64);
                     let expected = match operation {
-                        ReduceOperationConfig::Max => column.fold(f64::NEG_INFINITY, f64::max),
+                        ReduceOperation::Max => column.fold(f64::NEG_INFINITY, f64::max),
                         _ => column.sum::<f64>(),
                     };
                     let tolerance = match operation {
-                        ReduceOperationConfig::Max => 0.0,
+                        ReduceOperation::Max => 0.0,
                         _ => expected.abs().max(1.0) * 2e-5,
                     };
                     assert!(
@@ -634,7 +597,7 @@ mod tests {
                 &device,
                 &input,
                 0,
-                ReduceOperationConfig::All,
+                ReduceOperation::All,
                 u32::elem_type_native(),
             )?;
             let bytes = device.client.read_one(output.handle)?;
@@ -649,19 +612,19 @@ mod tests {
         let input =
             TensorHandle::new_contiguous([0, 3], device.client.empty(4), f32::elem_type_native());
         for operation in [
-            ReduceOperationConfig::Sum,
-            ReduceOperationConfig::Prod,
-            ReduceOperationConfig::All,
-            ReduceOperationConfig::Min,
-            ReduceOperationConfig::Max,
+            ReduceOperation::Sum,
+            ReduceOperation::Prod,
+            ReduceOperation::All,
+            ReduceOperation::Min,
+            ReduceOperation::Max,
         ] {
             let output = reduce(&device, &input, 0, operation, f32::elem_type_native())?;
             assert_eq!(output.shape().to_vec(), [1, 3]);
             let bytes = device.client.read_one(output.handle)?;
             let expected = match operation {
-                ReduceOperationConfig::Min => f32::INFINITY,
-                ReduceOperationConfig::Max => f32::NEG_INFINITY,
-                ReduceOperationConfig::All | ReduceOperationConfig::Prod => 1.0,
+                ReduceOperation::Min => f32::INFINITY,
+                ReduceOperation::Max => f32::NEG_INFINITY,
+                ReduceOperation::All | ReduceOperation::Prod => 1.0,
                 _ => 0.0,
             };
             assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), [expected; 3]);
@@ -672,7 +635,7 @@ mod tests {
             &device,
             &input,
             0,
-            ReduceOperationConfig::Sum,
+            ReduceOperation::Sum,
             u64::elem_type_native(),
         )?;
         assert_eq!(output.shape().to_vec(), [1, 0]);
@@ -699,8 +662,8 @@ mod tests {
         for metric in 0..S::METRICS {
             let column = (0..groups).map(|group| values[group * S::METRICS + metric]);
             let expected = match summary_operation(metric as u32) {
-                ReduceOperationConfig::Min => column.min().unwrap(),
-                ReduceOperationConfig::Max => column.max().unwrap(),
+                ReduceOperation::Min => column.min().unwrap(),
+                ReduceOperation::Max => column.max().unwrap(),
                 _ => column.sum(),
             };
             assert_eq!(

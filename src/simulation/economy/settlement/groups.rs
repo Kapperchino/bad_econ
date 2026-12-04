@@ -148,7 +148,7 @@ impl<'a> GroupedOrders<'a> {
             peer = self.proposals
                 [(parameters.offset + id) as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
             KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
-                self.scratch,
+                &mut self.scratch,
                 scratch_slot(ScratchRegion::Statuses, count, id),
             );
         }
@@ -280,25 +280,25 @@ impl<'a> GroupedOrders<'a> {
                         ) {
                             construct(
                                 economy,
-                                self.proposals,
+                                &mut self.proposals,
                                 &mut event[..],
                                 control,
                                 parameters,
                                 actor,
                                 comptime!(EventStorage::Local),
                             );
-                            apply(economy.ledger.words, &event[..], control, 0).store(
-                                self.scratch,
+                            apply(&mut economy.ledger.words, &event[..], control, 0).store(
+                                &mut self.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                         } else {
                             let prior = KernelEventStatus::load(
-                                self.scratch,
+                                &mut self.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                             let status = peer.offer(
                                 economy,
-                                self.proposals,
+                                &mut self.proposals,
                                 control,
                                 parameters,
                                 PeerOffer {
@@ -308,7 +308,7 @@ impl<'a> GroupedOrders<'a> {
                                 },
                             );
                             status.store(
-                                self.scratch,
+                                &mut self.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                         }
@@ -347,14 +347,14 @@ impl<'a> GroupedOrders<'a> {
             if id >= self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, key) as usize] {
                 let actor = self.scratch[sorted.buyer(id)];
                 let prior = KernelEventStatus::load(
-                    self.scratch,
+                    &mut self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
                 );
                 let mut peer =
                     PeerBalances::new(economy, parameters, key, &*self.proposals, control);
                 peer.offer(
                     economy,
-                    self.proposals,
+                    &mut self.proposals,
                     control,
                     parameters,
                     PeerOffer {
@@ -364,7 +364,7 @@ impl<'a> GroupedOrders<'a> {
                     },
                 )
                 .store(
-                    self.scratch,
+                    &mut self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
                 );
             }
@@ -378,8 +378,8 @@ impl<'a> GroupedOrders<'a> {
             while slot < orders {
                 actor_settlement(
                     economy,
-                    self.proposals,
-                    self.scratch,
+                    &mut self.proposals,
+                    &mut self.scratch,
                     self.control,
                     self.parameters,
                     slot,
@@ -404,8 +404,8 @@ impl<'a> GroupedOrders<'a> {
                 while slot < orders {
                     actor_settlement(
                         economy,
-                        self.proposals,
-                        self.scratch,
+                        &mut self.proposals,
+                        &mut self.scratch,
                         self.control,
                         self.parameters,
                         slot,

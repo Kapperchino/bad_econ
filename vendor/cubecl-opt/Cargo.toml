@@ -11,8 +11,9 @@
 
 [package]
 edition = "2024"
+rust-version = "1.95"
 name = "cubecl-opt"
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 authors = ["Genna Wingert"]
 build = false
 autolib = false
@@ -38,15 +39,14 @@ default = [
     "cubecl-ir/default",
 ]
 std = ["cubecl-common/std"]
-tracing = [
-    "cubecl-common/tracing",
-    "cubecl-ir/tracing",
-    "cubecl-core/tracing",
-]
 
 [lib]
 name = "cubecl_opt"
 path = "src/lib.rs"
+
+[[test]]
+name = "dense_dataflow"
+path = "tests/dense_dataflow.rs"
 
 [[test]]
 name = "mem2reg"
@@ -81,19 +81,15 @@ name = "visibility"
 path = "tests/visibility.rs"
 
 [dependencies.cubecl-common]
-version = "0.12.0-pre.2"
-default-features = false
-
-[dependencies.cubecl-core]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-environment]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-ir]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.derive-new]

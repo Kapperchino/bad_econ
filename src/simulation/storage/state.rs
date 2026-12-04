@@ -23,7 +23,7 @@ impl<'a> BalanceBuffer<'a> {
     }
 
     pub fn set(&mut self, coordinate: u32, value: Ticks) {
-        store(self.words, coordinate, value);
+        store(&mut self.words, coordinate, value);
     }
 }
 
@@ -145,7 +145,7 @@ impl<'a> Ledger<'a> {
     }
 
     pub fn set_at(&mut self, field: u32, actor: u32, amount: Ticks) {
-        store(self.words, self.config.coordinate(field, actor), amount);
+        store(&mut self.words, self.config.coordinate(field, actor), amount);
     }
 
     pub fn set(&mut self, #[comptime] field: Field, actor: u32, amount: Ticks) {

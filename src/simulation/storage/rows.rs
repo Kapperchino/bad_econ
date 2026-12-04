@@ -260,7 +260,7 @@ impl<'a> RecordViewMut<'a> {
     }
 
     pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
-        write_tick_words(self.words, self.base + offset, value);
+        write_tick_words(&mut self.words, self.base + offset, value);
     }
 }
 

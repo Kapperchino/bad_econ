@@ -170,7 +170,7 @@ fn measure(people: u32, preflight_days: u32, args: &Arguments) -> Result<Measure
                 "{people} people day {}: {:.3}s, reserved={} bytes",
                 record.timing.day,
                 record.timing.seconds.as_secs_f64(),
-                record.memory.bytes_reserved
+                record.memory.reserved_bytes
             );
             Ok(record)
         })

@@ -11,8 +11,9 @@
 
 [package]
 edition = "2024"
+rust-version = "1.95"
 name = "cubecl-metal"
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 authors = ["dcvz <david@dcvz.io>"]
 build = false
 autolib = false
@@ -54,33 +55,33 @@ path = "tests/graph.rs"
 version = "1.16.1"
 
 [dependencies.cubecl-common]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-core]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-cpp]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 features = ["metal"]
 default-features = true
 
 [dependencies.cubecl-environment]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-ir]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 default-features = false
 
 [dependencies.cubecl-monitoring]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 features = ["io-accelerator"]
 default-features = false
 
 [dependencies.cubecl-server]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 features = ["storage-bytes"]
 default-features = false
 
@@ -113,12 +114,12 @@ features = [
 default-features = false
 
 [dev-dependencies.cubecl-core]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 features = ["export_tests"]
 default-features = true
 
 [dev-dependencies.cubecl-std]
-version = "0.12.0-pre.2"
+version = "0.12.0-pre.3"
 features = ["export_tests"]
 default-features = true
 

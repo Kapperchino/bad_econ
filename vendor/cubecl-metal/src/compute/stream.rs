@@ -412,7 +412,7 @@ impl MetalQueue {
     ///
     /// The fault the wait reveals, when the stream failed at execution time.
     pub fn drain(&mut self) -> Result<(), ServerError> {
-        self.flush().wait_sync()
+        self.flush().sync_host()
     }
 
     /// Waits on a previously submitted command buffer if total queued ops
@@ -634,7 +634,7 @@ impl MetalEvent {
     /// check is what turns that into the failure every dependent caller has
     /// to hear — a read reports it instead of returning garbage, a write
     /// taints its destinations with it.
-    pub fn wait_sync(self) -> Result<(), ServerError> {
+    pub fn sync_host(self) -> Result<(), ServerError> {
         let timeout_ms = 60_000;
         let spin = std::time::Instant::now();
         while !self.is_complete() && spin.elapsed() < std::time::Duration::from_millis(2) {
@@ -659,7 +659,7 @@ impl MetalEvent {
     }
 
     /// Make the work `queue` submits from here wait for this event.
-    pub fn wait_async(self, queue: &mut MetalQueue) {
+    pub fn sync_device(self, queue: &mut MetalQueue) {
         if std::ptr::eq(
             &*self.shared_event as *const _,
             &*queue.shared_event as *const _,
@@ -681,9 +681,9 @@ impl MetalEvent {
     }
 }
 
-impl cubecl_server::memory_management::drop_queue::Fence for MetalEvent {
-    fn wait(self) -> Result<(), ServerError> {
-        self.wait_sync()
+impl cubecl_server::memory_management::drop_queue::StreamSyncer for MetalEvent {
+    fn sync_host(self) -> Result<(), ServerError> {
+        self.sync_host()
     }
 }
 
@@ -790,7 +790,7 @@ impl EventStreamBackend for MetalStreamBackend {
 
     fn handle_cursor(stream: &Self::Stream, handle: &BufferBinding) -> u64 {
         // The slice cursor the sync logic compares against the origin stream's `last_synced`
-        // to decide whether to wait. A freed/reallocated slice falls back to `u64::MAX`,
+        // to decide whether to wait. A binding never placed falls back to `u64::MAX`,
         // which conservatively forces a wait.
         stream
             .memory_management
@@ -799,15 +799,18 @@ impl EventStreamBackend for MetalStreamBackend {
     }
 
     fn wait_event(stream: &mut Self::Stream, event: Self::Event) -> Result<(), ServerError> {
-        event.wait_async(&mut stream.queue());
+        event.sync_device(&mut stream.queue());
         Ok(())
     }
 
     fn wait_event_sync(event: Self::Event) -> Result<(), ServerError> {
-        event.wait_sync()
+        event.sync_host()
+    }
+
+    fn capturing(stream: &mut Self::Stream) -> &mut StreamCapture {
+        &mut stream.capturing
     }
 }
-
 
 static ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

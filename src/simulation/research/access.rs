@@ -209,7 +209,7 @@ impl<'a> ResearchState<'a> {
     }
 
     pub fn set_number(&mut self, row: &RowIndex, #[comptime] field: usize, value: u32) {
-        row.set_number(self.words, field, value);
+        row.set_number(&mut self.words, field, value);
     }
 
     pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
@@ -217,7 +217,7 @@ impl<'a> ResearchState<'a> {
     }
 
     pub fn set_amount(&mut self, row: &RowIndex, #[comptime] field: usize, value: Ticks) {
-        row.set_amount(self.words, field, value);
+        row.set_amount(&mut self.words, field, value);
     }
 
     pub fn increase(
@@ -239,7 +239,7 @@ impl<'a> ResearchState<'a> {
     pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &[Atomic<u32>]) {
         let word = lab.field(LabState::CONSUMED, Good::COUNT * TICK_WORDS) + good * TICK_WORDS;
         let sum = plus(read_tick_words(&*self.words, word), used).record(control);
-        write_tick_words(self.words, word, sum);
+        write_tick_words(&mut self.words, word, sum);
     }
 
     pub fn lab_access(&self, lab: &RowIndex) -> u32 {

@@ -426,7 +426,7 @@ impl<'a> HouseholdDay<'a> {
         }
         for offset in 0..self.count {
             let index = self.first + (offset + self.day % max(self.count, 1)) % max(self.count, 1);
-            let mut person = RecordViewMut::at(self.people, index as usize * P::WORDS);
+            let mut person = RecordViewMut::at(&mut self.people, index as usize * P::WORDS);
             if comptime!(stage == Stage::Observation) {
                 person.set_number(P::EMPLOYER, 0);
                 person.set_number(P::WORK, 0);
@@ -595,7 +595,7 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.count {
             let first = select(selected == NO_WORKER, self.first, selected + 1);
             let index = self.first + (first - self.first + offset) % max(self.count, 1);
-            let mut person = RecordViewMut::at(self.people, index as usize * P::WORDS);
+            let mut person = RecordViewMut::at(&mut self.people, index as usize * P::WORDS);
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
                 let group = band(age);

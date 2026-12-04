@@ -269,7 +269,7 @@ impl<'a> HouseholdFarm<'a> {
     ) -> Self {
         let date = farming::CropCalendar::new(ledger.config).on(day);
         HouseholdFarm::<'a> {
-            ledger: Ledger::new(ledger.words, ledger.config),
+            ledger: Ledger::new(&mut ledger.words, ledger.config),
             control,
             actor,
             day,

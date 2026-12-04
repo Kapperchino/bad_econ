@@ -46,13 +46,13 @@ impl MemoryBudget {
         usage: &cubecl::MemoryUsage,
         requested: u64,
     ) -> Result<(), BudgetExceeded> {
-        (usage.bytes_reserved.saturating_add(requested) <= self.bytes())
+        (usage.reserved_bytes.saturating_add(requested) <= self.bytes())
             .then_some(())
             .ok_or_else(|| BudgetExceeded {
                 purpose: purpose.to_string(),
                 shortfall: Shortfall::Reservation {
-                    in_use: usage.bytes_in_use,
-                    reserved: usage.bytes_reserved,
+                    in_use: usage.in_use_bytes,
+                    reserved: usage.reserved_bytes,
                     requested,
                 },
                 budget: self.bytes(),

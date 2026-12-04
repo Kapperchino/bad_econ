@@ -127,7 +127,7 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     }
     let prior_budget = simulation.device.memory_budget;
     simulation.device.memory_budget = MemoryBudget::Reported {
-        available_bytes: simulation.memory_usage().bytes_in_use * 2,
+        available_bytes: simulation.memory_usage().in_use_bytes * 2,
     };
     let error = simulation.phase(Phase::Audit, Trace::Record).unwrap_err();
     assert!(

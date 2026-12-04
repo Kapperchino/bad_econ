@@ -689,7 +689,7 @@ impl DemographyRuntime {
             device,
             &input,
             0,
-            cubek::reduce::components::instructions::ReduceOperationConfig::Sum,
+            cubek::reduce::ReduceOperation::Sum,
             <u64 as cubecl::prelude::Scalar>::elem_type_native(),
         )?;
         PopulationTotals::launch(

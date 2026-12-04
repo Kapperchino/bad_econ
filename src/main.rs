@@ -50,12 +50,6 @@ struct Cli {
     output: Option<PathBuf>,
     #[arg(long)]
     trajectory: Option<PathBuf>,
-    #[cfg(feature = "compute")]
-    #[arg(
-        long,
-        help = "Write CubeCL GPU kernel timings and dispatch details to PATH"
-    )]
-    kernel_profile: Option<PathBuf>,
     #[arg(long, default_value = "0", value_parser = clap::value_parser!(u32).map(CheckpointInterval::from))]
     checkpoint_every: CheckpointInterval,
     #[arg(long, value_delimiter = ',', default_value = "10000,100000,1000000")]
@@ -122,10 +116,6 @@ impl Cli {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
-    #[cfg(feature = "compute")]
-    if let Some(path) = &args.kernel_profile {
-        workloads::profile_kernels(path);
-    }
     match args.mode {
         Mode::Scenario => output(args.output.as_deref(), args.launch_scenario()?.config()),
         Mode::View | Mode::ViewCheck => view(args.launch_scenario()?, args.workgroup, args.mode),
@@ -156,7 +146,7 @@ mod workloads {
     };
     use cubecl::MemoryUsage;
     use serde::Serialize;
-    use std::{io::Write, num::NonZeroU32, path::Path, time::Instant};
+    use std::{io::Write, num::NonZeroU32, time::Instant};
 
     impl Backend {
         fn device(self, workgroup: u32) -> Result<Device> {
@@ -255,15 +245,6 @@ mod workloads {
         memory_budget: &'a MemoryBudget,
         daily: Vec<DayRecord>,
         snapshot: &'a ObservationSnapshot,
-    }
-
-    pub(super) fn profile_kernels(path: &Path) {
-        use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig, profiling::ProfilingLogLevel};
-        let mut config = CubeClRuntimeConfig::from_current_dir().override_from_env();
-        config.profiling.logger.level = ProfilingLogLevel::Full;
-        config.profiling.logger.file = Some(path.to_path_buf());
-        config.profiling.logger.append = false;
-        CubeClRuntimeConfig::set(config);
     }
 
     pub(super) fn analyze(args: &Cli) -> Result<()> {
@@ -404,7 +385,7 @@ mod workloads {
                     "{people} people in {population_rows} population accounts day {}: {:.3}s, reserved={} bytes",
                     record.timing.day,
                     record.timing.seconds.as_secs_f64(),
-                    record.memory.bytes_reserved
+                    record.memory.reserved_bytes
                 );
                 Ok(record)
             })

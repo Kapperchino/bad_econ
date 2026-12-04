@@ -431,7 +431,7 @@ pub(super) fn totals(
         device,
         &input,
         0,
-        cubek::reduce::components::instructions::ReduceOperationConfig::Sum,
+        cubek::reduce::ReduceOperation::Sum,
         dtype,
     )?;
     Ok(CubeTensor::new_contiguous(

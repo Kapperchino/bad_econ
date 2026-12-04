@@ -45,7 +45,7 @@ impl Kernel for PayrollSettlement {
                         comptime!(EventStorage::Local),
                     );
                     status.replace(settle(
-                        economy.ledger.words,
+                        &mut economy.ledger.words,
                         &event[..],
                         &input.control,
                         0,
@@ -80,7 +80,7 @@ impl Kernel for PayrollSettlement {
                 }
                 if status.contains(comptime!(EventStatus::Accepted)) {
                     status.replace(settle(
-                        economy.ledger.words,
+                        &mut economy.ledger.words,
                         &event[..],
                         &input.control,
                         0,

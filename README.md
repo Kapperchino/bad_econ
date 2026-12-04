@@ -52,7 +52,7 @@ cargo gpu-10m --output target/gpu-10m.json
 cargo run --release -- benchmark --sizes 100000,1000000 --days 10
 ```
 
-`gpu-fast` runs the smoke tests. `gpu-full` runs the regression suite, including viewer tests. Add `--kernel-profile PATH` to a benchmark for per-kernel timings. [Startup and throughput benchmarks](examples/)
+`gpu-fast` runs the smoke tests. `gpu-full` runs the regression suite, including viewer tests. [Startup and throughput benchmarks](examples/)
 
 Set `BAD_ECON_PROFILE_PHASE_HASHES=1` and list the days to check in `BAD_ECON_PROFILE_DAY`. The simulation downloads the state after each phase and emits `PHASE_HASH` records after the day commits. Compare those records from independent GPU processes with the same scenario and seed to locate the first differing phase.
 
