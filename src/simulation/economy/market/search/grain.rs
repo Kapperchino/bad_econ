@@ -1,6 +1,5 @@
 use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
-use spatial::SpatialView;
 
 #[cube]
 pub(super) fn collect_firms(

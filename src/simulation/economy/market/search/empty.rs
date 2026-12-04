@@ -2,7 +2,7 @@ use super::*;
 use crate::domain::SupplierCacheLayout;
 use crate::simulation::parallel::bits::next_power_of_two;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
-use spatial::{Bounds, SpatialView};
+use spatial::Bounds;
 
 pub(super) const BLOCK: u32 = 8;
 pub(super) const LIMIT: u32 = SupplierCacheLayout::SUPPLIER_LIMIT as u32;

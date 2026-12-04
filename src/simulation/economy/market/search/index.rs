@@ -1,7 +1,7 @@
 use super::*;
 use crate::simulation::storage::layout::SpatialSegments;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
-use spatial::{Bounds, SpatialView};
+use spatial::Bounds;
 
 const FIELDS: usize = 10;
 pub(super) const BLOCK: u32 = 32;

@@ -3,7 +3,6 @@ use crate::simulation::economy::market::orders::{
     COMPACTION_BLOCK, WIDE_ORDERS_WORD, filtered_count,
 };
 use crate::simulation::economy::parameters::EmptyOrderMode;
-use spatial::SpatialView;
 
 const PREFIX_BUYERS: u32 = 8192;
 

@@ -1,5 +1,4 @@
 use super::*;
-use spatial::{QueryTiles, SpatialView};
 
 pub(in crate::simulation) const LOCAL_SIDE: u32 = 128;
 

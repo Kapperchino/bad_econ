@@ -1,4 +1,4 @@
-use super::{ranking::MatchSelection, spatial::SpatialView, *};
+use super::{ranking::MatchSelection, *};
 
 #[cube]
 impl SearchInput {

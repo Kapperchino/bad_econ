@@ -137,8 +137,7 @@ pub(in crate::simulation::economy) fn propose(
         let market = comptime!(parameters.market);
         let mut id = invocation;
         if comptime!(market == MarketFlag::Household && parameters.discovery.indexed()) {
-            let base = config.query_members();
-            id = spatial[(base + invocation) as usize];
+            id = QueryTiles::new(spatial, config).member(invocation);
         }
         let mut search = false;
         let good = parameters.traded_good();
@@ -193,7 +192,7 @@ pub(in crate::simulation::economy) fn propose(
             let columns = search::SearchAxis::around(economy.actors.x(id), config);
             let rows = search::SearchAxis::around(economy.actors.y(id), config);
             let side = config.spatial_side;
-            let segments = SpatialSegments::new(side * side, config.actors);
+            let sellers = SpatialView::new(spatial, config);
             chosen.score = ticks(u32::MAX, u32::MAX);
             if comptime!(market == MarketFlag::Labor) {
                 chosen.score = ticks(0u32, 0u32);
@@ -245,7 +244,7 @@ pub(in crate::simulation::economy) fn propose(
                     let cell = y * side + x;
                     let begin = search::supplier_start(&*economy, spatial, parameters, cell);
                     let mut j = begin;
-                    let end = spatial[(cell + 1) as usize];
+                    let end = sellers.cell_end(cell);
                     let length = end - begin;
                     let limit = begin + search::supplier_samples(config, parameters, length);
                     let stride = search::supplier_stride(&economy.actors, parameters, id, length);
@@ -269,7 +268,7 @@ pub(in crate::simulation::economy) fn propose(
                             && stride == 1
                         {
                             let block = rotated / DISCOVERY_BLOCK;
-                            let quote = spatial[(segments.discovery() + block) as usize];
+                            let quote = sellers.discovery_quote(block);
                             let cash = purchasing_power;
                             if lt(cash, ticks(quote, 0)) {
                                 skipped = scan.block_tail(
@@ -282,10 +281,7 @@ pub(in crate::simulation::economy) fn propose(
                             }
                             let mut offset = 0;
                             while offset < skipped && !seen_supply {
-                                let seller = spatial[(segments.members(SpatialSegment::Sellers)
-                                    + rotated
-                                    + offset)
-                                    as usize];
+                                let seller = sellers.seller(rotated + offset);
                                 seen_supply = economy.actors.distance(id, seller)
                                     <= config.search_radius
                                     && household_production::offers(&*economy, seller, good);
@@ -293,8 +289,7 @@ pub(in crate::simulation::economy) fn propose(
                             }
                         }
                         if skipped == 0 {
-                            let firm = spatial
-                                [(segments.members(SpatialSegment::Sellers) + rotated) as usize];
+                            let firm = sellers.seller(rotated);
                             let dist = economy.actors.distance(id, firm);
                             let terms = household_production::TradeFields::new(
                                 &economy.actors,

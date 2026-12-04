@@ -691,9 +691,9 @@ impl FirmQuotes {
 }
 
 #[cube]
-fn firm_cells(config: &EconomyConfig, cells: u32) -> indexing::SegmentCells {
+fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
     let segments = SpatialSegments::new(cells, config.actors);
-    indexing::SegmentCells::new(segments.segment(SpatialSegment::Firms), cells)
+    SegmentCells::new(segments.segment(SpatialSegment::Firms), cells)
 }
 
 #[cube]

@@ -1,5 +1,4 @@
 use super::*;
-use spatial::{QueryTiles, SpatialView};
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

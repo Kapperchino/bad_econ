@@ -1,8 +1,4 @@
-use super::{
-    ranking::MatchSelection,
-    spatial::{Bounds, SpatialView},
-    *,
-};
+use super::{ranking::MatchSelection, spatial::Bounds, *};
 use crate::simulation::economy::proposals::MarketProposalExpand;
 
 #[derive(CubeType, Clone, Copy)]

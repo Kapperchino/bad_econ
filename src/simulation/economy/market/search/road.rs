@@ -1,6 +1,5 @@
 use super::*;
 use crate::simulation::parallel::bits::pack_pair;
-use spatial::SpatialView;
 
 pub(in crate::simulation) const SIDE: u32 = 32;
 const CAPACITY: u32 = 128;

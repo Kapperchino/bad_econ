@@ -5,5 +5,6 @@ pub(super) mod layout;
 pub(super) mod movements;
 pub(super) mod rows;
 pub(super) mod segments;
+pub(super) mod spatial;
 pub(super) mod state;
 pub(super) mod words;

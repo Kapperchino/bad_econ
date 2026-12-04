@@ -41,6 +41,7 @@ use super::{
         layout::*,
         movements::{fixed_good_column, indexed_good_column},
         rows::WordWindow,
+        spatial::{QueryTiles, SegmentCells, SpatialView},
         state::*,
         words::*,
     },

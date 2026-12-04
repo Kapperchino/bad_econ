@@ -8,7 +8,7 @@ use crate::domain::{
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
 use crate::simulation::storage::codes::{field_word, good_word};
-use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
+use crate::simulation::storage::spatial::SpatialView;
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
 use anyhow::{Context, anyhow};
@@ -202,16 +202,8 @@ fn sourced_model(kind: RequestKind) -> EnterpriseModel {
 }
 
 #[cube]
-fn firms(spatial: &[u32], config: &EconomyConfig) -> u32 {
-    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
-    spatial[segments.total(SpatialSegment::Firms) as usize]
-}
-
-#[cube]
-fn firm_at(spatial: &[u32], config: &EconomyConfig, offset: u32) -> u32 {
-    let segments = SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
-    spatial[(segments.members(SpatialSegment::Firms) + offset % max(firms(spatial, config), 1))
-        as usize]
+fn firm_at(firms: &SpatialView<'_>, offset: u32) -> u32 {
+    firms.firm(offset % max(firms.firm_count(), 1))
 }
 
 #[cube]
@@ -230,8 +222,9 @@ pub(super) fn purchase(
     let mut related = 0u32;
     let mut fallback = 0u32;
     let start = buyer + draw + (day / 30) * 17;
-    for sample in 0..min(32u32, firms(spatial, config)) {
-        let site = firm_at(spatial, config, start + sample);
+    let firms = SpatialView::new(spatial, config);
+    for sample in 0..min(32u32, firms.firm_count()) {
+        let site = firm_at(&firms, start + sample);
         let status = economy.ledger.code::<EnterpriseState>(site);
         let cash = economy.ledger.value(Field::Cash, site);
         if related == 0
@@ -265,8 +258,9 @@ fn input_price(
         price = 0;
     }
     if good > 0 {
-        for sample in 0..min(32u32, firms(spatial, config)) {
-            let supplier = firm_at(spatial, config, site + day * 17 + sample);
+        let firms = SpatialView::new(spatial, config);
+        for sample in 0..min(32u32, firms.firm_count()) {
+            let supplier = firm_at(&firms, site + day * 17 + sample);
             let kind = economy.actors.kind(supplier).bits();
             let stock = economy.ledger.value_at(good, supplier);
             if kind == good
@@ -302,8 +296,9 @@ pub(super) fn prepare_quotes(
 ) {
     let config = economy.ledger.config;
     let member = ABSOLUTE_POS as u32;
-    if member < firms(spatial, config) {
-        let source = firm_at(spatial, config, member);
+    let firms = SpatialView::new(spatial, config);
+    if member < firms.firm_count() {
+        let source = firm_at(&firms, member);
         let inputs = economy.ledger.number(Field::BasicInputTicks, source);
         #[unroll]
         for slot in 0..2u32 {
@@ -341,8 +336,9 @@ pub(in crate::simulation) fn discover(
     let mut best = zero();
     let mut first_cost = 0;
     let mut second_cost = 0;
-    for sample in 0..min(32u32, firms(spatial, config)) {
-        let source = firm_at(spatial, config, owner + day * 17 + sample);
+    let firms = SpatialView::new(spatial, config);
+    for sample in 0..min(32u32, firms.firm_count()) {
+        let source = firm_at(&firms, owner + day * 17 + sample);
         let kind = economy.actors.kind(source).bits();
         let active = economy
             .ledger

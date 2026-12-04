@@ -70,31 +70,6 @@ impl Listing {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-pub(in crate::simulation::economy) struct SegmentCells {
-    start: u32,
-    cells: u32,
-}
-
-#[cube]
-impl SegmentCells {
-    pub(in crate::simulation::economy) fn new(start: u32, cells: u32) -> SegmentCells {
-        SegmentCells { start, cells }
-    }
-
-    pub(in crate::simulation::economy) fn cell(&self, cell: u32) -> usize {
-        (self.start + cell) as usize
-    }
-
-    pub(in crate::simulation::economy) fn total(&self) -> usize {
-        (self.start + self.cells) as usize
-    }
-
-    pub(in crate::simulation::economy) fn member(&self, member: u32) -> usize {
-        (self.start + self.cells + 1 + member) as usize
-    }
-}
-
 #[cube]
 pub(super) fn discoverable(
     economy: &EconomyView<'_>,
@@ -258,20 +233,21 @@ pub(in crate::simulation::economy) fn index_prices(
 ) {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let cells = config.spatial_side * config.spatial_side;
-    let segments = SpatialSegments::new(cells, config.actors);
-    let count = spatial[segments.total(SpatialSegment::Sellers) as usize];
+    let sellers = SpatialView::new(&*spatial, config);
+    let count = sellers.seller_count();
     let block = grid_cube() as u32;
     let mut quote = max_word();
     let mut member = block * DISCOVERY_BLOCK + UNIT_POS;
     while member < min((block + 1) * DISCOVERY_BLOCK, count) {
-        let actor = spatial[(segments.members(SpatialSegment::Sellers) + member) as usize];
+        let actor = sellers.seller(member);
         let terms = household_production::TradeFields::new(&economy.actors, config, actor, good);
         quote = min(quote, ledger.number_at(terms.price, actor));
         member += CUBE_DIM;
     }
     let minimum = parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum));
     if UNIT_POS == 0 && block * DISCOVERY_BLOCK < count {
+        let segments =
+            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
         spatial[(segments.discovery() + block) as usize] = minimum;
     }
 }
