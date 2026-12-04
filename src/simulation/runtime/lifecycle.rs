@@ -213,6 +213,7 @@ impl Simulation {
     ) -> Result<PhaseEvidence> {
         self.economy.config.heating_per_person =
             crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
+        economy::market::construction::refresh(self.gpu());
         self.runtimes
             .demography
             .before(self.gpu(), phase, self.clock.day)?;

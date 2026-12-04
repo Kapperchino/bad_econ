@@ -135,6 +135,57 @@ pub(in crate::simulation) fn prepare_quotes(
     }
 }
 
+#[derive(CubeType)]
+struct Mover {
+    nutrition: u32,
+    heat: u32,
+    consumers: u32,
+    bread_budget: u32,
+    cash: Ticks,
+}
+
+#[derive(CubeType)]
+struct Relocation {
+    daily: Ticks,
+    budget: Ticks,
+    supplied: bool,
+}
+
+#[cube]
+impl Mover {
+    fn relocation(
+        &self,
+        config: &EconomyConfig,
+        needs: &LocalNeeds,
+        rent: u32,
+        trip: u32,
+    ) -> Relocation {
+        let food = times32(self.nutrition, max(self.bread_budget, needs.bread));
+        let fuel = minimum(
+            times32(ceildiv(self.heat, 2), needs.coal),
+            times32(self.heat, needs.wood),
+        );
+        let daily = plus(plus(food, fuel).value, times32(rent, self.consumers)).value;
+        let travel = select(
+            trip > config.commute_speed,
+            max(ceildiv(trip, config.shipment_speed), 1),
+            0u32,
+        );
+        let days = travel + config.coverage + config.ring;
+        let fee = select(travel > 0, MOVING_FEE, 0u32);
+        Relocation {
+            daily,
+            budget: plus(times(daily, days).value, ticks(fee, 0)).value,
+            supplied: needs.bread <= config.maximum_price
+                && (self.heat == 0 || min(needs.coal, needs.wood) <= config.maximum_price),
+        }
+    }
+
+    fn affords(&self, relocation: &Relocation, income: Ticks) -> bool {
+        relocation.supplied && !lt(self.cash, relocation.budget) && lt(relocation.daily, income)
+    }
+}
+
 #[cube]
 pub(in crate::simulation::economy) fn work_target(
     economy: &mut EconomyView<'_>,
@@ -205,6 +256,13 @@ pub(in crate::simulation::economy) fn work_target(
         WorkReview::EMPLOYER_WORD => 1u32,
         _ => samples,
     };
+    let mover = Mover {
+        nutrition: economy.ledger.number(Field::NutritionNeed, household),
+        heat: economy.ledger.number(Field::HeatingNeed, household),
+        consumers: consumption::consumers(&economy.ledger, household),
+        bread_budget,
+        cash: economy.ledger.value(Field::Cash, household),
+    };
     let mut target = 0u32;
     let mut earnings = zero();
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
@@ -252,45 +310,27 @@ pub(in crate::simulation::economy) fn work_target(
                 .code::<EnterpriseState>(firm)
                 .is(EnterpriseState::Operating)
             && !lt(economy.ledger.value(Field::Cash, firm), paid);
+        let needs = match comptime!(quote_mode) {
+            crate::simulation::enterprise::EntryQuoteMode::Cached => {
+                LocalNeeds::cached(quotes, config, firm)
+            }
+            crate::simulation::enterprise::EntryQuoteMode::Sampled => {
+                LocalNeeds::new(economy, spatial, firm, day)
+            }
+        };
+        let relocation = mover.relocation(
+            config,
+            &needs,
+            rent::household_quote(&economy.ledger, firm),
+            trip,
+        );
+        let income = select(rural, minimum(paid, expected), paid);
         let preferable = lt(earnings, paid) || (equal(earnings, paid) && trip < nearest);
-        if available && preferable {
+        if available && mover.affords(&relocation, income) && preferable {
             target = firm + 1;
             earnings = paid;
             nearest = trip;
         }
-    }
-    if target > 0 {
-        let needs = match comptime!(quote_mode) {
-            EntryQuoteMode::Cached => LocalNeeds::cached(quotes, config, target - 1),
-            EntryQuoteMode::Sampled => LocalNeeds::new(economy, spatial, target - 1, day),
-        };
-        let heat = economy.ledger.number(Field::HeatingNeed, household);
-        let food = times32(
-            economy.ledger.number(Field::NutritionNeed, household),
-            max(bread_budget, needs.bread),
-        );
-        let fuel = minimum(
-            times32(ceildiv(heat, 2), needs.coal),
-            times32(heat, needs.wood),
-        );
-        let rent = times32(
-            rent::household_quote(&economy.ledger, target - 1),
-            consumption::consumers(&economy.ledger, household),
-        );
-        let daily = plus(plus(food, fuel).value, rent).value;
-        let travel = select(
-            nearest > config.commute_speed,
-            max(ceildiv(nearest, config.shipment_speed), 1),
-            0u32,
-        );
-        let days = travel + config.coverage + config.ring;
-        let fee = select(travel > 0, MOVING_FEE, 0u32);
-        let budget = plus(times(daily, days).value, ticks(fee, 0)).value;
-        let supplied = needs.bread <= config.maximum_price
-            && (heat == 0 || min(needs.coal, needs.wood) <= config.maximum_price);
-        let funded = !lt(economy.ledger.value(Field::Cash, household), budget);
-        let income = select(rural, minimum(earnings, expected), earnings);
-        target = select(supplied && funded && lt(daily, income), target, 0);
     }
     target
 }

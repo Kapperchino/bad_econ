@@ -574,11 +574,18 @@ impl<'a> ActorDay<'a> {
             }
             let old = economy.ledger.value(Field::Demand, id);
             let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.output());
-            let demand = KernelObservation {
+            let observed = KernelObservation {
                 kind: comptime!(ObservationKind::Observed as u32),
                 value: orders.requested,
             }
             .blend(old, config.forecast_weight, control);
+            let unsold = positive(
+                economy.ledger.value_at(kind.output(), id),
+                economy.ledger.value(Field::FinishedToday, id),
+            );
+            let sold_out =
+                kind.output() != comptime!(Good::Construction as u32) && equal(unsold, zero());
+            let demand = select(sold_out, maximum(old, observed), observed);
             economy.ledger.set(Field::Demand, id, demand);
             let pricing = pricing::FirmPricing::new(id, kind.output(), control);
             let target = pricing.inventory_target(&*economy, demand, day);

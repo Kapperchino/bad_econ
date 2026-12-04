@@ -82,6 +82,101 @@ fn pricing_config() -> Result<ScenarioConfig> {
 }
 
 #[test]
+fn sold_out_sellers_keep_their_demand_forecast_while_unsold_stock_lowers_it_on_gpu() -> Result<()> {
+    #[derive(Clone, Copy, Debug)]
+    enum Shelf {
+        SoldOut,
+        Unsold,
+    }
+
+    for shelf in [Shelf::SoldOut, Shelf::Unsold] {
+        let mut config = pricing_config()?;
+        config.forecast_weight = Scenario::baseline(1, 42, Experiment::Concentrated)?
+            .config()
+            .forecast_weight;
+        config.population.as_mut().unwrap().firms[2].inventories = match shelf {
+            Shelf::SoldOut => [0; Good::COUNT],
+            Shelf::Unsold => Good::food([0, 0, 1000]),
+        };
+        let scenario = Scenario::new(config)?;
+        let bakery = scenario.index_of(4).unwrap();
+        let mut initial = scenario.initial()?;
+        initial.set(Field::Demand, bakery, 100);
+        let mut simulation = Simulation::from_checkpoint(
+            Checkpoint::new(&scenario, &initial)?,
+            support::device(64)?,
+        )?;
+        simulation.advance()?;
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::Sales, bakery), 0, "{shelf:?}");
+        match shelf {
+            Shelf::SoldOut => assert_eq!(state.get(Field::Demand, bakery), 100),
+            Shelf::Unsold => assert!(state.get(Field::Demand, bakery) < 100),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Result<()> {
+    let mut config = pricing_config()?;
+    config.economy = Economy::Industrial;
+    config.resources = ResourceMap::Explicit {
+        regions: vec![ResourceRegion::new(
+            Good::Wood,
+            Position { x: 0, y: 0 },
+            Position { x: 1000, y: 1000 },
+            1000,
+        )?],
+    };
+    config.population.as_mut().unwrap().firms = [Good::Wood, Good::Tools, Good::Construction]
+        .into_iter()
+        .enumerate()
+        .map(|(index, good)| {
+            let mut inventories = [0; Good::COUNT];
+            inventories[good as usize - 1] = match good {
+                Good::Construction => 0,
+                _ => 100_000,
+            };
+            Ok(FirmSeed {
+                identity: index as u64 + 2,
+                position: Position { x: 500, y: 500 },
+                owner: 1,
+                good,
+                cash: 10_000_000,
+                inventories,
+                capacity: 20,
+                technique: match good {
+                    Good::Wood => Technique::new(20, 0, 20)?,
+                    _ => Technique::new(20, 20, 20)?,
+                },
+                wage: 1,
+                price: match good {
+                    Good::Construction => 1000,
+                    _ => 1,
+                },
+            })
+        })
+        .collect::<Result<_>>()?;
+    let scenario = Scenario::new(config)?;
+    let builder = scenario.index_of(4).unwrap();
+    let mut initial = scenario.initial()?;
+    initial.set(Field::Demand, builder, 100);
+    let mut simulation =
+        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    assert_eq!(state.get(Field::Purchased, builder), 200);
+    assert_eq!(
+        state.get(Field::Wood, builder)
+            + state.get(Field::Tools, builder)
+            + state.get(Field::Transit, builder),
+        200
+    );
+    Ok(())
+}
+
+#[test]
 fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.search_radius = 100;

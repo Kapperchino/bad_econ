@@ -1053,20 +1053,21 @@ fn collect_batched(
     members: &[usize],
     searches: &[&LaneSearch<'_>],
 ) -> Result<()> {
-    let groups = searches.iter().map(|search| CollectGroup::of(search)).fold(
-        Vec::new(),
-        |mut groups: Vec<CollectGroup>, key| {
+    let groups = members
+        .iter()
+        .zip(searches)
+        .map(|(&member, search)| CollectGroup::of(member, search))
+        .fold(Vec::new(), |mut groups: Vec<CollectGroup>, key| {
             if !groups.contains(&key) {
                 groups.push(key);
             }
             groups
-        },
-    );
+        });
     groups.into_iter().try_for_each(|key| {
         let (group, grouped): (Vec<usize>, Vec<&LaneSearch<'_>>) = members
             .iter()
             .zip(searches)
-            .filter(|(_, search)| CollectGroup::of(search) == key)
+            .filter(|&(&member, search)| CollectGroup::of(member, search) == key)
             .map(|(&member, search)| (member, *search))
             .unzip();
         collect_group(simulation, tables, &group, &grouped)
@@ -1074,18 +1075,29 @@ fn collect_batched(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterSource {
+    MarketTable,
+    Launch(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct CollectGroup {
     collection: OrderCollection,
     grain: GrainSearch,
     flag: MarketFlag,
+    parameters: ParameterSource,
 }
 
 impl CollectGroup {
-    fn of(search: &LaneSearch<'_>) -> Self {
+    fn of(member: usize, search: &LaneSearch<'_>) -> Self {
         Self {
             collection: search.settlement.collection(),
             grain: search.grain,
             flag: MarketFlag::from(search.round.market),
+            parameters: match search.round.parameters.clock {
+                MarketClock::Device => ParameterSource::MarketTable,
+                MarketClock::Scalars => ParameterSource::Launch(member),
+            },
         }
     }
 }
@@ -1354,4 +1366,55 @@ fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<Matchin
     round.record_feedback(simulation, FeedbackTiming::Terminal);
     simulation.retail_feedback(round.market)?;
     Ok(matching)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Experiment, Scenario};
+    use crate::simulation::market::FreightActivity;
+
+    #[test]
+    fn lanes_with_launch_parameters_reset_their_own_good_on_gpu() -> Result<()> {
+        let device = crate::simulation::tests::device(64)?;
+        let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
+        let mut simulation = Simulation::new(scenario, device)?;
+        simulation.modes.freight_execution = FreightExecution::Buffered;
+        simulation.modes.freight_activity = FreightActivity::Unconditional;
+        [
+            Phase::Opening,
+            Phase::Observation,
+            Phase::Proposal,
+            Phase::Commitment,
+            Phase::WorkPayment,
+            Phase::ProvisionPurchase,
+        ]
+        .into_iter()
+        .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+        let goods = LaneBatch::plan(BatchPlan::Input, &simulation, Trace::Discard)
+            .map(|batch| batch.goods)
+            .ok_or_else(|| anyhow!("industrial input markets clear as one batch"))?;
+        let tables = simulation.market.lanes.tables[BatchPlan::Input as usize]
+            .as_ref()
+            .ok_or_else(|| anyhow!("the input batch keeps its lane tables"))?;
+        let word = exchange::market_good_word(&simulation.economy.config);
+        let sources = sources(&simulation);
+        let recorded = (0..goods.len())
+            .map(|lane| {
+                simulation
+                    .device
+                    .read_range(
+                        &tables.views(&sources, lane)[LaneSlot::Prices as usize],
+                        word,
+                        1,
+                    )
+                    .map(|words| words[0])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            recorded,
+            goods.iter().map(|&good| good as u32).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }

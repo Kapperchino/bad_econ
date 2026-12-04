@@ -1,3 +1,4 @@
+pub(in crate::simulation) mod construction;
 pub(super) mod demand;
 pub(in crate::simulation::economy) mod distribution;
 pub(in crate::simulation) mod farm_offers;

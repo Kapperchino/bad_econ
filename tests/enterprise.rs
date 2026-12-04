@@ -106,6 +106,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 120;
+    initial.set(Field::Demand, scenario.index_of(1002).unwrap(), 20);
     let mut simulation = resume_state(&scenario, &initial)?;
     let mut sales = 0;
     let mut saved = 0;
@@ -144,6 +145,34 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         simulation.advance()?;
         resumed.advance()?;
         assert_eq!(simulation.download()?, resumed.download()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn restored_runs_reproduce_entrants_waiting_on_construction_on_gpu() -> Result<()> {
+    let mut config = Scenario::industrial(257, 42, Experiment::Baseline)?
+        .config()
+        .clone();
+    config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
+    config.household_liquidity = HouseholdLiquidity::Uniform;
+    config.household_cash = 60_000;
+    let scenario = Scenario::new(config)?;
+    let device = support::device(64)?;
+    let mut simulation = Simulation::new(scenario, device.clone())?;
+    for _ in 0..8 {
+        simulation.advance()?;
+    }
+    let state = simulation.download()?;
+    assert!(state.actors.firm_indices().any(|firm| {
+        state.get(Field::EnterpriseStatus, firm) == enterprise::EnterpriseState::Forming as u64
+            && state.get(Field::ConstructionRemaining, firm) > 0
+    }));
+    let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, device)?;
+    for day in 0..6 {
+        simulation.advance()?;
+        resumed.advance()?;
+        assert_eq!(simulation.download()?, resumed.download()?, "day {day}");
     }
     Ok(())
 }

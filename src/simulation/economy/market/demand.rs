@@ -180,8 +180,13 @@ impl PurchaseRequest {
             }
             order.search = order.search && !equal(order.wanted, zero());
             if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
-                order.purchasing_power =
-                    enterprises::FirmPolicy::new(id, control).purchasing_power(&*economy);
+                let policy = enterprises::FirmPolicy::new(id, control);
+                order.purchasing_power = match comptime!(parameters.market) {
+                    MarketFlag::Input(InputMarket::Construction) => {
+                        policy.construction_budget(&*economy)
+                    }
+                    _ => policy.purchasing_power(&*economy),
+                };
             }
             if !kind.is_household() {
                 order.purchasing_power = positive(
@@ -339,9 +344,10 @@ impl<'a> ProducerReplenishment<'a> {
         let config = ledger.config;
         let horizon = config.coverage + config.ring;
         let output = ledger.number(Field::OutputTicks, id);
+        let demand_days = select(output_good == good_word(Good::Construction), 1u32, horizon);
         let forecast = divide(
             plus(
-                times(ledger.value(Field::Demand, id), horizon).record(control),
+                times(ledger.value(Field::Demand, id), demand_days).record(control),
                 ticks(output - 1, 0),
             )
             .record(control),
