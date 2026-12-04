@@ -358,10 +358,44 @@ impl Contraction {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "BudgetDefinition")]
 pub struct SolveBudget {
-    pub iterations: u32,
-    pub weighted_tolerance: u64,
+    iterations: u32,
+    weighted_tolerance: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BudgetDefinition {
+    iterations: u32,
+    weighted_tolerance: u64,
+}
+impl TryFrom<BudgetDefinition> for SolveBudget {
+    type Error = anyhow::Error;
+    fn try_from(value: BudgetDefinition) -> Result<Self> {
+        Self::new(value.iterations, value.weighted_tolerance)
+    }
+}
+
+impl SolveBudget {
+    const MAX_ITERATIONS: u32 = 100_000;
+
+    pub fn new(iterations: u32, weighted_tolerance: u64) -> Result<Self> {
+        match iterations <= Self::MAX_ITERATIONS {
+            true => Ok(Self {
+                iterations,
+                weighted_tolerance,
+            }),
+            false => Err(anyhow!(
+                "analytical iteration budget exceeds {}",
+                Self::MAX_ITERATIONS
+            )),
+        }
+    }
+
+    pub fn iterations(self) -> u32 {
+        self.iterations
+    }
 }
 
 #[derive(Clone)]
@@ -625,12 +659,9 @@ impl DeviceOperator {
         let admitted = self.rows == self.columns
             && rhs.length == self.rows
             && initial.length == self.rows
-            && certificate.weights.len() == self.rows
-            && budget.iterations <= 100_000;
+            && certificate.weights.len() == self.rows;
         match admitted {
-            false => Err(anyhow!(
-                "analytical solve dimensions or iteration budget are invalid"
-            )),
+            false => Err(anyhow!("analytical solve dimensions are invalid")),
             true => {
                 let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
                 let control = ControlBuffer::new(device);

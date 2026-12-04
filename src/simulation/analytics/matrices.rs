@@ -260,14 +260,9 @@ impl DeviceOperator {
         certificate: &Contraction,
         budget: SolveBudget,
     ) -> Result<Diagnostic<Square<DeviceMatrix>>> {
-        match self.rows == self.columns
-            && certificate.weights.len() == self.rows
-            && budget.iterations <= 100_000
-        {
+        match self.rows == self.columns && certificate.weights.len() == self.rows {
             true => Ok(()),
-            false => Err(anyhow!(
-                "analytical inverse dimensions or iteration budget are invalid"
-            )),
+            false => Err(anyhow!("analytical inverse dimensions are invalid")),
         }?;
         let output = DeviceMatrix::empty(device, self.rows, self.columns, Scale::try_from(scale)?)?;
         let result = (0..self.columns).try_fold(Diagnostic::Available(()), |result, column| {

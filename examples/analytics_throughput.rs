@@ -74,13 +74,10 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
     let operator = DeviceOperator::new(device, &SparseMatrix::new(rows, rows, entries)?);
     let rhs = DeviceVector::from_ticks(device, &vec![1000; rows])?;
     let certificate = Contraction::new(1, 2, vec![1; rows])?;
-    let budget = SolveBudget {
-        iterations: args.iterations.get(),
-        weighted_tolerance: 2,
-    };
+    let budget = SolveBudget::new(args.iterations.get(), 2)?;
     let solve = || operator.solve(device, &rhs, &certificate, budget);
     let reference = solve()?.read(device)?;
-    let expected = 2000.0 * (1.0 - 0.5f64.powf(f64::from(budget.iterations)));
+    let expected = 2000.0 * (1.0 - 0.5f64.powf(f64::from(budget.iterations())));
     let close = |value: f64| (value - expected).abs() <= 2.0;
     match &reference {
         Diagnostic::Available(values)
@@ -120,7 +117,7 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
         rows,
         device: &device.name,
         workgroup: args.workgroup,
-        iterations: budget.iterations,
+        iterations: budget.iterations(),
         repeats_per_trial: args.repeats.get(),
         warmup_solves: WARMUP_SOLVES,
         milliseconds_per_solve: milliseconds,
