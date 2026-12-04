@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::gpu::control::ControlWords;
 use crate::simulation::system::LaunchShape;
 use crate::{
     domain::Phase,
@@ -36,13 +37,14 @@ impl Kernel for DispatchProbe {
 fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()> {
     let device = crate::simulation::tests::device(64)?;
     let dispatches = SearchBuffers::dispatch_buffer(&device);
-    let control = device.empty(CONTROL_WORDS + 3);
+    let control = device.empty(SEARCH_CONTROL_WORDS);
     let executed = device.tensor(&[17]);
     let mut expected = 17;
     for active in [0u32, 1, 64, 65, 129, 0] {
-        let mut words = vec![0; CONTROL_WORDS + 3];
-        words[CONSTRUCTED_EVENTS_WORD] = active;
-        device.write(&control, &words);
+        device.write(
+            &control,
+            &search_control([(CONSTRUCTED_EVENTS_WORD, active)]),
+        );
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch(
             &device,
@@ -163,8 +165,8 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
     let firm = 97;
     let mut parameters =
         simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
-    parameters.status_start = 4 * count as u32;
-    parameters.sort_source = 2 * count as u32;
+    parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
+    parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
     let mut proposals = vec![0; simulation.work.proposals.meta.num_elements()];
     for actor in 0..count {
         proposals[actor * ProposalLayout::WORDS + ProposalLayout::ACTOR] = firm as u32;
@@ -191,19 +193,21 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         }
         simulation.device.write(&simulation.control, &control);
         let mut feedback = vec![0; simulation.work.feedback.meta.num_elements()];
-        let base = CONTROL_WORDS + firm * TICK_WORDS;
+        let base = FeedbackHeader::WORDS + firm * TICK_WORDS;
         if let FeedbackCase::Overflow = case {
             feedback[base] = u32::MAX - 8;
             feedback[base + 1] = u32::MAX;
         }
+        let buyers = ScratchRegion::AlternateBuyers.start(count);
+        let statuses = ScratchRegion::Statuses.start(count);
         let mut indexed = vec![0; simulation.work.scratch.meta.num_elements()];
-        indexed[3 * count..3 * count + 3].copy_from_slice(&[64, 37, 3]);
-        indexed[4 * count..5 * count].fill(EventStatus::Rejected as u32);
-        indexed[4 * count + 37] = EventStatus::Accepted as u32;
+        indexed[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
+        indexed[statuses..statuses + count].fill(EventStatus::Rejected as u32);
+        indexed[statuses + 37] = EventStatus::Accepted as u32;
         let mut dense = indexed.clone();
-        dense[4 * count..5 * count].fill(EventStatus::Inactive as u32);
+        dense[statuses..statuses + count].fill(EventStatus::Inactive as u32);
         for actor in [64, 37, 3].into_iter().take(active as usize) {
-            dense[4 * count + actor] = indexed[4 * count + actor];
+            dense[statuses + actor] = indexed[statuses + actor];
         }
         let capture = |discovery, outcomes: &[u32]| -> Result<FeedbackSnapshot> {
             simulation.device.write(
@@ -395,11 +399,9 @@ impl ProposalCase {
                 + 512
         ]);
         let proposals = device.tensor(&proposals);
-        let mut control = vec![0; CONTROL_WORDS + 3];
-        control[SEARCHES_WORD] = queue.len() as u32;
         let buffers = SortBuffers {
             scratch: device.tensor(&vec![NO_ACTOR; scratch_words(count)]),
-            control: device.tensor(&control),
+            control: device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)])),
             dispatches: device
                 .client
                 .memory_dedicated_allocation(144, |_| device.empty(36)),
@@ -460,12 +462,16 @@ impl ProposalCase {
         parallel::scan(
             device,
             &buffers.scratch,
-            7 * count,
+            ScratchRegion::Totals.start(count),
             count.div_ceil(device.workgroup as usize),
         );
         launch(ProposalStage::FillDirect);
         self.check_output(device, &buffers, &expected)?;
-        let statuses = device.read_range(&buffers.scratch, 4 * count, count)?;
+        let statuses = device.read_range(
+            &buffers.scratch,
+            ScratchRegion::Statuses.start(count),
+            count,
+        )?;
         assert_eq!(statuses, vec![EventStatus::Inactive as u32; count]);
         Ok(())
     }
@@ -476,8 +482,8 @@ impl ProposalCase {
         buffers: &SortBuffers,
         expected: &[SortItem],
     ) -> Result<()> {
-        let control = device.read(&buffers.control)?;
-        assert_eq!(control[CONSTRUCTED_EVENTS_WORD] as usize, expected.len());
+        let constructed = ControlWords::single(device, &buffers.control, CONSTRUCTED_EVENTS_WORD)?;
+        assert_eq!(constructed as usize, expected.len());
         let scratch = device.read(&buffers.scratch)?;
         let actual = (0..expected.len())
             .map(|slot| SortItem {

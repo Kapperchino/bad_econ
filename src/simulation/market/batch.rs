@@ -16,8 +16,8 @@ use crate::{
             EconomyStage,
             market::{
                 farm_offers::CommercialOrders,
-                orders::{self, SearchBuffers},
-                search::{self, ConsumerReserves, OrderCollection, exchange},
+                orders::SearchBuffers,
+                search::{ConsumerReserves, OrderCollection, exchange},
             },
             parameters::MarketClock,
             policy::MATCHING_ROUNDS,
@@ -30,7 +30,7 @@ use crate::{
         market::{FreightExecution, MarketExecution},
         runtime::profiling::MarketProfile,
         storage::flags,
-        system::AsBufferArg,
+        system::{AsBufferArg, Kernel, System},
     },
 };
 use anyhow::{Result, anyhow};
@@ -44,34 +44,46 @@ const STAGED_COLLECTIONS: [OrderCollection; 3] = [
     OrderCollection::Bitmap,
 ];
 
-#[cube(launch)]
-fn install_control(target: &[Atomic<u32>], source: &[Atomic<u32>]) {
-    if ABSOLUTE_POS == 0 {
-        target[flags::FAULT_WORD].fetch_or(source[flags::FAULT_WORD].load());
-        for word in comptime!([
-            flags::CONSTRUCTED_EVENTS_WORD,
-            orders::LATCH_WORD,
-            orders::RANGE_SLOTS_WORD,
-            orders::SEARCHES_WORD,
-            orders::PREPARATION_ACTORS_WORD,
-            orders::WIDE_ORDERS_WORD,
-            search::MINIMUM_QUOTE_WORD,
-            search::GRAIN_FIRMS_WORD,
-            search::UNMATCHED_WORD,
-            orders::BREAD_FILLED_WORD
-        ]) {
-            target[word].store(source[word].load());
+#[derive(CubeType, CubeLaunch)]
+struct ControlTransfer {
+    target: Box<[Atomic<u32>]>,
+    source: Box<[Atomic<u32>]>,
+}
+
+struct InstallControl;
+
+#[cube]
+impl Kernel for InstallControl {
+    type Input = ControlTransfer;
+
+    fn execute(input: ControlTransfer) {
+        if ABSOLUTE_POS == 0 {
+            input.target[flags::FAULT_WORD].fetch_or(input.source[flags::FAULT_WORD].load());
+            for word in comptime!([
+                flags::CONSTRUCTED_EVENTS_WORD,
+                flags::LATCH_WORD,
+                flags::RANGE_SLOTS_WORD,
+                flags::SEARCHES_WORD,
+                flags::PREPARATION_ACTORS_WORD,
+                flags::WIDE_ORDERS_WORD,
+                flags::MINIMUM_QUOTE_WORD,
+                flags::GRAIN_FIRMS_WORD,
+                flags::UNMATCHED_WORD,
+                flags::BREAD_FILLED_WORD
+            ]) {
+                input.target[word].store(input.source[word].load());
+            }
         }
     }
 }
 
 fn install(simulation: &Simulation, target: &CubeTensor, source: &CubeTensor) {
-    install_control::launch(
-        &simulation.device.client,
-        CubeCount::Static(1, 1, 1),
-        CubeDim::new_1d(1),
-        target.buffer_arg(),
-        source.buffer_arg(),
+    InstallControl::launch_single(
+        &simulation.device,
+        ControlTransferLaunch {
+            target: target.buffer_arg(),
+            source: source.buffer_arg(),
+        },
     );
 }
 
@@ -140,13 +152,14 @@ impl BatchPlan {
                     _ => None,
                 })
                 .collect(),
-            Self::Fuel => match [Good::Coal, Good::Wood]
-                .iter()
-                .all(|&good| markets.contains(&Market::Consumer(good)))
-            {
-                true => vec![Good::Coal, Good::Wood],
-                false => Vec::new(),
-            },
+            Self::Fuel => {
+                let fuels = [Good::Coal, Good::Wood];
+                fuels
+                    .iter()
+                    .all(|&good| markets.contains(&Market::Consumer(good)))
+                    .then(|| fuels.to_vec())
+                    .unwrap_or_default()
+            }
         }
     }
 
@@ -762,13 +775,27 @@ impl LaneTables {
     }
 }
 
-#[cube(launch)]
-fn broadcast_words(source: &[u32], backing: &mut [u32], stride: u32, lanes: u32) {
-    let index = ABSOLUTE_POS as u32;
-    if index < source.len() as u32 {
-        let value = source[index as usize];
-        for lane in 0..lanes {
-            backing[(lane * stride + index) as usize] = value;
+#[derive(CubeType, CubeLaunch)]
+struct BroadcastInput {
+    source: Box<[u32]>,
+    backing: Box<[u32]>,
+    stride: u32,
+    lanes: u32,
+}
+
+struct BroadcastWords;
+
+#[cube]
+impl Kernel for BroadcastWords {
+    type Input = BroadcastInput;
+
+    fn execute(mut input: BroadcastInput) {
+        let index = ABSOLUTE_POS as u32;
+        if index < input.source.len() as u32 {
+            let value = input.source[index as usize];
+            for lane in 0..input.lanes {
+                input.backing[(lane * input.stride + index) as usize] = value;
+            }
         }
     }
 }
@@ -776,14 +803,15 @@ fn broadcast_words(source: &[u32], backing: &mut [u32], stride: u32, lanes: u32)
 fn broadcast(device: &Device, source: &CubeTensor, backing: &LaneBacking, lanes: usize) {
     let words = source.meta.num_elements();
     if words > 0 {
-        broadcast_words::launch(
-            &device.client,
-            device.count(words),
-            CubeDim::new_1d(device.workgroup),
-            source.buffer_arg(),
-            backing.backing.buffer_arg(),
-            backing.stride as u32,
-            lanes as u32,
+        BroadcastWords::launch_elements(
+            device,
+            words,
+            BroadcastInputLaunch {
+                source: source.buffer_arg(),
+                backing: backing.backing.buffer_arg(),
+                stride: backing.stride as u32,
+                lanes: lanes as u32,
+            },
         );
     }
 }

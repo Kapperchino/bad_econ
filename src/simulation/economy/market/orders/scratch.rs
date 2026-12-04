@@ -20,6 +20,8 @@ impl ScratchRegion {
     pub(in crate::simulation) const SORTED_MEMBERS: Self = Self::Totals;
     pub(in crate::simulation) const EMPTY_KEYS: Self = Self::RangeStarts;
     pub(in crate::simulation) const BLOCK_STATS: Self = Self::RangeLengths;
+    pub(in crate::simulation) const INDEX_RANKS: Self = Self::Peers;
+    pub(in crate::simulation) const INDEX_BLOCKS: Self = Self::Buyers;
     const REGIONS: usize = Self::BoundsTree as usize + 1;
     const TAIL_WORDS: usize = 512;
 

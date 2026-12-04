@@ -5,6 +5,7 @@ use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
         parameters::*,
+        settlement::SortedOrders,
     },
     parallel::{
         self,
@@ -13,6 +14,7 @@ use crate::simulation::{
     storage::{
         codes::{code_word, max_word},
         flags::*,
+        layout::{ProposalLayout, SpatialSegment, SpatialSegments},
         rows::word_layout,
         words::ceildiv,
     },
@@ -62,6 +64,22 @@ pub(in crate::simulation) const PREPARATION_DISPATCH: usize = DispatchLayout::PR
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
+
+#[cfg(test)]
+pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
+
+#[cfg(test)]
+pub(in crate::simulation::economy) fn search_control<const N: usize>(
+    words: [(usize, u32); N],
+) -> Vec<u32> {
+    words.into_iter().fold(
+        vec![0; SEARCH_CONTROL_WORDS],
+        |mut control, (word, value)| {
+            control[word] = value;
+            control
+        },
+    )
+}
 
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -381,7 +399,7 @@ enum PeerBound {
 #[derive(CubeType)]
 struct SortedPeers<'a> {
     scratch: &'a [u32],
-    source: u32,
+    orders: SortedOrders,
     peer: u32,
     #[cube(comptime)]
     bound: PeerBound,
@@ -390,7 +408,7 @@ struct SortedPeers<'a> {
 #[cube]
 impl<'a> SortedProbe for SortedPeers<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let other = self.scratch[(self.source + index) as usize];
+        let other = self.scratch[self.orders.peer(index)];
         match comptime!(self.bound) {
             PeerBound::First => other < self.peer,
             PeerBound::PastLast => other == self.peer,
@@ -401,7 +419,7 @@ impl<'a> SortedProbe for SortedPeers<'a> {
 #[cube]
 fn peer_bound<'a>(
     scratch: &'a [u32],
-    source: u32,
+    orders: SortedOrders,
     peer: u32,
     start: u32,
     end: u32,
@@ -409,7 +427,7 @@ fn peer_bound<'a>(
 ) -> u32 {
     let probe = SortedPeers::<'a> {
         scratch,
-        source,
+        orders,
         peer,
         bound,
     };
@@ -438,13 +456,13 @@ impl<'a> OrderRanges<'a> {
     }
 
     fn peer(&self, order: u32) -> u32 {
-        self.scratch[(self.parameters.sort_source + order) as usize]
+        self.scratch[SortedOrders::of(self.parameters).peer(order)]
     }
 
     fn after_peer(&self, start: u32, active: u32, peer: u32) -> u32 {
         peer_bound(
             &*self.scratch,
-            self.parameters.sort_source,
+            SortedOrders::of(self.parameters),
             peer,
             start + 1,
             active,
@@ -464,13 +482,14 @@ impl<'a> OrderRanges<'a> {
         config: &EconomyConfig,
         member: u32,
     ) {
-        let cells = config.spatial_side * config.spatial_side;
+        let sellers =
+            SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors);
         let orders = active(self.control, self.parameters);
-        if orders > 0 && member < spatial[cells as usize] {
-            let peer = spatial[(cells + 1 + member) as usize];
+        if orders > 0 && member < spatial[sellers.total(SpatialSegment::Sellers) as usize] {
+            let peer = spatial[(sellers.members(SpatialSegment::Sellers) + member) as usize];
             let start = peer_bound(
                 &*self.scratch,
-                self.parameters.sort_source,
+                SortedOrders::of(self.parameters),
                 peer,
                 0u32,
                 orders,
@@ -575,16 +594,15 @@ pub(in crate::simulation) fn compact_fill(
     }
     if id < count {
         let actor = (id + parameters.settlement_rotation) % count;
-        let peer =
-            proposals[actor as usize * crate::simulation::storage::layout::ProposalLayout::WORDS];
+        let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
         if peer != u32::MAX {
             let mut slot =
                 scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] - 1;
             if block > 0 {
                 slot += scratch[(scratch_slot(ScratchRegion::Totals, count, block) - 1) as usize];
             }
-            scratch[slot as usize] = peer;
-            scratch[(count + slot) as usize] = actor;
+            scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
+            scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] = actor;
         }
     }
 }
@@ -648,11 +666,12 @@ pub(in crate::simulation) fn radix_local_digits(
             starts[lane] = 0;
             ends[lane] = 0;
         }
+        let orders = SortedOrders::new(source, count);
         let mut key = max_word();
         let mut item = 0u32;
         if id < active_count {
-            key = scratch[(source + id) as usize];
-            item = scratch[(source + count + id) as usize];
+            key = scratch[orders.peer(id)];
+            item = scratch[orders.buyer(id)];
         }
         #[unroll]
         for pair in 0..(bits + 1) / 2 {
@@ -692,8 +711,8 @@ pub(in crate::simulation) fn radix_local_digits(
         }
         sync_cube();
         if id < active_count {
-            scratch[(source + id) as usize] = key;
-            scratch[(source + count + id) as usize] = item;
+            scratch[orders.peer(id)] = key;
+            scratch[orders.buyer(id)] = item;
             scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize] =
                 UNIT_POS - starts[digit as usize];
         }
@@ -740,9 +759,9 @@ pub(in crate::simulation) fn radix_scatter_digits(
     let count = parameters.count;
     if id < size.active {
         let blocks = size.blocks;
-        let source = parameters.sort_source;
-        let destination = alternate_source(source, count);
-        let key = scratch[(source + id) as usize];
+        let source = SortedOrders::of(parameters);
+        let destination = SortedOrders::new(alternate_source(parameters.sort_source, count), count);
+        let key = scratch[source.peer(id)];
         let digit = (radix_key(key, key_base) >> parameters.sort_width) & ((1u32 << bits) - 1);
         let histogram = digit * blocks + id / CUBE_DIM;
         let mut target = scratch[scratch_slot(ScratchRegion::RangeLengths, count, id) as usize];
@@ -757,8 +776,8 @@ pub(in crate::simulation) fn radix_scatter_digits(
             histogram_span,
             histogram_bound,
         );
-        scratch[(destination + target) as usize] = key;
-        scratch[(destination + count + target) as usize] = scratch[(source + count + id) as usize];
+        scratch[destination.peer(target)] = key;
+        scratch[destination.buyer(target)] = scratch[source.buyer(id)];
     }
 }
 

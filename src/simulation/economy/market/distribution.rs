@@ -1,8 +1,8 @@
-use super::staple_feedback::StapleJournal;
+use super::staple_feedback::{FeedbackRecord, StapleJournal};
 use crate::domain::codes::word_codes;
 use crate::domain::{RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
-use crate::simulation::storage::codes::code_word;
+use crate::simulation::storage::codes::field_word;
 
 #[cube]
 pub(in crate::simulation::economy) fn profitable_resale(
@@ -130,14 +130,9 @@ word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum RetailQuoteRule {
         Carry = 0,
-        Discount = 1,
-        CoverCost = 2,
+        Discount = 1 => DISCOUNT_WORD,
+        CoverCost = 2 => COVER_COST_WORD,
     }
-}
-
-impl RetailQuoteRule {
-    const DISCOUNT: u32 = Self::Discount as u32;
-    const COVER_COST: u32 = Self::CoverCost as u32;
 }
 
 #[derive(Clone, Copy)]
@@ -208,11 +203,11 @@ impl RetailTerms {
         good: u32,
     ) {
         let config = ledger.config;
-        let incoming = ledger.value_at(comptime!(TRANSIT_FIELDS as u32) + good - 1, self.firm);
+        let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
             let field = select(
                 good == self.output,
-                comptime!(Field::Price as u32),
+                field_word(Field::Price),
                 pricing::retail_field(config, good, comptime!(RetailAccount::Quote)),
             );
             let posted = ledger.number_at(field, self.firm);
@@ -242,17 +237,17 @@ impl RetailTerms {
                 lt(target, stock) && lt(demand, ledger.value(Field::BasicOutputTicks, firm));
             let clearance = FlourClearance::new(&*ledger, firm, self.output, good, price);
             let carry_clearance = clearance.preserves_closing_quote();
-            let rule = select(
+            let rule = Code::<RetailQuoteRule>::select(
                 !equal(orders, zero()) && !carry_clearance,
-                code_word::<RetailQuoteRule>(RetailQuoteRule::CoverCost),
-                select(
+                Code::<RetailQuoteRule>::of(RetailQuoteRule::CoverCost),
+                Code::<RetailQuoteRule>::select(
                     equal(orders, zero()) && stale,
-                    code_word::<RetailQuoteRule>(RetailQuoteRule::Discount),
-                    code_word::<RetailQuoteRule>(RetailQuoteRule::Carry),
+                    Code::<RetailQuoteRule>::of(RetailQuoteRule::Discount),
+                    Code::<RetailQuoteRule>::of(RetailQuoteRule::Carry),
                 ),
             );
-            let next = match rule {
-                RetailQuoteRule::DISCOUNT => {
+            let next = match rule.bits() {
+                RetailQuoteRule::DISCOUNT_WORD => {
                     let step = ceildiv(price * config.price_response, 20 * POLICY_SCALE);
                     let handling =
                         minimum(self.handling, ticks(config.maximum_price, 0)).extract(LOW_WORD);
@@ -263,7 +258,7 @@ impl RetailTerms {
                     );
                     max(price, min_price + step) - step
                 }
-                RetailQuoteRule::COVER_COST => {
+                RetailQuoteRule::COVER_COST_WORD => {
                     let goal =
                         self.quote(&*ledger, control, good, comptime!(QuoteBasis::TargetMargin));
                     let movement = ceildiv(
@@ -371,7 +366,7 @@ pub(in crate::simulation::economy) fn open(
         let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
         let quote_field = select(
             wholesale && good == terms.output,
-            comptime!(Field::Price as u32),
+            field_word(Field::Price),
             field,
         );
         let posted = ledger.number_at(quote_field, firm);
@@ -409,11 +404,8 @@ pub(in crate::simulation::economy) fn record(
         let prior_sales = config.fields - comptime!(RetailAccount::PRIOR_SALES as u32);
         let units = minus(sales, ledger.value_at(prior_sales, firm));
         ledger.set_at(prior_sales, firm, sales);
-        let base = market::staple_feedback::unfilled_offset(firm);
-        let unfilled = ticks(
-            feedback[base as usize].load(),
-            feedback[(base + 1) as usize].load(),
-        );
+        let unfilled =
+            FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(feedback);
         let prior_unfilled = config.fields - comptime!(RetailAccount::PRIOR_UNFILLED as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
         let rejected = if comptime!(config.separate_stores == Feature::Enabled) {

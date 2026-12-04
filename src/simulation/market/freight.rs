@@ -19,6 +19,15 @@ pub(in crate::simulation) enum FreightActivity {
     Unconditional,
 }
 
+impl FreightActivity {
+    pub(super) fn observed(counts: Vec<u32>) -> Self {
+        counts
+            .into_iter()
+            .find(|&count| count != 0)
+            .map_or(Self::Dormant, |_| Self::Active)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::simulation) enum FreightExecution {
     Synchronous,

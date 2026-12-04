@@ -3,7 +3,8 @@ use crate::{
     domain::Phase,
     simulation::{
         economy::parameters::Discovery,
-        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, FAULT_WORD, MarketFlag},
+        gpu::control::ControlWords,
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, FAULT_WORD, MarketFlag},
     },
 };
 use anyhow::Result;
@@ -18,7 +19,7 @@ impl SortBuffers {
     fn new(device: &Device, capacity: usize) -> Self {
         Self {
             scratch: device.empty(orders::scratch_words(capacity)),
-            control: device.empty(CONTROL_WORDS + 3),
+            control: device.empty(orders::SEARCH_CONTROL_WORDS),
             dispatches: device
                 .client
                 .memory_dedicated_allocation(144, |_| device.empty(36)),
@@ -34,12 +35,16 @@ impl SortBuffers {
             words[index] = ((hash >> 13) ^ hash) % case.capacity as u32;
             words[case.capacity + index] = index as u32;
         }
-        let mut control = vec![0; CONTROL_WORDS + 3];
-        control[CONSTRUCTED_EVENTS_WORD] = case.active as u32;
-        control[FAULT_WORD] = match case.fault {
-            Fault::Clear | Fault::Pending => 0,
-            Fault::Latched => 1,
-        };
+        let mut control = orders::search_control([
+            (CONSTRUCTED_EVENTS_WORD, case.active as u32),
+            (
+                FAULT_WORD,
+                match case.fault {
+                    Fault::Clear | Fault::Pending => 0,
+                    Fault::Latched => 1,
+                },
+            ),
+        ]);
         device.write(&self.scratch, &words);
         device.write(&self.control, &control);
         orders::prepare_dispatch(device, &self.control, &self.dispatches, case.capacity);
@@ -391,21 +396,24 @@ fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Res
             assert_eq!(actual[slot], buyer % 13);
             assert_eq!(actual[capacity + slot], buyer);
             assert_eq!(
-                actual[4 * capacity + buyer as usize],
+                actual[ScratchRegion::Statuses.start(capacity) + buyer as usize],
                 EventStatus::Inactive as u32
             );
             let first = slot == 0 || expected[slot - 1] % 13 != buyer % 13;
             assert_eq!(
-                actual[5 * capacity + slot],
+                actual[ScratchRegion::RangeStarts.start(capacity) + slot],
                 if first { slot as u32 } else { u32::MAX }
             );
             if first {
                 let length = expected[slot..].partition_point(|next| next % 13 == buyer % 13);
-                assert_eq!(actual[6 * capacity + slot], length as u32);
+                assert_eq!(
+                    actual[ScratchRegion::RangeLengths.start(capacity) + slot],
+                    length as u32
+                );
             }
         }
         assert_eq!(
-            device.read(&buffers.control)?[orders::RANGE_SLOTS_WORD],
+            ControlWords::single(&device, &buffers.control, orders::RANGE_SLOTS_WORD)?,
             orders as u32
         );
     }
