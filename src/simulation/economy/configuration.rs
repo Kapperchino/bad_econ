@@ -1,5 +1,6 @@
 use super::{
-    market::search::exchange::BrokerDirectory, property::PropertyRegionRecord, transport::railway,
+    LaneSlot, market::search::exchange::BrokerDirectory, property::PropertyRegionRecord,
+    rebase_lane_buffer, transport::railway,
 };
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
@@ -312,13 +313,15 @@ impl EconomyConfig {
         &self.lanes.as_ref().unwrap().table
     }
 
-    pub fn rebase_brokers(&mut self) {
-        let brokers = crate::simulation::gpu::lanes::lane_window(
-            &self.commercial.as_ref().unwrap().brokers,
-            self.lane_table(),
-            comptime!(crate::simulation::gpu::lanes::LaneSlot::Brokers as u32),
+    pub fn rebase_market_tables(&mut self) {
+        let lanes = &self.lanes.as_ref().unwrap().table;
+        rebase_lane_buffer(&mut self.price_table, lanes, LaneSlot::Prices);
+        rebase_lane_buffer(&mut self.market_table, lanes, LaneSlot::Markets);
+        rebase_lane_buffer(
+            &mut self.commercial.as_mut().unwrap().brokers,
+            lanes,
+            LaneSlot::Brokers,
         );
-        self.commercial.as_mut().unwrap().brokers = brokers;
     }
 }
 

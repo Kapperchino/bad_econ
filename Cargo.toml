@@ -56,7 +56,6 @@ windows = { version = "=0.62.2", default-features = false, features = ["Win32_Gr
 
 [patch.crates-io]
 cubecl-common = { path = "vendor/cubecl-common" }
-cubecl-core = { path = "vendor/cubecl-core" }
 cubecl-metal = { path = "vendor/cubecl-metal" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
 

@@ -1,4 +1,4 @@
-use cubecl::prelude::*;
+use cubecl::{intrinsic, prelude::*};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum LaneMode {
@@ -49,13 +49,14 @@ pub fn grid_position() -> usize {
 }
 
 #[cube]
-pub fn lane_window<E: CubePrimitive>(
-    buffer: &[E],
+pub(in crate::simulation) fn rebase_lane_buffer<E: CubePrimitive>(
+    buffer: &mut Box<[E]>,
     lanes: &[u32],
-    #[comptime] slot: u32,
-) -> Box<[E]> {
+    #[comptime] slot: LaneSlot,
+) {
     let lane = lanes[comptime!(2 * LaneSlot::COUNT) + CUBE_POS_Z as usize] as usize;
     let start = lane * lanes[comptime!(2 * slot as usize)] as usize;
     let words = lanes[comptime!(2 * slot as usize + 1)] as usize;
-    unsafe { buffer.slice(start, start + words).as_boxed_unchecked() }
+    let window = unsafe { buffer.slice(start, start + words).as_boxed_unchecked() };
+    intrinsic!(|_| { *buffer = window });
 }

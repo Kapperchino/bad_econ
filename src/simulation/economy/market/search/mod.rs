@@ -105,32 +105,14 @@ pub(in crate::simulation) struct MarketSearch;
 #[cube]
 impl SearchInput {
     fn rebase_lane(&mut self) {
-        self.control = lane_slot_window(&self.control, self.config.lane_table(), LaneSlot::Control);
-        self.proposals = lane_slot_window(
-            &self.proposals,
-            self.config.lane_table(),
-            LaneSlot::Proposals,
-        );
-        self.scratch = lane_slot_window(&self.scratch, self.config.lane_table(), LaneSlot::Scratch);
-        self.searches =
-            lane_slot_window(&self.searches, self.config.lane_table(), LaneSlot::Requests);
-        self.successes = lane_slot_window(
-            &self.successes,
-            self.config.lane_table(),
-            LaneSlot::Successes,
-        );
-        self.spatial = lane_slot_window(&self.spatial, self.config.lane_table(), LaneSlot::Spatial);
-        self.config.price_table = lane_slot_window(
-            &self.config.price_table,
-            self.config.lane_table(),
-            LaneSlot::Prices,
-        );
-        self.config.market_table = lane_slot_window(
-            &self.config.market_table,
-            self.config.lane_table(),
-            LaneSlot::Markets,
-        );
-        self.config.rebase_brokers();
+        let lanes = self.config.lane_table();
+        rebase_lane_buffer(&mut self.control, lanes, LaneSlot::Control);
+        rebase_lane_buffer(&mut self.proposals, lanes, LaneSlot::Proposals);
+        rebase_lane_buffer(&mut self.scratch, lanes, LaneSlot::Scratch);
+        rebase_lane_buffer(&mut self.searches, lanes, LaneSlot::Requests);
+        rebase_lane_buffer(&mut self.successes, lanes, LaneSlot::Successes);
+        rebase_lane_buffer(&mut self.spatial, lanes, LaneSlot::Spatial);
+        self.config.rebase_market_tables();
     }
 }
 
@@ -390,15 +372,6 @@ impl SearchInput {
             }
         }
     }
-}
-
-#[cube]
-fn lane_slot_window<E: CubePrimitive>(
-    buffer: &[E],
-    lanes: &[u32],
-    #[comptime] slot: LaneSlot,
-) -> Box<[E]> {
-    lane_window(buffer, lanes, comptime!(slot as u32))
 }
 
 #[cube]
