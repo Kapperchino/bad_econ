@@ -184,7 +184,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let cells = config.spatial_side * config.spatial_side;
         let sites = SpatialSegments::new(cells, config.actors);
         let length = spatial[sites.total(SpatialSegment::Firms) as usize];
-        let members = sites.members(SpatialSegment::Firms);
+        let firms = WordWindow::at(spatial, sites.members(SpatialSegment::Firms));
         let samples = pricing::QuoteSamples::new(length, parameters.day + household);
         let cash = economy.ledger.value(Field::Cash, household);
         let mut selected = good;
@@ -192,7 +192,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let mut sample = samples.next(spatial, 0, comptime!(quotes));
         while sample < samples.count() {
             let rotated = samples.member(sample);
-            let seller = spatial[(members + rotated) as usize];
+            let seller = firms.get(rotated);
             #[unroll]
             for output in [Good::Coal as u32, Good::Wood as u32] {
                 let price = match comptime!(quotes) {

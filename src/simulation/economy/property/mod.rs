@@ -264,13 +264,12 @@ impl LandNeighborhood {
     }
 
     fn actor(&self, spatial: &[u32], index: u32) -> u32 {
-        spatial[(self.members + index) as usize]
+        WordWindow::at(spatial, self.members).get(index)
     }
 
     fn lower_bound<'a>(&self, spatial: &'a [u32], cell: u32, actor: u32) -> u32 {
         let probe = MemberBefore::<'a> {
-            spatial,
-            members: self.members,
+            members: WordWindow::at(spatial, self.members),
             actor,
         };
         partition_point::<MemberBefore<'a>>(
@@ -284,15 +283,14 @@ impl LandNeighborhood {
 
 #[derive(CubeType)]
 struct MemberBefore<'a> {
-    spatial: &'a [u32],
-    members: u32,
+    members: WordWindow<'a>,
     actor: u32,
 }
 
 #[cube]
 impl<'a> SortedProbe for MemberBefore<'a> {
     fn precedes(&self, index: u32) -> bool {
-        self.spatial[(self.members + index) as usize] < self.actor
+        self.members.get(index) < self.actor
     }
 }
 

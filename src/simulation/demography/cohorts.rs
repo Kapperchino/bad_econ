@@ -10,7 +10,7 @@ use crate::simulation::{
     Device,
     economy::configuration::{Configuration, EconomyConfig},
     storage::{
-        codes::{assigned_row, code_word},
+        codes::{assigned_row, code_word, field_word},
         rows::tick_layout,
         state::*,
         words::*,
@@ -156,7 +156,7 @@ pub(super) fn advance(
         let older_adults = code_word::<AgeBand>(AgeBand::OlderAdult);
         let elders = code_word::<AgeBand>(AgeBand::Elder);
         for band in 0..AGE_BANDS {
-            let field = comptime!(Field::Infants as u32) + band;
+            let field = field_word(Field::Infants) + band;
             let count = economy.ledger.number_at(field, row);
             let mut remaining = count;
             let mut cumulative = 0u64;
@@ -184,12 +184,12 @@ pub(super) fn advance(
                 let total = events(count, cumulative, seed, band);
                 let died = total - allocated;
                 allocated = total;
-                let field = comptime!(Field::BackgroundDeaths as u32) + cause;
+                let field = field_word(Field::BackgroundDeaths) + cause;
                 let deaths = plus(economy.ledger.value_at(field, row), ticks(died, 0)).value;
                 economy.ledger.set_at(field, row, deaths);
                 remaining -= died;
             }
-            let female_field = comptime!(Field::FemaleInfants as u32) + band;
+            let female_field = field_word(Field::FemaleInfants) + band;
             let female = economy.ledger.number_at(female_field, row);
             let surviving_female = share(remaining, female, count, seed, band + 12);
             let duration = match band {
@@ -358,7 +358,7 @@ fn observe(
         totals[DEPENDENTS] = u64::cast_from(living - adults);
         for metric in 0..5u32 {
             totals[BIRTHS + metric as usize] =
-                wide(ledger.value_at(comptime!(Field::CohortBirths as u32) + metric, row));
+                wide(ledger.value_at(field_word(Field::CohortBirths) + metric, row));
         }
         totals[WORK_MINUTES] = u64::cast_from(ledger.number(Field::Hours, row))
             + u64::cast_from(select(

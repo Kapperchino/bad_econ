@@ -635,7 +635,7 @@ impl SummaryInput {
     fn member_actor(&self, firms: u32, member: u32) -> u32 {
         match comptime!(self.population) {
             MetricPopulation::Actors => member,
-            MetricPopulation::Firms => self.spatial[(firms + 1 + member) as usize],
+            MetricPopulation::Firms => WordWindow::at(&self.spatial, firms + 1).get(member),
         }
     }
 

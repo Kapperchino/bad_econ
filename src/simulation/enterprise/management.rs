@@ -4,7 +4,7 @@ use crate::simulation::{
     Device,
     storage::{
         codes::code_word,
-        rows::word_layout,
+        rows::{WordWindow, word_layout},
         segments::Segmented,
         state::{Ledger, ReadLedger, ReadLedgerExpand},
         words::*,
@@ -134,7 +134,7 @@ fn assign(ledger: &mut Ledger<'_>, firms: &[u32], groups: u32, day: u32) {
         let end = group_word(firms, group, OwnerGroup::END);
         let mut active = 0;
         for offset in 0..end - start {
-            let firm = firms[(start + (offset + day) % (end - start)) as usize];
+            let firm = WordWindow::at(firms, start).get((offset + day) % (end - start));
             let status = ledger.code::<EnterpriseState>(firm);
             if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0
             {

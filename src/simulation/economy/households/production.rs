@@ -43,7 +43,7 @@ impl TradeFields {
             stock: trade_stock_field(good),
             price: select(
                 grain,
-                comptime!(Field::GrainQuote as u32),
+                field_word(Field::GrainQuote),
                 select(
                     good > 0
                         && !actors.kind(seller).is_household()
@@ -53,13 +53,13 @@ impl TradeFields {
                         good,
                         comptime!(crate::domain::RetailAccount::Quote),
                     ),
-                    comptime!(Field::Price as u32),
+                    field_word(Field::Price),
                 ),
             ),
             sales: select(
                 grain,
-                comptime!(Field::GrainSales as u32),
-                comptime!(Field::Sales as u32),
+                field_word(Field::GrainSales),
+                field_word(Field::Sales),
             ),
         }
     }
@@ -69,7 +69,7 @@ impl TradeFields {
 pub(in crate::simulation::economy) fn trade_stock_field(good: u32) -> u32 {
     select(
         good == good_word(Good::Construction),
-        comptime!(Field::Pipeline as u32),
+        field_word(Field::Pipeline),
         good,
     )
 }

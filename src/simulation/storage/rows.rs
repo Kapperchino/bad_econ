@@ -264,6 +264,42 @@ impl<'a> RecordViewMut<'a> {
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+pub struct WordOffset {
+    start: u32,
+}
+
+#[cube]
+impl WordOffset {
+    pub fn new(start: u32) -> WordOffset {
+        WordOffset { start }
+    }
+
+    pub fn word(&self, index: u32) -> usize {
+        (self.start + index) as usize
+    }
+}
+
+#[derive(CubeType)]
+pub struct WordWindow<'a> {
+    words: &'a [u32],
+    offset: WordOffset,
+}
+
+#[cube]
+impl<'a> WordWindow<'a> {
+    pub fn at(words: &'a [u32], start: u32) -> WordWindow<'a> {
+        WordWindow::<'a> {
+            words,
+            offset: WordOffset::new(start),
+        }
+    }
+
+    pub fn get(&self, index: u32) -> u32 {
+        self.words[self.offset.word(index)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

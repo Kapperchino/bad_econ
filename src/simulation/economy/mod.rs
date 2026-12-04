@@ -29,7 +29,10 @@ use super::{
     },
     pass::GpuPass,
     storage::{
-        codes::{Code, KernelActorKind, assigned_row, code_word, good_word, max_word, no_actor},
+        codes::{
+            Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
+            no_actor,
+        },
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
             FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
@@ -37,6 +40,7 @@ use super::{
         },
         layout::*,
         movements::{fixed_good_column, indexed_good_column},
+        rows::WordWindow,
         state::*,
         words::*,
     },

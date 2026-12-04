@@ -5,7 +5,7 @@ use crate::simulation::parallel::search::{
 };
 use crate::simulation::storage::{
     layout::{SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments},
-    rows::{RecordView, word_layout},
+    rows::{RecordView, WordOffset, WordWindow, word_layout},
     state::ActorTable,
 };
 use crate::simulation::system::Kernel;
@@ -117,45 +117,45 @@ fn merge(
     let merged = SpatialSegments::new(cells, count);
     #[unroll]
     for part in 1..3u32 {
-        let old = previous.part(part);
-        let extra = extension.part(part);
-        let destination = merged.part(part);
+        let old = WordWindow::at(prior, previous.part(part));
+        let extra = WordWindow::at(additions, extension.part(part));
+        let destination = WordOffset::new(merged.part(part));
         if id <= cells {
-            output[(destination + id) as usize] =
-                prior[(old + id) as usize] + additions[(extra + id) as usize];
+            output[destination.word(id)] = old.get(id) + extra.get(id);
         }
-        if id < prior[(old + cells) as usize] {
-            let actor = prior[(old + cells + 1 + id) as usize];
+        if id < old.get(cells) {
+            let actor = old.get(cells + 1 + id);
             let cell = cell(actors, growth, actor, comptime!(CellKind::Market));
-            let slot = id + additions[(extra + cell) as usize];
-            output[(destination + cells + 1 + slot) as usize] = actor;
+            let slot = id + extra.get(cell);
+            output[destination.word(cells + 1 + slot)] = actor;
         }
-        if id < additions[(extra + cells) as usize] {
-            let actor = additions[(extra + cells + 1 + id) as usize] + before;
+        if id < extra.get(cells) {
+            let actor = extra.get(cells + 1 + id) + before;
             let cell = cell(actors, growth, actor, comptime!(CellKind::Market));
-            let slot = prior[(old + cell + 1) as usize] + id;
-            output[(destination + cells + 1 + slot) as usize] = actor;
+            let slot = old.get(cell + 1) + id;
+            output[destination.word(cells + 1 + slot)] = actor;
         }
     }
-    let prior_query = previous.query_members();
-    let added_query = extension.query_members();
-    let query = merged.query_members();
+    let prior_query = WordWindow::at(prior, previous.query_members());
+    let added_query = WordWindow::at(additions, extension.query_members());
+    let prior_offsets = WordWindow::at(prior, previous.query_offsets());
+    let added_offsets = WordWindow::at(additions, extension.query_offsets());
+    let query = WordOffset::new(merged.query_members());
     if id <= growth.query.cell_count() {
-        output[(merged.query_offsets() + id) as usize] = prior
-            [(previous.query_offsets() + id) as usize]
-            + additions[(extension.query_offsets() + id) as usize];
+        output[WordOffset::new(merged.query_offsets()).word(id)] =
+            prior_offsets.get(id) + added_offsets.get(id);
     }
     if id < before {
-        let actor = prior[(prior_query + id) as usize];
+        let actor = prior_query.get(id);
         let cell = cell(actors, growth, actor, comptime!(CellKind::Query));
-        let slot = id + additions[(extension.query_offsets() + cell) as usize];
-        output[(query + slot) as usize] = actor;
+        let slot = id + added_offsets.get(cell);
+        output[query.word(slot)] = actor;
     }
     if id < added {
-        let actor = additions[(added_query + id) as usize] + before;
+        let actor = added_query.get(id) + before;
         let cell = cell(actors, growth, actor, comptime!(CellKind::Query));
-        let slot = id + prior[(previous.query_offsets() + cell + 1) as usize];
-        output[(query + slot) as usize] = actor;
+        let slot = id + prior_offsets.get(cell + 1);
+        output[query.word(slot)] = actor;
     }
 }
 
@@ -374,7 +374,7 @@ fn changed_offset<'a>(changes: &'a [u32], start: u32, count: u32, cell: u32, act
 
 #[derive(CubeType)]
 struct PriorOrder<'a, 'b> {
-    prior: &'a [u32],
+    members: WordWindow<'a>,
     actors: &'a ActorTable<'b>,
     parameters: &'a SpatialMigrationParameters,
     cell: u32,
@@ -384,7 +384,7 @@ struct PriorOrder<'a, 'b> {
 #[cube]
 impl<'a, 'b> SortedProbe for PriorOrder<'a, 'b> {
     fn precedes(&self, index: u32) -> bool {
-        let other = self.prior[(self.parameters.source + self.parameters.border + index) as usize];
+        let other = self.members.get(index);
         let other_cell = previous_cell(self.actors, self.parameters, other);
         other_cell < self.cell || (other_cell == self.cell && other < self.actor)
     }
@@ -399,7 +399,7 @@ fn prior_offset<'a, 'b>(
     actor: u32,
 ) -> u32 {
     let order = PriorOrder::<'a, 'b> {
-        prior,
+        members: WordWindow::at(prior, parameters.source + parameters.border),
         actors,
         parameters,
         cell,
@@ -455,10 +455,11 @@ fn migrate_rows(
             source += parameters.members;
             target += parameters.members - parameters.removed_count + parameters.inserted_count;
         }
-        output[(target + id) as usize] = prior[(source + id) as usize] - removed + inserted;
+        output[WordOffset::new(target).word(id)] =
+            WordWindow::at(prior, source).get(id) - removed + inserted;
     }
     if id < parameters.members {
-        let actor = prior[(parameters.source + parameters.border + id) as usize];
+        let actor = WordWindow::at(prior, parameters.source + parameters.border).get(id);
         let cell = previous_cell(actors, parameters, actor);
         let removed = changed_offset(
             changes,
@@ -481,8 +482,8 @@ fn migrate_rows(
                 cell,
                 actor,
             );
-            output[(parameters.target + parameters.border + id - removed + inserted) as usize] =
-                actor;
+            output[WordOffset::new(parameters.target + parameters.border)
+                .word(id - removed + inserted)] = actor;
         }
     }
     if id < parameters.inserted_count {
@@ -497,7 +498,8 @@ fn migrate_rows(
             cell,
             actor,
         );
-        output[(parameters.target + parameters.border + previous - removed + id) as usize] = actor;
+        output[WordOffset::new(parameters.target + parameters.border)
+            .word(previous - removed + id)] = actor;
     }
 }
 

@@ -268,16 +268,26 @@ impl EconomyInput {
                         && id < orders::active(control, parameters)
                     {
                         let count = self.parameters.count;
-                        let peer = bundles[(parameters.sort_source + id) as usize];
-                        if id >= bundles[(7 * count + peer) as usize] {
-                            let actor = bundles[(parameters.sort_source + count + id) as usize];
-                            let prior = KernelEventStatus::load(bundles, 4 * count + actor);
+                        let peer = WordWindow::at(&*bundles, parameters.sort_source).get(id);
+                        if id
+                            >= bundles
+                                [scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize]
+                        {
+                            let actor =
+                                WordWindow::at(&*bundles, parameters.sort_source).get(count + id);
+                            let prior = KernelEventStatus::load(
+                                bundles,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
                             let mut status =
                                 KernelEventStatus::new(comptime!(EventStatus::Rejected));
                             if prior.contains(comptime!(EventStatus::Faulted)) {
                                 status.set(comptime!(EventStatus::Faulted));
                             }
-                            status.store(bundles, 4 * count + actor);
+                            status.store(
+                                bundles,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
                             proposals[(actor + parameters.offset) as usize
                                 * ProposalLayout::WORDS
                                 + ProposalLayout::QUANTITY_HIGH] = 0;

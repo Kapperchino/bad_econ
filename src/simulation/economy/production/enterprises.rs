@@ -245,12 +245,12 @@ impl<'a> FirmPolicy<'a> {
         let mut cost = zero();
         #[unroll]
         for input in 0..2u32 {
-            if ledger.number_at(comptime!(Field::FirstInput as u32) + input, firm) > 0 {
+            if ledger.number_at(field_word(Field::FirstInput) + input, firm) > 0 {
                 cost = plus(
                     cost,
                     times32(
                         inputs,
-                        ledger.number_at(comptime!(Field::FirstInputCost as u32) + input, firm),
+                        ledger.number_at(field_word(Field::FirstInputCost) + input, firm),
                     ),
                 )
                 .record(control);
@@ -454,7 +454,7 @@ impl<'a> FirmPolicy<'a> {
         for input in 0..2u32 {
             let good = economy
                 .ledger
-                .number_at(comptime!(Field::FirstInput as u32) + input, firm);
+                .number_at(field_word(Field::FirstInput) + input, firm);
             if good > 0 {
                 available = available
                     && !lt(

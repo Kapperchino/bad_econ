@@ -16,7 +16,7 @@ use crate::{
         demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
     },
     simulation::storage::{
-        codes::{Code, code_word, good_word},
+        codes::{Code, code_word, field_word, good_word},
         rows::RecordViewMut,
         state::*,
         words::*,
@@ -414,7 +414,7 @@ impl<'a> HouseholdDay<'a> {
                 profile.demand += u64::cast_from(
                     self.economy
                         .ledger
-                        .number_at(comptime!(Field::Infants as u32) + band, self.household),
+                        .number_at(field_word(Field::Infants) + band, self.household),
                 ) * u64::cast_from(self.policy.food[band as usize]);
             }
             profile.demand *= u64::cast_from(config.household_need);

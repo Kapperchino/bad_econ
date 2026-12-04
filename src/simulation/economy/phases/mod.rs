@@ -184,7 +184,7 @@ impl<'a> ActorDay<'a> {
         for input in 0u32..2 {
             let good = economy
                 .ledger
-                .number_at(comptime!(Field::FirstInput as u32) + input, id);
+                .number_at(field_word(Field::FirstInput) + input, id);
             if good > 0 {
                 planned = minimum(
                     planned,
@@ -489,7 +489,7 @@ impl<'a> ActorDay<'a> {
             let available = plus(unused, ledger.value(Field::Sales, id)).record(control);
             let refund = ratio(unused, reserved, available.extract(LOW_WORD)).record(control);
             for input in 0u32..2u32 {
-                let good = ledger.number_at(comptime!(Field::FirstInput as u32) + input, id);
+                let good = ledger.number_at(field_word(Field::FirstInput) + input, id);
                 if good > 0 {
                     ledger.return_input(control, good, id, refund);
                 }

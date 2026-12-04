@@ -7,7 +7,7 @@ use crate::domain::{
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
-use crate::simulation::storage::codes::good_word;
+use crate::simulation::storage::codes::{field_word, good_word};
 use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::state::*;
 use crate::simulation::storage::words::*;
@@ -289,6 +289,11 @@ fn input_price(
 }
 
 #[cube]
+fn cached_quote(config: &EconomyConfig, source: u32, slot: u32) -> u32 {
+    2 * config.actors + 2 * source + slot
+}
+
+#[cube]
 pub(super) fn prepare_quotes(
     economy: &EconomyView<'_>,
     spatial: &[u32],
@@ -304,8 +309,8 @@ pub(super) fn prepare_quotes(
         for slot in 0..2u32 {
             let good = economy
                 .ledger
-                .number_at(comptime!(Field::BasicFirstInput as u32) + slot, source);
-            quotes[(2 * config.actors + 2 * source + slot) as usize] =
+                .number_at(field_word(Field::BasicFirstInput) + slot, source);
+            quotes[cached_quote(config, source, slot) as usize] =
                 input_price(economy, spatial, source, good, inputs, day);
         }
     }
@@ -475,11 +480,11 @@ fn entry_quote(
 ) -> u32 {
     let config = economy.ledger.config;
     match comptime!(mode) {
-        EntryQuoteMode::Cached => quotes[(2 * config.actors + 2 * source + slot) as usize],
+        EntryQuoteMode::Cached => quotes[cached_quote(config, source, slot) as usize],
         EntryQuoteMode::Sampled => {
             let good = economy
                 .ledger
-                .number_at(comptime!(Field::BasicFirstInput as u32) + slot, source);
+                .number_at(field_word(Field::BasicFirstInput) + slot, source);
             input_price(economy, spatial, source, good, quantity, day)
         }
     }

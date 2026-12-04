@@ -94,7 +94,7 @@ fn opening(
     match stage {
         OpeningStage::Actors => {
             if index < config.actors {
-                let transit = coordinate(config, comptime!(Field::Transit as u32), index);
+                let transit = coordinate(config, field_word(Field::Transit), index);
                 let mut total = state[transit];
                 for good in 0..Good::COUNT as u32 {
                     let slot = config.delivery_column(good, day % config.ring);

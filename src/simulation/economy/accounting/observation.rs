@@ -113,8 +113,8 @@ impl<'a> ObservationTotals<'a> {
     fn write(&self, bundles: &mut [u32], id: u32) {
         for metric in 0u32..SummaryLayout::METRICS as u32 {
             let base = (id * SummaryLayout::METRICS as u32 + metric) * TICK_WORDS as u32;
-            bundles[(base) as usize] = self.values[(metric) as usize].extract(LOW_WORD);
-            bundles[(base + 1u32) as usize] = self.values[(metric) as usize].extract(HIGH_WORD);
+            bundles[base as usize] = self.values[metric as usize].extract(LOW_WORD);
+            bundles[(base + 1u32) as usize] = self.values[metric as usize].extract(HIGH_WORD);
         }
     }
 }
