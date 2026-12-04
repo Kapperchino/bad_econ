@@ -4,15 +4,14 @@ use crate::{
     ledger::{Decision, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS, TickLayout},
     simulation::{
         Trace,
+        gpu::control::ControlBuffer,
         storage::{
             buffers::SchedulerBuffers,
-            flags::ControlLayout,
             layout::{EVENT_WORDS, LinkLayout, MIN_BUFFER_WORDS, ScratchLayout},
             rows::{RecordView, word_layout},
         },
     },
 };
-use bytemuck::Zeroable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BankAccount {
@@ -186,7 +185,7 @@ pub fn post_bank_payments(
     let scratch =
         device.empty((payments.len() * ScratchLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
     let links = device.empty((payments.len() * LinkLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
-    let control = device.tensor(bytemuck::cast_slice(&[ControlLayout::zeroed()]));
+    let control = ControlBuffer::new(device);
     BankPaymentConstruction::launch_elements(
         device,
         payments.len(),
@@ -202,7 +201,7 @@ pub fn post_bank_payments(
             state,
             events: &events,
             scratch: &scratch,
-            control: &control,
+            control: control.tensor(),
             links: &links,
         },
         payments.len(),

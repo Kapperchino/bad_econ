@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn summary_reductions_preserve_wide_totals_extrema_and_overflow_on_gpu() -> Result<()> {
-        use crate::simulation::storage::flags::CONTROL_WORDS;
+        use crate::simulation::gpu::control::ControlBuffer;
         use crate::simulation::storage::layout::SummaryLayout as S;
         let device = crate::simulation::tests::device(64)?;
         let groups = 257;
@@ -690,11 +690,11 @@ mod tests {
             .collect::<Vec<_>>();
         let input = device.tensor(bytemuck::cast_slice(&values));
         let output = device.empty(S::WORDS);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let control = ControlBuffer::new(&device);
         let group_counts = device.tensor(&vec![groups as u32; S::METRICS]);
-        summary(&device, &input, &output, &control, &group_counts)?;
+        summary(&device, &input, &output, control.tensor(), &group_counts)?;
         let actual = device.read(&output)?;
-        original_summary(&device, &input, &output, &control, groups)?;
+        original_summary(&device, &input, &output, control.tensor(), groups)?;
         assert_eq!(actual, device.read(&output)?);
         for metric in 0..S::METRICS {
             let column = (0..groups).map(|group| values[group * S::METRICS + metric]);
@@ -708,7 +708,7 @@ mod tests {
                 expected
             );
         }
-        FaultFlags::read(&device.read(&control)?)?.into_result()?;
+        control.check(&device)?;
         let values = [u64::from(u32::MAX), u64::MAX, 1, 1];
         let input = TensorHandle::new_contiguous(
             [2, 2],
@@ -717,11 +717,11 @@ mod tests {
                 .create_from_slice(bytemuck::cast_slice(&values)),
             u64::elem_type_native(),
         );
-        let output = sum_ticks(&device, &input, 0, &control)?;
+        let output = sum_ticks(&device, &input, 0, control.tensor())?;
         let bytes = device.client.read_one(output.handle)?;
         assert_eq!(bytemuck::cast_slice::<u8, u64>(&bytes), [1 << 32, 0]);
         assert_eq!(
-            FaultFlags::read(&device.read(&control)?)?,
+            control.read(&device)?.fault_flags()?,
             FaultFlags::ARITHMETIC_OVERFLOW
         );
         Ok(())

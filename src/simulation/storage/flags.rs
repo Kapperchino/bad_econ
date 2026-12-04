@@ -70,7 +70,7 @@ const _: () =
     assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct ControlLayout {
     pub progress: u32,
     pub faults: u32,

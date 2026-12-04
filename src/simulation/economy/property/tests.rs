@@ -1,7 +1,11 @@
 use super::*;
 use crate::domain::{Experiment, Position, Scenario};
-use crate::simulation::{economy::configuration::Configuration, encode, parallel::bits::pack_pair};
+use crate::simulation::{
+    economy::configuration::Configuration, encode, gpu::control::ControlBuffer,
+    parallel::bits::pack_pair, storage::flags::ControlLayout,
+};
 use anyhow::Result;
+use bytemuck::Zeroable;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Selection {
@@ -96,7 +100,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
         let mut results = Vec::new();
         for selection in [Selection::Serial, Selection::Bulk] {
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let control = device.tensor(&[0; CONTROL_WORDS]);
+            let control = ControlBuffer::new(&device);
             for &farm in &farms {
                 ConsolidationCheck::launch(
                     &device,
@@ -106,7 +110,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
                         actors: actors.buffer_arg(),
                         spatial: spatial.buffer_arg(),
                         config: config.launch(),
-                        control: control.buffer_arg(),
+                        control: control.tensor().buffer_arg(),
                         farm: farm as u32,
                         required,
                         selection,
@@ -114,7 +118,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
                 );
             }
             results.push(device.read(&state)?);
-            assert_eq!(device.read(&control)?, [0; CONTROL_WORDS]);
+            assert_eq!(control.read(&device)?.layout()?, ControlLayout::zeroed());
         }
         assert_eq!(results[0], results[1], "{workgroup} {required}");
     }

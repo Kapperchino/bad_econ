@@ -444,7 +444,7 @@ mod tests {
         Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{decode, encode, tests::device};
+    use crate::simulation::{decode, encode, gpu::control::ControlBuffer, tests::device};
     use anyhow::Result;
 
     #[test]
@@ -499,7 +499,7 @@ mod tests {
         for capacity in [0, 65, 257, u32::MAX] {
             initial.set(Field::OutputTicks, firm, u64::from(capacity));
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let control = device.tensor(&[0; CONTROL_WORDS]);
+            let control = ControlBuffer::new(&device);
             let mut actual = initial.clone();
             launch(
                 DeviceEconomy {
@@ -508,7 +508,7 @@ mod tests {
                     actors: &actors,
                     config: &config,
                 },
-                &control,
+                control.tensor(),
                 Phase::Observation,
             );
             actual.values = decode(&device.read(&state)?);
@@ -522,11 +522,11 @@ mod tests {
                     actors: &actors,
                     config: &config,
                 },
-                &control,
+                control.tensor(),
                 Phase::AccountsDecisions,
             );
             actual.values = decode(&device.read(&state)?);
-            FaultFlags::read(&device.read(&control)?)?.into_result()?;
+            control.check(&device)?;
             let housed = eligible
                 .iter()
                 .copied()
@@ -566,7 +566,7 @@ mod tests {
         let mut overflow = initial.clone();
         overflow.set(Field::RentPending, account.tenants[0], u64::MAX);
         let state = device.tensor(bytemuck::cast_slice(&encode(&overflow.values)));
-        let control = device.tensor(&[0; CONTROL_WORDS]);
+        let control = ControlBuffer::new(&device);
         launch(
             DeviceEconomy {
                 device: &device,
@@ -574,11 +574,14 @@ mod tests {
                 actors: &actors,
                 config: &config,
             },
-            &control,
+            control.tensor(),
             Phase::AccountsDecisions,
         );
         assert!(
-            FaultFlags::read(&device.read(&control)?)?.contains(FaultFlags::ARITHMETIC_OVERFLOW)
+            control
+                .read(&device)?
+                .fault_flags()?
+                .contains(FaultFlags::ARITHMETIC_OVERFLOW)
         );
         Ok(())
     }

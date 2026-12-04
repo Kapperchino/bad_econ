@@ -214,7 +214,7 @@ impl TickPrefix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::storage::flags::{CONTROL_WORDS, FaultFlags};
+    use crate::simulation::{gpu::control::ControlBuffer, storage::flags::FaultFlags};
 
     fn check_scan(device: &Device, input: &[u64], channels: usize, mode: ScanMode) -> Result<()> {
         let count = input.len() / channels;
@@ -225,8 +225,8 @@ mod tests {
             words.copy_from_slice(&[*value as u32, (value >> 32) as u32]);
         }
         let buffer = device.tensor(&words);
-        let control = device.tensor(&[0; CONTROL_WORDS]);
-        plan.run(device, &buffer, &control);
+        let control = ControlBuffer::new(device);
+        plan.run(device, &buffer, control.tensor());
         let actual = device.read(&buffer)?;
         let mut expected_faults = FaultFlags::empty();
         for (channel, values) in input.chunks(count.max(1)).enumerate() {
@@ -245,7 +245,7 @@ mod tests {
                 expected_faults.insert(FaultFlags::ARITHMETIC_OVERFLOW);
             }
         }
-        assert_eq!(FaultFlags::read(&device.read(&control)?)?, expected_faults);
+        assert_eq!(control.read(device)?.fault_flags()?, expected_faults);
         assert_eq!(actual[plan.words()..], [u32::MAX; 16]);
         Ok(())
     }

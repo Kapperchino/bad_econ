@@ -3,7 +3,9 @@ use crate::simulation::capabilities::PlaneWidth;
 use crate::{
     domain::{Experiment, Scenario},
     simulation::{
-        Simulation, encode, registry,
+        Simulation, encode,
+        gpu::control::ControlWords,
+        registry,
         registry::request::{RequestKind, RequestWord},
         tests::device,
     },
@@ -106,7 +108,7 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             );
         }
         assert_eq!(
-            FaultFlags::read(&simulation.device.read(&simulation.control)?)?,
+            ControlWords::record(&simulation.device, &simulation.control)?.fault_flags()?,
             FaultFlags::empty()
         );
     }
@@ -231,7 +233,7 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
     .expect("capacity registry plan");
     assert!(simulation.commit_registry(plan, &pending.records).is_err());
     assert_eq!(
-        FaultFlags::read(&simulation.device.read(&simulation.control)?)?,
+        ControlWords::record(&simulation.device, &simulation.control)?.fault_flags()?,
         FaultFlags::TRANSIT_MISMATCH,
     );
     Ok(())
