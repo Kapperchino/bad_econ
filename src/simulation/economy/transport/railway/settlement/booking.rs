@@ -79,36 +79,41 @@ impl FreightSettlementInput {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
             let state = self.bookings[booking_word(buyer, BookingWords::STATE)];
-            if comptime!(self.stage == KernelStage::Propose) {
-                self.propose(buyer, state);
-            } else if state == code_word::<BookingState>(BookingState::Ready) {
-                let seller = self.seller(buyer);
-                let request = FreightRequest::new(
-                    &ActorTable::new(&self.actors),
-                    &self.config,
-                    buyer,
-                    seller,
-                );
-                let quantity = self.quantity(buyer);
-                let deposit = self.deposit(buyer, seller, quantity);
-                let booking = ReadyBooking {
-                    deposit,
-                    priority,
-                    buyer,
-                    seller,
-                    quantity,
-                    path: request.candidate(
-                        &self.config,
-                        self.bookings[booking_word(buyer, BookingWords::CARRIER)],
-                    ),
-                    road_days: request.animal_days,
-                };
-                match comptime!(self.stage) {
-                    KernelStage::EmitClaims => self.emit_claims(&booking),
-                    KernelStage::Commit => self.commit(&booking),
-                    _ => (),
-                }
+            match comptime!(self.stage) {
+                KernelStage::Propose => self.propose(buyer, state),
+                _ => self.settle_ready(buyer, priority, state),
             }
+        }
+    }
+
+    fn settle_ready(&mut self, buyer: u32, priority: u32, state: u32) {
+        if state == code_word::<BookingState>(BookingState::Ready) {
+            let booking = self.ready_booking(buyer, priority);
+            match comptime!(self.stage) {
+                KernelStage::EmitClaims => self.emit_claims(&booking),
+                KernelStage::Commit => self.commit(&booking),
+                _ => (),
+            }
+        }
+    }
+
+    fn ready_booking(&mut self, buyer: u32, priority: u32) -> ReadyBooking {
+        let seller = self.seller(buyer);
+        let request =
+            FreightRequest::new(&ActorTable::new(&self.actors), &self.config, buyer, seller);
+        let quantity = self.quantity(buyer);
+        let deposit = self.deposit(buyer, seller, quantity);
+        ReadyBooking {
+            deposit,
+            priority,
+            buyer,
+            seller,
+            quantity,
+            path: request.candidate(
+                &self.config,
+                self.bookings[booking_word(buyer, BookingWords::CARRIER)],
+            ),
+            road_days: request.animal_days,
         }
     }
 

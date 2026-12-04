@@ -140,7 +140,7 @@ pub enum Stage {
     AdmitClaims,
     EmitClaims,
     SortClaims,
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     ClaimOffsets,
     Resolve,
     Commit,
@@ -156,6 +156,7 @@ enum KernelStage {
     Propose,
     CountClaims,
     EmitClaims,
+    #[cfg_attr(not(test), expect(dead_code))]
     ClaimOffsets,
     Resolve,
     Commit,
@@ -183,6 +184,7 @@ impl From<Stage> for StageRoute {
             Stage::AdmitClaims => Self::AdmitClaims,
             Stage::EmitClaims => Self::Kernel(KernelStage::EmitClaims),
             Stage::SortClaims => Self::SortClaims,
+            #[cfg(test)]
             Stage::ClaimOffsets => Self::Kernel(KernelStage::ClaimOffsets),
             Stage::Resolve => Self::Kernel(KernelStage::Resolve),
             Stage::Commit => Self::Kernel(KernelStage::Commit),

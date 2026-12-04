@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
+use crate::simulation::system::System;
 use crate::simulation::{Market, Simulation};
 use anyhow::Result;
 
@@ -11,7 +12,25 @@ struct ClaimRecord {
     amount: u64,
 }
 
-#[cube(launch)]
+#[derive(CubeType, CubeLaunch)]
+struct TotalsInput {
+    records: Box<[u32]>,
+    resources: Box<[Atomic<u32>]>,
+    count: u32,
+}
+
+struct RequestTotals;
+
+#[cube]
+impl Kernel for RequestTotals {
+    type Input = TotalsInput;
+
+    fn execute(input: TotalsInput) {
+        request_totals(&input.records, &input.resources, input.count);
+    }
+}
+
+#[cube]
 fn request_totals(records: &[u32], resources: &[Atomic<u32>], count: u32) {
     let index = ABSOLUTE_POS as u32;
     if index < count {
@@ -99,13 +118,14 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
         let claims = device.tensor(&records);
         let resources = device.tensor(&initial);
         let count = records.len() / FREIGHT_CLAIM_WORDS;
-        request_totals::launch(
-            &device.client,
-            device.count(count),
-            CubeDim::new_1d(workgroup),
-            claims.into_buffer_arg(),
-            resources.buffer_arg(),
-            count as u32,
+        RequestTotals::launch(
+            &device,
+            LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
+            TotalsInputLaunch {
+                records: claims.into_buffer_arg(),
+                resources: resources.buffer_arg(),
+                count: count as u32,
+            },
         );
         let actual = device.read(&resources)?;
         for (resource, case) in cases.iter().enumerate() {
@@ -331,13 +351,14 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             &vec![0; buffers.accounts.meta.num_elements()],
         );
         device.write(&buffers.progress, &[0, 0, records.len() as u32, 0, 0]);
-        request_totals::launch(
-            &device.client,
-            device.count(records.len()),
-            CubeDim::new_1d(workgroup),
-            buffers.claims.buffer_arg(),
-            buffers.resources.buffer_arg(),
-            records.len() as u32,
+        RequestTotals::launch(
+            &device,
+            LaunchShape::new(device.count(records.len()), CubeDim::new_1d(workgroup)),
+            TotalsInputLaunch {
+                records: buffers.claims.buffer_arg(),
+                resources: buffers.resources.buffer_arg(),
+                count: records.len() as u32,
+            },
         );
         for stage in [Stage::SortClaims, Stage::ClaimOffsets, Stage::Resolve] {
             advance(stage);

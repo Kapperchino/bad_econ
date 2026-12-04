@@ -1,6 +1,7 @@
 use super::{ScratchRegion, parameters::EconomyParameters, scratch_slot};
 use crate::domain::Field;
 use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -21,6 +22,22 @@ pub(in crate::simulation::economy) fn input_good_field(slot: u32) -> u32 {
 #[cube]
 pub(in crate::simulation::economy) fn input_cost_field(slot: u32) -> u32 {
     field_word(Field::FirstInputCost) + slot
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct InputGoods {
+    pub first: u32,
+    pub second: u32,
+}
+
+#[cube]
+impl InputGoods {
+    pub(in crate::simulation::economy) fn load(ledger: &Ledger<'_>, peer: u32) -> InputGoods {
+        InputGoods {
+            first: ledger.number(Field::FirstInput, peer),
+            second: ledger.number(Field::SecondInput, peer),
+        }
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]

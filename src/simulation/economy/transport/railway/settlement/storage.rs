@@ -148,6 +148,10 @@ impl ClaimCount {
     fn new(words: &[u32]) -> Self {
         Self(u64::from(words[0]) | (u64::from(words[1]) << 32))
     }
+
+    fn replayable(self, faults: u32) -> Option<u64> {
+        (self.0 > 0 && faults == 0).then_some(self.0)
+    }
 }
 
 enum ClaimReservation {
@@ -158,15 +162,17 @@ enum ClaimReservation {
 impl ClaimReservation {
     fn active_market(device: &Device, config: &Configuration) -> anyhow::Result<Self> {
         let records = u64::from(config.actors) / 8;
-        let sparse = config.railway.freight.claim_capacity == 0;
-        match records > config.railway.freight.sorting.tile() as u64 && sparse {
-            true => ClaimAllocation::new(records, config).map(|allocation| {
-                match device.has_room(allocation.bytes()) {
-                    true => Self::Records(records),
-                    false => Self::Unneeded,
-                }
-            }),
-            false => Ok(Self::Unneeded),
+        let crowded = records > config.railway.freight.sorting.tile() as u64;
+        match (crowded, ClaimStorage::new(config)) {
+            (true, ClaimStorage::Unallocated) => {
+                ClaimAllocation::new(records, config).map(|allocation| {
+                    match device.has_room(allocation.bytes()) {
+                        true => Self::Records(records),
+                        false => Self::Unneeded,
+                    }
+                })
+            }
+            _ => Ok(Self::Unneeded),
         }
     }
 
@@ -264,12 +270,11 @@ pub fn reserve_market_claims(
         (&config.railway.freight.progress, CLAIM_COUNT, 2),
         (control, crate::simulation::storage::flags::FAULT_WORD, 1),
     ])?;
-    let ClaimCount(count) = ClaimCount::new(&claims);
-    let faults = faults[0];
-    match count > 0 && faults == 0 {
-        true => reserve_claims_for_replay(device, config, count),
-        false => Ok(()),
-    }
+    ClaimCount::new(&claims)
+        .replayable(faults[0])
+        .map_or(Ok(()), |count| {
+            reserve_claims_for_replay(device, config, count)
+        })
 }
 
 pub struct WaveBookings {

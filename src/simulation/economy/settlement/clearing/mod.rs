@@ -1,4 +1,4 @@
-use super::{INPUT_SLOTS, SortedOrders, input_cost_field, input_good_field};
+use super::{INPUT_SLOTS, InputGoods, SortedOrders, input_cost_field, input_good_field};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature};
 use crate::simulation::economy::*;
 use crate::simulation::scheduler::settle;
@@ -389,8 +389,9 @@ impl PeerBalances {
                 balances.pipeline = economy.ledger.value(Field::Pipeline, peer);
                 balances.quote = economy.ledger.number(Field::Wage, peer);
                 balances.used = economy.ledger.value(Field::Used, peer);
-                let first = economy.ledger.number(Field::FirstInput, peer);
-                let second = economy.ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(&economy.ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 if first > 0 {
                     balances.stock = economy.ledger.value_at(first, peer);
                     balances.first_used = economy.ledger.good_value(GoodAccount::Used, first, peer);
@@ -518,8 +519,9 @@ impl PeerBalances {
                     rate = quantity.extract(LOW_WORD);
                 }
                 let labor = ledger.number(Field::LaborMinutes, peer);
-                let first = ledger.number(Field::FirstInput, peer);
-                let second = ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 let unit_input = ledger.value(Field::InputTicks, peer);
                 if comptime!(config.cohorts == Feature::Enabled) {
                     shifts = minimum(ticks(shifts, 0), self.slots).extract(LOW_WORD);
@@ -666,8 +668,9 @@ impl PeerBalances {
                 economy.ledger.set(Field::Escrow, peer, self.escrow);
                 economy.ledger.set(Field::Slots, peer, self.slots);
                 economy.ledger.set(Field::Pipeline, peer, self.pipeline);
-                let first = economy.ledger.number(Field::FirstInput, peer);
-                let second = economy.ledger.number(Field::SecondInput, peer);
+                let goods = InputGoods::load(&economy.ledger, peer);
+                let first = goods.first;
+                let second = goods.second;
                 economy.ledger.set(Field::Used, peer, self.used);
                 if first > 0 {
                     economy.ledger.set_at(first, peer, self.stock);

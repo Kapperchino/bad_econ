@@ -66,8 +66,9 @@ impl LaborBalances {
             ledger.number(Field::LaborMinutes, peer),
         );
         let output = ticks(ledger.number(Field::OutputTicks, peer), 0);
-        let first = ledger.number(Field::FirstInput, peer);
-        let second = ledger.number(Field::SecondInput, peer);
+        let goods = InputGoods::load(ledger, peer);
+        let first = goods.first;
+        let second = goods.second;
         let input = ledger.value(Field::InputTicks, peer);
         let first_input = select(first > 0, input, zero());
         let second_input = select(second > 0, input, zero());

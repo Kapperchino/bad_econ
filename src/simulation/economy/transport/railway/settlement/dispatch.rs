@@ -209,14 +209,17 @@ pub fn launch_buffered(
                     offset,
                     max_groups,
                 } => {
-                    let groups = max_groups.clamp(1, 32);
-                    strided_freight::launch(
-                        &device.client,
-                        CubeCount::Static(groups, 1, 1),
-                        dimensions,
-                        input,
-                        counts,
-                        offset,
+                    StridedFreight::launch(
+                        device,
+                        LaunchShape::new(
+                            CubeCount::Static(max_groups.clamp(1, 32), 1, 1),
+                            dimensions,
+                        ),
+                        StridedFreightInputLaunch {
+                            settlement: input,
+                            counts,
+                            offset,
+                        },
                     );
                 }
                 grid => SettleFreight::launch(device, LaunchShape::new(grid, dimensions), input),
@@ -395,15 +398,33 @@ impl Kernel for FreightAdmission {
     }
 }
 
-#[cube(launch)]
-fn strided_freight(mut input: FreightSettlementInput, counts: &[u32], offset: u32) {
-    input.parameters.refresh(&input.config);
-    let groups = counts[offset as usize] * counts[offset as usize + 1];
-    let mut group = CUBE_POS as u32;
-    if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-        while group < groups {
-            input.settle_freight(group * CUBE_DIM + UNIT_POS);
-            group += CUBE_COUNT as u32;
+#[derive(CubeType, CubeLaunch)]
+struct StridedFreightInput {
+    settlement: FreightSettlementInput,
+    counts: Box<[u32]>,
+    offset: u32,
+}
+
+struct StridedFreight;
+
+#[cube]
+impl Kernel for StridedFreight {
+    type Input = StridedFreightInput;
+
+    fn execute(mut input: StridedFreightInput) {
+        let settlement = &mut input.settlement;
+        settlement.parameters.refresh(&settlement.config);
+        let groups = input.counts[input.offset as usize] * input.counts[input.offset as usize + 1];
+        let mut group = CUBE_POS as u32;
+        if execution_enabled(
+            &settlement.progress,
+            &settlement.control,
+            comptime!(settlement.execution),
+        ) {
+            while group < groups {
+                settlement.settle_freight(group * CUBE_DIM + UNIT_POS);
+                group += CUBE_COUNT as u32;
+            }
         }
     }
 }

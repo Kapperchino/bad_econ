@@ -51,25 +51,47 @@ impl FreightRequest {
         let mut destination = 0u32;
         let mut access_days = 0u32;
         if config.railway.has_routes() {
-            origin = config
-                .railway
-                .station_access(seller, StationAccess::STATION);
-            destination = config.railway.station_access(buyer, StationAccess::STATION);
-            access_days = ceildiv(
+            let stations = FreightRequest::between_stations(
+                config,
+                animal_days,
+                buyer,
+                seller,
                 config
                     .railway
-                    .station_access(seller, StationAccess::DISTANCE)
-                    + config
-                        .railway
-                        .station_access(buyer, StationAccess::DISTANCE),
-                config.shipment_speed,
+                    .station_access(buyer, StationAccess::DISTANCE),
             );
+            origin = stations.origin;
+            destination = stations.destination;
+            access_days = stations.access_days;
         }
         FreightRequest {
             animal_days,
             origin,
             destination,
             access_days,
+        }
+    }
+
+    fn between_stations(
+        config: &EconomyConfig,
+        animal_days: u32,
+        buyer: u32,
+        seller: u32,
+        buyer_access: u32,
+    ) -> Self {
+        FreightRequest {
+            animal_days,
+            origin: config
+                .railway
+                .station_access(seller, StationAccess::STATION),
+            destination: config.railway.station_access(buyer, StationAccess::STATION),
+            access_days: ceildiv(
+                config
+                    .railway
+                    .station_access(seller, StationAccess::DISTANCE)
+                    + buyer_access,
+                config.shipment_speed,
+            ),
         }
     }
 
@@ -338,22 +360,13 @@ impl DeliveryRequest {
     }
 
     fn freight(&self, config: &EconomyConfig, road_days: u32) -> FreightRequest {
-        FreightRequest {
-            animal_days: road_days,
-            origin: config
-                .railway
-                .station_access(self.seller, StationAccess::STATION),
-            destination: config
-                .railway
-                .station_access(self.buyer, StationAccess::STATION),
-            access_days: ceildiv(
-                config
-                    .railway
-                    .station_access(self.seller, StationAccess::DISTANCE)
-                    + self.buyer_access,
-                config.shipment_speed,
-            ),
-        }
+        FreightRequest::between_stations(
+            config,
+            road_days,
+            self.buyer,
+            self.seller,
+            self.buyer_access,
+        )
     }
 
     pub(in crate::simulation::economy) fn may_book(&self, config: &EconomyConfig) -> bool {

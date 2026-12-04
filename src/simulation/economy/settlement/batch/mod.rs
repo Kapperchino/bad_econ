@@ -1,4 +1,4 @@
-use super::{JobRange, SortedOrders};
+use super::{InputGoods, JobRange, SortedOrders};
 use crate::simulation::economy::*;
 
 pub(in crate::simulation) mod labor;

@@ -98,14 +98,38 @@ impl PayrollAccrual {
 mod tests {
     use super::*;
     use crate::simulation::economy::configuration::{Configuration, TaxBracket};
-    use crate::simulation::system::AsBufferArg;
+    use crate::simulation::system::{AsBufferArg, Kernel, LaunchShape, System};
     use crate::simulation::{
         economy::policy::{KernelStarts, proposed_starts},
         storage::flags::{CONTROL_WORDS, FAULT_WORD},
     };
     use anyhow::Result;
 
-    #[cube(launch)]
+    #[derive(CubeType, CubeLaunch)]
+    struct TeachingInput {
+        gross: Box<[u32]>,
+        output: Box<[u32]>,
+        config: EconomyConfig,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    struct TeachingCases;
+
+    #[cube]
+    impl Kernel for TeachingCases {
+        type Input = TeachingInput;
+
+        fn execute(mut input: TeachingInput) {
+            teaching_cases(
+                &input.gross,
+                &mut input.output,
+                &input.config,
+                &input.control,
+            );
+        }
+    }
+
+    #[cube]
     fn teaching_cases(
         gross: &[u32],
         output: &mut [u32],
@@ -114,11 +138,10 @@ mod tests {
     ) {
         let id = ABSOLUTE_POS;
         if id < gross.len() / TICK_WORDS {
-            let income = ticks(gross[id * TICK_WORDS], gross[id * TICK_WORDS + HIGH_WORD]);
             store(
                 output,
                 id as u32,
-                PayrollAccrual::new(income, 1, config, control).net,
+                PayrollAccrual::new(read_ticks(gross, id as u32), 1, config, control).net,
             );
         }
         if id == 0 {
@@ -151,14 +174,15 @@ mod tests {
         let gross = device.tensor(&[8000, 0, 10_000, 0, 11_080, 0]);
         let output = device.empty(4 * TICK_WORDS);
         let control = device.tensor(&[0; CONTROL_WORDS]);
-        teaching_cases::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(device.workgroup),
-            gross.buffer_arg(),
-            output.buffer_arg(),
-            config.launch(),
-            control.buffer_arg(),
+        TeachingCases::launch(
+            &device,
+            LaunchShape::groups(&device, 1),
+            TeachingInputLaunch {
+                gross: gross.buffer_arg(),
+                output: output.buffer_arg(),
+                config: config.launch(),
+                control: control.buffer_arg(),
+            },
         );
         let actual = device.read(&output)?;
         assert_eq!(actual, [6800, 0, 8500, 0, 9202, 0, 15, 0]);

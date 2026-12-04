@@ -199,16 +199,22 @@ pub struct LedgerResult {
     pub decisions: Vec<Decision>,
     pub frontier_depth: usize,
 }
+struct CheckedBundles<'a>(&'a [Bundle]);
+
+impl<'a> CheckedBundles<'a> {
+    fn new(balances: &[u64], bundles: &'a [Bundle]) -> Result<Self> {
+        OrderedEvents::new(bundles)?;
+        bundles
+            .iter()
+            .flat_map(Bundle::legs)
+            .all(|leg| (leg.coordinate.0 as usize) < balances.len())
+            .then_some(Self(bundles))
+            .context("invalid ledger coordinate")
+    }
+}
+
 pub fn ledger(device: &Device, balances: &[u64], bundles: &[Bundle]) -> Result<LedgerResult> {
-    OrderedEvents::new(bundles)?;
-    match bundles
-        .iter()
-        .flat_map(Bundle::legs)
-        .all(|leg| (leg.coordinate.0 as usize) < balances.len())
-    {
-        true => Ok(()),
-        false => Err(anyhow!("invalid ledger coordinate")),
-    }?;
+    let CheckedBundles(bundles) = CheckedBundles::new(balances, bundles)?;
     let state = device.tensor(bytemuck::cast_slice(&encode(balances)));
     let events = device.tensor(bytemuck::cast_slice(
         &bundles.iter().map(Bundle::encoded_legs).collect::<Vec<_>>(),
@@ -232,9 +238,10 @@ pub fn ledger(device: &Device, balances: &[u64], bundles: &[Bundle]) -> Result<L
     let mut recorded = result.decisions.into_iter();
     let decisions = bundles
         .iter()
-        .map(|bundle| match bundle.legs().is_empty() {
-            true => Ok(Decision::Accepted),
-            false => recorded.next().context("missing ledger decision"),
+        .map(|bundle| {
+            bundle.legs().first().map_or(Ok(Decision::Accepted), |_| {
+                recorded.next().context("missing ledger decision")
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(LedgerResult {
