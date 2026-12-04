@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -391,8 +391,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     let dealer = scenario.index_of(10).unwrap();
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, dealer, 100);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let delivered = simulation.download()?;
     assert_eq!(delivered.get(Field::GrainSales, 0), 1);

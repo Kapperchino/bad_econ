@@ -1,4 +1,7 @@
-use super::{fixtures::WoodFirms, support};
+use super::{
+    fixtures::{WoodFirms, resume_state},
+    support,
+};
 use anyhow::Result;
 use bad_econ::domain::*;
 
@@ -74,7 +77,6 @@ fn graduated_payroll_conserves_fractional_claims_across_checkpoints() -> Result<
 #[test]
 fn regular_hires_review_competing_offers_at_expiry_and_can_replace_lost_shifts_on_gpu() -> Result<()>
 {
-    use bad_econ::simulation::Simulation;
     let mut config = scenario()?.config().clone();
     config.economy = Economy::Industrial;
     config.search_radius = 50;
@@ -90,9 +92,7 @@ fn regular_hires_review_competing_offers_at_expiry_and_can_replace_lost_shifts_o
     state.set(Field::JobDaysRemaining, 0, 1);
     state.set(Field::Job, 1, 6);
     state.set(Field::JobDaysRemaining, 1, 5);
-    let device = support::device(64)?;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let last_day = simulation.download()?;
     assert_eq!(last_day.get(Field::Employer, 0), 4);
@@ -114,7 +114,7 @@ fn regular_hires_review_competing_offers_at_expiry_and_can_replace_lost_shifts_o
     let cash = renewed.get(Field::Cash, 3) + renewed.get(Field::Cash, 4);
     renewed.set(Field::Cash, 3, cash);
     renewed.set(Field::Cash, 4, 0);
-    let mut resumed = Simulation::from_checkpoint(Checkpoint::new(&scenario, &renewed)?, device)?;
+    let mut resumed = resume_state(&scenario, &renewed)?;
     resumed.advance()?;
     let replacement = resumed.download()?;
     assert_eq!(replacement.get(Field::Employer, 0), 4);
@@ -167,8 +167,7 @@ fn farm_service_day_labour_and_colliery_hires_use_different_terms_on_gpu() -> Re
     let mut state = scenario.initial()?;
     state.day = 100;
     let device = support::device(64)?;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let first = simulation.download()?;
     for (row, remaining) in [364, 0, 29].into_iter().enumerate() {

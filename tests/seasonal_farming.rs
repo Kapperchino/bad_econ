@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -58,7 +58,7 @@ fn generated_industrial_wheat_budget_matches_its_land_and_opening_prices_on_gpu(
 fn generated_grain_markets_preserve_legacy_sites_and_reject_invalid_dealers_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(100, 42, Experiment::Baseline)?;
     let device = support::device(64)?;
-    let opening = Simulation::new(scenario.clone(), device.clone())?.download()?;
+    let opening = scenario.initial()?;
     let mut config = scenario.config().clone();
     config.version = ScenarioVersion::try_from(4)?;
     let legacy = Scenario::new(config)?;
@@ -225,8 +225,7 @@ fn a_farm_servant_can_work_elsewhere_until_planting_resumes_on_gpu() -> Result<(
     initial.set(Field::Demand, farm, 100);
     initial.set(Field::Demand, timber, 100);
     let device = support::device(64)?;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let idle = simulation.download()?;
     assert_eq!(idle.get(Field::Plan, farm), 0);
@@ -300,23 +299,18 @@ fn wrapped_household_harvest_runs_once_across_new_year_on_gpu() -> Result<()> {
     initial.day = 364;
     initial.set(Field::LandPlots, 0, 1);
     initial.set(Field::CropWork, 0, 100);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let mut harvested = simulation.download()?;
     assert_eq!(harvested.get(Field::Grain, 0), 10);
     harvested.set(Field::CropWork, 0, 100);
-    let mut simulation = Simulation::from_checkpoint(
-        Checkpoint::new(&scenario, &harvested)?,
-        support::device(64)?,
-    )?;
+    let mut simulation = resume_state(&scenario, &harvested)?;
     simulation.advance()?;
     let mut january = simulation.download()?;
     assert_eq!(january.get(Field::Grain, 0), 10);
     assert_eq!(january.get(Field::CropWork, 0), 100);
     january.day = 715;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &january)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &january)?;
     simulation.advance()?;
     let following = simulation.download()?;
     assert_eq!(following.get(Field::Grain, 0), 20);
@@ -341,8 +335,7 @@ fn wheat_farms_keep_enough_payroll_to_reap_what_they_plant_on_gpu() -> Result<()
         initial.set(Field::CropWork, farm, 20);
         initial.set(Field::Demand, farm, 100);
     }
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let growing = simulation.download()?;
     assert_eq!(growing.get(Field::Plan, 12), 0);
@@ -373,8 +366,7 @@ fn commercial_wheat_needs_harvest_workers_before_the_crop_spoils_on_gpu() -> Res
     for farm in [12, 13] {
         initial.set(Field::CropWork, farm, 200);
     }
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let first = simulation.download()?;
     assert_eq!(first.get(Field::CropWork, 12), 120);
@@ -437,8 +429,7 @@ fn threshing_and_consolidation_respect_rotation_and_seed_corn_on_gpu() -> Result
     initial.set(Field::OccupiedPlots, 12, 2);
     initial.set(Field::CropWork, 12, 400);
     initial.day = 270;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let harvest = simulation.download()?;
     assert_eq!(
@@ -479,8 +470,7 @@ fn continuous_commercial_wheat_reopens_its_land_budget_once_per_year_on_gpu() ->
     let mut initial = scenario.initial()?;
     initial.day = 364;
     initial.set(Field::Demand, 12, 100);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     for total in [7, 14, 14] {
         simulation.advance()?;
         let state = simulation.download()?;
@@ -548,7 +538,6 @@ fn grain_dealer_orders_against_the_harvest_at_delivery_on_gpu() -> Result<()> {
     }
     config.distributors[0].reserve_days = 365;
     config.distributors[0].units_per_shift = 1;
-    let device = support::device(64)?;
     for (day, target) in [
         (349, 41),
         (359, 153),
@@ -567,8 +556,7 @@ fn grain_dealer_orders_against_the_harvest_at_delivery_on_gpu() -> Result<()> {
             state.day = day;
             state.set(Field::LandPlots, 0, 1);
             state.set(Field::Demand, scenario.index_of(14).unwrap(), 1);
-            let mut simulation =
-                Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+            let mut simulation = resume_state(&scenario, &state)?;
             simulation.advance()?;
             assert_eq!(
                 simulation.download()?.get(Field::GrainSales, 0),
@@ -615,8 +603,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
     for good in [Good::Dye, Good::Flax, Good::Wood] {
         state.values[(demand + good as usize - 1) * scenario.actors() + dealer] = 1;
     }
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let state = simulation.download()?;
     for (good, bought) in [
@@ -655,7 +642,6 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
         });
     }
     config.firms = population.firms.len() as u32;
-    let device = support::device(64)?;
     for (near_x, near_cash, far_cash, buyer) in [
         (510, 100_000, 100_000, Some(nearer)),
         (510, 0, 100_000, Some(original.firm)),
@@ -670,8 +656,7 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
         let scenario = Scenario::new(run)?;
         let mut state = scenario.initial()?;
         state.set(Field::LandPlots, 0, 1);
-        let mut sim =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut sim = resume_state(&scenario, &state)?;
         sim.advance()?;
         let settled = sim.download()?;
         assert_eq!(
@@ -704,7 +689,6 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
             producer.cash = 0;
         }
     }
-    let device = support::device(64)?;
     for (seller, cash, bread) in [(0, 100_000, 0), (0, 0, 100), (1, 0, 100)] {
         let mut run = config.clone();
         let households = &mut run.population.as_mut().unwrap().households;
@@ -716,8 +700,7 @@ fn farmers_short_of_food_money_can_sell_when_distributor_orders_are_scarce_on_gp
         for farmer in [0, 1] {
             state.set(Field::LandPlots, farmer, 1);
         }
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &state)?;
         simulation.advance()?;
         let settled = simulation.download()?;
         assert_eq!(settled.get(Field::GrainSales, seller), 1);
@@ -739,8 +722,7 @@ fn grain_distributor_buys_household_surplus_and_resells_it_to_a_mill_on_gpu() ->
         state.set(Field::JobDaysRemaining, 1, 5);
         state.set(Field::LandPlots, 0, 1);
         state.set(Field::Demand, mill, 100);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &state)?;
         for phase in &Phase::ALL[..5] {
             simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
         }
@@ -805,8 +787,7 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     let capacity = u64::from(initial.actors.at(mill).capacity);
     let daily_grain = capacity * initial.get(Field::InputTicks, mill);
     let reserve_days = coverage + scenario.ring() as u64;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let settled = simulation.download()?;
     let grain_transit = TRANSIT_FIELDS * settled.actors.len() + mill;
@@ -862,8 +843,7 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     let count = state.actors.len();
     let flour = Good::Flour as usize - 1;
     let bread = Good::Bread as usize - 1;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let sale = simulation.download()?;
     let grain_sold = sale.get(Field::GrainSales, 0);
@@ -907,8 +887,7 @@ fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()
     let dealer = scenario.index_of(14).unwrap();
     state.set(Field::Demand, dealer, 100_000);
     let daily = u64::from(state.actors.at(dealer).capacity) * state.get(Field::OutputTicks, dealer);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     for phase in &Phase::ALL[..5] {
         simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
     }
@@ -960,8 +939,7 @@ fn grain_collection_reaches_small_farms_within_the_dealers_stock_window_on_gpu()
     let dealer = scenario.index_of(14).unwrap();
     let mut state = scenario.initial()?;
     state.set(Field::Demand, dealer, 24);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let settled = simulation.download()?;
     for farmer in 0..12 {
@@ -985,8 +963,7 @@ fn grain_distributor_keeps_enough_cash_to_handle_its_stock_on_gpu() -> Result<()
     let mut state = scenario.initial()?;
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, dealer, 24);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let cleared = simulation.download()?;
     let stock = cleared.get(Field::Transit, dealer);
@@ -1004,8 +981,7 @@ fn a_mill_cannot_buy_household_grain_without_a_distributor_on_gpu() -> Result<()
     let mill = scenario.index_of(13).unwrap();
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, mill, 100);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let after = simulation.download()?;
     assert!(after.get(Field::Grain, 0) > after.get(Field::GrainReserve, 0));
@@ -1016,7 +992,6 @@ fn a_mill_cannot_buy_household_grain_without_a_distributor_on_gpu() -> Result<()
 
 #[test]
 fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()> {
-    let device = support::device(64)?;
     for (stock, demand, wage, planting) in [
         (40, 0, 1, 0),
         (40, 365, 1, 4),
@@ -1032,8 +1007,7 @@ fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()
         state.set(Field::LandPlots, 0, 1);
         state.set(Field::ExpectedGrainSales, 0, demand);
         state.set(Field::Demand, timber, 100);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &state)?;
         for phase in &Phase::ALL[..5] {
             simulation.phase(*phase, bad_econ::simulation::Trace::Discard)?;
         }
@@ -1059,14 +1033,12 @@ fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
     let scenario = Scenario::new(config)?;
     let mill = scenario.index_of(13).unwrap();
     let farm = scenario.index_of(14).unwrap();
-    let device = support::device(64)?;
     for (owned, leased, direct) in [(99, 0, false), (99, 1, true), (100, 0, true)] {
         let mut state = scenario.initial()?;
         state.set(Field::FarmHectares, farm, owned);
         state.set(Field::OccupiedPlots, farm, leased);
         state.set(Field::Demand, mill, 10);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &state)?;
         simulation.advance()?;
         let state = simulation.download()?;
         assert_eq!(state.get(Field::Sales, farm) > 0, direct);
@@ -1105,8 +1077,7 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     state.set(Field::LandPlots, 0, 1);
     state.set(Field::Demand, mill, 100);
     let device = support::device(64)?;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+    let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
     let first = simulation.download()?;
     assert!(first.get(Field::Bread, dealer) < 20);
@@ -1137,7 +1108,6 @@ fn grain_review_market(wage: u32) -> Result<Scenario> {
 
 #[test]
 fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_gpu() -> Result<()> {
-    let device = support::device(64)?;
     for (job_demand, wage, previous_rate, previous_sales, expected) in [
         (0, 100, 0, 0, 19),
         (100, 1, 0, 0, 19),
@@ -1162,8 +1132,7 @@ fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_g
         );
         state.set(Field::GrainReviewEarnings, 0, 60 * previous_rate);
         state.set(Field::GrainReviewSales, 0, previous_sales);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &state)?;
         simulation.advance()?;
         let after = simulation.download()?;
         assert_eq!(after.get(Field::GrainReviewEarnings, 0), 0);
@@ -1191,8 +1160,7 @@ fn a_household_carries_actual_paid_work_into_its_next_grain_review_on_gpu() -> R
     }
     initial.set(Field::Demand, timber, 100);
     let device = support::device(64)?;
-    let mut live =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+    let mut live = resume_state(&scenario, &initial)?;
     live.advance()?;
     let midway = live.download()?;
     let minutes = midway.get(Field::Hours, 0) + midway.get(Field::CartageMinutes, 0);

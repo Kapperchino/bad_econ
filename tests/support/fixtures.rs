@@ -1,12 +1,22 @@
 use anyhow::Result;
-use bad_econ::domain::PerMille;
 use bad_econ::{
     domain::{
-        BehaviorPolicy, Experiment, FirmSeed, Good, HouseholdSeed, Population, Position,
-        ResourceMap, ResourceRegion, Scenario, ScenarioConfig, Technique, enterprise,
+        BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerMille,
+        Population, Position, ResourceMap, ResourceRegion, Scenario, ScenarioConfig, State,
+        Technique, enterprise,
     },
-    simulation::analytics::{Coefficient, SparseMatrix},
+    simulation::{
+        Simulation,
+        analytics::{Coefficient, SparseMatrix},
+    },
 };
+
+pub(crate) fn resume_state(scenario: &Scenario, state: &State) -> Result<Simulation> {
+    Simulation::from_checkpoint(
+        Checkpoint::new(scenario, state)?,
+        super::support::device(64)?,
+    )
+}
 
 pub(crate) struct ScenarioFixture {
     config: ScenarioConfig,

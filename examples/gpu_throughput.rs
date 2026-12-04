@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use bad_econ::{
-    cli::{CohortArgs, DayRecord, DayTiming, canonical, write_pretty},
+    cli::{BenchmarkFile, CohortArgs, DayRecord, DayTiming, canonical},
     domain::{Checkpoint, CohortSizes, Economy, Experiment, STATE_HASH_VERSION, Scenario},
     simulation::{Device, Simulation},
 };
@@ -121,19 +121,15 @@ fn main() -> Result<()> {
         .warmup
         .checked_add(args.days.get())
         .context("benchmark day count exhausted")?;
-    args.sizes
-        .iter()
-        .try_fold(Vec::new(), |mut reports, &people| -> Result<_> {
-            let measurement = measure(people, preflight_days, &args)?;
-            reports.push(measurement.report);
-            write_pretty(&args.output, &reports)?;
-            measurement
-                .budgets
-                .iter()
-                .try_for_each(|budget| budget.check(people, &args.output))?;
-            Ok(reports)
-        })
-        .map(drop)
+    let mut reports = BenchmarkFile::new(&args.output);
+    for &people in &args.sizes {
+        let measurement = measure(people, preflight_days, &args)?;
+        reports.record(measurement.report)?;
+        for budget in measurement.budgets {
+            budget.check(people, &args.output)?;
+        }
+    }
+    Ok(())
 }
 
 fn measure(people: u32, preflight_days: u32, args: &Arguments) -> Result<Measurement> {

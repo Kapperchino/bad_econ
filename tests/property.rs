@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::{
@@ -140,8 +140,7 @@ fn unused_contractor_capacity_expires_without_using_wood_or_tools_on_gpu() -> Re
     let contractor = scenario.index_of(101).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::SafetyProvision, contractor, 750);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     let good = Good::Construction as usize - 1;
@@ -161,8 +160,7 @@ fn contractors_build_housing_farms_and_factories_and_displace_only_local_farmers
     let scenario = Scenario::new(development()?)?;
     let mut initial = scenario.initial()?;
     initial.day = 254;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let first = simulation.download()?;
     for farmer in [1, 2, 3] {

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bad_econ::{
-    cli::{DayTiming, canonical, write_pretty},
+    cli::{BenchmarkFile, DayTiming, canonical},
     domain::{CohortSizes, Economy, Experiment, ObservationSnapshot, Scenario},
     simulation::{Device, Simulation},
 };
@@ -39,14 +39,11 @@ struct StartupReport<'a> {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    args.sizes
-        .iter()
-        .try_fold(Vec::new(), |mut reports, &people| -> Result<_> {
-            reports.push(measure(people, &args)?);
-            write_pretty(&args.output, &reports)?;
-            Ok(reports)
-        })
-        .map(drop)
+    let mut reports = BenchmarkFile::new(&args.output);
+    for &people in &args.sizes {
+        reports.record(measure(people, &args)?)?;
+    }
+    Ok(())
 }
 
 fn measure(people: u32, args: &Arguments) -> Result<serde_json::Value> {

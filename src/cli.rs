@@ -123,3 +123,25 @@ pub fn pretty(value: &impl Serialize) -> Result<String> {
 pub fn write_pretty(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(std::fs::write(path, pretty(value)?)?)
 }
+
+pub struct BenchmarkFile<'a> {
+    path: &'a Path,
+    reports: Vec<serde_json::Value>,
+}
+
+impl<'a> BenchmarkFile<'a> {
+    pub fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            reports: Vec::new(),
+        }
+    }
+
+    pub fn record(&mut self, report: serde_json::Value) -> Result<()> {
+        self.reports.push(report);
+        Ok(std::fs::write(
+            self.path,
+            serde_json::to_vec_pretty(&self.reports)?,
+        )?)
+    }
+}

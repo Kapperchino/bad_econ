@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use bad_econ::{
-    cli::{Trials, canonical, write_pretty},
+    cli::{BenchmarkFile, Trials, canonical},
     simulation::Device,
 };
 use clap::Parser;
@@ -247,18 +247,13 @@ fn main() -> Result<()> {
         trials: args.trials,
         repeats: args.repeats,
     };
-    cases
-        .iter()
-        .try_fold(Vec::new(), |reports, case| -> Result<_> {
-            let input = case.input(&device);
-            let output = case.output(&device);
-            case.kernels(&device)
-                .iter()
-                .try_fold(reports, |mut reports, &kernel| -> Result<_> {
-                    reports.push(case.measure(&device, kernel, &input, &output, trials)?);
-                    write_pretty(&args.output, &reports)?;
-                    Ok(reports)
-                })
-        })
-        .map(drop)
+    let mut reports = BenchmarkFile::new(&args.output);
+    for case in cases {
+        let input = case.input(&device);
+        let output = case.output(&device);
+        for &kernel in case.kernels(&device) {
+            reports.record(case.measure(&device, kernel, &input, &output, trials)?)?;
+        }
+    }
+    Ok(())
 }

@@ -84,41 +84,20 @@ impl From<u32> for CheckpointInterval {
         Self(NonZeroU32::new(days))
     }
 }
-#[derive(Clone, Copy)]
-enum PopulationMode {
-    People(CohortSizes),
-    Households,
-}
-#[cfg_attr(not(feature = "compute"), allow(dead_code))]
-enum Workload {
-    Run(Scenario),
-    Replay(Scenario),
-    Benchmark(Scenario),
-    Analyze,
-}
 impl Cli {
-    fn population_mode(&self) -> PopulationMode {
-        match self.households {
-            Some(_) => PopulationMode::Households,
-            None => PopulationMode::People(self.cohorts.sizes()),
-        }
-    }
-
-    fn population(&self) -> u32 {
-        self.households.unwrap_or(self.people)
-    }
-
     fn generated_scenario(&self, size: u32) -> Result<Scenario> {
-        match (self.population_mode(), self.economy) {
-            (PopulationMode::People(cohorts), economy) => {
-                Scenario::for_people(size, cohorts, economy, self.seed, self.experiment)
-            }
-            (PopulationMode::Households, Economy::Industrial) => {
+        match (self.households, self.economy) {
+            (None, economy) => Scenario::for_people(
+                size,
+                self.cohorts.sizes(),
+                economy,
+                self.seed,
+                self.experiment,
+            ),
+            (Some(_), Economy::Industrial) => {
                 Scenario::industrial(size, self.seed, self.experiment)
             }
-            (PopulationMode::Households, Economy::Agrarian) => {
-                Scenario::baseline(size, self.seed, self.experiment)
-            }
+            (Some(_), Economy::Agrarian) => Scenario::baseline(size, self.seed, self.experiment),
         }
     }
 
@@ -137,7 +116,7 @@ impl Cli {
             Some(path) => {
                 Scenario::new(self.configured(serde_json::from_slice(&std::fs::read(path)?)?))
             }
-            None => self.generated_scenario(self.population()),
+            None => self.generated_scenario(self.households.unwrap_or(self.people)),
         }
     }
 }
@@ -149,25 +128,20 @@ fn main() -> Result<()> {
     }
     match args.mode {
         Mode::Scenario => output(args.output.as_deref(), args.launch_scenario()?.config()),
-        Mode::Run => compute(Workload::Run(args.launch_scenario()?), &args),
-        Mode::Replay => compute(Workload::Replay(args.launch_scenario()?), &args),
-        Mode::Benchmark => compute(Workload::Benchmark(args.launch_scenario()?), &args),
         Mode::View | Mode::ViewCheck => view(args.launch_scenario()?, args.workgroup, args.mode),
-        Mode::Analyze => compute(Workload::Analyze, &args),
+        #[cfg(feature = "compute")]
+        Mode::Run => workloads::run(args.launch_scenario()?, &args),
+        #[cfg(feature = "compute")]
+        Mode::Replay => workloads::replay(args.launch_scenario()?, &args),
+        #[cfg(feature = "compute")]
+        Mode::Benchmark => workloads::benchmark(args.launch_scenario()?, &args),
+        #[cfg(feature = "compute")]
+        Mode::Analyze => workloads::analyze(&args),
+        #[cfg(not(feature = "compute"))]
+        Mode::Run | Mode::Replay | Mode::Benchmark | Mode::Analyze => {
+            Err(anyhow::anyhow!("build with the compute feature"))
+        }
     }
-}
-#[cfg(feature = "compute")]
-fn compute(workload: Workload, args: &Cli) -> Result<()> {
-    match workload {
-        Workload::Run(scenario) => workloads::run(scenario, args),
-        Workload::Replay(scenario) => workloads::replay(scenario, args),
-        Workload::Benchmark(scenario) => workloads::benchmark(scenario, args),
-        Workload::Analyze => workloads::analyze(args),
-    }
-}
-#[cfg(not(feature = "compute"))]
-fn compute(_: Workload, _: &Cli) -> Result<()> {
-    Err(anyhow::anyhow!("build with the compute feature"))
 }
 #[cfg(feature = "compute")]
 mod workloads {
@@ -402,14 +376,12 @@ mod workloads {
                 .collect::<Result<Vec<_>>>()?,
             _ => vec![scenario],
         };
-        scenarios
-            .into_iter()
-            .try_fold(Vec::new(), |mut reports, scenario| -> Result<_> {
-                reports.push(measure(scenario, days, args)?);
-                output(args.output.as_deref(), &reports)?;
-                Ok(reports)
-            })
-            .map(drop)
+        let mut reports = Vec::new();
+        for scenario in scenarios {
+            reports.push(measure(scenario, days, args)?);
+            output(args.output.as_deref(), &reports)?;
+        }
+        Ok(())
     }
 
     fn measure(scenario: Scenario, days: NonZeroU32, args: &Cli) -> Result<serde_json::Value> {
@@ -502,16 +474,17 @@ fn view(_: Scenario, _: u32, _: Mode) -> Result<()> {
     Err(anyhow::anyhow!("build with --features viewer"))
 }
 fn output(path: Option<&Path>, value: &impl serde::Serialize) -> Result<()> {
-    let json = cli::pretty(value)?;
     match path {
         Some(path) => {
             path.parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(std::fs::create_dir_all)
                 .transpose()?;
-            std::fs::write(path, json)?;
+            cli::write_pretty(path, value)
         }
-        None => println!("{json}"),
-    };
-    Ok(())
+        None => {
+            println!("{}", cli::pretty(value)?);
+            Ok(())
+        }
+    }
 }

@@ -1,4 +1,4 @@
-use super::fixtures::{Households, ScenarioFixture};
+use super::fixtures::{Households, ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -89,8 +89,7 @@ fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() ->
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 240);
     initial.set(Field::Demand, dealer, 240);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     let bakery_labor = state.get(Field::LaborMinutes, bakery) * state.get(Field::Wage, bakery);
@@ -132,14 +131,12 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
     let demand_field =
         scenario.fields() - RetailAccount::FIELDS + RetailAccount::Demand as usize * Good::COUNT;
     let forecast = |good: Good| (demand_field + good as usize - 1) * scenario.actors() + dealer;
-    let device = support::device(64)?;
     for (grain, flour, minutes, units, expansion) in [(12, 13, 120, 48, 0), (97, 96, 480, 192, 1)] {
         let mut initial = scenario.initial()?;
         initial.set(Field::Demand, dealer, 0);
         initial.values[forecast(Good::Grain)] = grain;
         initial.values[forecast(Good::Flour)] = flour;
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &initial)?;
         for phase in &Phase::ALL[..5] {
             simulation.phase(*phase, Trace::Discard)?;
         }
@@ -367,8 +364,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
     state.set(Field::Price, dealer, 110);
     state.values[secondary(RetailAccount::Cost)] = 100;
     state.values[secondary(RetailAccount::Quote)] = 90;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     for phase in Phase::ALL
         .into_iter()
         .take_while(|&phase| phase != Phase::ProvisionPurchase)
@@ -399,8 +395,7 @@ fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gp
     let mut initial = scenario.initial()?;
     let quote = row * initial.actors.len() + dealer;
     initial.values[quote] = 100;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let first = simulation.download()?;
     assert!(first.get(Field::Sales, dealer) > 0);
@@ -439,8 +434,7 @@ fn orders_restore_a_discounted_secondary_shelf_to_its_delivered_cost_on_gpu() ->
     initial.values[quote] = 4;
     initial.values[account(Good::Steel, RetailAccount::Cost)] = 60;
     initial.set(Field::PrimaryRetailUnfilled, dealer, 1234);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let after = simulation.download()?;
     assert!(after.values[account(Good::Steel, RetailAccount::Orders)] > 0);
@@ -565,10 +559,8 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
     for (i, price) in prices.into_iter().enumerate() {
         initial.set(Field::ReplacementCost, 3 + i, u64::from(price - 1));
     }
-    let device = support::device(64)?;
     for trace in [Trace::Discard, Trace::Record] {
-        let mut sim =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+        let mut sim = resume_state(&scenario, &initial)?;
         for day in 1..=8 {
             for phase in Phase::ALL {
                 sim.phase(phase, trace)?;
@@ -615,15 +607,13 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
             * scenario.actors()
             + firm
     };
-    let device = support::device(64)?;
     for price in [16, 17] {
         let mut initial = scenario.initial()?;
         initial.values[account(RetailAccount::Quote, source)] = 10;
         initial.values[account(RetailAccount::Quote, buyer)] = price;
         initial.values[account(RetailAccount::Demand, source)] = 24;
         initial.values[account(RetailAccount::Demand, buyer)] = 24;
-        let mut sim =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+        let mut sim = resume_state(&scenario, &initial)?;
         sim.advance()?;
         let state = sim.download()?;
         let incoming = |firm| state.values[(TRANSIT_FIELDS + steel) * state.actors.len() + firm];

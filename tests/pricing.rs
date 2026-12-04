@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -137,8 +137,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
     let bakery = scenario.index_of(4).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let opening = simulation.download()?;
     assert_eq!(opening.get(Field::Demand, bakery), 0);
@@ -171,8 +170,7 @@ fn a_bakery_marks_down_its_first_batch_only_after_a_sales_opportunity_on_gpu() -
     let bakery = scenario.index_of(4).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     assert_eq!(initial.get(Field::Bread, bakery), 0);
     simulation.advance()?;
     let fresh = simulation.download()?;
@@ -214,8 +212,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
     initial.set(Field::FirstInputCost, bakery, 5);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let closing = simulation.download()?;
     assert!(closing.get(Field::Sales, bakery) > 0);
@@ -262,8 +259,7 @@ fn a_mill_with_surplus_flour_preserves_working_capital_on_gpu() -> Result<()> {
     initial.set(Field::Demand, mill, 20);
     initial.set(Field::FirstInputCost, mill, 80);
     initial.set(Field::Demand, bakery, 0);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     assert_eq!(state.get(Field::Price, mill), 12);
@@ -297,8 +293,7 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, steel, 19);
     let buyer = scenario.index_of(3).unwrap();
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let unsold = simulation.download()?;
     assert_eq!(unsold.get(Field::Sales, steel), 0);
@@ -330,8 +325,7 @@ fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     initial.day = 29;
     initial.set(Field::LandPlots, 0, 1);
     initial.set(Field::GrainQuote, 0, 15);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let after = simulation.download()?;
     assert_eq!(after.get(Field::Hours, 0), 0);

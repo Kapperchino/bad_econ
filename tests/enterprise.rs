@@ -1,4 +1,4 @@
-use super::fixtures::{Households, ScenarioFixture};
+use super::fixtures::{Households, ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -106,8 +106,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 120;
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     let mut sales = 0;
     let mut saved = 0;
     for _ in 0..150 {

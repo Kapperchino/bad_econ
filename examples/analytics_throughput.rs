@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use bad_econ::{
-    cli::{Trials, canonical, write_pretty},
+    cli::{BenchmarkFile, Trials, canonical},
     simulation::{
         Device,
         analytics::{
@@ -46,14 +46,11 @@ struct SolveReport<'a> {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let device = Device::headless(args.workgroup)?;
-    args.sizes
-        .iter()
-        .try_fold(Vec::new(), |mut reports, &rows| -> Result<_> {
-            reports.push(measure(&device, rows, &args)?);
-            write_pretty(&args.output, &reports)?;
-            Ok(reports)
-        })
-        .map(drop)
+    let mut reports = BenchmarkFile::new(&args.output);
+    for &rows in &args.sizes {
+        reports.record(measure(&device, rows, &args)?)?;
+    }
+    Ok(())
 }
 
 fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json::Value> {

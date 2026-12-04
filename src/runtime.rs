@@ -175,6 +175,7 @@ impl StageTimer {
         }
     }
 
+    #[cfg(feature = "compute")]
     pub fn synced(self, device: &crate::simulation::Device) -> anyhow::Result<Self> {
         match self {
             Self::Running { .. } => device.sync().map(|_| self),

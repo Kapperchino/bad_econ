@@ -173,56 +173,10 @@ enum ButtonRole {
     Plain,
 }
 
-#[derive(Clone, Copy)]
-enum Selection {
-    Selected,
-    Unselected,
-}
-
-#[derive(Clone, Copy)]
-enum Press {
-    Down,
-    Up,
-}
-
-#[derive(Clone, Copy)]
-enum Hover {
-    Over,
-    Away,
-}
-
-impl From<bool> for Selection {
-    fn from(selected: bool) -> Self {
-        match selected {
-            true => Self::Selected,
-            false => Self::Unselected,
-        }
-    }
-}
-
-impl From<bool> for Press {
-    fn from(pressed: bool) -> Self {
-        match pressed {
-            true => Self::Down,
-            false => Self::Up,
-        }
-    }
-}
-
-impl From<bool> for Hover {
-    fn from(hovered: bool) -> Self {
-        match hovered {
-            true => Self::Over,
-            false => Self::Away,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 struct Interaction {
-    selection: Selection,
-    press: Press,
-    hover: Hover,
+    selected: bool,
+    pressed: bool,
+    hovered: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -233,20 +187,19 @@ struct Palette {
 
 impl ButtonRole {
     fn palette(self, interaction: Interaction) -> Palette {
-        let (fill, outline) = match (
-            self,
-            interaction.selection,
-            interaction.press,
-            interaction.hover,
-        ) {
-            (Self::Nav, Selection::Selected, _, _) => (Tone::NavSelected, Tone::NavAccent),
-            (Self::Nav, _, _, Hover::Over) => (Tone::NavHover, Tone::Brass),
-            (Self::Nav, ..) => (Tone::Nav, Tone::Brass),
-            (Self::Primary, _, _, Hover::Over) => (Tone::NavSelected, Tone::NavSelected),
-            (Self::Primary, ..) => (Tone::Primary, Tone::Brass),
-            (Self::Card, _, _, Hover::Over) => (Tone::Panel, Tone::Accent),
-            (_, _, Press::Down, _) | (_, Selection::Selected, _, _) => (Tone::Raised, Tone::Accent),
-            (.., Hover::Over) => (Tone::Canvas, Tone::Accent),
+        let (fill, outline) = match (self, interaction) {
+            (Self::Nav, Interaction { selected: true, .. }) => (Tone::NavSelected, Tone::NavAccent),
+            (Self::Nav, Interaction { hovered: true, .. }) => (Tone::NavHover, Tone::Brass),
+            (Self::Nav, _) => (Tone::Nav, Tone::Brass),
+            (Self::Primary, Interaction { hovered: true, .. }) => {
+                (Tone::NavSelected, Tone::NavSelected)
+            }
+            (Self::Primary, _) => (Tone::Primary, Tone::Brass),
+            (Self::Card, Interaction { hovered: true, .. }) => (Tone::Panel, Tone::Accent),
+            (_, Interaction { selected: true, .. } | Interaction { pressed: true, .. }) => {
+                (Tone::Raised, Tone::Accent)
+            }
+            (_, Interaction { hovered: true, .. }) => (Tone::Canvas, Tone::Accent),
             _ => (Tone::Panel, Tone::Rule),
         };
         Palette { fill, outline }
@@ -853,7 +806,7 @@ fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
                 for series in spec.series().take(2) {
                     legend.spawn(row(4.0)).with_children(|item| {
                         swatch(item, Tone::Series(chart, series.index));
-                        item.spawn(text(series.name.to_string(), 11.0, Tone::Muted));
+                        item.spawn(text(series.to_string(), 11.0, Tone::Muted));
                     });
                 }
                 if spec.series_count() > 2 {
@@ -1129,9 +1082,9 @@ fn style_buttons(
                 _ => false,
             };
             let palette = button.role.palette(Interaction {
-                selection: Selection::from(selected),
-                press: Press::from(button.pressed),
-                hover: Hover::from(button.hovered.get()),
+                selected,
+                pressed: button.pressed,
+                hovered: button.hovered.get(),
             });
             button
                 .background

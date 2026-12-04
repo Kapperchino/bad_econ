@@ -150,49 +150,34 @@ impl Menu {
             Self::Finance => "Credit & obligations",
         }
     }
-    pub fn charts(self) -> &'static [Chart] {
-        match self {
-            Self::Overview => &[
-                Chart::Employment,
-                Chart::Unemployment,
-                Chart::Cash,
-                Chart::Money,
-            ],
-            Self::Market => &[
-                Chart::Prices,
-                Chart::Production,
-                Chart::Consumption,
-                Chart::Inputs,
-                Chart::Inventories,
-                Chart::Transit,
-                Chart::Shortages,
-            ],
-            Self::Industry => &[
-                Chart::Profits,
-                Chart::Accounts,
-                Chart::BusinessTypes,
-                Chart::Industries,
-                Chart::Businesses,
-                Chart::BusinessChanges,
-                Chart::Wages,
-                Chart::Research,
-            ],
-            Self::Population => &[
-                Chart::Occupations,
-                Chart::Population,
-                Chart::Deaths,
-                Chart::Demography,
-                Chart::Housing,
-            ],
-            Self::Finance => &[
-                Chart::Credit,
-                Chart::Debt,
-                Chart::Rent,
-                Chart::Arrears,
-                Chart::Taxes,
-            ],
+}
+
+macro_rules! chart_menus {
+    ($($menu:ident => [$($chart:ident),+]),+ $(,)?) => {
+        impl Menu {
+            pub fn charts(self) -> &'static [Chart] {
+                match self {
+                    $(Self::$menu => &[$(Chart::$chart),+]),+
+                }
+            }
         }
-    }
+
+        impl Chart {
+            const fn menu(self) -> Menu {
+                match self {
+                    $($(Self::$chart)|+ => Menu::$menu),+
+                }
+            }
+        }
+    };
+}
+
+chart_menus! {
+    Overview => [Employment, Unemployment, Cash, Money],
+    Market => [Prices, Production, Consumption, Inputs, Inventories, Transit, Shortages],
+    Industry => [Profits, Accounts, BusinessTypes, Industries, Businesses, BusinessChanges, Wages, Research],
+    Population => [Occupations, Population, Deaths, Demography, Housing],
+    Finance => [Credit, Debt, Rent, Arrears, Taxes],
 }
 
 #[derive(Clone, Copy)]
@@ -246,42 +231,41 @@ impl Deref for Reading<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub enum SeriesName {
-    Text(&'static str),
-    Good(Good),
-    Occupation(Occupation),
-}
-
-impl fmt::Display for SeriesName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Text(text) => formatter.write_str(text),
-            Self::Good(good) => fmt::Display::fmt(good, formatter),
-            Self::Occupation(occupation) => formatter.write_str(occupation.label()),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 enum Measure {
-    Listed(fn(Reading) -> f64),
-    Good(fn(Reading, Good) -> f64, Good),
-    Occupation(fn(Reading, Occupation) -> f64, Occupation),
+    Listed(&'static Line),
+    Good(Good, fn(Reading, Good) -> f64),
+    Occupation(Occupation, fn(Reading, Occupation) -> f64),
 }
 
 #[derive(Clone, Copy)]
 pub struct Series {
     pub index: usize,
-    pub name: SeriesName,
     measure: Measure,
 }
 
 impl Series {
     pub fn value(self, reading: Reading) -> f64 {
         match self.measure {
-            Measure::Listed(value) => value(reading),
-            Measure::Good(value, good) => value(reading, good),
-            Measure::Occupation(value, occupation) => value(reading, occupation),
+            Measure::Listed(line) => (line.value)(reading),
+            Measure::Good(good, value) => value(reading, good),
+            Measure::Occupation(occupation, value) => value(reading, occupation),
+        }
+    }
+
+    pub fn occupation(self) -> Option<Occupation> {
+        match self.measure {
+            Measure::Occupation(occupation, _) => Some(occupation),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Series {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.measure {
+            Measure::Listed(line) => formatter.write_str(line.name),
+            Measure::Good(good, _) => fmt::Display::fmt(&good, formatter),
+            Measure::Occupation(occupation, _) => formatter.write_str(occupation.label()),
         }
     }
 }
@@ -313,23 +297,12 @@ impl Lines {
     }
 
     fn series(&self, index: usize) -> Series {
-        match *self {
-            Self::Listed(lines) => Series {
-                index,
-                name: SeriesName::Text(lines[index].name),
-                measure: Measure::Listed(lines[index].value),
-            },
-            Self::Goods(value) => Series {
-                index,
-                name: SeriesName::Good(Good::ALL[index]),
-                measure: Measure::Good(value, Good::ALL[index]),
-            },
-            Self::Occupations(value) => Series {
-                index,
-                name: SeriesName::Occupation(Occupation::ALL[index]),
-                measure: Measure::Occupation(value, Occupation::ALL[index]),
-            },
-        }
+        let measure = match *self {
+            Self::Listed(lines) => Measure::Listed(&lines[index]),
+            Self::Goods(value) => Measure::Good(Good::ALL[index], value),
+            Self::Occupations(value) => Measure::Occupation(Occupation::ALL[index], value),
+        };
+        Series { index, measure }
     }
 }
 
@@ -356,21 +329,17 @@ impl ChartSpec {
 
 macro_rules! charts {
     ($(ChartSpec { chart: $chart:ident, $($field:ident: $value:expr),+ $(,)? }),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum Chart {
-            $($chart),+
+        enumerated! {
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            pub enum Chart { $($chart),+ }
         }
 
         impl Chart {
-            pub const ALL: [Self; [$(Chart::$chart),+].len()] = [$(Chart::$chart),+];
-
             pub fn spec(self) -> &'static ChartSpec {
-                match self {
-                    $(Self::$chart => {
-                        static SPEC: ChartSpec = ChartSpec { $($field: $value),+ };
-                        &SPEC
-                    })+
-                }
+                static SPECS: [ChartSpec; Chart::ALL.len()] = [
+                    $(ChartSpec { menu: Chart::$chart.menu(), $($field: $value),+ }),+
+                ];
+                &SPECS[self as usize]
             }
         }
     };
@@ -382,7 +351,6 @@ charts![
         tab: "Employment",
         label: "Labor status",
         unit: "count",
-        menu: Menu::Overview,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -409,7 +377,6 @@ charts![
         tab: "Unemployment",
         label: "Unemployment rate",
         unit: "%",
-        menu: Menu::Overview,
         format: ValueFormat::Quantity,
         scale: Scale::Percent,
         lines: Lines::Listed(&[Line::new("No paid work", |r| r
@@ -424,7 +391,6 @@ charts![
         tab: "Cash brackets",
         label: "Liquid cash distribution",
         unit: "count",
-        menu: Menu::Overview,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -444,7 +410,6 @@ charts![
         tab: "Money",
         label: "Spendable cash by sector",
         unit: "cash",
-        menu: Menu::Overview,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -464,7 +429,6 @@ charts![
         tab: "Prices",
         label: "Mean asking prices",
         unit: "cash / tick",
-        menu: Menu::Market,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| quote_mean(r.markets[slot(good)].prices)),
@@ -475,7 +439,6 @@ charts![
         tab: "Production",
         label: "Goods produced per day",
         unit: "ticks / day",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.change(|s| s.produced[slot(good)])),
@@ -486,7 +449,6 @@ charts![
         tab: "Consumption",
         label: "Final consumption per day",
         unit: "ticks / day",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.change(|s| s.consumption[slot(good)])),
@@ -497,7 +459,6 @@ charts![
         tab: "Inputs",
         label: "Goods used as inputs per day",
         unit: "ticks / day",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.change(|s| s.used[slot(good)])),
@@ -508,7 +469,6 @@ charts![
         tab: "Stocks",
         label: "Available stocks by good",
         unit: "ticks",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.inventories[slot(good)] as f64),
@@ -519,7 +479,6 @@ charts![
         tab: "Deliveries",
         label: "Goods in transit",
         unit: "ticks",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.transit[slot(good)] as f64),
@@ -530,7 +489,6 @@ charts![
         tab: "Food shortage",
         label: "Unmet daily bread need",
         unit: "bread ticks / day",
-        menu: Menu::Market,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[Line::new("Unmet bread", |r| r.shortages as f64)]),
@@ -541,7 +499,6 @@ charts![
         tab: "Profits",
         label: "Business cash profit by industry",
         unit: "cash / day",
-        menu: Menu::Industry,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.daily(r.economy.accounts[slot(good)].profit() as f64)),
@@ -552,7 +509,6 @@ charts![
         tab: "Accounts",
         label: "Business receipts, outlays and profit",
         unit: "cash / day",
-        menu: Menu::Industry,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -585,7 +541,6 @@ charts![
         tab: "Types",
         label: "Open businesses by type",
         unit: "business sites",
-        menu: Menu::Industry,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -601,7 +556,6 @@ charts![
         tab: "Industries",
         label: "Open business sites by industry",
         unit: "business sites",
-        menu: Menu::Industry,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| r.economy.active_by_good[slot(good)] as f64),
@@ -612,7 +566,6 @@ charts![
         tab: "Lifecycle",
         label: "Business lifecycle",
         unit: "business sites",
-        menu: Menu::Industry,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -628,7 +581,6 @@ charts![
         tab: "Entry / exit",
         label: "Business entries and closures per day",
         unit: "sites / day",
-        menu: Menu::Industry,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -642,7 +594,6 @@ charts![
         tab: "Wages",
         label: "Mean offered wages",
         unit: "cash / minute",
-        menu: Menu::Industry,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Goods(|r, good| quote_mean(r.markets[slot(good)].wages)),
@@ -653,7 +604,6 @@ charts![
         tab: "Occupations",
         label: "Population by occupation",
         unit: "%",
-        menu: Menu::Population,
         format: ValueFormat::Quantity,
         scale: Scale::Percent,
         lines: Lines::Occupations(|r, occupation| match r.population.living {
@@ -669,7 +619,6 @@ charts![
         tab: "Population",
         label: "Living population",
         unit: "people",
-        menu: Menu::Population,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -687,7 +636,6 @@ charts![
         tab: "Births / deaths",
         label: "Daily demographic change",
         unit: "people / day",
-        menu: Menu::Population,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -705,7 +653,6 @@ charts![
         tab: "Death causes",
         label: "Deaths by cause",
         unit: "people",
-        menu: Menu::Population,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -721,7 +668,6 @@ charts![
         tab: "Housing",
         label: "Accounts with insufficient housing",
         unit: "accounts",
-        menu: Menu::Population,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(
@@ -734,7 +680,6 @@ charts![
         tab: "Loans",
         label: "Active and overdue loans",
         unit: "loans",
-        menu: Menu::Finance,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -748,7 +693,6 @@ charts![
         tab: "Debt",
         label: "Outstanding credit obligations",
         unit: "cash",
-        menu: Menu::Finance,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -762,7 +706,6 @@ charts![
         tab: "Rent",
         label: "Daily rent payments",
         unit: "cash / day",
-        menu: Menu::Finance,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[Line::new("Rent paid", |r| r.change(|s| s.rent_collected))]),
@@ -773,7 +716,6 @@ charts![
         tab: "Arrears",
         label: "Unpaid rent and payroll reserves",
         unit: "cash",
-        menu: Menu::Finance,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -787,7 +729,6 @@ charts![
         tab: "Taxes",
         label: "Daily tax and employee charges",
         unit: "cash / day",
-        menu: Menu::Finance,
         format: ValueFormat::Money,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -801,7 +742,6 @@ charts![
         tab: "Research",
         label: "Research and industrial action",
         unit: "count",
-        menu: Menu::Industry,
         format: ValueFormat::Quantity,
         scale: Scale::Observed,
         lines: Lines::Listed(&[
@@ -818,11 +758,7 @@ impl Chart {
         format!("{self:?}").to_lowercase()
     }
     pub fn next(self) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|&chart| chart == self)
-            .unwrap_or(0);
-        Self::ALL[(index + 1) % Self::ALL.len()]
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 }
 
@@ -1103,8 +1039,5 @@ mod tests {
             values(Chart::Employment, &snapshot, None),
             vec![4.0, 6.0, 3.0, 5.0, 2.0]
         );
-        for chart in Chart::ALL {
-            assert!(chart.spec().menu.charts().contains(&chart));
-        }
     }
 }

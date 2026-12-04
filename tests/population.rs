@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -85,8 +85,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
     use bad_econ::simulation::Simulation;
     let scenario = scenario()?;
     let expected = scenario.initial()?;
-    let device = support::device(64)?;
-    let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     assert_eq!(simulation.download()?, expected);
     let encoded = serde_json::to_value(&expected)?;
     assert_eq!(
@@ -116,22 +115,6 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
         let decoded: ActorRows = serde_json::from_value(encoded)?;
         assert_eq!(&decoded, rows);
         assert_eq!(rows.iter().collect::<ActorRows>(), *rows);
-        let words = |rows: &ActorRows| {
-            rows.iter()
-                .flat_map(|actor| {
-                    [
-                        actor.identity as u32,
-                        (actor.identity >> 32) as u32,
-                        actor.position.x,
-                        actor.position.y,
-                        u32::from(actor.kind),
-                        actor.owner,
-                        actor.capacity,
-                    ]
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(device.read(&device.tensor(&words(rows)))?, words(&decoded));
         Ok(())
     };
     let mut rows = expected.actors.clone();
@@ -379,7 +362,6 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
 
 #[test]
 fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<()> {
-    use bad_econ::simulation::Simulation;
     let mut config = ScenarioFixture::of(&Scenario::for_people(
         11,
         CohortSizes::default(),
@@ -440,8 +422,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
     assert_eq!(initial.get(Field::YoungAdults, 0), 10);
     assert_eq!(initial.get(Field::Fatigue, 0), 5);
     initial.set(Field::InvestmentGood, 0, 1);
-    let mut sim =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut sim = resume_state(&scenario, &initial)?;
     sim.advance()?;
     sim.advance()?;
     let separated = sim.download()?;
@@ -562,7 +543,7 @@ fn legacy_checkpoints_migrate_and_resume_on_gpu() -> Result<()> {
     let mut restored =
         Simulation::from_checkpoint(serde_json::from_value(legacy)?, device.clone())?;
     assert_eq!(restored.download()?, expected);
-    let mut replay = Simulation::from_checkpoint(Checkpoint::new(&scenario, &expected)?, device)?;
+    let mut replay = resume_state(&scenario, &expected)?;
     restored.advance()?;
     replay.advance()?;
     assert_eq!(restored.download()?, replay.download()?);

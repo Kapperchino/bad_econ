@@ -1,4 +1,4 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::{ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -130,10 +130,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         let mut initial = scenario.initial()?;
         initial.set(Field::OccupiedPlots, landlord, 3);
         initial.set(Field::MaintenanceDays, landlord, starting_days);
-        let mut simulation = Simulation::from_checkpoint(
-            Checkpoint::new(&scenario, &initial)?,
-            support::device(64)?,
-        )?;
+        let mut simulation = resume_state(&scenario, &initial)?;
         for _ in 0..2 {
             simulation.advance()?;
         }
@@ -182,8 +179,7 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     let mut initial = scenario.initial()?;
     initial.set(Field::OccupiedPlots, landlord, 3);
     initial.set(Field::MaintenanceDays, landlord, 0);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     for completed in 1..=3 {
         simulation.advance()?;
         let state = simulation.download()?;

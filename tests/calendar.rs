@@ -1,5 +1,4 @@
-use super::fixtures::ScenarioFixture;
-use super::support;
+use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::Result;
 use bad_econ::{
     domain::{
@@ -8,7 +7,6 @@ use bad_econ::{
         enterprise::HouseholdProduction,
     },
     runtime::SimulationCommand,
-    simulation::Simulation,
 };
 
 #[test]
@@ -67,8 +65,7 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
         ObservationSnapshot::from_state(&scenario, &state)?.weather,
         scenario.weather(364)
     );
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     assert_eq!(simulation.snapshot.weather, scenario.weather(364));
     assert_eq!(
         simulation.snapshot.weather.harvest,

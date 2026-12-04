@@ -1,4 +1,4 @@
-use super::fixtures::{Households, ScenarioFixture};
+use super::fixtures::{Households, ScenarioFixture, resume_state};
 use super::support;
 
 use anyhow::Result;
@@ -262,8 +262,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     for i in 80..87 {
         initial.set(Field::Demand, i, 100_000);
     }
-    let mut sim =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+    let mut sim = resume_state(&scenario, &initial)?;
     sim.advance()?;
     let opening_week = sim.download()?;
     assert_eq!(opening_week.get(Field::ActiveMethod, 86), 0);

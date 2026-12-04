@@ -4,7 +4,7 @@ use super::{
         self, GraphCache, GraphPanel, GraphRenderer, HoverDot, LineHit, LineObservation, LineRun,
         PLOT_MARGIN,
     },
-    model::{ChartRange, Menu, Period, Reading, SeriesName, SeriesSelection, ValueFormat},
+    model::{ChartRange, Menu, Period, Reading, SeriesSelection, ValueFormat},
     reveal,
     theme::{Theme, Tone},
     ui::{
@@ -261,7 +261,7 @@ fn draw_legend(
                     ui::series_button(
                         legend,
                         series.index,
-                        &series.name.to_string(),
+                        &series.to_string(),
                         Tone::Series(dashboard.chart, series.index),
                     );
                 }
@@ -1010,7 +1010,7 @@ fn tooltip_content(tooltip: &mut ChildSpawnerCommands, observation: LineObservat
     let name = spec
         .series()
         .nth(line.series)
-        .map_or_else(|| spec.label.to_string(), |series| series.name.to_string());
+        .map_or_else(|| spec.label.to_string(), |series| series.to_string());
     let run = match line.run {
         LineRun::Current => "",
         LineRun::Reference => " · Reference",
@@ -1065,8 +1065,8 @@ fn readout_text(display: &Display, version: ReadoutVersion) -> String {
                                 exact_value(prior, spec.format)
                             )
                         });
-                    let people = match series.name {
-                        SeriesName::Occupation(occupation) => format!(
+                    let people = match series.occupation() {
+                        Some(occupation) => format!(
                             " ({} people)",
                             snapshot.population.occupations[occupation as usize]
                         ),
@@ -1074,7 +1074,7 @@ fn readout_text(display: &Display, version: ReadoutVersion) -> String {
                     };
                     format!(
                         "{}  {}{people}{comparison}",
-                        series.name,
+                        series,
                         exact_value(value, spec.format)
                     )
                 })

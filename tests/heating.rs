@@ -1,4 +1,4 @@
-use super::fixtures::{Households, ScenarioFixture};
+use super::fixtures::{Households, ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
@@ -141,8 +141,7 @@ fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()
         initial.set(Field::Job, worker, store as u64 + 1);
         initial.set(Field::JobDaysRemaining, worker, 5);
     }
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     assert_eq!(state.get(Field::Transit, 0), 0);

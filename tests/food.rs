@@ -1,4 +1,4 @@
-use super::fixtures::{Households, ScenarioFixture};
+use super::fixtures::{Households, ScenarioFixture, resume_state};
 use super::support;
 use anyhow::Result;
 use bad_econ::domain::PerMille;
@@ -119,7 +119,6 @@ fn salary_tiers_consume_one_two_or_ten_daily_bread_units_on_gpu() -> Result<()> 
 
 #[test]
 fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()> {
-    let device = support::device(64)?;
     for economy in [Economy::Agrarian, Economy::Industrial] {
         let mut config = diet_config()?;
         config.economy = economy;
@@ -153,8 +152,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         initial.set(Field::JobDaysRemaining, 1, 5);
         initial.set(Field::Job, 2, store as u64 + 1);
         initial.set(Field::JobDaysRemaining, 2, 5);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &initial)?;
         simulation.advance()?;
         let milled = simulation.download()?;
         let count = milled.actors.len();
@@ -190,7 +188,6 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
 #[test]
 fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_on_gpu()
 -> Result<()> {
-    let device = support::device(64)?;
     for economy in [Economy::Agrarian, Economy::Industrial] {
         let mut config = diet_config()?;
         config.economy = economy;
@@ -217,8 +214,7 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         let store = scenario.index_of(6).unwrap();
         initial.set(Field::Job, 2, store as u64 + 1);
         initial.set(Field::JobDaysRemaining, 2, 5);
-        let mut simulation =
-            Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
+        let mut simulation = resume_state(&scenario, &initial)?;
         simulation.advance()?;
         let ordered = simulation.download()?;
         let count = ordered.actors.len();
@@ -270,8 +266,7 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
     initial.day = 168;
     initial.set(Field::LandPlots, 0, 1);
     initial.set(Field::LandPlots, 1, 1);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let state = simulation.download()?;
     assert!(state.get(Field::FoodNeed, 0) > state.get(Field::NutritionNeed, 0));

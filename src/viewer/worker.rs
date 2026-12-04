@@ -246,18 +246,12 @@ fn publish(
             display.identities = observation.identities;
             display.companies = observation.companies;
             display.revisions.observation.advance();
+            display.snapshot = crate::domain::ObservationSnapshot {
+                firms: display.firms.len() as u64,
+                ..simulation.snapshot.clone()
+            };
+            display.history.push_back(display.snapshot.clone());
         }
-        let snapshot = crate::domain::ObservationSnapshot {
-            firms: display.firms.len() as u64,
-            ..simulation.snapshot.clone()
-        };
-        match display.history.back().map(|s| s.day) {
-            Some(day) if day == simulation.snapshot.day => (),
-            _ => {
-                display.history.push_back(snapshot.clone());
-            }
-        }
-        display.snapshot = snapshot;
         display.status = DisplayState::Active(simulation.status.clone());
         display.seed = simulation.scenario.config().seed;
         display.error = None;
