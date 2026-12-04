@@ -234,7 +234,7 @@ impl SearchProbe {
             _ => day,
         };
         parameters.settlement_rotation = day;
-        let mut spatial = simulation.device.read(&simulation.spatial)?;
+        let mut spatial = simulation.device.read(&simulation.economy.spatial)?;
         let prices = 3 * (2 + state.actors.len());
         let query = prices + state.actors.len().div_ceil(DISCOVERY_BLOCK as usize) + 1;
         spatial[..query].fill(0);
@@ -248,7 +248,9 @@ impl SearchProbe {
             spatial[query..query + state.actors.len()]
                 .copy_from_slice(&(0..state.actors.len() as u32).rev().collect::<Vec<_>>());
         }
-        simulation.device.write(&simulation.spatial, &spatial);
+        simulation
+            .device
+            .write(&simulation.economy.spatial, &spatial);
         Ok(Self {
             simulation,
             state,
@@ -299,13 +301,13 @@ impl SearchProbe {
             _ => ScanMode::new(device),
         };
         device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&self.state.values)),
         );
-        let mut control = vec![0; simulation.control.meta.num_elements()];
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         control[MINIMUM_QUOTE_WORD] = u32::MAX;
         control[SEARCHES_WORD] = 1;
-        device.write(&simulation.control, &control);
+        device.write(&simulation.economy.control, &control);
         device.write(
             &simulation.market.work.proposals,
             &vec![NO_ACTOR; count * ProposalLayout::WORDS],
@@ -321,9 +323,9 @@ impl SearchProbe {
         }
         let coverage = match parameters.market {
             MarketFlag::Input(_) if parameters.good == Good::Grain as u32 => {
-                simulation.config.coverage + simulation.config.ring
+                simulation.economy.config.coverage + simulation.economy.config.ring
             }
-            _ => 2 * simulation.config.coverage,
+            _ => 2 * simulation.economy.config.coverage,
         };
         let wanted = match parameters.market {
             MarketFlag::Input(InputMarket::Grain)
@@ -357,18 +359,18 @@ impl SearchProbe {
                 device,
                 count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup as usize,
                 SearchInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     searches: simulation.market.searches.requests.buffer_arg(),
                     successes: simulation.market.searches.successes.buffer_arg(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
-                    program: SearchStage::Index.program(&simulation.config),
+                    program: SearchStage::Index.program(&simulation.economy.config),
                 },
             );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
@@ -383,18 +385,18 @@ impl SearchProbe {
                         device,
                         invocations,
                         SearchInputLaunch {
-                            state: simulation.state.buffer_arg(),
-                            actors: simulation.actors.buffer_arg(),
-                            config: simulation.config.launch(),
-                            spatial: simulation.spatial.buffer_arg(),
+                            state: simulation.economy.state.buffer_arg(),
+                            actors: simulation.economy.actors.buffer_arg(),
+                            config: simulation.economy.config.launch(),
+                            spatial: simulation.economy.spatial.buffer_arg(),
                             proposals: simulation.market.work.proposals.buffer_arg(),
                             searches: simulation.market.searches.requests.buffer_arg(),
                             successes: simulation.market.searches.successes.buffer_arg(),
                             scratch: simulation.market.work.scratch.buffer_arg(),
-                            control: simulation.control.buffer_arg(),
+                            control: simulation.economy.control.buffer_arg(),
                             parameters: parameters.launch(),
                             status_reset: StatusReset::Full,
-                            program: stage.program(&simulation.config),
+                            program: stage.program(&simulation.economy.config),
                         },
                     );
                 }
@@ -405,18 +407,18 @@ impl SearchProbe {
                 device,
                 LaunchShape::elements(device, count),
                 SearchInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     searches: simulation.market.searches.requests.buffer_arg(),
                     successes: simulation.market.searches.successes.buffer_arg(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
-                    program: SearchStage::GrainFirms.program(&simulation.config),
+                    program: SearchStage::GrainFirms.program(&simulation.economy.config),
                 },
             );
         }
@@ -433,13 +435,13 @@ impl SearchProbe {
             SearchExecution::Serial => EconomySystem::launch_single(
                 device,
                 EconomyInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     bundles: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     stage: EconomyStage::Propose,
                 },
@@ -456,18 +458,18 @@ impl SearchProbe {
                     CubeDim::new_1d(workgroup),
                 ),
                 SearchInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.commercial_launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.commercial_launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     searches: simulation.market.searches.requests.buffer_arg(),
                     successes: simulation.market.searches.successes.buffer_arg(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: StatusReset::Full,
-                    program: stage.program(&simulation.config),
+                    program: stage.program(&simulation.economy.config),
                 },
             ),
         }
@@ -480,8 +482,8 @@ impl SearchProbe {
         }
         Ok(SearchOutcome {
             proposal,
-            state: device.read(&simulation.state)?,
-            faults: device.read(&simulation.control)?
+            state: device.read(&simulation.economy.state)?,
+            faults: device.read(&simulation.economy.control)?
                 [crate::simulation::storage::flags::FAULT_WORD],
         })
     }
@@ -499,7 +501,7 @@ impl SearchProbe {
     pub(super) fn clear_preparation(&self) {
         let simulation = &self.simulation;
         for buffer in [
-            &simulation.control,
+            &simulation.economy.control,
             &simulation.market.searches.requests,
             &simulation.market.searches.successes,
         ] {
@@ -522,7 +524,7 @@ impl SearchProbe {
         let device = &simulation.device;
         let count = self.state.actors.len();
         device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&self.state.values)),
         );
         initialization.launch(simulation.market_buffers(), &self.parameters);
@@ -538,27 +540,27 @@ impl SearchProbe {
             device,
             LaunchShape::dispatched(device, dispatch),
             SearchInputLaunch {
-                state: simulation.state.buffer_arg(),
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.launch(),
-                spatial: simulation.spatial.buffer_arg(),
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
+                spatial: simulation.economy.spatial.buffer_arg(),
                 proposals: simulation.market.work.proposals.buffer_arg(),
                 searches: simulation.market.searches.requests.buffer_arg(),
                 successes: simulation.market.searches.successes.buffer_arg(),
                 scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.control.buffer_arg(),
+                control: simulation.economy.control.buffer_arg(),
                 parameters: self.parameters.launch(),
                 status_reset: StatusReset::Active,
-                program: stage.program(&simulation.config),
+                program: stage.program(&simulation.economy.config),
             },
         );
         orders::prepare_dispatch(
             device,
-            &simulation.control,
+            &simulation.economy.control,
             &simulation.market.searches.dispatches,
             count,
         );
-        let control = device.read(&simulation.control)?;
+        let control = device.read(&simulation.economy.control)?;
         let requests = device.read(&simulation.market.searches.requests)?;
         let mut queue = requests[..control[SEARCHES_WORD] as usize].to_vec();
         queue.sort_unstable();

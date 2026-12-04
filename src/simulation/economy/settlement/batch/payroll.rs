@@ -186,9 +186,9 @@ mod tests {
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         for payroll in [Feature::Disabled, Feature::Enabled] {
             for simulation in [&mut actual, &mut expected] {
-                simulation.config.payroll = payroll;
-                simulation.config.tax_base_rate = 100;
-                simulation.config.employee_charge = 50;
+                simulation.economy.config.payroll = payroll;
+                simulation.economy.config.tax_base_rate = 100;
+                simulation.economy.config.employee_charge = 50;
             }
             for (case_index, case) in cases.iter().enumerate() {
                 let mut state = initial.clone();
@@ -209,17 +209,17 @@ mod tests {
                     scratch[count + actor] = actor as u32;
                 }
                 scratch[6 * count] = case.amounts.len() as u32;
-                let mut control = vec![0; actual.control.meta.num_elements()];
+                let mut control = vec![0; actual.economy.control.meta.num_elements()];
                 control[CONSTRUCTED_EVENTS_WORD] = case.amounts.len() as u32;
                 control[RANGE_SLOTS_WORD] = 1;
                 for simulation in [&actual, &expected] {
                     device.write(
-                        &simulation.state,
+                        &simulation.economy.state,
                         bytemuck::cast_slice(&encode(&state.values)),
                     );
                     device.write(&simulation.market.work.proposals, &proposals);
                     device.write(&simulation.market.work.scratch, &scratch);
-                    device.write(&simulation.control, &control);
+                    device.write(&simulation.economy.control, &control);
                 }
                 let parameters =
                     actual.parameters(Phase::WorkPayment, Market::Payroll, 0, count)?;
@@ -227,13 +227,13 @@ mod tests {
                     &device,
                     LaunchShape::new(device.count(1), CubeDim::new_1d(workgroup)),
                     EconomyInputLaunch {
-                        state: expected.state.buffer_arg(),
-                        actors: expected.actors.buffer_arg(),
-                        config: expected.config.launch(),
-                        spatial: expected.spatial.buffer_arg(),
+                        state: expected.economy.state.buffer_arg(),
+                        actors: expected.economy.actors.buffer_arg(),
+                        config: expected.economy.config.launch(),
+                        spatial: expected.economy.spatial.buffer_arg(),
                         proposals: expected.market.work.proposals.buffer_arg(),
                         bundles: expected.market.work.scratch.buffer_arg(),
-                        control: expected.control.buffer_arg(),
+                        control: expected.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         stage: EconomyStage::GroupExecute,
                     },
@@ -242,23 +242,23 @@ mod tests {
                     &device,
                     LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                     PayrollInputLaunch {
-                        state: actual.state.buffer_arg(),
-                        actors: actual.actors.buffer_arg(),
-                        config: actual.config.launch(),
+                        state: actual.economy.state.buffer_arg(),
+                        actors: actual.economy.actors.buffer_arg(),
+                        config: actual.economy.config.launch(),
                         proposals: actual.market.work.proposals.buffer_arg(),
                         scratch: actual.market.work.scratch.buffer_arg(),
-                        control: actual.control.buffer_arg(),
+                        control: actual.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                     },
                 );
                 for (name, actual, expected) in [
-                    ("state", &actual.state, &expected.state),
+                    ("state", &actual.economy.state, &expected.economy.state),
                     (
                         "statuses",
                         &actual.market.work.scratch,
                         &expected.market.work.scratch,
                     ),
-                    ("faults", &actual.control, &expected.control),
+                    ("faults", &actual.economy.control, &expected.economy.control),
                 ] {
                     let actual = device.read(actual)?;
                     let expected = device.read(expected)?;

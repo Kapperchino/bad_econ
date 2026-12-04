@@ -76,7 +76,7 @@ struct EmptyPreparationBuffers {
 impl EmptyPreparationBuffers {
     fn new(simulation: &Simulation, count: usize) -> Self {
         let device = &simulation.device;
-        let capacity = simulation.config.actors as usize;
+        let capacity = simulation.economy.config.actors as usize;
         let mut spatial = vec![0; count + 2];
         spatial[1] = count as u32;
         for member in 0..count {
@@ -98,7 +98,7 @@ impl EmptyPreparationBuffers {
         mode: ScanMode,
     ) -> Result<EmptyPreparationState> {
         let device = &simulation.device;
-        let capacity = simulation.config.actors as usize;
+        let capacity = simulation.economy.config.actors as usize;
         let mut scratch = vec![u32::MAX; self.scratch.meta.num_elements()];
         for member in 0..self.count {
             scratch[4 * member] = match member % 7 {
@@ -128,8 +128,8 @@ impl EmptyPreparationBuffers {
             device,
             invocations,
             EmptyPreparationInputLaunch {
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.launch(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
                 spatial: self.spatial.buffer_arg(),
                 scratch: self.scratch.buffer_arg(),
                 searches: self.searches.buffer_arg(),
@@ -150,14 +150,15 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
     for workgroup in [32, 64, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
         simulation.railways(railway::RailStage::Access);
-        simulation.config.spatial_side = 1;
+        simulation.economy.config.spatial_side = 1;
         for capacity in [1024, 8192] {
-            simulation.config.actors = capacity;
+            simulation.economy.config.actors = capacity;
             for availability in [
                 railway::RouteAvailability::Available,
                 railway::RouteAvailability::Dormant,
             ] {
                 simulation
+                    .economy
                     .config
                     .railway
                     .replace_route_availability(availability);
@@ -194,7 +195,7 @@ fn bitonic_empty_sort_matches_scalar_morton_ties_and_original_stocked_order_on_g
     let scenario = Scenario::industrial(8192, 42, Experiment::Transport)?;
     for workgroup in [32, 64, 128, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-        simulation.config.spatial_side = 1;
+        simulation.economy.config.spatial_side = 1;
         for keys in [EmptyKeys::Ties, EmptyKeys::Mixed] {
             for count in [
                 0, 1, 7, 8, 31, 32, 33, 257, 957, 1023, 1024, 1025, 2047, 2048, 2049,
@@ -214,7 +215,7 @@ fn bitonic_empty_sort_matches_scalar_morton_ties_and_original_stocked_order_on_g
                         "workgroup {workgroup}, count {count}, {keys:?}, {mode:?}"
                     );
                     if count > 0 && count <= empty::LIMIT as usize {
-                        let capacity = simulation.config.actors as usize;
+                        let capacity = simulation.economy.config.actors as usize;
                         let expected = (0..count)
                             .filter(|member| member % 4 & 1 != 0)
                             .map(|member| member as u32)
@@ -238,8 +239,11 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
         let mut probe =
             SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Consumer(good), 193)?;
         let count = probe.state.actors.len();
-        let map = probe.simulation.config.map_size;
-        let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+        let map = probe.simulation.economy.config.map_size;
+        let mut actors = probe
+            .simulation
+            .device
+            .read(&probe.simulation.economy.actors)?;
         for actor in 0..count {
             let mut record = probe.state.actors.at(actor);
             record.position = Position {
@@ -254,9 +258,9 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
         probe
             .simulation
             .device
-            .write(&probe.simulation.actors, &actors);
+            .write(&probe.simulation.economy.actors, &actors);
         for radius in [map, map.div_ceil(4)] {
-            probe.simulation.config.search_radius = radius;
+            probe.simulation.economy.config.search_radius = radius;
             for rotation in [0, 31, 192] {
                 probe.parameters.settlement_rotation = rotation;
                 let expected = probe.outcome(SearchExecution::Serial)?;
@@ -288,11 +292,14 @@ fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result
         let mut probe =
             SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(good), 511)?;
         let count = probe.state.actors.len();
-        let map = probe.simulation.config.map_size;
+        let map = probe.simulation.economy.config.map_size;
         let radius = map.div_ceil(3);
         let side = map.div_ceil(radius);
         let cells = (side * side) as usize;
-        let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+        let mut actors = probe
+            .simulation
+            .device
+            .read(&probe.simulation.economy.actors)?;
         for actor in 0..count {
             let mut record = probe.state.actors.at(actor);
             record.position = match actor {
@@ -313,9 +320,9 @@ fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result
         probe
             .simulation
             .device
-            .write(&probe.simulation.actors, &actors);
-        probe.simulation.config.search_radius = radius;
-        probe.simulation.config.spatial_side = side;
+            .write(&probe.simulation.economy.actors, &actors);
+        probe.simulation.economy.config.search_radius = radius;
+        probe.simulation.economy.config.spatial_side = side;
         for active in [0usize, 1, 511] {
             let mut members = (1..=active).collect::<Vec<_>>();
             let cell = |actor| {
@@ -336,7 +343,7 @@ fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result
             let query = 3 * segment + count.div_ceil(DISCOVERY_BLOCK as usize) + 1;
             spatial[query..query + count]
                 .copy_from_slice(&(0..count as u32).rev().collect::<Vec<_>>());
-            probe.simulation.spatial = probe.simulation.device.tensor(&spatial);
+            probe.simulation.economy.spatial = probe.simulation.device.tensor(&spatial);
             for rotation in [0, 31, 128, 510, 1024] {
                 probe.parameters.settlement_rotation = rotation;
                 let expected = probe.outcome(SearchExecution::Serial)?;
@@ -424,11 +431,14 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
             )?;
             let count = probe.state.actors.len();
             let last_word = (suppliers - 1) / 32;
-            let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+            let mut actors = probe
+                .simulation
+                .device
+                .read(&probe.simulation.economy.actors)?;
             for actor in 0..count {
                 let x = match (ties, actor) {
                     (_, 0) => 0,
-                    (Ties::Empty, _) => probe.simulation.config.map_size - 1,
+                    (Ties::Empty, _) => probe.simulation.economy.config.map_size - 1,
                     _ => 0,
                 };
                 let mut record = probe.state.actors.at(actor);
@@ -454,11 +464,11 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
                 };
                 probe.state.set(Field::Price, actor, price);
             }
-            probe.simulation.config.search_radius = 1;
+            probe.simulation.economy.config.search_radius = 1;
             probe
                 .simulation
                 .device
-                .write(&probe.simulation.actors, &actors);
+                .write(&probe.simulation.economy.actors, &actors);
             let cases = [5000, 5000, 10_000, 5000]
                 .into_iter()
                 .flat_map(|cash| {
@@ -544,13 +554,16 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
     let mut probe =
         SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(Good::Linen), 511)?;
     let count = probe.state.actors.len();
-    let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+    let mut actors = probe
+        .simulation
+        .device
+        .read(&probe.simulation.economy.actors)?;
     for actor in 0..count {
         let mut record = probe.state.actors.at(actor);
         record.position = match actor {
             510 => Position {
-                x: probe.simulation.config.map_size - 1,
-                y: probe.simulation.config.map_size - 1,
+                x: probe.simulation.economy.config.map_size - 1,
+                y: probe.simulation.economy.config.map_size - 1,
             },
             _ => Position { x: 0, y: 0 },
         };
@@ -569,7 +582,7 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
     probe
         .simulation
         .device
-        .write(&probe.simulation.actors, &actors);
+        .write(&probe.simulation.economy.actors, &actors);
     let mut expected = Vec::new();
     for stocks in &cases {
         probe.state.set(Field::Linen, 510, stocks.distant);
@@ -603,8 +616,11 @@ fn compacted_stocked_suppliers_preserve_original_rotation_order_on_gpu() -> Resu
         SearchProbe::with_suppliers(SupplyCase::Sparse, 0, Market::Consumer(Good::Coal), 511)?;
     let stocked = [1usize, 2, 32, 33, 65, 129, 130, 257, 383, 385];
     let count = probe.state.actors.len();
-    let map = probe.simulation.config.map_size;
-    let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+    let map = probe.simulation.economy.config.map_size;
+    let mut actors = probe
+        .simulation
+        .device
+        .read(&probe.simulation.economy.actors)?;
     for actor in 1..count {
         let available = match stocked.binary_search(&actor) {
             Ok(_) => 100,
@@ -626,7 +642,7 @@ fn compacted_stocked_suppliers_preserve_original_rotation_order_on_gpu() -> Resu
     probe
         .simulation
         .device
-        .write(&probe.simulation.actors, &actors);
+        .write(&probe.simulation.economy.actors, &actors);
     for cash in [3, 5000] {
         probe.state.set(Field::Cash, 0, cash);
         for rotation in [0, 31, 128, 257, 384, 1024] {

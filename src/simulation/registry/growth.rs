@@ -4,7 +4,7 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
-        Device, DeviceEconomy, Runtimes, Simulation, economy,
+        Device, DeviceEconomy, EconomyTensors, Runtimes, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
         reporting::observation::ObservationBuffers,
@@ -48,7 +48,7 @@ impl EntryAllocation {
         let device = &simulation.device;
         let scenario = &simulation.scenario;
         let count = actors.len();
-        let previous_stride = simulation.config.state_stride as usize;
+        let previous_stride = simulation.economy.config.state_stride as usize;
         let actor_bytes = count as u64 * 192;
         let state_bytes = |stride| {
             let words = stride * scenario.fields() * TICK_WORDS;
@@ -94,7 +94,7 @@ impl Simulation {
             &self.device,
             &self.scenario,
             &self.metadata,
-            &self.state,
+            &self.economy.state,
             entries,
             &mut plan,
             next_identity,
@@ -104,7 +104,12 @@ impl Simulation {
         let count = batch.metadata.actors.len();
         let allocation = EntryAllocation::new(self, &batch.metadata.actors)?;
         let stride = allocation.stride.rows();
-        let state = batch.grow(&self.device, &self.state, self.scenario.fields(), stride);
+        let state = batch.grow(
+            &self.device,
+            &self.economy.state,
+            self.scenario.fields(),
+            stride,
+        );
         checkpoint("GrowState");
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
@@ -137,7 +142,7 @@ impl Simulation {
         let (mut config, runtimes) = std::thread::scope(|scope| {
             let runtimes =
                 scope.spawn(|| RegistryRuntimes::new(&self.device, &self.scenario, &metadata));
-            let config = self.config.updated_for_registry(
+            let config = self.economy.config.updated_for_registry(
                 &self.device,
                 &self.scenario,
                 &self.metadata.actors,
@@ -164,7 +169,7 @@ impl Simulation {
             .iter()
             .map(|actor| ActorLayout::new(&actor, &self.scenario))
             .collect::<ActorMetadataRows>();
-        let previous_actors = registry::extend_actors(&self.device, &self.actors, &rows);
+        let previous_actors = registry::extend_actors(&self.device, &self.economy.actors, &rows);
         let enterprise_requests =
             registry::records::upload_requests(&self.device, &entries.transitions, count);
         let actors = plan.patch_actors(
@@ -180,7 +185,7 @@ impl Simulation {
             _ => registry::spatial::extend(
                 &self.device,
                 &self.scenario,
-                &self.spatial,
+                &self.economy.spatial,
                 &actors,
                 &additions,
             ),
@@ -220,24 +225,26 @@ impl Simulation {
             timings: self.timings.clone(),
             metadata,
             clock: self.clock,
-            state,
+            modes: self
+                .modes
+                .after_registry_growth(self.device.capabilities.backend),
+            economy: EconomyTensors {
+                state,
+                actors,
+                config,
+                spatial,
+                control: self.economy.control.clone(),
+            },
+            market,
+            observation: ObservationBuffers {
+                summary: self.observation.summary.clone(),
+                audit,
+            },
             recovery: allocation.stride.recovery(
                 &self.recovery,
                 &self.device,
                 self.scenario.fields(),
             ),
-            actors,
-            config,
-            spatial,
-            market,
-            modes: self
-                .modes
-                .after_registry_growth(self.device.capabilities.backend),
-            control: self.control.clone(),
-            observation: ObservationBuffers {
-                summary: self.observation.summary.clone(),
-                audit,
-            },
             runtimes: Runtimes {
                 demography,
                 research,
@@ -249,7 +256,7 @@ impl Simulation {
             },
         };
         checkpoint("Buffers");
-        next.device.clear_except_fault(&next.control);
+        next.device.clear_except_fault(&next.economy.control);
         apply_records(
             DeviceEconomy {
                 actors: &previous_actors,
@@ -258,15 +265,15 @@ impl Simulation {
             settlement.as_ref(),
             &next.runtimes.enterprise_requests,
             &next.market.work.scratch,
-            &next.control,
+            &next.economy.control,
             next.clock.day as u32,
         );
         checkpoint("Apply");
         let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
         next.runtimes.demography.remap_workers_from(
             &next.device,
-            &next.state,
-            next.config.state_stride,
+            &next.economy.state,
+            next.economy.config.state_stride,
             &self.runtimes.demography,
         );
         next.snapshot = next.observe_with_control(rings)?;

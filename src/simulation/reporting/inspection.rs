@@ -18,7 +18,7 @@ impl Simulation {
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let index = request.row(&self.metadata.actors)?;
         let parameters = self.parameters(Phase::Audit, Market::Labor, index, 1)?;
-        self.economy(
+        self.run_stage(
             EconomyStage::Inspect,
             self.scenario.fields(),
             &parameters,

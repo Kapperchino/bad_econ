@@ -963,7 +963,7 @@ mod tests {
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
             let reference_state = simulation
                 .device
-                .tensor(&simulation.device.read(&simulation.state)?);
+                .tensor(&simulation.device.read(&simulation.economy.state)?);
             fused.before(simulation.gpu(), Phase::Observation, 0)?;
             reference.before(
                 DeviceEconomy {

@@ -1217,9 +1217,9 @@ mod tests {
         let scenario = Scenario::new(config)?;
         for execution in [MarketExecution::Grouped, MarketExecution::Reference] {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            assert_eq!(simulation.config.state_stride % 32, 0);
+            assert_eq!(simulation.economy.config.state_stride % 32, 0);
             assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
-            simulation.config.enable_ring_occupancy(&device);
+            simulation.economy.config.enable_ring_occupancy(&device);
             simulation.modes.market_execution = execution;
             simulation.advance()?;
             let tracked = simulation.observe_rings(RingValidation::Occupied)?;

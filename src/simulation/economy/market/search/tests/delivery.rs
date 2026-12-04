@@ -108,7 +108,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
     }
     let mut simulation = Simulation::new(scenario, device(64)?)?;
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     for stage in [
@@ -119,31 +119,34 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         simulation.railways(stage);
     }
     match case {
-        DeliveryScoreCase::PenaltyWrap => simulation.config.delivery_penalty = u32::MAX,
-        DeliveryScoreCase::AccessWrap => simulation.config.shipment_speed = 1,
-        DeliveryScoreCase::ScaledSpeedWrap => simulation.config.shipment_speed = u32::MAX,
+        DeliveryScoreCase::PenaltyWrap => simulation.economy.config.delivery_penalty = u32::MAX,
+        DeliveryScoreCase::AccessWrap => simulation.economy.config.shipment_speed = 1,
+        DeliveryScoreCase::ScaledSpeedWrap => simulation.economy.config.shipment_speed = u32::MAX,
         _ => (),
     }
     DeliveryScoreFixture::launch_single(
         &simulation.device,
         DeliveryScoreFixtureInputLaunch {
-            config: simulation.config.launch(),
+            config: simulation.economy.config.launch(),
             buyer: 0,
             seller: first as u32 + 1,
             case,
         },
     );
     let count = state.actors.len();
-    let cells = (simulation.config.spatial_side * simulation.config.spatial_side) as usize;
+    let cells =
+        (simulation.economy.config.spatial_side * simulation.economy.config.spatial_side) as usize;
     let segment = cells + 1 + count;
-    let mut spatial = simulation.device.read(&simulation.spatial)?;
+    let mut spatial = simulation.device.read(&simulation.economy.spatial)?;
     spatial.fill(0);
     spatial[1] = 9;
     spatial[cells + 1..cells + 10]
         .copy_from_slice(&(first as u32..first as u32 + 9).collect::<Vec<_>>());
     let query = 3 * segment + count.div_ceil(DISCOVERY_BLOCK as usize) + 1;
     spatial[query..query + count].copy_from_slice(&(0..count as u32).collect::<Vec<_>>());
-    simulation.device.write(&simulation.spatial, &spatial);
+    simulation
+        .device
+        .write(&simulation.economy.spatial, &spatial);
     let mut parameters =
         simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), 0, count)?;
     parameters.settlement_rotation = rotation;
@@ -313,8 +316,8 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
             &device,
             count * count,
             DeliveryFloorInputLaunch {
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.launch(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
                 findings: findings.buffer_arg(),
             },
         );

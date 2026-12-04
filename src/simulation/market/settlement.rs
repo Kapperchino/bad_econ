@@ -121,7 +121,7 @@ impl MarketRound<'_> {
         let sort_keys = SortKeys::for_market(
             self.market,
             simulation.scenario.population_rows() as u32,
-            simulation.config.home_mode,
+            simulation.economy.config.home_mode,
         );
         match (
             self.pools_checkout(simulation),
@@ -136,7 +136,7 @@ impl MarketRound<'_> {
                 sorting::sort_checkout(
                     &simulation.device,
                     &simulation.market.work.scratch,
-                    &simulation.control,
+                    &simulation.economy.control,
                     self.count as u32,
                 );
                 orders::ScratchRegion::AlternatePeers.start(self.count) as u32
@@ -148,7 +148,7 @@ impl MarketRound<'_> {
             (.., MarketClock::Device, _) | (.., MarketProfile::Enabled(_)) => sorting::sort_keys(
                 &simulation.device,
                 &simulation.market.work.scratch,
-                &simulation.control,
+                &simulation.economy.control,
                 &simulation.market.searches.dispatches,
                 &EconomyParameters {
                     sort_count: limit as u32,
@@ -159,7 +159,7 @@ impl MarketRound<'_> {
             (.., MarketClock::Scalars, _) => sorting::sort_keys(
                 &simulation.device,
                 &simulation.market.work.scratch,
-                &simulation.control,
+                &simulation.economy.control,
                 &simulation.market.searches.dispatches,
                 &self.parameters,
                 sort_keys,
@@ -173,8 +173,8 @@ impl MarketRound<'_> {
             &simulation.market.searches.requests,
             &simulation.market.work.proposals,
             &simulation.market.work.scratch,
-            &simulation.control,
-            &simulation.config.market_table,
+            &simulation.economy.control,
+            &simulation.economy.config.market_table,
             self.parameters.count,
         );
     }
@@ -203,7 +203,7 @@ impl MarketRound<'_> {
         match (self.market, config.bargaining.as_ref()) {
             (Market::Payroll, _) => MarketBatch::Batched(BatchSettlement::Payroll),
             (Market::Labor, None) => MarketBatch::Batched(BatchSettlement::Labor(
-                match (simulation.config.cohorts, self.count) {
+                match (simulation.economy.config.cohorts, self.count) {
                     (Feature::Enabled, 4096..) => LaborExecution::Deferred,
                     _ => LaborExecution::Complete,
                 },
@@ -242,12 +242,12 @@ impl MarketRound<'_> {
                 device,
                 LaunchShape::new(groups(), workgroup),
                 PayrollInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                 },
             ),
@@ -256,10 +256,10 @@ impl MarketRound<'_> {
                 LaunchShape::new(groups(), workgroup),
                 LaborInputLaunch {
                     proposals: simulation.market.work.proposals.buffer_arg(),
-                    state: simulation.state.buffer_arg(),
-                    config: simulation.config.launch(),
+                    state: simulation.economy.state.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                     execution,
                 },
@@ -269,12 +269,12 @@ impl MarketRound<'_> {
                     device,
                     LaunchShape::new(groups(), workgroup),
                     QuantityInputLaunch {
-                        state: simulation.state.buffer_arg(),
-                        actors: simulation.actors.buffer_arg(),
-                        config: simulation.config.launch(),
+                        state: simulation.economy.state.buffer_arg(),
+                        actors: simulation.economy.actors.buffer_arg(),
+                        config: simulation.economy.config.launch(),
                         proposals: simulation.market.work.proposals.buffer_arg(),
                         scratch: simulation.market.work.scratch.buffer_arg(),
-                        control: simulation.control.buffer_arg(),
+                        control: simulation.economy.control.buffer_arg(),
                         parameters: self.parameters.launch(),
                     },
                 );

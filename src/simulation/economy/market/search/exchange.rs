@@ -1071,12 +1071,12 @@ fn topology(config: &EconomyConfig, broker: u32, code: u32) -> u32 {
 }
 
 pub(in crate::simulation) fn restore_topology(simulation: &Simulation) {
-    let count = (simulation.config.actors - simulation.config.first_firm) as usize;
+    let count = (simulation.economy.config.actors - simulation.economy.config.first_firm) as usize;
     if count > 0 {
         InvalidatePortfolios::launch_elements(
             &simulation.device,
             count,
-            simulation.config.commercial_launch(),
+            simulation.economy.config.commercial_launch(),
         );
     }
 }
@@ -3324,7 +3324,7 @@ pub(in crate::simulation) fn pending_seller_retries(
 }
 
 fn seller_retries(simulation: &Simulation) -> anyhow::Result<usize> {
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let retry = simulation.device.read_range(
         &config.price_table,
         PriceTable::of(config).counter(Counter::SellerRetries),
@@ -3334,7 +3334,7 @@ fn seller_retries(simulation: &Simulation) -> anyhow::Result<usize> {
 }
 
 pub(in crate::simulation) fn schedule_seller_retries(simulation: &Simulation, count: usize) {
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let device = &simulation.device;
     PrepareSellerRetries::launch(
         device,
@@ -3346,13 +3346,13 @@ pub(in crate::simulation) fn schedule_seller_retries(simulation: &Simulation, co
             config: config.launch(),
             proposals: simulation.market.work.proposals.buffer_arg(),
             scratch: simulation.market.work.scratch.buffer_arg(),
-            control: simulation.control.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
             retries: count as u32,
         },
     );
     orders::prepare_dispatch(
         &simulation.device,
-        &simulation.control,
+        &simulation.economy.control,
         &simulation.market.searches.dispatches,
         config.actors as usize,
     );
@@ -3380,12 +3380,12 @@ impl Kernel for InvalidateFirmTopology {
 }
 
 pub(in crate::simulation) fn invalidate_topology_everywhere(simulation: &Simulation) {
-    let count = (simulation.config.actors - simulation.config.first_firm) as usize;
+    let count = (simulation.economy.config.actors - simulation.economy.config.first_firm) as usize;
     if count > 0 {
         InvalidateFirmTopology::launch_elements(
             &simulation.device,
             count,
-            simulation.config.launch(),
+            simulation.economy.config.launch(),
         );
     }
 }
@@ -3431,7 +3431,7 @@ pub(in crate::simulation) fn finish(
     profile: &crate::simulation::runtime::profiling::MarketProfile,
 ) {
     let device = &simulation.device;
-    let brokers = simulation.config.broker_directory.actors.len();
+    let brokers = simulation.economy.config.broker_directory.actors.len();
     let lanes = match (device.capabilities.plane_width(), parameters.market) {
         (PlaneWidth::Fixed(32), MarketFlag::Input(InputMarket::Other)) => {
             pricing::SearchLanes::Plane
@@ -3448,12 +3448,12 @@ pub(in crate::simulation) fn finish(
         device,
         LaunchShape::groups(device, groups),
         CompleteOrdersInputLaunch {
-            state: simulation.state.buffer_arg(),
-            actors: simulation.actors.buffer_arg(),
-            config: simulation.config.commercial_launch(),
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            config: simulation.economy.config.commercial_launch(),
             proposals: simulation.market.work.proposals.buffer_arg(),
             scratch: simulation.market.work.scratch.buffer_arg(),
-            control: simulation.control.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
             parameters: parameters.launch(),
             searches: simulation.market.searches.requests.buffer_arg(),
             recovery,
@@ -3463,14 +3463,14 @@ pub(in crate::simulation) fn finish(
     );
     profile.end(device, window, "BROKER", "SettleOrdersAndRelationships");
     let window = profile.start(device);
-    if brokers > 0 && simulation.config.commercial_networks == CommercialNetworks::Enabled {
+    if brokers > 0 && simulation.economy.config.commercial_networks == CommercialNetworks::Enabled {
         PostCommissions::launch_elements(
             device,
             brokers,
             PostCommissionsInputLaunch {
-                state: simulation.state.buffer_arg(),
-                config: simulation.config.commercial_launch(),
-                control: simulation.control.buffer_arg(),
+                state: simulation.economy.state.buffer_arg(),
+                config: simulation.economy.config.commercial_launch(),
+                control: simulation.economy.control.buffer_arg(),
             },
         );
     }
@@ -3780,16 +3780,16 @@ impl Kernel for PostCommissions {
 
 pub(in crate::simulation) fn begin_day(simulation: &Simulation) {
     if matches!(
-        simulation.config.commercial_networks,
+        simulation.economy.config.commercial_networks,
         CommercialNetworks::Enabled
     ) {
         let device = &simulation.device;
         ClearAccounts::launch_elements(
             device,
-            simulation.config.broker_directory.actors.len(),
+            simulation.economy.config.broker_directory.actors.len(),
             ClearAccountsInputLaunch {
-                state: simulation.state.buffer_arg(),
-                config: simulation.config.commercial_launch(),
+                state: simulation.economy.state.buffer_arg(),
+                config: simulation.economy.config.commercial_launch(),
             },
         );
     }
@@ -3832,7 +3832,7 @@ impl Kernel for ClearAccounts {
 }
 
 fn broker_rows(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let rows = BrokerTable::of(config).rows();
     match rows.is_empty() {
         true => Ok(Vec::new()),
@@ -3845,7 +3845,7 @@ fn broker_rows(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
 pub(in crate::simulation) fn allocation_results(
     simulation: &Simulation,
 ) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let firms = (config.actors - config.first_firm) as usize;
     let encoded = simulation.device.read_range(
         &config.price_table,
@@ -3877,7 +3877,7 @@ impl ExchangeWords {
     const FIRST: Counter = Counter::Discoveries;
 
     fn read(simulation: &Simulation) -> anyhow::Result<Self> {
-        let config = &simulation.config;
+        let config = &simulation.economy.config;
         let firms = (config.actors - config.first_firm) as usize;
         let words = simulation.device.read_range(
             &config.price_table,
@@ -4089,7 +4089,7 @@ pub(in crate::simulation) fn report(
     market: crate::domain::Market,
     round: usize,
 ) -> anyhow::Result<()> {
-    let config = &simulation.config;
+    let config = &simulation.economy.config;
     let firms = (config.actors - config.first_firm) as usize;
     let words = ExchangeWords::read(simulation)?;
     let brokers = broker_rows(simulation)?;

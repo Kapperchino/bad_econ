@@ -129,13 +129,13 @@ impl DayReplay {
 
 impl Simulation {
     pub(in crate::simulation) fn clear_control(&self) {
-        self.device.clear(&self.control);
+        self.device.clear(&self.economy.control);
     }
 
     pub(in crate::simulation) fn fault_check(&mut self) -> Result<()> {
         let faults = self
             .device
-            .read_range(&self.control, flags::FAULT_WORD, 1)?;
+            .read_range(&self.economy.control, flags::FAULT_WORD, 1)?;
         self.fault_result(faults[0])
     }
     pub(in crate::simulation) fn fault_result(&mut self, bits: u32) -> Result<()> {
@@ -145,9 +145,11 @@ impl Simulation {
         faults.into_result()?;
         match capacity {
             true => {
-                let words =
-                    self.device
-                        .read_range(&self.control, flags::CLAIM_CAPACITY_LOW_WORD, 2)?;
+                let words = self.device.read_range(
+                    &self.economy.control,
+                    flags::CLAIM_CAPACITY_LOW_WORD,
+                    2,
+                )?;
                 let records =
                     std::num::NonZeroU64::new(u64::from(words[0]) | (u64::from(words[1]) << 32))
                         .context("freight capacity demand is empty")?;
@@ -209,7 +211,7 @@ impl Simulation {
         trace: Trace,
         checks: PhaseChecks,
     ) -> Result<PhaseEvidence> {
-        self.config.heating_per_person =
+        self.economy.config.heating_per_person =
             crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
         self.runtimes
             .demography
@@ -217,22 +219,22 @@ impl Simulation {
         if let Phase::Observation = phase {
             self.runtimes.management.assign(
                 &self.device,
-                &self.state,
-                &self.config,
+                &self.economy.state,
+                &self.economy.config,
                 self.clock.day as u32,
             );
         }
         let mut evidence = PhaseEvidence::default();
         if checks.carries_faults(phase) {
-            self.device.clear_except_fault(&self.control);
+            self.device.clear_except_fault(&self.economy.control);
         } else {
             self.clear_control();
         }
         if let Some(research) = &self.runtimes.research {
             research.enqueue_before_phase(
                 &self.device,
-                &self.state,
-                &self.control,
+                &self.economy.state,
+                &self.economy.control,
                 phase,
                 self.clock.day,
             )?;
@@ -259,7 +261,7 @@ impl Simulation {
                 self.local(phase)?;
                 match &self.runtimes.ownership {
                     Some(ownership) => {
-                        ownership.distribute(self.gpu(), &self.control);
+                        ownership.distribute(self.gpu(), &self.economy.control);
                         self.fault_check()
                     }
                     None => {
@@ -285,8 +287,8 @@ impl Simulation {
             if let Some(research) = &self.runtimes.research {
                 research.enqueue_phase(
                     &self.device,
-                    &self.state,
-                    &self.control,
+                    &self.economy.state,
+                    &self.economy.control,
                     phase,
                     self.clock.day,
                 )?;
@@ -311,7 +313,12 @@ impl Simulation {
                         Phase::Opening => finance::FinanceStage::Opening,
                         _ => finance::FinanceStage::Lending,
                     };
-                    finance.phase(&self.device, &self.state, self.clock.day as u32, stage)?;
+                    finance.phase(
+                        &self.device,
+                        &self.economy.state,
+                        self.clock.day as u32,
+                        stage,
+                    )?;
                     evidence.events += finance.last_event_count();
                     if let Trace::Record = trace {
                         let decisions = finance.decisions(&self.device)?;
@@ -319,7 +326,7 @@ impl Simulation {
                     }
                 }
                 Phase::ProvisionPurchase => {
-                    finance.support(&self.device, &self.state)?;
+                    finance.support(&self.device, &self.economy.state)?;
                     evidence.events += finance.last_event_count();
                     if let Trace::Record = trace {
                         evidence.decisions.extend(finance.support_decisions());
@@ -337,8 +344,8 @@ impl Simulation {
         if let Some(research) = &self.runtimes.research {
             research.enqueue_phase(
                 &self.device,
-                &self.state,
-                &self.control,
+                &self.economy.state,
+                &self.economy.control,
                 Phase::Audit,
                 self.clock.day,
             )?;
@@ -387,7 +394,7 @@ impl Simulation {
         match step {
             LocalStep::FreightQuotes => self.refresh_freight_quotes(),
             LocalStep::InputQuotes => {
-                let quotes = (self.config.actors - self.config.first_firm) as usize
+                let quotes = (self.economy.config.actors - self.economy.config.first_firm) as usize
                     * economy::REPLACEMENT_QUOTES;
                 let (stage, threads) = match self.device.capabilities.plane_width() {
                     PlaneWidth::Fixed(32) => (
@@ -396,8 +403,8 @@ impl Simulation {
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
-                self.economy(stage, threads, parameters, &self.market.work.scratch);
-                self.economy(
+                self.run_stage(stage, threads, parameters, &self.market.work.scratch);
+                self.run_stage(
                     EconomyStage::ApplyInputQuotes,
                     quotes,
                     parameters,
@@ -406,7 +413,7 @@ impl Simulation {
             }
             LocalStep::ClearFeedback => self.feedback_operation(
                 EconomyStage::ClearFeedback,
-                match self.config.separate_stores {
+                match self.economy.config.separate_stores {
                     economy::configuration::Feature::Enabled => {
                         staple_feedback::fixed_words(self.metadata.actors.len())
                     }
@@ -418,7 +425,7 @@ impl Simulation {
             ),
             LocalStep::Economy => {
                 let mut local = *parameters;
-                let firms = (self.config.actors - self.config.first_firm) as usize;
+                let firms = (self.economy.config.actors - self.economy.config.first_firm) as usize;
                 let loss = (phase == Phase::Proposal
                     && firms > 0
                     && (self.profiling(ProfileChannel::Commercial)
@@ -427,7 +434,7 @@ impl Simulation {
                 if loss.is_some() {
                     local.commercial_metrics = economy::configuration::Feature::Enabled;
                 }
-                self.economy(
+                self.run_stage(
                     EconomyStage::Local,
                     self.metadata.actors.len(),
                     &local,
@@ -438,7 +445,7 @@ impl Simulation {
             }
             LocalStep::BakeryReport => self.report_bakery_production()?,
             LocalStep::FirmRent => match self.scenario.config().rent {
-                Some(_) => self.economy(
+                Some(_) => self.run_stage(
                     EconomyStage::FirmRent,
                     self.metadata.actors.len(),
                     parameters,
@@ -450,8 +457,13 @@ impl Simulation {
                 self.railways(economy::transport::railway::RailStage::Infrastructure)
             }
             LocalStep::Property => {
-                economy::property::launch(self.gpu(), &self.spatial, &self.control, phase);
-                economy::property::landlords::launch(self.gpu(), &self.control, phase);
+                economy::property::launch(
+                    self.gpu(),
+                    &self.economy.spatial,
+                    &self.economy.control,
+                    phase,
+                );
+                economy::property::landlords::launch(self.gpu(), &self.economy.control, phase);
             }
         }
         Ok(())
@@ -465,7 +477,7 @@ impl Simulation {
 
     pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
         let timer = self.stage_timer(ProfileChannel::Stages);
-        economy::transport::railway::launch(self.gpu(), &self.control, stage);
+        economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
         timer
             .synced(&self.device)
             .expect("railway profiling synchronization")
@@ -495,9 +507,11 @@ impl Simulation {
         let mut result = self.run_day();
         while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
             match replay {
-                DayReplay::Freight(records) => {
-                    settlement::reserve_claims_for_replay(&self.device, &mut self.config, records)
-                }
+                DayReplay::Freight(records) => settlement::reserve_claims_for_replay(
+                    &self.device,
+                    &mut self.economy.config,
+                    records,
+                ),
                 DayReplay::StapleObservations => self.grow_staple_observations(),
             }
             .inspect_err(|error| {

@@ -135,7 +135,9 @@ fn direct_goods_buyers_match_event_fields_rejections_and_faults_on_gpu() -> Resu
                     let buyer = state.actors.at(actor).position;
                     let seller = state.actors.at(peer).position;
                     let distance = buyer.x.abs_diff(seller.x) + buyer.y.abs_diff(seller.y);
-                    let days = distance.div_ceil(simulation.config.shipment_speed).max(1);
+                    let days = distance
+                        .div_ceil(simulation.economy.config.shipment_speed)
+                        .max(1);
                     match distance {
                         0 => {
                             BASE_FIELDS
@@ -173,8 +175,8 @@ fn direct_goods_buyers_match_event_fields_rejections_and_faults_on_gpu() -> Resu
                     64,
                     BuyerProbeInputLaunch {
                         state: state.buffer_arg(),
-                        actors: simulation.actors.buffer_arg(),
-                        config: simulation.config.launch(),
+                        actors: simulation.economy.actors.buffer_arg(),
+                        config: simulation.economy.config.launch(),
                         proposals: proposals.buffer_arg(),
                         control: control.buffer_arg(),
                         statuses: statuses.buffer_arg(),
@@ -352,8 +354,8 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
                 64,
                 EmptySellerProbeInputLaunch {
                     state: state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     proposals: device.tensor(&requests).into_buffer_arg(),
                     control: control.buffer_arg(),
                     statuses: statuses.buffer_arg(),
@@ -415,7 +417,7 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             state.set(Field::Price, peer, 17);
             state.set(Field::inventory(good), peer, 100);
             let encoded = bytemuck::cast_slice(&encode(&state.values)).to_vec();
-            device.write(&simulation.state, &encoded);
+            device.write(&simulation.economy.state, &encoded);
             let expected_state = device.tensor(&encoded);
             let mut parameters =
                 simulation.parameters(Phase::ProvisionPurchase, market, 0, count)?;
@@ -427,9 +429,9 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             proposals[ProposalLayout::QUANTITY_HIGH] = 0;
             proposals[ProposalLayout::DISTANCE] = 0;
             device.write(&simulation.market.work.proposals, &proposals);
-            let mut control = vec![0; simulation.control.meta.num_elements()];
+            let mut control = vec![0; simulation.economy.control.meta.num_elements()];
             control[orders::SEARCHES_WORD] = 1;
-            device.write(&simulation.control, &control);
+            device.write(&simulation.economy.control, &control);
             let masks = count.div_ceil(32);
             let blocks = orders::search_blocks(count);
             let position = count - parameters.settlement_rotation as usize;
@@ -447,18 +449,18 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                 &device,
                 1,
                 search::SearchInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     searches: simulation.market.searches.requests.buffer_arg(),
                     successes: simulation.market.searches.successes.buffer_arg(),
                     scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.control.buffer_arg(),
+                    control: simulation.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     status_reset: search::StatusReset::Active,
-                    program: search::SearchStage::Compact.program(&simulation.config),
+                    program: search::SearchStage::Compact.program(&simulation.economy.config),
                 },
             );
             let expected_control = device.tensor(&vec![0; CONTROL_WORDS]);
@@ -468,8 +470,8 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                 1,
                 BuyerProbeInputLaunch {
                     state: expected_state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     control: expected_control.buffer_arg(),
                     statuses: expected_status.buffer_arg(),
@@ -483,14 +485,14 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                 },
             );
             assert_eq!(
-                device.read(&simulation.state)?,
+                device.read(&simulation.economy.state)?,
                 device.read(&expected_state)?
             );
             assert_eq!(
                 device.read_range(&simulation.market.work.scratch, 4 * count, 1)?,
                 device.read(&expected_status)?,
             );
-            let control = device.read(&simulation.control)?;
+            let control = device.read(&simulation.economy.control)?;
             assert_eq!(
                 control[crate::simulation::storage::flags::FAULT_WORD],
                 device.read(&expected_control)?[crate::simulation::storage::flags::FAULT_WORD]
@@ -594,7 +596,7 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
             let reserve = match seller {
                 Seller::Household => {
                     state.get(Field::FoodNeed, peer)
-                        * u64::from(actual.config.coverage + actual.config.ring)
+                        * u64::from(actual.economy.config.coverage + actual.economy.config.ring)
                 }
                 _ => 0,
             };
@@ -631,17 +633,17 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
             }
             scratch[5 * count] = 0;
             scratch[6 * count] = 512;
-            let mut control = vec![0; actual.control.meta.num_elements()];
+            let mut control = vec![0; actual.economy.control.meta.num_elements()];
             control[CONSTRUCTED_EVENTS_WORD] = 512;
             control[RANGE_SLOTS_WORD] = 1;
             for simulation in [&actual, &expected] {
                 device.write(
-                    &simulation.state,
+                    &simulation.economy.state,
                     bytemuck::cast_slice(&encode(&state.values)),
                 );
                 device.write(&simulation.market.work.proposals, &proposals);
                 device.write(&simulation.market.work.scratch, &scratch);
-                device.write(&simulation.control, &control);
+                device.write(&simulation.economy.control, &control);
                 let mut parameters =
                     simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
                 parameters.sort_count = 512;
@@ -656,13 +658,13 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                         &device,
                         LaunchShape::new(device.count(512), CubeDim::new_1d(workgroup)),
                         EconomyInputLaunch {
-                            state: simulation.state.buffer_arg(),
-                            actors: simulation.actors.buffer_arg(),
-                            config: simulation.config.launch(),
-                            spatial: simulation.spatial.buffer_arg(),
+                            state: simulation.economy.state.buffer_arg(),
+                            actors: simulation.economy.actors.buffer_arg(),
+                            config: simulation.economy.config.launch(),
+                            spatial: simulation.economy.spatial.buffer_arg(),
                             proposals: simulation.market.work.proposals.buffer_arg(),
                             bundles: simulation.market.work.scratch.buffer_arg(),
-                            control: simulation.control.buffer_arg(),
+                            control: simulation.economy.control.buffer_arg(),
                             parameters: parameters.launch(),
                             stage,
                         },
@@ -670,8 +672,8 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 }
             }
             assert_eq!(
-                device.read(&actual.state)?,
-                device.read(&expected.state)?,
+                device.read(&actual.economy.state)?,
+                device.read(&expected.economy.state)?,
                 "state: {workgroup} {seller:?} {case:?}"
             );
             assert_eq!(
@@ -680,8 +682,8 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                 "statuses: {workgroup} {seller:?} {case:?}"
             );
             assert_eq!(
-                device.read(&actual.control)?,
-                device.read(&expected.control)?,
+                device.read(&actual.economy.control)?,
+                device.read(&expected.economy.control)?,
                 "faults: {workgroup} {seller:?} {case:?}"
             );
         }

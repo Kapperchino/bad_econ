@@ -300,7 +300,7 @@ impl Simulation {
         let parameters = self.provision_parameters(market)?;
         self.feedback_operation(
             EconomyStage::RetailOrders,
-            self.metadata.actors.len() - self.config.first_firm as usize,
+            self.metadata.actors.len() - self.economy.config.first_firm as usize,
             &parameters,
         );
         Ok(())
@@ -313,9 +313,9 @@ impl Simulation {
         timing: BidTiming<'_>,
     ) -> Result<()> {
         SellerDirectory::for_market(
-            self.config.commercial_networks,
+            self.economy.config.commercial_networks,
             market,
-            self.config.home_mode,
+            self.economy.config.home_mode,
         )
         .map_or(Ok(()), |sellers| {
             let (parameters, round) = match request {
@@ -326,10 +326,10 @@ impl Simulation {
                 BidRequest::Continue(parameters) => (parameters, BidRound::Continue),
             };
             let collect = || {
-                self.config.producer_orders.collect(
+                self.economy.config.producer_orders.collect(
                     self.gpu(),
-                    &self.spatial,
-                    &self.control,
+                    &self.economy.spatial,
+                    &self.economy.control,
                     &parameters,
                     round,
                     sellers,
@@ -441,8 +441,8 @@ impl Simulation {
         profile.resolve(
             market,
             self.clock.matching_round,
-            &self.config,
-            &self.control,
+            &self.economy.config,
+            &self.economy.control,
         )?;
         Ok(matching)
     }
@@ -456,17 +456,17 @@ impl Simulation {
         profile.resolve(
             market,
             self.clock.matching_round,
-            &self.config,
-            &self.control,
+            &self.economy.config,
+            &self.economy.control,
         )?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 
     fn matching_rounds(&self, market: Market) -> usize {
         match market {
-            Market::Input(Good::Grain) => self.config.grain_rounds as usize,
+            Market::Input(Good::Grain) => self.economy.config.grain_rounds as usize,
             Market::Input(good) | Market::Consumer(good)
-                if self.config.food_income == FoodIncome::PurchasingPower
+                if self.economy.config.food_income == FoodIncome::PurchasingPower
                     && !matches!(
                         good,
                         Good::Grain
@@ -487,7 +487,8 @@ impl Simulation {
     }
 
     fn observes_staple_requests(&self, market: Market) -> bool {
-        self.config.separate_stores == crate::simulation::economy::configuration::Feature::Enabled
+        self.economy.config.separate_stores
+            == crate::simulation::economy::configuration::Feature::Enabled
             && matches!(market, Market::Household | Market::Input(Good::Flour))
     }
 
@@ -507,7 +508,7 @@ impl Simulation {
     }
 
     fn read_market_control(&mut self) -> Result<ControlLayout> {
-        ControlWords::record(&self.device, &self.control)?.layout()
+        ControlWords::record(&self.device, &self.economy.control)?.layout()
     }
 
     fn record_market_decisions(
@@ -562,7 +563,7 @@ impl<'a> MarketRound<'a> {
         parameters.discovery = Discovery::Indexed;
         if matches!(profile, MarketProfile::Commercial(_))
             && crate::simulation::economy::market::search::exchange::applies(
-                simulation.config.commercial_networks,
+                simulation.economy.config.commercial_networks,
                 market,
             )
         {
@@ -643,7 +644,7 @@ impl<'a> MarketRound<'a> {
                     self.market,
                     self.trace,
                     simulation.modes.provisioning,
-                    simulation.config.separate_stores
+                    simulation.economy.config.separate_stores
                 ),
                 (
                     Market::Household,
@@ -705,7 +706,7 @@ impl<'a> MarketRound<'a> {
         match stage {
             MarketBoundary => orders::prepare_dispatch(
                 device,
-                &simulation.control,
+                &simulation.economy.control,
                 &simulation.market.searches.dispatches,
                 self.count,
             ),
@@ -785,7 +786,7 @@ impl<'a> MarketRound<'a> {
                 };
                 let words = ControlWords::read(
                     &simulation.device,
-                    &simulation.control,
+                    &simulation.economy.control,
                     batch.first_word()..=flags::BREAD_FILLED_WORD,
                 )?;
                 Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
@@ -794,7 +795,7 @@ impl<'a> MarketRound<'a> {
                         let orders = words.word(flags::SEARCHES_WORD)? as usize;
                         MatchingState::BreadOrders {
                             queue: match (
-                                simulation.config.spatial_side,
+                                simulation.economy.config.spatial_side,
                                 simulation.device.capabilities.backend,
                                 words.word(flags::BREAD_INDEX_WORD)?,
                                 orders,
@@ -815,7 +816,7 @@ impl<'a> MarketRound<'a> {
                     Some(activity) => activity.orders.count,
                     None => ControlWords::single(
                         &simulation.device,
-                        &simulation.control,
+                        &simulation.economy.control,
                         flags::CONSTRUCTED_EVENTS_WORD,
                     )? as usize,
                 };
@@ -835,13 +836,13 @@ impl<'a> MarketRound<'a> {
 
     fn finish_commercial(self, simulation: &mut Simulation) -> Result<()> {
         use crate::simulation::economy::{configuration::Feature, market::search::exchange};
-        if exchange::applies(simulation.config.commercial_networks, self.market)
+        if exchange::applies(simulation.economy.config.commercial_networks, self.market)
             && self.parameters.discovery.indexed()
         {
             let metrics = self.parameters.commercial_metrics;
             let recovery = match (self.index, simulation.modes.provisioning) {
                 (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
-                    simulation.config.commercial_networks,
+                    simulation.economy.config.commercial_networks,
                     self.market,
                     simulation.matching_rounds(self.market),
                 ),
@@ -863,6 +864,7 @@ impl<'a> MarketRound<'a> {
                 profile.record(simulation, &self.parameters);
             }
             let volume = simulation
+                .economy
                 .config
                 .commercial_orders
                 .profile_fulfillment(simulation, &self.parameters)?;
@@ -901,7 +903,7 @@ impl<'a> MarketRound<'a> {
             || {
                 orders::feedback_boundary(
                     &simulation.device,
-                    &simulation.control,
+                    &simulation.economy.control,
                     &simulation.market.work.feedback,
                     source,
                 );

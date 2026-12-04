@@ -79,13 +79,13 @@ impl Simulation {
     pub(in crate::simulation) fn report_staple_supply(&mut self) -> Result<()> {
         if self.profiling(ProfileChannel::StapleSupply) {
             let count = self.metadata.actors.len();
-            let first_firm = self.config.first_firm as usize;
+            let first_firm = self.economy.config.first_firm as usize;
             let all = |field: Field| self.column_words(field, 0..count);
             let firms = |column: StateColumn| self.column_words(column, first_firm..count);
             let quote = |good: Good| StateColumn::Retail {
                 account: RetailAccount::Quote,
                 good,
-                fields: self.config.fields as usize,
+                fields: self.economy.config.fields as usize,
             };
             let columns = self
                 .device

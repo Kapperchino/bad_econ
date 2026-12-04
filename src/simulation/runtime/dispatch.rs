@@ -17,12 +17,7 @@ use burn_wgpu::CubeTensor;
 
 impl Simulation {
     pub(in crate::simulation) fn gpu(&self) -> DeviceEconomy<'_> {
-        DeviceEconomy {
-            device: &self.device,
-            state: &self.state,
-            actors: &self.actors,
-            config: &self.config,
-        }
+        self.economy.view(&self.device)
     }
 
     pub(in crate::simulation) fn parameters(
@@ -99,14 +94,14 @@ impl Simulation {
     pub(in crate::simulation) fn market_buffers(&self) -> EconomyBuffers<'_> {
         EconomyBuffers {
             economy: self.gpu(),
-            spatial: &self.spatial,
+            spatial: &self.economy.spatial,
             proposals: &self.market.work.proposals,
             events: &self.market.work.scratch,
-            control: &self.control,
+            control: &self.economy.control,
         }
     }
 
-    pub(in crate::simulation) fn economy(
+    pub(in crate::simulation) fn run_stage(
         &self,
         entry: EconomyStage,
         count: usize,
@@ -129,7 +124,7 @@ impl Simulation {
     ) {
         let spatial = match stage {
             EconomyStage::RecordFeedback => &self.market.searches.requests,
-            _ => &self.spatial,
+            _ => &self.economy.spatial,
         };
         let buffers = EconomyBuffers {
             spatial,

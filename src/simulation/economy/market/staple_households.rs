@@ -64,12 +64,12 @@ impl HouseholdMarketOpen {
             &sim.device,
             LaunchShape::elements(&sim.device, count),
             CaptureInputLaunch {
-                state: sim.state.buffer_arg(),
-                actors: sim.actors.buffer_arg(),
-                spatial: sim.spatial.buffer_arg(),
+                state: sim.economy.state.buffer_arg(),
+                actors: sim.economy.actors.buffer_arg(),
+                spatial: sim.economy.spatial.buffer_arg(),
                 faults: faults.tensor().buffer_arg(),
                 output: orders.buffer_arg(),
-                config: sim.config.launch(),
+                config: sim.economy.config.launch(),
                 parameters: parameters.launch(),
             },
         );
@@ -158,8 +158,8 @@ struct NutritionTotals {
 impl Simulation {
     fn state_field_range(&self, field: Field) -> (&CubeTensor, usize, usize) {
         (
-            &self.state,
-            field as usize * self.config.state_stride as usize * TICK_WORDS,
+            &self.economy.state,
+            field as usize * self.economy.config.state_stride as usize * TICK_WORDS,
             self.actors().len() * TICK_WORDS,
         )
     }

@@ -237,7 +237,7 @@ fn grouped_market_faults_match_reference_and_restore_the_audited_state() -> Resu
             }
             state.set(case.field, case.actor, u64::MAX);
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             messages.push(simulation.phase(case.phase, trace).unwrap_err().to_string());
@@ -370,7 +370,7 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         .ownership
         .as_ref()
         .context("ownership runtime")?
-        .distribute(original.gpu(), &original.control);
+        .distribute(original.gpu(), &original.economy.control);
     assert_eq!(
         original.download()?.get(Field::Cash, 2),
         total_cash + dividends
@@ -522,7 +522,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .finance
         .as_ref()
         .context("finance runtime")?
-        .phase(&gpu.device, &gpu.state, 29, FinanceStage::Lending)?;
+        .phase(&gpu.device, &gpu.economy.state, 29, FinanceStage::Lending)?;
     gpu.commit_enterprises(RegistryAudit::Full)?;
     let waiting = gpu.download()?;
     assert_eq!(
@@ -540,7 +540,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
         .finance
         .as_ref()
         .context("finance runtime")?
-        .phase(&gpu.device, &gpu.state, 60, FinanceStage::Opening)?;
+        .phase(&gpu.device, &gpu.economy.state, 60, FinanceStage::Opening)?;
     gpu.commit_enterprises(RegistryAudit::Full)?;
     let settled = gpu.download()?;
     assert_eq!(
@@ -985,16 +985,16 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             &entries.transitions,
         )?
         .expect("supported transitions");
-        let previous_state = gpu.state.clone();
+        let previous_state = gpu.economy.state.clone();
         let previous_audited = gpu.recovery.audited.clone();
-        let previous_stride = gpu.config.state_stride;
+        let previous_stride = gpu.economy.config.state_stride;
         gpu.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)
             .context("GPU growth")?;
         if gpu.actors().len() <= previous_stride as usize {
-            assert!(tensor::same_buffer(&previous_state, &gpu.state));
+            assert!(tensor::same_buffer(&previous_state, &gpu.economy.state));
         }
         assert!(gpu.recovery.audited.shares_prefix(&previous_audited));
-        assert!(gpu.config.state_stride as usize > gpu.actors().len());
+        assert!(gpu.economy.config.state_stride as usize > gpu.actors().len());
         let mut expected = reference.download()?;
         let people = reference
             .runtimes
@@ -1025,10 +1025,10 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
     let before = gpu.download()?;
     let mut restored = Simulation::from_checkpoint(gpu.checkpoint()?, device(64)?)?;
     assert_eq!(restored.download()?, before);
-    let mut corrupted = gpu.device.read(&gpu.state)?;
-    let cash = Field::Cash as usize * gpu.config.state_stride as usize * TICK_WORDS;
+    let mut corrupted = gpu.device.read(&gpu.economy.state)?;
+    let cash = Field::Cash as usize * gpu.economy.config.state_stride as usize * TICK_WORDS;
     corrupted[cash..cash + TICK_WORDS].fill(u32::MAX);
-    gpu.device.write(&gpu.state, &corrupted);
+    gpu.device.write(&gpu.economy.state, &corrupted);
     assert!(gpu.advance().is_err());
     assert_eq!(gpu.download()?, before);
     Ok(())
@@ -1363,7 +1363,7 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
         let mut simulation =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &state)?, device(64)?)?;
         let mut expected = simulation.download()?;
-        let spatial = simulation.device.read(&simulation.spatial)?;
+        let spatial = simulation.device.read(&simulation.economy.spatial)?;
         simulation.device.write(
             &simulation.runtimes.enterprise_requests,
             bytemuck::cast_slice(&requests),
@@ -1385,13 +1385,19 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
         simulation.commit_registry(plan(&simulation)?, &[])?;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
         assert_eq!(simulation.download()?, expected);
-        assert_eq!(simulation.device.read(&simulation.spatial)?, spatial);
+        assert_eq!(
+            simulation.device.read(&simulation.economy.spatial)?,
+            spatial
+        );
         let rows = expected
             .actors
             .iter()
             .map(|actor| ActorLayout::new(&actor, &scenario))
             .collect::<ActorMetadataRows>();
-        assert_eq!(simulation.device.read(&simulation.actors)?, rows.words());
+        assert_eq!(
+            simulation.device.read(&simulation.economy.actors)?,
+            rows.words()
+        );
     }
     Ok(())
 }
@@ -1462,7 +1468,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
             state.set(Field::LaborMinutes, 9, u64::from(u32::MAX));
             state.set(Field::EquipmentCondition, 9, u64::from(u32::MAX));
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             let mut evidence = PhaseEvidence::default();
@@ -1504,7 +1510,12 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
     let count = initial.actors.len();
     let workgroup = 64;
     let simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-    for day in [0, 1, simulation.config.ring - 1, simulation.config.ring + 1] {
+    for day in [
+        0,
+        1,
+        simulation.economy.config.ring - 1,
+        simulation.economy.config.ring + 1,
+    ] {
         let mut values = initial.values.clone();
         for actor in 0..count {
             let mut transit = 0;
@@ -1533,7 +1544,7 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
             ),
             economy::phases::reference::OpeningReferenceInputLaunch {
                 state: expected.buffer_arg(),
-                config: simulation.config.launch(),
+                config: simulation.economy.config.launch(),
                 control: expected_control.buffer_arg(),
                 day,
             },
@@ -1541,7 +1552,7 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
         economy::phases::opening::launch(
             &simulation.device,
             &actual,
-            &simulation.config,
+            &simulation.economy.config,
             &actual_control,
             day,
         );
@@ -1616,7 +1627,7 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
             initial.set(Field::HousingStatus, index, (index % 2) as u64);
             initial.set(Field::LivingMembers, index, (index % 3) as u64);
         }
-        simulation.actors = simulation.device.tensor(
+        simulation.economy.actors = simulation.device.tensor(
             &initial
                 .actors
                 .iter()
@@ -1624,7 +1635,7 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 .collect::<ActorMetadataRows>()
                 .words(),
         );
-        simulation.spatial = simulation
+        simulation.economy.spatial = simulation
             .device
             .tensor(&SpatialIndex::new(&scenario, &initial).words);
         simulation.observation.audit =
@@ -1642,11 +1653,11 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 }
             }
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&tensor::state_values(
                     &initial.values,
                     initial.actors.len(),
-                    simulation.config.state_stride as usize,
+                    simulation.economy.config.state_stride as usize,
                 ))),
             );
             let poison = match amounts {
@@ -1664,7 +1675,7 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                 0,
                 SummaryLayout::WORDS,
             )?;
-            let control = simulation.device.read(&simulation.control)?;
+            let control = simulation.device.read(&simulation.economy.control)?;
             simulation.modes.audit_execution = AuditExecution::Original;
             let expected = simulation.observe();
             assert_eq!(actual.is_ok(), expected.is_ok());
@@ -1676,7 +1687,10 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
                     SummaryLayout::WORDS
                 )?
             );
-            assert_eq!(control, simulation.device.read(&simulation.control)?);
+            assert_eq!(
+                control,
+                simulation.device.read(&simulation.economy.control)?
+            );
             let faults = match (amounts, population) {
                 (Amounts::Overflow, Population::SparseFirms | Population::MultipleFirmTiles) => {
                     FaultFlags::ARITHMETIC_OVERFLOW
@@ -1704,14 +1718,14 @@ fn parallel_transit_audits_match_serial_mismatch_and_overflow_faults_on_gpu() ->
     state.values[(BASE_FIELDS + scenario.ring() * (Good::COUNT - 1) + 1) * count + count - 1] = 1;
     state.values[(TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1] = 7;
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     assert!(simulation.observe().is_err());
-    let actual = FaultFlags::read(&simulation.device.read(&simulation.control)?)?;
+    let actual = FaultFlags::read(&simulation.device.read(&simulation.economy.control)?)?;
     simulation.modes.audit_execution = AuditExecution::Original;
     assert!(simulation.observe().is_err());
-    let expected = FaultFlags::read(&simulation.device.read(&simulation.control)?)?;
+    let expected = FaultFlags::read(&simulation.device.read(&simulation.economy.control)?)?;
     assert_eq!(actual, expected);
     assert_eq!(
         actual,

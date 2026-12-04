@@ -12,7 +12,7 @@ enum Allocator {
 impl OrderSearch<'_> {
     pub(super) fn compare_allocators(&self, simulation: &Simulation) -> Result<()> {
         let device = &simulation.device;
-        let config = &simulation.config;
+        let config = &simulation.economy.config;
         let prices = device.empty(config.price_table.meta.num_elements());
         let brokers = device.empty(config.broker_table.meta.num_elements());
         copy(device, &config.price_table, &prices);
@@ -81,10 +81,10 @@ impl OrderSearch<'_> {
                 _ => unreachable!(),
             };
             let device = &simulation.device;
-            let prices = &simulation.config.price_table;
+            let prices = &simulation.economy.config.price_table;
             let saved = device.empty(prices.meta.num_elements());
             copy(device, prices, &saved);
-            let control = device.read(&simulation.control)?;
+            let control = device.read(&simulation.economy.control)?;
             let mut expected = None;
             let mut expected_control = None;
             for trial in 0..5 {
@@ -94,7 +94,7 @@ impl OrderSearch<'_> {
                 };
                 for stage in stages {
                     copy(device, &saved, prices);
-                    device.write(&simulation.control, &control);
+                    device.write(&simulation.economy.control, &control);
                     device.sync()?;
                     let window = device.client.profile_start()?;
                     self.dispatch(simulation, stage);
@@ -103,7 +103,7 @@ impl OrderSearch<'_> {
                     let elapsed = pollster::block_on(duration.resolve())
                         .context("missing frozen search GPU timestamps")?;
                     let result = device.read(prices)?;
-                    let flags = device.read(&simulation.control)?;
+                    let flags = device.read(&simulation.economy.control)?;
                     match expected.get_or_insert_with(|| result.clone()) == &result
                         && expected_control.get_or_insert_with(|| flags.clone()) == &flags
                     {

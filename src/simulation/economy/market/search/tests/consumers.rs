@@ -148,7 +148,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
     let reference = device.empty(2 * firms.len());
-    let cells = simulation.config.spatial_side.pow(2) as usize;
+    let cells = simulation.economy.config.spatial_side.pow(2) as usize;
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
@@ -166,23 +166,23 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 state.set(Field::Sales, firm, 0);
             }
             device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             CompareFirmQuotes::launch_elements(
                 &device,
                 firms.len(),
                 CompareFirmQuotesInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
-                    spatial: simulation.spatial.buffer_arg(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
+                    spatial: simulation.economy.spatial.buffer_arg(),
                     prices: reference.buffer_arg(),
                     parameters: parameters.launch(),
                 },
             );
             let indexed = device.read_range(
-                &simulation.spatial,
+                &simulation.economy.spatial,
                 cells + 1 + firms.len(),
                 2 * firms.len(),
             )?;
@@ -553,7 +553,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
         let initialize = || -> Result<Simulation> {
             let simulation = Simulation::new(scenario.clone(), device.clone())?;
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
             Ok(simulation)
@@ -587,8 +587,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 reference.is_err(),
                 "{orders:?}, round {round}"
             );
-            let expected = device.read_range(&full.control, 0, 4)?;
-            let observed = device.read_range(&filtered.control, 0, 4)?;
+            let expected = device.read_range(&full.economy.control, 0, 4)?;
+            let observed = device.read_range(&filtered.economy.control, 0, 4)?;
             let faults = match orders {
                 Orders::BuyerOverflow | Orders::SellerOverflow => {
                     FaultFlags::ARITHMETIC_OVERFLOW.bits()
@@ -603,8 +603,8 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             assert_eq!(reference.is_err(), faults != 0, "{orders:?}, round {round}");
             assert_eq!(&observed[..3], &expected[..3], "{orders:?}, round {round}");
             assert_eq!(
-                device.read(&filtered.state)?,
-                device.read(&full.state)?,
+                device.read(&filtered.economy.state)?,
+                device.read(&full.economy.state)?,
                 "{orders:?}, round {round}"
             );
             let expected_feedback = device.read(&full.market.work.feedback)?;
@@ -621,7 +621,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             removed += expected[CONSTRUCTED_EVENTS_WORD] - observed[CONSTRUCTED_EVENTS_WORD];
             if let (Orders::Wide, 3) = (orders, round) {
                 assert_eq!(
-                    device.read_range(&filtered.control, orders::WIDE_ORDERS_WORD, 1)?,
+                    device.read_range(&filtered.economy.control, orders::WIDE_ORDERS_WORD, 1)?,
                     [1]
                 );
                 assert_eq!(

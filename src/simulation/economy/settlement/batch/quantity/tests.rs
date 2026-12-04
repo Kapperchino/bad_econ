@@ -195,11 +195,11 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             }
             scratch[5 * count] = 0;
             scratch[6 * count] = case.length as u32;
-            let mut control = vec![0; actual.control.meta.num_elements()];
+            let mut control = vec![0; actual.economy.control.meta.num_elements()];
             control[CONSTRUCTED_EVENTS_WORD] = case.length as u32;
             control[RANGE_SLOTS_WORD] = 1;
             for simulation in [&actual, &expected] {
-                device.write(&simulation.state, bytemuck::cast_slice(&words));
+                device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
                 device.write(
                     &simulation.market.work.proposals,
                     bytemuck::cast_slice(&proposals),
@@ -208,7 +208,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                     &simulation.market.work.scratch,
                     bytemuck::cast_slice(&scratch),
                 );
-                device.write(&simulation.control, bytemuck::cast_slice(&control));
+                device.write(&simulation.economy.control, bytemuck::cast_slice(&control));
             }
             let market = Market::Consumer(Good::Coal);
             let mut original = expected.parameters(Phase::ProvisionPurchase, market, 0, count)?;
@@ -217,13 +217,13 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                 &device,
                 LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                 EconomyInputLaunch {
-                    state: expected.state.buffer_arg(),
-                    actors: expected.actors.buffer_arg(),
-                    config: expected.config.launch(),
-                    spatial: expected.spatial.buffer_arg(),
+                    state: expected.economy.state.buffer_arg(),
+                    actors: expected.economy.actors.buffer_arg(),
+                    config: expected.economy.config.launch(),
+                    spatial: expected.economy.spatial.buffer_arg(),
                     proposals: expected.market.work.proposals.buffer_arg(),
                     bundles: expected.market.work.scratch.buffer_arg(),
-                    control: expected.control.buffer_arg(),
+                    control: expected.economy.control.buffer_arg(),
                     parameters: original.launch(),
                     stage: EconomyStage::GroupExecute,
                 },
@@ -233,12 +233,12 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                 &device,
                 LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
                 QuantityInputLaunch {
-                    state: actual.state.buffer_arg(),
-                    actors: actual.actors.buffer_arg(),
-                    config: actual.config.launch(),
+                    state: actual.economy.state.buffer_arg(),
+                    actors: actual.economy.actors.buffer_arg(),
+                    config: actual.economy.config.launch(),
                     proposals: actual.market.work.proposals.buffer_arg(),
                     scratch: actual.market.work.scratch.buffer_arg(),
-                    control: actual.control.buffer_arg(),
+                    control: actual.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                 },
             );
@@ -246,13 +246,13 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                 &device,
                 LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
                 EconomyInputLaunch {
-                    state: actual.state.buffer_arg(),
-                    actors: actual.actors.buffer_arg(),
-                    config: actual.config.launch(),
-                    spatial: actual.spatial.buffer_arg(),
+                    state: actual.economy.state.buffer_arg(),
+                    actors: actual.economy.actors.buffer_arg(),
+                    config: actual.economy.config.launch(),
+                    spatial: actual.economy.spatial.buffer_arg(),
                     proposals: actual.market.work.proposals.buffer_arg(),
                     bundles: actual.market.work.scratch.buffer_arg(),
-                    control: actual.control.buffer_arg(),
+                    control: actual.economy.control.buffer_arg(),
                     parameters: parameters.launch(),
                     stage: EconomyStage::GroupRemainder,
                 },
@@ -260,10 +260,10 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             for (name, actual, expected, start, words) in [
                 (
                     "state",
-                    &actual.state,
-                    &expected.state,
+                    &actual.economy.state,
+                    &expected.economy.state,
                     0,
-                    actual.state.meta.num_elements(),
+                    actual.economy.state.meta.num_elements(),
                 ),
                 (
                     "statuses",
@@ -274,10 +274,10 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                 ),
                 (
                     "faults",
-                    &actual.control,
-                    &expected.control,
+                    &actual.economy.control,
+                    &expected.economy.control,
                     0,
-                    actual.control.meta.num_elements(),
+                    actual.economy.control.meta.num_elements(),
                 ),
             ] {
                 let actual = device.read_range(actual, start, words)?;

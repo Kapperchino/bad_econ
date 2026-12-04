@@ -92,9 +92,11 @@ fn sparse_grain_dealers_preserve_rotated_quota_partial_and_empty_offers_on_gpu()
     let mut probe =
         SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Grain), 8193)?;
     let simulation = &probe.simulation;
-    let mut spatial = simulation.device.read(&simulation.spatial)?;
+    let mut spatial = simulation.device.read(&simulation.economy.spatial)?;
     spatial[2] = 0;
-    simulation.device.write(&simulation.spatial, &spatial);
+    simulation
+        .device
+        .write(&simulation.economy.spatial, &spatial);
     probe.state.set(Field::GrainQuote, 0, 4);
     probe.state.set(Field::EnterpriseModel, 1, 1);
     probe.state.set(Field::Cash, 1, 16);
@@ -127,7 +129,7 @@ fn funded_stock_search_preserves_wide_price_division_and_overflow_fallback_on_gp
             probe.state.set(Field::Bread, supplier, u64::MAX);
             probe.state.set(Field::Price, supplier, u64::from(price));
         }
-        let coverage = 2 * probe.simulation.config.coverage;
+        let coverage = 2 * probe.simulation.economy.config.coverage;
         let expected = (u64::from(u32::MAX) * u64::from(coverage)).min(u64::MAX / u64::from(price));
         for execution in [
             SearchExecution::Plane,
@@ -218,7 +220,7 @@ fn indexed_bread_minimum_quotes_preserve_zero_targets_empty_offers_and_cash_boun
                     );
                     assert_eq!(
                         probe.simulation.device.read_range(
-                            &probe.simulation.control,
+                            &probe.simulation.economy.control,
                             MINIMUM_QUOTE_WORD,
                             1
                         )?[0],
@@ -261,12 +263,15 @@ fn indexed_partial_input_search_preserves_quantities_ties_and_wide_targets_on_gp
                 let mut actor = probe.state.actors.at(1);
                 actor.capacity = capacity;
                 probe.state.actors.set(1, actor);
-                let mut actors = probe.simulation.device.read(&probe.simulation.actors)?;
+                let mut actors = probe
+                    .simulation
+                    .device
+                    .read(&probe.simulation.economy.actors)?;
                 actors[ActorLayout::CAPACITY * probe.state.actors.len() + 1] = capacity;
                 probe
                     .simulation
                     .device
-                    .write(&probe.simulation.actors, &actors);
+                    .write(&probe.simulation.economy.actors, &actors);
                 for supplier in 1..=SUPPLIERS as usize {
                     let stock = match supplier {
                         8 | 97 | 257 => 200,
@@ -393,7 +398,7 @@ fn cooperative_market_search_preserves_serial_search_and_shared_fallback_on_gpu(
                     _ => None,
                 };
                 if let Some(access) = access {
-                    let stride = probe.simulation.config.state_stride as usize;
+                    let stride = probe.simulation.economy.config.state_stride as usize;
                     assert_eq!(
                         expected.state[Field::FoodAccess as usize * stride * TICK_WORDS],
                         access as u32,
@@ -434,8 +439,8 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
     let simulation = &probe.simulation;
     let device = &simulation.device;
     let count = probe.state.actors.len();
-    let map = simulation.config.map_size;
-    let mut actors = device.read(&simulation.actors)?;
+    let map = simulation.economy.config.map_size;
+    let mut actors = device.read(&simulation.economy.actors)?;
     for seller in 1..count {
         let index = seller as u32;
         actors[ActorLayout::X * count + seller] = index * 17 % map;
@@ -445,15 +450,15 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             .state
             .set(Field::Price, seller, 1 + (seller % 11) as u64);
     }
-    device.write(&simulation.actors, &actors);
+    device.write(&simulation.economy.actors, &actors);
     device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&probe.state.values)),
     );
     let buyers = 192;
-    let mut control = vec![0; simulation.control.meta.num_elements()];
+    let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[SEARCHES_WORD] = buyers as u32;
-    device.write(&simulation.control, &control);
+    device.write(&simulation.economy.control, &control);
     let mut requests = vec![0; simulation.market.searches.requests.meta.num_elements()];
     for buyer in 1..=buyers {
         requests[buyer - 1] = buyer as u32;
@@ -469,22 +474,22 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
             device,
             LaunchShape::new(CubeCount::Static(groups, 1, 1), CubeDim::new_1d(32)),
             SearchInputLaunch {
-                state: simulation.state.buffer_arg(),
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.commercial_launch(),
-                spatial: simulation.spatial.buffer_arg(),
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.commercial_launch(),
+                spatial: simulation.economy.spatial.buffer_arg(),
                 proposals: simulation.market.work.proposals.buffer_arg(),
                 searches: simulation.market.searches.requests.buffer_arg(),
                 successes: simulation.market.searches.successes.buffer_arg(),
                 scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.control.buffer_arg(),
+                control: simulation.economy.control.buffer_arg(),
                 parameters: EconomyParameters {
                     scan,
                     ..probe.parameters
                 }
                 .launch(),
                 status_reset: StatusReset::Full,
-                program: SearchStage::Search.program(&simulation.config),
+                program: SearchStage::Search.program(&simulation.economy.config),
             },
         );
         device.read_range(
@@ -561,7 +566,7 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
     probe.state.set(Field::Steel, local, 100);
     probe.state.set(Field::Sales, distant, 0);
     probe.simulation.device.write(
-        &probe.simulation.state,
+        &probe.simulation.economy.state,
         bytemuck::cast_slice(&encode(&probe.state.values)),
     );
     wholesale::publish(probe.simulation.gpu());
@@ -667,9 +672,9 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
         wholesale::RegionSearch::Buyer,
         wholesale::RegionSearch::Workgroup,
     ] {
-        device.write(&simulation.state, bytemuck::cast_slice(&opening));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&opening));
         wholesale::publish(simulation.gpu());
-        device.write(&simulation.state, bytemuck::cast_slice(&live));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&live));
         for budget in [30u32, 100, 15, 80] {
             let expected = (1..state.actors.len())
                 .map(|buyer| {
@@ -707,9 +712,9 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
                 &device,
                 LaunchShape::new(groups, CubeDim::new_1d(device.workgroup)),
                 WholesaleSourcesInputLaunch {
-                    state: simulation.state.buffer_arg(),
-                    actors: simulation.actors.buffer_arg(),
-                    config: simulation.config.launch(),
+                    state: simulation.economy.state.buffer_arg(),
+                    actors: simulation.economy.actors.buffer_arg(),
+                    config: simulation.economy.config.launch(),
                     quotes: quotes.buffer_arg(),
                     budget,
                     search,

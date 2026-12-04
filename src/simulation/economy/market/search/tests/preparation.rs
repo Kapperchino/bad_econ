@@ -112,10 +112,10 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             )?;
             parameters.discovery = discovery;
             device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            device.write(&simulation.control, &vec![0; CONTROL_WORDS + 4]);
+            device.write(&simulation.economy.control, &vec![0; CONTROL_WORDS + 4]);
             device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
                 &simulation.market.work.scratch,
@@ -128,7 +128,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     SearchStage::PrepareSelected => {
                         orders::prepare_dispatch_for(
                             &device,
-                            &simulation.control,
+                            &simulation.economy.control,
                             &simulation.market.searches.dispatches,
                             count,
                             preparation,
@@ -148,7 +148,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 };
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
                 device.write(&simulation.market.searches.successes, &vec![37; resets]);
-                let mut program = stage.program(&simulation.config);
+                let mut program = stage.program(&simulation.economy.config);
                 program.consumer_reserves = match (stage, reserves) {
                     (SearchStage::PrepareSelected, ConsumerReserves::Capture) => {
                         ConsumerReserves::Cached
@@ -159,15 +159,15 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     &device,
                     LaunchShape::new(dispatch, CubeDim::new_1d(workgroup)),
                     SearchInputLaunch {
-                        state: simulation.state.buffer_arg(),
-                        actors: simulation.actors.buffer_arg(),
-                        config: simulation.config.launch(),
-                        spatial: simulation.spatial.buffer_arg(),
+                        state: simulation.economy.state.buffer_arg(),
+                        actors: simulation.economy.actors.buffer_arg(),
+                        config: simulation.economy.config.launch(),
+                        spatial: simulation.economy.spatial.buffer_arg(),
                         proposals: simulation.market.work.proposals.buffer_arg(),
                         searches: simulation.market.searches.requests.buffer_arg(),
                         successes: simulation.market.searches.successes.buffer_arg(),
                         scratch: simulation.market.work.scratch.buffer_arg(),
-                        control: simulation.control.buffer_arg(),
+                        control: simulation.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         status_reset: StatusReset::Full,
                         program,
@@ -177,7 +177,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     device.read_range(&simulation.market.searches.successes, 0, resets)?,
                     vec![0; resets],
                 );
-                let mut control = device.read(&simulation.control)?;
+                let mut control = device.read(&simulation.economy.control)?;
                 assert_eq!(control[LATCH_WORD], 0);
                 let requests = device.read(&simulation.market.searches.requests)?;
                 let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
@@ -208,9 +208,9 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 });
                 control[SEARCHES_WORD] = 0;
                 control[FAULT_WORD] = 0;
-                device.write(&simulation.control, &control);
+                device.write(&simulation.economy.control, &control);
                 device.write(
-                    &simulation.state,
+                    &simulation.economy.state,
                     bytemuck::cast_slice(&encode(&remaining.values)),
                 );
             }
@@ -303,7 +303,10 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
             "{case:?}, workgroup {workgroup}, first"
         );
         let count = sparse.state.actors.len();
-        let control = sparse.simulation.device.read(&sparse.simulation.control)?;
+        let control = sparse
+            .simulation
+            .device
+            .read(&sparse.simulation.economy.control)?;
         let requests = sparse
             .simulation
             .device
@@ -367,7 +370,7 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
                 SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Grain), 65)?;
             for probe in [&mut dense, &mut sparse] {
                 probe.simulation.device.workgroup = workgroup;
-                probe.simulation.config.firm_rent = 0;
+                probe.simulation.economy.config.firm_rent = 0;
                 probe.state.set(Field::LandPlots, 0, 1);
                 probe.state.set(
                     Field::Grain,
@@ -408,7 +411,10 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
                 expected,
             );
             let count = sparse.state.actors.len();
-            let control = sparse.simulation.device.read(&sparse.simulation.control)?;
+            let control = sparse
+                .simulation
+                .device
+                .read(&sparse.simulation.economy.control)?;
             let requests = sparse
                 .simulation
                 .device
@@ -428,7 +434,8 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
                     if let HouseholdDemand::Searching = demand {
                         let transit =
                             3 * u64::from(
-                                probe.simulation.config.coverage + probe.simulation.config.ring,
+                                probe.simulation.economy.config.coverage
+                                    + probe.simulation.economy.config.ring,
                             ) * round
                                 / 3;
                         probe.state.values[(TRANSIT_FIELDS + Good::Grain as usize - 1) * count] =
@@ -491,12 +498,13 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             Good::Coal => 2,
             _ => 1,
         };
-        let horizon = u64::from(2 * dense.simulation.config.coverage);
+        let horizon = u64::from(2 * dense.simulation.economy.config.coverage);
         let freezing = 2 * horizon / units;
         let comfort = 4 * horizon / units;
         for probe in [&mut dense, &mut selected] {
-            probe.simulation.config.food_income = crate::domain::food::FoodIncome::PurchasingPower;
-            probe.simulation.config.heating_per_person = 4;
+            probe.simulation.economy.config.food_income =
+                crate::domain::food::FoodIncome::PurchasingPower;
+            probe.simulation.economy.config.heating_per_person = 4;
             probe.state.set(Field::HeatingNeed, 0, 4);
             probe.state.set(Field::LivingMembers, 0, 1);
             probe.state.set(Field::FoodNeed, 0, 1);
@@ -527,7 +535,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
         let control = selected
             .simulation
             .device
-            .read(&selected.simulation.control)?;
+            .read(&selected.simulation.economy.control)?;
         assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 1);
         assert_eq!(
             selected.simulation.device.read_range(
@@ -634,7 +642,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
         let control = selected
             .simulation
             .device
-            .read(&selected.simulation.control)?;
+            .read(&selected.simulation.economy.control)?;
         let requests = selected
             .simulation
             .device

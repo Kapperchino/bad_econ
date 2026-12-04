@@ -7,7 +7,10 @@ use crate::simulation::{
     finance,
     gpu::tensor,
     management, orders, ownership, registry, research,
-    storage::{buffers::PhaseBuffers, layout::*},
+    storage::{
+        buffers::{EconomyTensors, PhaseBuffers},
+        layout::*,
+    },
 };
 use crate::{domain::*, runtime::RuntimeState};
 use anyhow::Result;
@@ -141,15 +144,17 @@ impl Simulation {
             timings: Vec::new(),
             clock: Clock::opening(initial.day),
             metadata: initial,
-            state,
-            recovery,
-            actors,
-            config,
-            spatial,
-            market: MarketWork::new(work, searches),
             modes: ExecutionModes::initial(),
-            control,
+            economy: EconomyTensors {
+                state,
+                actors,
+                config,
+                spatial,
+                control,
+            },
+            market: MarketWork::new(work, searches),
             observation: ObservationBuffers { summary, audit },
+            recovery,
             runtimes: Runtimes {
                 demography,
                 research,

@@ -51,7 +51,7 @@ impl ProvisionMarket {
             (market, simulation.scenario.config().rent, self.provisioning)
         {
             let parameters = simulation.provision_parameters(market)?;
-            simulation.economy(
+            simulation.run_stage(
                 EconomyStage::HouseholdRent,
                 simulation.metadata.actors.len(),
                 &parameters,
@@ -112,7 +112,7 @@ impl ProvisionMarket {
             (self.provisioning, simulation.modes.market_execution)
         {
             let recovery = economy::market::search::exchange::SellerRecovery::for_market(
-                simulation.config.commercial_networks,
+                simulation.economy.config.commercial_networks,
                 market,
                 rounds,
             );
@@ -153,7 +153,7 @@ impl ProvisionMarket {
 impl Simulation {
     fn clear_staple_observations(&self) {
         use economy::market::staple_feedback::fixed_words;
-        let actors = self.config.actors as usize;
+        let actors = self.economy.config.actors as usize;
         let reset = crate::simulation::gpu::tensor::word_slice(
             &self.market.work.feedback,
             fixed_words(actors),
@@ -165,7 +165,7 @@ impl Simulation {
     fn publish_staple_observations(&self) {
         use crate::simulation::system::{AsBufferArg, LaunchShape, System};
         use economy::market::staple_feedback::{ObservationInputLaunch, PublishStapleObservations};
-        let groups = (self.config.actors as usize)
+        let groups = (self.economy.config.actors as usize)
             .div_ceil(self.device.workgroup as usize)
             .min(256);
         PublishStapleObservations::launch(
@@ -173,7 +173,7 @@ impl Simulation {
             LaunchShape::groups(&self.device, groups as u32),
             ObservationInputLaunch {
                 feedback: self.market.work.feedback.buffer_arg(),
-                actors: self.config.actors,
+                actors: self.economy.config.actors,
             },
         );
     }
@@ -241,14 +241,18 @@ impl Simulation {
             self.clock.matching_round += 1;
         }
         let table = crate::simulation::gpu::tensor::word_slice(
-            &self.config.market_table,
+            &self.economy.config.market_table,
             CHECKOUT_CLOCK_START,
             CheckoutClock::WORDS,
         );
         self.device.write(&table, bytemuck::cast_slice(&[clock]));
         round.submit_checkout_continuation(self, queue)?;
         Ok(
-            match ControlWords::single(&self.device, &self.control, orders::BREAD_FILLED_WORD)? {
+            match ControlWords::single(
+                &self.device,
+                &self.economy.control,
+                orders::BREAD_FILLED_WORD,
+            )? {
                 0 => MatchingState::Exhausted,
                 _ => MatchingState::BreadOrders { capacity, queue },
             },
@@ -285,14 +289,18 @@ impl Simulation {
             self.modes.freight_execution,
             trace,
         ) {
-            settlement::reserve_active_market(&self.device, &mut self.config)?;
+            settlement::reserve_active_market(&self.device, &mut self.economy.config)?;
         }
-        let heating = self.config.heating_per_person;
+        let heating = self.economy.config.heating_per_person;
         let availability = match self.modes.freight_activity {
             FreightActivity::Dormant => railway::RouteAvailability::Dormant,
             _ => railway::RouteAvailability::Available,
         };
-        let routing = self.config.railway.replace_route_availability(availability);
+        let routing = self
+            .economy
+            .config
+            .railway
+            .replace_route_availability(availability);
         let batches = super::batch::Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
@@ -313,7 +321,10 @@ impl Simulation {
         {
             self.railways(RailStage::DormantDemand);
         }
-        self.config.railway.replace_route_availability(routing);
+        self.economy
+            .config
+            .railway
+            .replace_route_availability(routing);
         result?;
         let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0, 0)?;
         self.feedback_operation(
@@ -323,7 +334,7 @@ impl Simulation {
         );
         economy::transport::cartage::dispatch(
             self.gpu(),
-            &self.control,
+            &self.economy.control,
             self.clock.day as u32,
             self.scenario.config().seed,
             &self.market.searches.requests,
@@ -331,7 +342,7 @@ impl Simulation {
         );
         let [feedback, cartage] = self.device.read_prefixes([
             (&self.market.work.feedback, FAULT_WORD + 1),
-            (&self.control, CONTROL_WORDS),
+            (&self.economy.control, CONTROL_WORDS),
         ])?;
         self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;
@@ -351,7 +362,7 @@ impl Simulation {
         match self.scenario.config().railway.companies.len() {
             0 => Ok(FreightActivity::Dormant),
             _ => Ok(FreightActivity::observed(
-                self.config.railway.operating_counts(&self.device)?,
+                self.economy.config.railway.operating_counts(&self.device)?,
             )),
         }
     }
@@ -450,6 +461,7 @@ mod tests {
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         device.write(
             &simulation
+                .economy
                 .config
                 .portfolio_buffer(crate::simulation::CopyDirection::Save)
                 .unwrap(),
@@ -458,9 +470,9 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             count,
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
         simulation.clock.day = 31 - buyer as u64;
         simulation.device_market(
             Market::Input(Good::Tools),
@@ -610,6 +622,7 @@ mod tests {
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         device.write(
             &simulation
+                .economy
                 .config
                 .portfolio_buffer(crate::simulation::CopyDirection::Save)
                 .unwrap(),
@@ -618,9 +631,9 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             actors,
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
         simulation.clock.day = 2;
         simulation.device_market(
             Market::Input(Good::Tools),
@@ -724,10 +737,10 @@ mod tests {
         let ledger = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &initial.values,
             actors,
-            actual.config.state_stride as usize,
+            actual.economy.config.state_stride as usize,
         ));
         for simulation in [&actual, &reference] {
-            device.write(&simulation.state, bytemuck::cast_slice(&ledger));
+            device.write(&simulation.economy.state, bytemuck::cast_slice(&ledger));
         }
         for market in [
             Market::Household,
@@ -916,9 +929,9 @@ mod seller_feedback_canary {
         let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &state.values,
             state.actors.len(),
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&words));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
         simulation.modes.provisioning = Provisioning::Choice;
         Ok(simulation)
     }
@@ -1062,9 +1075,9 @@ mod seller_feedback_canary {
             let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
                 &initial.values,
                 count,
-                simulation.config.state_stride as usize,
+                simulation.economy.config.state_stride as usize,
             ));
-            device.write(&simulation.state, bytemuck::cast_slice(&words));
+            device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
             ProvisionMarket {
                 market: Market::Input(Good::Flour),
                 provisioning: Provisioning::Standard,
@@ -1099,7 +1112,7 @@ mod seller_feedback_canary {
         let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         let mut actual = Simulation::new(scenario, device.clone())?;
-        let count = actual.config.actors as usize;
+        let count = actual.economy.config.actors as usize;
         let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
         actual.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
@@ -1134,23 +1147,24 @@ mod continuation {
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
         simulation
+            .economy
             .config
             .railway
             .replace_route_availability(RouteAvailability::Dormant);
         simulation.modes.freight_execution = FreightExecution::Buffered;
         let before = simulation.download()?;
         let capacity = before.actors.len();
-        let mut control = vec![0; simulation.control.meta.num_elements()];
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         control[orders::PREPARATION_ACTORS_WORD] = capacity as u32;
         control[INPUT_RAIL_WORD] = 1;
-        device.write(&simulation.control, &control);
+        device.write(&simulation.economy.control, &control);
         let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
         device.write(&simulation.market.work.feedback, &feedback);
-        for round in 1..simulation.config.grain_rounds {
+        for round in 1..simulation.economy.config.grain_rounds {
             simulation.clock.matching_round = round as usize;
             simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
         }
-        let control = device.read(&simulation.control)?;
+        let control = device.read(&simulation.economy.control)?;
         assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
         assert_eq!(control[INPUT_RAIL_WORD], 0);
@@ -1178,11 +1192,11 @@ mod continuation {
                             state.set(Field::RailOperating, firm, 0);
                         }
                         simulation.device.write(
-                            &simulation.state,
+                            &simulation.economy.state,
                             bytemuck::cast_slice(&encode(&tensor::state_values(
                                 &state.values,
                                 state.actors.len(),
-                                simulation.config.state_stride as usize,
+                                simulation.economy.config.state_stride as usize,
                             ))),
                         );
                     }
@@ -1190,7 +1204,7 @@ mod continuation {
                 actual.phase(phase, Trace::Discard)?;
                 expected.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    actual.config.railway.route_availability(),
+                    actual.economy.config.railway.route_availability(),
                     RouteAvailability::Available,
                 );
                 assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
@@ -1310,9 +1324,9 @@ mod shop_knowledge {
         let words = crate::simulation::encode(&crate::simulation::gpu::tensor::state_values(
             &state.values,
             state.actors.len(),
-            simulation.config.state_stride as usize,
+            simulation.economy.config.state_stride as usize,
         ));
-        device.write(&simulation.state, bytemuck::cast_slice(&words));
+        device.write(&simulation.economy.state, bytemuck::cast_slice(&words));
         simulation.modes.provisioning = Provisioning::Choice;
         Ok(simulation)
     }

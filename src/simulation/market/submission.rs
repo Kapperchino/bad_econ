@@ -114,7 +114,7 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         buyers: MarketBuyers,
     ) -> Result<MarketSubmission> {
-        let routing = simulation.config.railway.route_availability();
+        let routing = simulation.economy.config.railway.route_availability();
         let scope = match (self.scope(simulation), buyers, routing) {
             (SubmissionScope::SingleInput, MarketBuyers::SellerRetries(count), _) => {
                 SubmissionScope::SellerRecovery {
@@ -197,7 +197,7 @@ impl MarketRound<'_> {
         self.prepare_bounded_input(
             simulation,
             capacity,
-            simulation.config.railway.route_availability(),
+            simulation.economy.config.railway.route_availability(),
         )
     }
 
@@ -298,7 +298,7 @@ impl Simulation {
     fn observe_input_orders(&mut self) -> Result<InputActivity> {
         let words = ControlWords::read(
             &self.device,
-            &self.control,
+            &self.economy.control,
             flags::CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
         )?;
         Ok(InputActivity {

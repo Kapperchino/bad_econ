@@ -132,8 +132,8 @@ impl RegistryPlan {
             &simulation.device,
             &simulation.scenario,
             registry::spatial::SpatialMigration {
-                spatial: &simulation.spatial,
-                actors: &simulation.actors,
+                spatial: &simulation.economy.spatial,
+                actors: &simulation.economy.actors,
                 previous: &simulation.metadata.actors,
                 current,
                 requests: &self.changes,
@@ -159,11 +159,11 @@ impl Simulation {
     ) -> Result<PopulationObservation> {
         grown.remap_workers_from(
             &self.device,
-            &self.state,
-            self.config.state_stride,
+            &self.economy.state,
+            self.economy.config.state_stride,
             &self.runtimes.demography,
         );
-        grown.observation(&self.device, &self.state, &self.config)
+        grown.observation(&self.device, &self.economy.state, &self.economy.config)
     }
 
     pub(in crate::simulation::registry) fn grow_births(
@@ -206,7 +206,12 @@ impl Simulation {
             births: self.runtimes.demography.birth_buffer(),
             scratch: &self.market.work.scratch,
         };
-        enterprise::propose(self.gpu(), &self.spatial, records, self.clock.day as u32);
+        enterprise::propose(
+            self.gpu(),
+            &self.economy.spatial,
+            records,
+            self.clock.day as u32,
+        );
         let pending = registry::records::PendingRecords::read(
             &self.device,
             records,

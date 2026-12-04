@@ -420,7 +420,7 @@ mod tests {
         let mut sim =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
         let posting = sim.parameters(Phase::Proposal, Market::Labor, 0, initial.actors.len())?;
-        sim.economy(
+        sim.run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
@@ -435,7 +435,7 @@ mod tests {
         stressed.set(Field::Slots, mill, 0);
         let saved = serde_json::to_vec(&Checkpoint::new(&scenario, &stressed)?)?;
         let mut restored = Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device)?;
-        restored.economy(
+        restored.run_stage(
             EconomyStage::Local,
             initial.actors.len(),
             &posting,
@@ -578,9 +578,10 @@ mod tests {
                     initial.set(field, firm, value);
                 }
                 let rows = initial.actors.len();
-                let stride = sim.config.state_stride as usize;
+                let stride = sim.economy.config.state_stride as usize;
                 let values = crate::simulation::tensor::state_values(&initial.values, rows, stride);
-                sim.device.write(&sim.state, bytemuck::cast_slice(&values));
+                sim.device
+                    .write(&sim.economy.state, bytemuck::cast_slice(&values));
                 let params = match case.decision {
                     WageDecision::Hiring => {
                         sim.parameters(Phase::Proposal, Market::Labor, 0, rows)?
@@ -592,7 +593,7 @@ mod tests {
                         params
                     }
                 };
-                sim.economy(
+                sim.run_stage(
                     EconomyStage::Local,
                     rows,
                     &params,
@@ -601,7 +602,7 @@ mod tests {
                 sim.fault_check()?;
                 let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(
-                    sim.device.read_range(&sim.state, word, 1)?[0],
+                    sim.device.read_range(&sim.economy.state, word, 1)?[0],
                     case.wage,
                     "{case:?}, increment {increment}"
                 );

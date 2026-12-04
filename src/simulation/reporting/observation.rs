@@ -61,10 +61,10 @@ impl Simulation {
     ) -> Result<ObservationSnapshot> {
         let input = economy::accounting::audit::AuditInput {
             economy: self.gpu(),
-            spatial: &self.spatial,
+            spatial: &self.economy.spatial,
             partials: &self.market.work.events,
             summary: &self.observation.summary,
-            control: &self.control,
+            control: &self.economy.control,
             ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
         };
@@ -88,7 +88,7 @@ impl Simulation {
                         actors: economy.actors.buffer_arg(),
                         config: economy.config.launch(),
                         bundles: self.market.work.events.buffer_arg(),
-                        control: self.control.buffer_arg(),
+                        control: self.economy.control.buffer_arg(),
                     },
                 );
                 let groups = self
@@ -98,7 +98,7 @@ impl Simulation {
                     &self.device,
                     &self.market.work.events,
                     &self.observation.summary,
-                    &self.control,
+                    &self.economy.control,
                     &groups,
                 )
             }
@@ -106,16 +106,17 @@ impl Simulation {
         }?;
         #[cfg(not(test))]
         self.observation.audit.summarize(input)?;
-        let population_buffer =
-            self.runtimes
-                .demography
-                .observation_totals(&self.device, &self.state, &self.config)?;
+        let population_buffer = self.runtimes.demography.observation_totals(
+            &self.device,
+            &self.economy.state,
+            &self.economy.config,
+        )?;
         let population = (&population_buffer, population_buffer.meta.num_elements());
         let totals = (&self.observation.summary, SummaryLayout::WORDS);
-        let control = (&self.control, SummaryLayout::CONTROL_WORDS);
+        let control = (&self.economy.control, SummaryLayout::CONTROL_WORDS);
         let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {
-                let buffer = research.observation_buffer(&self.device, &self.control)?;
+                let buffer = research.observation_buffer(&self.device, &self.economy.control)?;
                 let [totals, control, population, summary] = self.device.read_prefixes([
                     totals,
                     control,
@@ -142,7 +143,9 @@ impl Simulation {
             .runtimes
             .finance
             .as_ref()
-            .map(|finance| finance.observe(&self.device, &self.state, self.clock.day as u32))
+            .map(|finance| {
+                finance.observe(&self.device, &self.economy.state, self.clock.day as u32)
+            })
             .transpose()?
             .unwrap_or_default();
         let snapshot = ObservationSnapshot {

@@ -31,11 +31,11 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             state.set(Field::Transit, actor, amount);
         }
         simulation.device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&crate::simulation::gpu::tensor::state_values(
                 &state.values,
                 count,
-                simulation.config.state_stride as usize,
+                simulation.economy.config.state_stride as usize,
             ))),
         );
         let mask = simulation
@@ -66,10 +66,10 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
                 CubeDim::new_1d(workgroup),
             ),
             ValidationInputLaunch {
-                state: simulation.state.buffer_arg(),
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.launch(),
-                control: simulation.control.buffer_arg(),
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
+                control: simulation.economy.control.buffer_arg(),
                 ring_mask: mask.buffer_arg(),
                 ring_tracking: tracking,
             },
@@ -94,10 +94,10 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
                 CubeDim::new_1d(workgroup),
             ),
             SelectedValidationInputLaunch {
-                state: simulation.state.buffer_arg(),
+                state: simulation.economy.state.buffer_arg(),
                 indices: indices.into_buffer_arg(),
-                config: simulation.config.launch(),
-                control: simulation.control.buffer_arg(),
+                config: simulation.economy.config.launch(),
+                control: simulation.economy.control.buffer_arg(),
                 ring_mask: mask.buffer_arg(),
                 ring_tracking: RingTracking::Observed,
             },
@@ -105,14 +105,15 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
         assert_eq!(coalesced, simulation.device.read(mask)?);
         for actor in [0, 31] {
             let field = field + actor % 2 * Good::COUNT * scenario.ring();
-            let word = (field * simulation.config.state_stride as usize + actor) * TICK_WORDS;
+            let word =
+                (field * simulation.economy.config.state_stride as usize + actor) * TICK_WORDS;
             assert_eq!(
                 coalesced[word / crate::simulation::gpu::tensor::SNAPSHOT_BLOCK_WORDS],
                 1
             );
         }
         assert_eq!(
-            ControlWords::record(&simulation.device, &simulation.control)?.fault_flags()?,
+            ControlWords::record(&simulation.device, &simulation.economy.control)?.fault_flags()?,
             FaultFlags::empty()
         );
     }
@@ -168,7 +169,7 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
             }
         };
         simulation.device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&state.values)),
         );
         let sparse = simulation.observe_rings(RingValidation::Selected(&indices));
@@ -177,7 +178,7 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
             0,
             SummaryLayout::WORDS,
         )?;
-        let control = simulation.device.read(&simulation.control)?;
+        let control = simulation.device.read(&simulation.economy.control)?;
         let full = simulation.observe();
         assert_eq!(sparse.is_ok(), full.is_ok());
         assert_eq!(
@@ -188,14 +189,20 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
                 SummaryLayout::WORDS,
             )?
         );
-        assert_eq!(control, simulation.device.read(&simulation.control)?);
+        assert_eq!(
+            control,
+            simulation.device.read(&simulation.economy.control)?
+        );
         assert_eq!(FaultFlags::read(&control)?, expected);
         let combined = simulation.observe_rings(RingValidation::Changed {
             entries: &entries,
             settlements: &indices,
         });
         assert_eq!(combined.is_ok(), full.is_ok());
-        assert_eq!(control, simulation.device.read(&simulation.control)?);
+        assert_eq!(
+            control,
+            simulation.device.read(&simulation.economy.control)?
+        );
         assert_eq!(
             summary,
             simulation.device.read_range(
@@ -223,7 +230,7 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
     state.set(Field::PendingCapacity, firm, 1);
     state.values[BASE_FIELDS * state.actors.len()] = 7;
     simulation.device.write(
-        &simulation.state,
+        &simulation.economy.state,
         bytemuck::cast_slice(&encode(&state.values)),
     );
     let mut requests = vec![RequestWord::NONE; state.actors.len()];
@@ -243,7 +250,7 @@ fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> R
     .expect("capacity registry plan");
     assert!(simulation.commit_registry(plan, &pending.records).is_err());
     assert_eq!(
-        ControlWords::record(&simulation.device, &simulation.control)?.fault_flags()?,
+        ControlWords::record(&simulation.device, &simulation.economy.control)?.fault_flags()?,
         FaultFlags::TRANSIT_MISMATCH,
     );
     Ok(())
@@ -296,7 +303,7 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
         ] {
             let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
             simulation.device.write(
@@ -355,9 +362,11 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         &records.records,
     )?
     .expect("capacity registry plan");
-    let mut control = simulation.device.read(&simulation.control)?;
+    let mut control = simulation.device.read(&simulation.economy.control)?;
     control[crate::simulation::storage::flags::FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
-    simulation.device.write(&simulation.control, &control);
+    simulation
+        .device
+        .write(&simulation.economy.control, &control);
     let actors = simulation.metadata.actors.clone();
     let error = simulation
         .commit_registry_audited(

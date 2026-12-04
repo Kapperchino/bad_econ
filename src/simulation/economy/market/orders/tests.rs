@@ -78,7 +78,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let mut parameters =
         simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), 0, count)?;
     parameters.settlement_rotation = 0;
-    let mut control = vec![0; simulation.control.meta.num_elements()];
+    let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
     control[CONSTRUCTED_EVENTS_WORD] = 1;
     control[SEARCHES_WORD] = 1;
@@ -89,7 +89,9 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let mut successes = vec![0; simulation.market.searches.successes.meta.num_elements()];
     successes[0] = 1;
     successes[search_counts_offset(count) + search_blocks(count) - 1] = 1;
-    simulation.device.write(&simulation.control, &control);
+    simulation
+        .device
+        .write(&simulation.economy.control, &control);
     simulation
         .device
         .write(&simulation.market.work.scratch, &scratch);
@@ -107,12 +109,15 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         crate::simulation::economy::EconomyStage::GroupCompactFill,
         crate::simulation::economy::EconomyStage::GroupRanges,
     ] {
-        simulation.economy(stage, count, &parameters, &simulation.market.work.proposals);
+        simulation.run_stage(stage, count, &parameters, &simulation.market.work.proposals);
         assert_eq!(
             simulation.device.read(&simulation.market.work.scratch)?,
             scratch
         );
-        assert_eq!(simulation.device.read(&simulation.control)?, control);
+        assert_eq!(
+            simulation.device.read(&simulation.economy.control)?,
+            control
+        );
         assert_eq!(
             simulation.device.read(&simulation.market.work.proposals)?,
             proposals
@@ -122,17 +127,17 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         &simulation.device,
         count,
         search::SearchInputLaunch {
-            state: simulation.state.buffer_arg(),
-            actors: simulation.actors.buffer_arg(),
-            config: simulation.config.launch(),
-            spatial: simulation.spatial.buffer_arg(),
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            config: simulation.economy.config.launch(),
+            spatial: simulation.economy.spatial.buffer_arg(),
             proposals: simulation.market.work.proposals.buffer_arg(),
             searches: simulation.market.searches.requests.buffer_arg(),
             successes: simulation.market.searches.successes.buffer_arg(),
             scratch: simulation.market.work.scratch.buffer_arg(),
-            control: simulation.control.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
             parameters: parameters.launch(),
-            program: search::SearchStage::Compact.program(&simulation.config),
+            program: search::SearchStage::Compact.program(&simulation.economy.config),
             status_reset: search::StatusReset::Full,
         },
     );
@@ -140,7 +145,10 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         simulation.device.read(&simulation.market.work.scratch)?,
         scratch
     );
-    assert_eq!(simulation.device.read(&simulation.control)?, control);
+    assert_eq!(
+        simulation.device.read(&simulation.economy.control)?,
+        control
+    );
     assert_eq!(
         simulation.device.read(&simulation.market.work.proposals)?,
         proposals
@@ -194,12 +202,14 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
             FeedbackCase::Empty => 0,
             _ => 3,
         };
-        let mut control = vec![0; simulation.control.meta.num_elements()];
+        let mut control = vec![0; simulation.economy.control.meta.num_elements()];
         control[CONSTRUCTED_EVENTS_WORD] = active;
         if let FeedbackCase::Faulted = case {
             control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
         }
-        simulation.device.write(&simulation.control, &control);
+        simulation
+            .device
+            .write(&simulation.economy.control, &control);
         let mut feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
         let base = FeedbackHeader::WORDS + firm * TICK_WORDS;
         if let FeedbackCase::Overflow = case {
@@ -219,7 +229,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         }
         let capture = |discovery, outcomes: &[u32]| -> Result<FeedbackSnapshot> {
             simulation.device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
             simulation
@@ -230,7 +240,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
                 .write(&simulation.market.work.scratch, outcomes);
             feedback_boundary(
                 &simulation.device,
-                &simulation.control,
+                &simulation.economy.control,
                 &simulation.market.work.feedback,
                 FeedbackSource::Constructed,
             );
@@ -245,7 +255,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
             Ok(FeedbackSnapshot {
                 feedback: simulation.device.read(&simulation.market.work.feedback)?,
                 access: simulation.device.read_range(
-                    &simulation.state,
+                    &simulation.economy.state,
                     Field::FoodAccess as usize * count * TICK_WORDS,
                     count * TICK_WORDS,
                 )?,

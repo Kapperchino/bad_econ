@@ -123,11 +123,11 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                 (&actual, EntryQuoteMode::Cached),
             ] {
                 device.write(
-                    &simulation.state,
+                    &simulation.economy.state,
                     bytemuck::cast_slice(&encode(&crate::simulation::gpu::tensor::state_values(
                         &initial.values,
                         initial.actors.len(),
-                        simulation.config.state_stride as usize,
+                        simulation.economy.config.state_stride as usize,
                     ))),
                 );
                 let records = RecordBuffers {
@@ -140,20 +140,20 @@ fn cached_migration_needs_preserve_destinations_and_compacted_records_on_gpu() -
                         device: &device,
                         ..simulation.gpu()
                     },
-                    &simulation.spatial,
+                    &simulation.economy.spatial,
                     records,
                     day,
                     mode,
                 );
             }
-            let values = device.read(&actual.state)?;
+            let values = device.read(&actual.economy.state)?;
             assert_eq!(
                 values,
-                device.read(&expected.state)?,
+                device.read(&expected.economy.state)?,
                 "day {day}, {supplies:?}"
             );
             let values = decode(&values);
-            let start = Field::MoveTarget as usize * actual.config.state_stride as usize;
+            let start = Field::MoveTarget as usize * actual.economy.config.state_stride as usize;
             let targets = &values[start..start + scenario.config().households as usize];
             assert!(targets[100..].iter().all(|&target| target == 0));
             let farm_moves = (64..100)
@@ -260,7 +260,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
             (&actual, opportunities::EntryQuoteMode::Cached),
         ] {
             device.write(
-                &simulation.state,
+                &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
             propose_quotes(
@@ -268,7 +268,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                     device: &device,
                     ..simulation.gpu()
                 },
-                &simulation.spatial,
+                &simulation.economy.spatial,
                 RecordBuffers {
                     requests: &simulation.runtimes.enterprise_requests,
                     births: simulation.runtimes.demography.birth_buffer(),
@@ -278,10 +278,10 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
                 quote_mode,
             );
         }
-        let state = device.read(&actual.state)?;
+        let state = device.read(&actual.economy.state)?;
         assert_eq!(
             state,
-            device.read(&expected.state)?,
+            device.read(&expected.economy.state)?,
             "day {day}, {inputs:?}"
         );
         assert_eq!(
@@ -290,7 +290,7 @@ fn cached_entry_quotes_preserve_sampled_proposals_and_household_state_on_gpu() -
             "day {day}, {inputs:?}"
         );
         let values = decode(&state);
-        let stride = actual.config.state_stride as usize;
+        let stride = actual.economy.config.state_stride as usize;
         let producers = (0..scenario.config().households as usize)
             .filter(|&owner| {
                 crate::simulation::registry::request::RequestWord::from_bits(

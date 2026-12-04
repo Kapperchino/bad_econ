@@ -16,8 +16,9 @@ impl Simulation {
         rows: Range<usize>,
     ) -> (&CubeTensor, usize, usize) {
         (
-            &self.state,
-            (column.into().index() * self.config.state_stride as usize + rows.start) * TICK_WORDS,
+            &self.economy.state,
+            (column.into().index() * self.economy.config.state_stride as usize + rows.start)
+                * TICK_WORDS,
             rows.len() * TICK_WORDS,
         )
     }

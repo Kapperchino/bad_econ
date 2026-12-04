@@ -26,8 +26,8 @@ impl RegistryBindings {
         Self {
             rows: rows.map(|rows| std::mem::replace(&mut simulation.metadata.actors, rows)),
             buffers: registry::RegistryBuffers {
-                actors: std::mem::replace(&mut simulation.actors, buffers.actors),
-                spatial: std::mem::replace(&mut simulation.spatial, buffers.spatial),
+                actors: std::mem::replace(&mut simulation.economy.actors, buffers.actors),
+                spatial: std::mem::replace(&mut simulation.economy.spatial, buffers.spatial),
             },
         }
     }
@@ -39,16 +39,16 @@ impl RegistryBindings {
                 *current = previous;
             }
         };
-        reused(&mut simulation.actors, self.buffers.actors);
-        reused(&mut simulation.spatial, self.buffers.spatial);
+        reused(&mut simulation.economy.actors, self.buffers.actors);
+        reused(&mut simulation.economy.spatial, self.buffers.spatial);
     }
 
     fn restore(self, simulation: &mut Simulation) {
         if let Some(rows) = self.rows {
             simulation.metadata.actors = rows;
         }
-        simulation.actors = self.buffers.actors;
-        simulation.spatial = self.buffers.spatial;
+        simulation.economy.actors = self.buffers.actors;
+        simulation.economy.spatial = self.buffers.spatial;
     }
 }
 
@@ -103,10 +103,11 @@ impl SettlementRuntimes {
             .map(|companies| {
                 let state = staged.get_or_insert_with(&mut metadata);
                 state.companies.clone_from(companies);
-                simulation
-                    .config
-                    .railway
-                    .updated(&simulation.device, &simulation.scenario, state)
+                simulation.economy.config.railway.updated(
+                    &simulation.device,
+                    &simulation.scenario,
+                    state,
+                )
             });
         Ok(Self {
             management,
@@ -123,7 +124,7 @@ impl SettlementRuntimes {
             simulation.runtimes.management = management;
         }
         if let Some(railway) = self.railway {
-            simulation.config.railway = railway;
+            simulation.economy.config.railway = railway;
         }
     }
 }
@@ -148,7 +149,7 @@ impl Simulation {
             &self.device,
             &self.scenario,
             &self.metadata,
-            &self.state,
+            &self.economy.state,
             births,
             self.clock.day,
             &plan.migrations,
@@ -180,19 +181,19 @@ impl Simulation {
                 economy::market::farm_offers::CommercialOrders::new(
                     &self.device,
                     rows,
-                    self.config.map_size,
-                    self.config.commercial_networks,
-                    &self.config.broker_directory,
+                    self.economy.config.map_size,
+                    self.economy.config.commercial_networks,
+                    &self.economy.config.broker_directory,
                 )
             });
         let spatial = match plan.transition {
             registry::RegistryTransition::Migration => plan.migrate_spatial(self, rows),
-            _ => self.spatial.clone(),
+            _ => self.economy.spatial.clone(),
         };
         let buffers = registry::RegistryBuffers {
             actors: plan.patch_actors(
                 self,
-                &self.actors,
+                &self.economy.actors,
                 rows,
                 &self.runtimes.enterprise_requests,
                 settlement.as_ref(),
@@ -202,13 +203,13 @@ impl Simulation {
         checkpoint("RegistryBuffers");
         self.device
             .admit("registry capacity while preparing GPU transitions", 0)?;
-        self.device.clear_except_fault(&self.control);
+        self.device.clear_except_fault(&self.economy.control);
         apply_records(
             self.gpu(),
             settlement.as_ref(),
             &self.runtimes.enterprise_requests,
             &self.market.work.scratch,
-            &self.control,
+            &self.economy.control,
             self.clock.day as u32,
         );
         checkpoint("RegistryApply");
@@ -258,8 +259,8 @@ impl Simulation {
                 match (
                     &runtimes.management,
                     plan.transition,
-                    self.config.property_mode,
-                    self.config.rental_businesses,
+                    self.economy.config.property_mode,
+                    self.economy.config.rental_businesses,
                 ) {
                     (Some(_), _, _, _)
                     | (
@@ -270,7 +271,7 @@ impl Simulation {
                     )
                     | (_, registry::RegistryTransition::Migration, _, 1..) => {
                         let timer = StageTimer::start(ProfileChannel::Stages);
-                        self.config.update_rentals(
+                        self.economy.config.update_rentals(
                             &self.device,
                             &self.scenario,
                             &self.metadata,
@@ -281,9 +282,12 @@ impl Simulation {
                     _ => (),
                 }
                 if let Some(market) = producer_orders {
-                    self.config.producer_orders = market;
-                    self.config
-                        .relocate_brokers(&self.device, &self.scenario, &self.metadata);
+                    self.economy.config.producer_orders = market;
+                    self.economy.config.relocate_brokers(
+                        &self.device,
+                        &self.scenario,
+                        &self.metadata,
+                    );
                 }
                 runtimes.commit(self);
                 if let Some(companies) =

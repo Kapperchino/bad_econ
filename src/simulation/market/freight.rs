@@ -50,7 +50,7 @@ impl MarketRound<'_> {
             simulation.market_has_freight(self.market),
             simulation.modes.freight_activity,
             simulation.modes.freight_execution,
-            ClaimStorage::new(&simulation.config),
+            ClaimStorage::new(&simulation.economy.config),
         ) {
             (true, FreightActivity::Dormant, _, _) => false,
             (true, _, FreightExecution::Buffered, ClaimStorage::Unallocated) => true,
@@ -88,10 +88,10 @@ impl MarketRound<'_> {
                 settlement::launch_buffered(
                     simulation.gpu(),
                     settlement::FreightLaunch {
-                        spatial: &simulation.spatial,
+                        spatial: &simulation.economy.spatial,
                         proposals: &simulation.market.work.proposals,
                         scratch: &simulation.market.work.scratch,
-                        control: &simulation.control,
+                        control: &simulation.economy.control,
                         parameters: &self.parameters,
                     },
                     stage,
@@ -148,14 +148,14 @@ impl MarketRound<'_> {
     }
 
     fn finish_buffered_freight(&self, simulation: &mut Simulation) -> Result<()> {
-        if let ClaimStorage::Unallocated = ClaimStorage::new(&simulation.config) {
+        if let ClaimStorage::Unallocated = ClaimStorage::new(&simulation.economy.config) {
             settlement::reserve_market_claims(
                 &simulation.device,
-                &mut simulation.config,
-                &simulation.control,
+                &mut simulation.economy.config,
+                &simulation.economy.control,
             )?;
         }
-        let storage = ClaimStorage::new(&simulation.config);
+        let storage = ClaimStorage::new(&simulation.economy.config);
         for &execution in storage.executions() {
             self.prepare_freight_retry(simulation, execution);
             for &stage in storage.stages() {
@@ -174,8 +174,8 @@ impl MarketRound<'_> {
             self.prepare_freight_retry(simulation, execution);
             let ClaimPreparation { claims, searches } = settlement::prepare_market_claims(
                 &simulation.device,
-                &mut simulation.config,
-                &simulation.control,
+                &mut simulation.economy.config,
+                &simulation.economy.control,
             )?;
             matching = match searches {
                 0 => MatchingState::Exhausted,

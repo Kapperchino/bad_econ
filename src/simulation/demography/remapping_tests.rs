@@ -48,8 +48,8 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
     let checkpoint = simulation.checkpoint()?;
     let before = simulation.runtimes.demography.observation(
         &simulation.device,
-        &simulation.state,
-        &simulation.config,
+        &simulation.economy.state,
+        &simulation.economy.config,
     )?;
     let mut births = vec![0; previous.actors.len()];
     births[0] = 1;
@@ -69,15 +69,15 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
     )?;
     grown.remap_workers_from(
         &simulation.device,
-        &simulation.state,
-        simulation.config.state_stride,
+        &simulation.economy.state,
+        simulation.economy.config.state_stride,
         &simulation.runtimes.demography,
     );
     let mut actual = previous.clone();
     actual.people = grown.download(&simulation.device, &actual, CopyDirection::Save)?;
     let workers = decode(&simulation.device.read_range(
-        &simulation.state,
-        Field::Worker as usize * simulation.config.state_stride as usize * 2,
+        &simulation.economy.state,
+        Field::Worker as usize * simulation.economy.config.state_stride as usize * 2,
         previous.actors.len() * 2,
     )?);
     for household in 0..4 {
@@ -87,7 +87,11 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
             worker_identity(&previous, household)
         );
     }
-    let after = grown.observation(&simulation.device, &simulation.state, &simulation.config)?;
+    let after = grown.observation(
+        &simulation.device,
+        &simulation.economy.state,
+        &simulation.economy.config,
+    )?;
     for occupation in Occupation::ALL {
         let additional = match occupation {
             Occupation::Dependent => 2,
@@ -129,7 +133,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
             .expect("selected departing adult");
         original.set(Field::Worker, parent, selected as u64);
         simulation.device.write(
-            &simulation.state,
+            &simulation.economy.state,
             bytemuck::cast_slice(&encode(&original.values)),
         );
         let identity = original.people[selected].identity;
@@ -211,7 +215,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
         )?;
         assert_eq!(actual, reference.download()?);
         assert_eq!(
-            formed.observation(&simulation.device, &target, &reference.config)?,
+            formed.observation(&simulation.device, &target, &reference.economy.config)?,
             reference.snapshot.population
         );
         let checkpoint = Checkpoint::new(&simulation.scenario, &actual)?;

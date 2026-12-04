@@ -90,13 +90,13 @@ impl ReferenceRound {
                 );
             }
         }
-        simulation.economy(
+        simulation.run_stage(
             Propose,
             self.count,
             &parameters,
             &simulation.market.work.proposals,
         );
-        simulation.economy(
+        simulation.run_stage(
             MarketActivity,
             self.count,
             &parameters,
@@ -204,7 +204,7 @@ impl ReferenceRound {
         let mut parameters =
             simulation.parameters(self.phase, self.market, batch.offset, batch.count)?;
         simulation.clear_control();
-        simulation.economy(
+        simulation.run_stage(
             Construct,
             batch.count,
             &parameters,
@@ -221,10 +221,10 @@ impl ReferenceRound {
             _ => execute(
                 &simulation.device,
                 SchedulerBuffers {
-                    state: &simulation.state,
+                    state: &simulation.economy.state,
                     events: &simulation.market.work.events,
                     scratch: &simulation.market.work.scratch,
-                    control: &simulation.control,
+                    control: &simulation.economy.control,
                     links: &simulation.market.work.links,
                 },
                 batch.count,

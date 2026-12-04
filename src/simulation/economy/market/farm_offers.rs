@@ -1208,9 +1208,9 @@ mod tests {
             &device,
             LaunchShape::elements(&device, 4),
             DistributorInputLaunch {
-                state: simulation.state.buffer_arg(),
-                actors: simulation.actors.buffer_arg(),
-                config: simulation.config.launch(),
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
                 bids: device.tensor(&bids).buffer_arg(),
                 firms: firms as u32,
                 stocks: stocks.buffer_arg(),
@@ -1278,11 +1278,11 @@ mod tests {
             0,
             count,
         )?;
-        let orders = &simulation.config.producer_orders;
+        let orders = &simulation.economy.config.producer_orders;
         orders.collect(
             simulation.gpu(),
-            &simulation.spatial,
-            &simulation.control,
+            &simulation.economy.spatial,
+            &simulation.economy.control,
             &parameters,
             BidRound::Open,
             SellerDirectory::Firms,
@@ -1290,7 +1290,11 @@ mod tests {
         let bid = device.read_range(&orders.bids, BID_FIELDS * orders.count, BID_WORDS)?;
         assert_eq!(&bid[..4], &[buyer as u32, site.x, site.y, quote]);
         assert!(bid[4] > 0 && bid[6] > 0);
-        let offer = device.read_range(&simulation.config.market_table, MAILBOX_START + buyer, 1)?;
+        let offer = device.read_range(
+            &simulation.economy.config.market_table,
+            MAILBOX_START + buyer,
+            1,
+        )?;
         assert_eq!(
             offer,
             [u32::MAX - (seller as u32 ^ parameters.settlement_rotation)]

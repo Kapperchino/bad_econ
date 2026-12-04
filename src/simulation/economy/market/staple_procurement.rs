@@ -33,13 +33,13 @@ const METRICS: usize = FlourDemand::BakeriesBelowBatchBudget as usize + 1;
 
 impl Simulation {
     pub(in crate::simulation) fn report_bakery_flour_demand(&mut self) -> Result<()> {
-        let firms = (self.config.actors - self.config.first_firm) as usize;
+        let firms = (self.economy.config.actors - self.economy.config.first_firm) as usize;
         if firms > 0 {
             let parameters = self.parameters(
                 Phase::ProvisionPurchase,
                 Market::Input(Good::Flour),
                 0,
-                self.config.actors as usize,
+                self.economy.config.actors as usize,
             )?;
             let output = self.device.empty(2 * METRICS * firms);
             let faults = ControlBuffer::new(&self.device);
@@ -47,10 +47,10 @@ impl Simulation {
                 &self.device,
                 LaunchShape::elements(&self.device, firms),
                 FlourDemandInputLaunch {
-                    state: self.state.buffer_arg(),
-                    actors: self.actors.buffer_arg(),
-                    config: self.config.launch(),
-                    spatial: self.spatial.buffer_arg(),
+                    state: self.economy.state.buffer_arg(),
+                    actors: self.economy.actors.buffer_arg(),
+                    config: self.economy.config.launch(),
+                    spatial: self.economy.spatial.buffer_arg(),
                     control: faults.tensor().buffer_arg(),
                     parameters: parameters.launch(),
                     output: output.buffer_arg(),

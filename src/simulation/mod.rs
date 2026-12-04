@@ -45,7 +45,7 @@ use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
-use storage::buffers::DeviceEconomy;
+use storage::buffers::{DeviceEconomy, EconomyTensors};
 use storage::layout::{decode, encode};
 
 #[derive(Clone, Copy, Debug)]
@@ -62,16 +62,12 @@ pub struct Simulation {
     pub timings: Vec<PhaseTiming>,
     metadata: State,
     clock: Clock,
-    state: CubeTensor,
-    recovery: Recovery,
-    actors: CubeTensor,
-    config: economy::configuration::Configuration,
-    spatial: CubeTensor,
     modes: ExecutionModes,
-    control: CubeTensor,
-    observation: ObservationBuffers,
-    runtimes: Runtimes,
+    economy: EconomyTensors,
     market: MarketWork,
+    observation: ObservationBuffers,
+    recovery: Recovery,
+    runtimes: Runtimes,
 }
 
 pub(in crate::simulation) struct Runtimes {
@@ -139,6 +135,6 @@ impl Simulation {
     }
     pub fn set_shop_discovery(&mut self, discovery: crate::domain::ShopDiscovery) {
         self.metadata.shop_discovery = discovery;
-        self.config.shop_discovery = discovery.per_mille();
+        self.economy.config.shop_discovery = discovery.per_mille();
     }
 }

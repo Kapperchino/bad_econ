@@ -28,16 +28,17 @@ impl Simulation {
         let mut values = match direction {
             CopyDirection::Save => {
                 let mut ticks = Vec::new();
-                self.device.read_ticks_into(&self.state, &mut ticks)?;
+                self.device
+                    .read_ticks_into(&self.economy.state, &mut ticks)?;
                 ticks
             }
             CopyDirection::Restore => self
                 .recovery
                 .audited
-                .read_ticks(&self.device, &self.state)?,
+                .read_ticks(&self.device, &self.economy.state)?,
         };
         let count = self.metadata.actors.len();
-        let stride = self.config.state_stride as usize;
+        let stride = self.economy.config.state_stride as usize;
         if stride != count {
             for field in 1..self.scenario.fields() {
                 values.copy_within(field * stride..field * stride + count, field * count);
@@ -71,7 +72,10 @@ impl Simulation {
             },
             values,
             research,
-            commercial_history: self.config.commercial_history(&self.device, direction)?,
+            commercial_history: self
+                .economy
+                .config
+                .commercial_history(&self.device, direction)?,
             ..self.metadata.clone()
         })
     }
@@ -83,29 +87,33 @@ impl Simulation {
         if started.is_running() {
             eprintln!(
                 "COPYSHAPE words={} modulo={}",
-                self.state.meta.num_elements(),
-                self.state.meta.num_elements() % 4
+                self.economy.state.meta.num_elements(),
+                self.economy.state.meta.num_elements() % 4
             );
         }
         started.synced(&self.device)?.report("COPYWAIT");
         match direction {
             CopyDirection::Save => self.recovery.snapshot_copy.save_state(
                 &self.device,
-                &self.state,
+                &self.economy.state,
                 &self.recovery.audited,
-                self.config.state_stride as usize,
+                self.economy.config.state_stride as usize,
                 self.scenario.ring(),
             ),
             CopyDirection::Restore => {
-                self.recovery.audited.restore(&self.device, &self.state);
+                self.recovery
+                    .audited
+                    .restore(&self.device, &self.economy.state);
                 if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
             }
         }
         if let (Some(live), Some(audited)) = (
-            self.config.commercial_buffer(CopyDirection::Save),
-            self.config.commercial_buffer(CopyDirection::Restore),
+            self.economy.config.commercial_buffer(CopyDirection::Save),
+            self.economy
+                .config
+                .commercial_buffer(CopyDirection::Restore),
         ) {
             match direction {
                 CopyDirection::Save => tensor::copy_contiguous(&self.device, &live, &audited),
