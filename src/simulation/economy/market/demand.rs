@@ -344,9 +344,10 @@ impl<'a> ProducerReplenishment<'a> {
         let config = ledger.config;
         let horizon = config.coverage + config.ring;
         let output = ledger.number(Field::OutputTicks, id);
+        let demand_days = select(output_good == good_word(Good::Construction), 1u32, horizon);
         let forecast = divide(
             plus(
-                times(ledger.value(Field::Demand, id), horizon).record(control),
+                times(ledger.value(Field::Demand, id), demand_days).record(control),
                 ticks(output - 1, 0),
             )
             .record(control),
