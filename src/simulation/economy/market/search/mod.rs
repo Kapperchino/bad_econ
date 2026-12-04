@@ -182,7 +182,8 @@ impl SearchInput {
         match comptime!(step) {
             SupplyStep::Index => self.build_supplier_index(),
             SupplyStep::QuoteMasks => {
-                let firms = self.spatial[(2 * (2 + self.config.actors) + 1) as usize];
+                let firms =
+                    spatial::SpatialView::single_cell(&self.spatial, &self.config).firm_count();
                 pricing::index_quote_masks(
                     &mut self.spatial,
                     firms,

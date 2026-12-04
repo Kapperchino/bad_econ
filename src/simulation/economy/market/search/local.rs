@@ -1,4 +1,5 @@
 use super::*;
+use spatial::{QueryTiles, SpatialView};
 
 pub(in crate::simulation) const LOCAL_SIDE: u32 = 128;
 
@@ -22,13 +23,13 @@ pub(super) fn index_pickups(input: &mut SearchInput) {
     let width = ceildiv(config.map_size, comptime!(LOCAL_SIDE));
     let side = ceildiv(config.map_size, width);
     if cell < side * side {
-        let base = config.query_members();
-        let first = input.spatial[(base + config.actors + cell) as usize];
-        let end = input.spatial[(base + config.actors + cell + 1) as usize];
+        let tiles = QueryTiles::new(&input.spatial, config);
+        let first = tiles.start(cell);
+        let end = tiles.end(cell);
         let ledger = Ledger::new(&mut input.state, config);
         let mut mask = 0u32;
         for offset in 0..min(end - first, comptime!(GRAIN_MARKET_QUOTES)) {
-            let seller = input.spatial[(base + end - 1 - offset) as usize];
+            let seller = tiles.member(end - 1 - offset);
             mask |= u32::cast_from(pricing::shop(&ledger, seller)) << offset;
         }
         ColumnsMut::<InputColumn>::new(&mut input.searches, config.actors).set(
@@ -68,17 +69,9 @@ pub(in crate::simulation::economy) fn staple(
         let seller = market::farm_offers::sender(config, buyer, parameters.settlement_rotation);
         if seller < config.actors {
             let trip = actors.distance(buyer, seller);
-            let offer = OfferRequest {
-                buyer,
-                seller,
-                trip,
-                buyer_access: BuyerLocation::new(actors, config, buyer).access,
-                demand: BuyerDemand {
-                    wanted,
-                    purchasing_power: cash,
-                },
-            }
-            .evaluate(economy, control, parameters);
+            let offer =
+                OfferRequest::located(economy, buyer, seller, trip, BuyerDemand::new(wanted, cash))
+                    .evaluate(economy, control, parameters);
             if offer.eligible {
                 proposal.peer = seller;
                 proposal.quantity = offer.quantity;
@@ -94,30 +87,27 @@ pub(in crate::simulation::economy) fn staple(
         )
         && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
     {
-        let base = config.query_members();
+        let tiles = QueryTiles::new(spatial, config);
         let tile = tile(config, actors, buyer);
-        let first = spatial[(base + config.actors + tile) as usize];
-        let end = spatial[(base + config.actors + tile + 1) as usize];
+        let first = tiles.start(tile);
+        let end = tiles.end(tile);
         let count = end - first;
         let mut remaining = candidates;
         while remaining.trailing_zeros() < min(count, GRAIN_MARKET_QUOTES)
             && proposal.peer == NO_ACTOR
         {
             let slot = end - 1 - remaining.trailing_zeros();
-            let seller = spatial[(base + slot) as usize];
+            let seller = tiles.member(slot);
             if actors.distance(buyer, seller) == 0
                 && super::super::indexing::discoverable(economy, parameters, seller)
             {
-                let offer = OfferRequest {
+                let offer = OfferRequest::located(
+                    economy,
                     buyer,
                     seller,
-                    trip: 0,
-                    buyer_access: BuyerLocation::new(actors, config, buyer).access,
-                    demand: BuyerDemand {
-                        wanted,
-                        purchasing_power: cash,
-                    },
-                }
+                    0u32,
+                    BuyerDemand::new(wanted, cash),
+                )
                 .evaluate(economy, control, parameters);
                 if offer.eligible {
                     proposal.peer = seller;
@@ -134,12 +124,12 @@ pub(in crate::simulation::economy) fn staple(
 pub(super) fn index_staple_shops(input: &mut SearchInput) {
     let member = grid_position() as u32;
     let config = &input.config;
-    let cells = config.spatial_side * config.spatial_side;
-    let count = input.spatial[cells as usize];
+    let sellers = SpatialView::new(&input.spatial, config);
+    let count = sellers.seller_count();
     let mut listed = false;
     let mut stocked = false;
     if member < count {
-        let seller = input.spatial[(cells + 1 + member) as usize];
+        let seller = sellers.seller(member);
         let economy = EconomyView::new(&mut input.state, &input.actors, config);
         let supply = index::Supply::new(&economy, seller, input.parameters.traded_good());
         supply.store(&mut input.scratch, member);
@@ -168,8 +158,9 @@ impl SearchInput {
         let economy = EconomyView::new(&mut self.state, &self.actors, config);
         let demand = BuyerDemand::load(&self.searches, config.actors, buyer);
         let location = BuyerLocation::new(&economy.actors, config, buyer);
+        let stores = SpatialView::single_cell(&self.spatial, config);
         let first = supplier_start(&economy, &self.spatial, &self.parameters, 0);
-        let end = self.spatial[1usize];
+        let end = stores.seller_count();
         let count = end - first;
         let limit = supplier_samples(config, &self.parameters, count);
         let base = buyer as usize * ProposalLayout::WORDS;
@@ -208,7 +199,7 @@ impl SearchInput {
                 let supply = index::Supply::load(&self.scratch, next);
                 if trip <= config.search_radius
                     && !lt(demand.purchasing_power, ticks(supply.quote, 0))
-                    && self.spatial[(2 + next) as usize] != buyer
+                    && stores.seller(next) != buyer
                 {
                     if supply.offered {
                         quotes += 1;
@@ -228,7 +219,7 @@ impl SearchInput {
         }
         let selected = select(chosen == NO_ACTOR && existing == NO_ACTOR, empty, chosen);
         if selected != NO_ACTOR {
-            let peer = self.spatial[(2 + selected) as usize];
+            let peer = stores.seller(selected);
             let supply = index::Supply::load(&self.scratch, selected);
             let affordable = minimum(demand.wanted, divide(demand.purchasing_power, supply.quote));
             MarketProposal {

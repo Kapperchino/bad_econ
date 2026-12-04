@@ -258,11 +258,11 @@ impl SearchInput {
                             )
                             .store(proposals, id);
                         }
-                        BuyerDemand {
-                            wanted,
-                            purchasing_power,
-                        }
-                        .store(searches, config.actors, id);
+                        BuyerDemand::new(wanted, purchasing_power).store(
+                            searches,
+                            config.actors,
+                            id,
+                        );
                     }
                     if comptime!(market == MarketFlag::Household) {
                         let result = FoodSearchResult {

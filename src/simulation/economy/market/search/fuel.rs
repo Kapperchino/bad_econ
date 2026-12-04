@@ -1,4 +1,5 @@
 use super::*;
+use spatial::{QueryTiles, SpatialView};
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,8 +37,7 @@ impl SearchInput {
         let count = select(spatial_order, config.actors, jobs);
         while job < count {
             let id = if spatial_order {
-                let base = config.query_members();
-                spatial[(base + job) as usize]
+                QueryTiles::new(spatial, config).member(job)
             } else {
                 Columns::<SearchColumn>::new(&*searches, config.actors).get(SearchColumn::Jobs, job)
             };
@@ -47,8 +47,9 @@ impl SearchInput {
                 || demand_columns.get(SearchColumn::WantedHigh, id) != 0;
             if active {
                 let cells = config.spatial_side * config.spatial_side;
+                let sellers = SpatialView::new(spatial, config);
                 let indexed = comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
-                    && spatial[cells as usize] <= empty::LIMIT;
+                    && sellers.seller_count() <= empty::LIMIT;
                 let demand = BuyerDemand::load(&*searches, config.actors, id);
                 let wanted = demand.wanted;
                 let purchasing_power = demand.purchasing_power;
@@ -76,15 +77,15 @@ impl SearchInput {
                 let mut known_price = 0u32;
                 let mut known_available = zero();
                 let empty_suppliers =
-                    empty::EmptySuppliers::new(config, spatial, scratch, spatial[cells as usize]);
-                let mut stocked = spatial[cells as usize];
+                    empty::EmptySuppliers::new(config, spatial, scratch, sellers.seller_count());
+                let mut stocked = sellers.seller_count();
                 let mut affordable = true;
                 if indexed {
                     stocked = empty_suppliers.stocked_count();
                     affordable = empty_suppliers.affordable(purchasing_power);
                 }
                 let population = Code::<ScanPopulation>::select(
-                    indexed && stocked * 2 < spatial[cells as usize] && empty_suppliers.compacted(),
+                    indexed && stocked * 2 < sellers.seller_count() && empty_suppliers.compacted(),
                     Code::<ScanPopulation>::of(ScanPopulation::Stocked),
                     Code::<ScanPopulation>::of(ScanPopulation::Original),
                 );
@@ -93,8 +94,8 @@ impl SearchInput {
                     let mut x = columns.first;
                     while x <= columns.last && remaining_quotes > 0 {
                         let cell = y * side + x;
-                        let begin = spatial[cell as usize];
-                        let end = spatial[(cell + 1) as usize];
+                        let begin = sellers.cell_start(cell);
+                        let end = sellers.cell_end(cell);
                         let original_length = end - begin;
                         let mut length = original_length;
                         let mut cursor =
@@ -192,7 +193,7 @@ impl SearchInput {
                                             member
                                         }
                                     };
-                                    let firm = spatial[(side * side + 1 + member) as usize];
+                                    let firm = sellers.seller(member);
                                     let supply = index::Supply::load(scratch, member);
                                     let distance =
                                         if comptime!(parameters.market == MarketFlag::Household) {

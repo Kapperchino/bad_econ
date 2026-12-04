@@ -3,6 +3,7 @@ use crate::simulation::economy::market::orders::{
     COMPACTION_BLOCK, WIDE_ORDERS_WORD, filtered_count,
 };
 use crate::simulation::economy::parameters::EmptyOrderMode;
+use spatial::SpatialView;
 
 const PREFIX_BUYERS: u32 = 8192;
 
@@ -55,9 +56,9 @@ pub(super) fn stock_limits(
 ) {
     let config = ledger.config;
     let member = grid_position() as u32;
-    let cells = config.spatial_side * config.spatial_side;
-    if member < spatial[cells as usize] {
-        let peer = spatial[(cells + 1 + member) as usize];
+    let sellers = SpatialView::new(spatial, config);
+    if member < sellers.seller_count() {
+        let peer = sellers.seller(member);
         let slot = prefix_slot(successes, config.actors, peer);
         let demand = successes[slot].load();
         let largest = successes[slot + 1].load();
@@ -222,12 +223,12 @@ pub(super) fn finish(
         && control[WIDE_ORDERS_WORD].load() == 0
         && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
     {
-        let cells = config.spatial_side * config.spatial_side;
+        let sellers = SpatialView::new(spatial, config);
         let member = grid_position() as u32;
         let mut count = 0u32;
         let mut kept = 0u32;
-        if member < spatial[cells as usize] {
-            let peer = spatial[(cells + 1 + member) as usize];
+        if member < sellers.seller_count() {
+            let peer = sellers.seller(member);
             count = successes[filtered_count(config.actors, peer) as usize].load();
             if comptime!(collection == OrderCollection::ConsumerMask) && count > 0 {
                 let slot = prefix_slot(successes, config.actors, peer);

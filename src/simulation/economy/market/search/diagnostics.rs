@@ -1,7 +1,9 @@
 use super::*;
 use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
+use crate::simulation::economy::settlement::SortedOrders;
 use crate::simulation::storage::rows::word_layout;
+use crate::simulation::system::System;
 use burn_wgpu::CubeTensor;
 
 pub(in crate::simulation) struct Procurement {
@@ -183,27 +185,28 @@ impl Procurement {
 
     pub(in crate::simulation) fn record(&self, sim: &Simulation, parameters: &EconomyParameters) {
         let device = &sim.device;
-        let groups = device.count(parameters.count as usize);
-        let dim = CubeDim::new_1d(device.workgroup);
-        record_demand::launch(
-            &device.client,
-            groups.clone(),
-            dim,
-            sim.searches.requests.buffer_arg(),
-            sim.control.buffer_arg(),
-            self.buyers.buffer_arg(),
-            parameters.count,
+        let buyers = parameters.count as usize;
+        RecordDemand::launch_elements(
+            device,
+            buyers,
+            DemandRecordInputLaunch {
+                requests: sim.searches.requests.buffer_arg(),
+                control: sim.control.buffer_arg(),
+                buyers: self.buyers.buffer_arg(),
+                actors: parameters.count,
+            },
         );
-        record_deliveries::launch(
-            &device.client,
-            groups,
-            dim,
-            sim.work.proposals.buffer_arg(),
-            sim.work.scratch.buffer_arg(),
-            sim.control.buffer_arg(),
-            self.buyers.buffer_arg(),
-            parameters.count,
-            parameters.sort_source,
+        RecordDeliveries::launch_elements(
+            device,
+            buyers,
+            DeliveryRecordInputLaunch {
+                proposals: sim.work.proposals.buffer_arg(),
+                scratch: sim.work.scratch.buffer_arg(),
+                control: sim.control.buffer_arg(),
+                buyers: self.buyers.buffer_arg(),
+                count: parameters.count,
+                source: parameters.sort_source,
+            },
         );
     }
 
@@ -215,15 +218,16 @@ impl Procurement {
         let device = &sim.device;
         let actors = sim.config.actors as usize;
         let supply = device.empty(STOCK_WORDS * actors);
-        closing_stock::launch(
-            &device.client,
-            device.count(actors),
-            CubeDim::new_1d(device.workgroup),
-            sim.state.buffer_arg(),
-            sim.actors.buffer_arg(),
-            sim.config.commercial_launch(),
-            supply.buffer_arg(),
-            good as u32,
+        MeasureClosingStock::launch_elements(
+            device,
+            actors,
+            ClosingStockInputLaunch {
+                state: sim.state.buffer_arg(),
+                actors: sim.actors.buffer_arg(),
+                config: sim.config.commercial_launch(),
+                stock: supply.buffer_arg(),
+                good: good as u32,
+            },
         );
         let [stock_words, buyer_words] = device.read_prefixes([
             (&supply, STOCK_WORDS * actors),
@@ -304,18 +308,19 @@ impl Procurement {
             0,
             actors,
         )?;
-        probe_alternatives::launch(
-            &device.client,
-            device.count(actors),
-            CubeDim::new_1d(device.workgroup),
-            sim.state.buffer_arg(),
-            sim.actors.buffer_arg(),
-            sim.config.commercial_launch(),
-            self.buyers.buffer_arg(),
-            candidates.buffer_arg(),
-            faults.buffer_arg(),
-            result.buffer_arg(),
-            params.launch(),
+        ProbeAlternatives::launch_elements(
+            device,
+            actors,
+            AlternativeProbeInputLaunch {
+                state: sim.state.buffer_arg(),
+                actors: sim.actors.buffer_arg(),
+                config: sim.config.commercial_launch(),
+                buyers: self.buyers.buffer_arg(),
+                sellers: candidates.buffer_arg(),
+                faults: faults.buffer_arg(),
+                results: result.buffer_arg(),
+                parameters: params.launch(),
+            },
         );
         let [choices, status] = device.read_prefixes([
             (&result, Alternative::WORDS * actors),
@@ -361,126 +366,175 @@ fn sampled_alternatives(choices: &[Alternative], stock: &[ClosingStock], actors:
         .sum()
 }
 
-#[cube(launch)]
-fn record_demand(requests: &[u32], control: &[Atomic<u32>], buyers: &mut [u64], actors: u32) {
-    let slot = grid_position();
-    if slot < control[SEARCHES_WORD].load() as usize {
-        let actor = requests[slot];
-        let at = actor as usize * 3;
-        let order = BuyerDemand::load(requests, actors, actor);
-        buyers[at] = max(buyers[at], buyers[at + 1] + native(order.wanted));
-        buyers[at + 2] = native(order.purchasing_power);
+#[derive(CubeType, CubeLaunch)]
+struct DemandRecordInput {
+    requests: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
+    buyers: Box<[u64]>,
+    actors: u32,
+}
+
+struct RecordDemand;
+
+#[cube]
+impl Kernel for RecordDemand {
+    type Input = DemandRecordInput;
+
+    fn execute(mut input: DemandRecordInput) {
+        let slot = grid_position();
+        if slot < input.control[SEARCHES_WORD].load() as usize {
+            let actor = input.requests[slot];
+            let at = actor as usize * 3;
+            let order = BuyerDemand::load(&input.requests, input.actors, actor);
+            input.buyers[at] = max(
+                input.buyers[at],
+                input.buyers[at + 1] + native(order.wanted),
+            );
+            input.buyers[at + 2] = native(order.purchasing_power);
+        }
     }
 }
 
-#[cube(launch)]
-fn record_deliveries(
-    proposals: &[u32],
-    scratch: &mut [u32],
-    control: &[Atomic<u32>],
-    buyers: &mut [u64],
+#[derive(CubeType, CubeLaunch)]
+struct DeliveryRecordInput {
+    proposals: Box<[u32]>,
+    scratch: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
+    buyers: Box<[u64]>,
     count: u32,
     source: u32,
-) {
-    let slot = grid_position() as u32;
-    if slot < control[CONSTRUCTED_EVENTS_WORD].load() {
-        let buyer = scratch[(source + count + slot) as usize];
-        let status =
-            KernelEventStatus::load(scratch, scratch_slot(ScratchRegion::Statuses, count, buyer));
-        if status.contains(comptime!(EventStatus::Accepted)) {
-            let at = buyer as usize * ProposalLayout::WORDS;
-            let q = native(ticks(
-                proposals[at + ProposalLayout::QUANTITY_LOW],
-                proposals[at + ProposalLayout::QUANTITY_HIGH],
-            ));
-            buyers[buyer as usize * 3 + 1] += q;
+}
+
+struct RecordDeliveries;
+
+#[cube]
+impl Kernel for RecordDeliveries {
+    type Input = DeliveryRecordInput;
+
+    fn execute(mut input: DeliveryRecordInput) {
+        let slot = grid_position() as u32;
+        if slot < input.control[CONSTRUCTED_EVENTS_WORD].load() {
+            let buyer = input.scratch[SortedOrders::new(input.source, input.count).buyer(slot)];
+            let status = KernelEventStatus::load(
+                &mut input.scratch,
+                scratch_slot(ScratchRegion::Statuses, input.count, buyer),
+            );
+            if status.contains(comptime!(EventStatus::Accepted)) {
+                let at = buyer as usize * ProposalLayout::WORDS;
+                let q = native(ticks(
+                    input.proposals[at + ProposalLayout::QUANTITY_LOW],
+                    input.proposals[at + ProposalLayout::QUANTITY_HIGH],
+                ));
+                input.buyers[buyer as usize * 3 + 1] += q;
+            }
         }
     }
 }
 
-#[cube(launch)]
-fn closing_stock(
-    state: &mut [u32],
-    actors: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct ClosingStockInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
     config: EconomyConfig,
-    stock: &mut [u64],
+    stock: Box<[u64]>,
     good: u32,
-) {
-    let id = grid_position() as u32;
-    if id < config.actors {
-        let economy = EconomyView::new(state, actors, &config);
-        let supply = index::Supply::new(&economy, id, good);
-        let raw = economy
-            .ledger
-            .value_at(household_production::trade_stock_field(good), id);
-        stock[id as usize * 2] = select(
-            household_production::supplier(&economy, id, good),
-            native(raw),
-            0,
-        );
-        stock[id as usize * 2 + 1] = select(supply.offered, native(supply.available), 0);
+}
+
+struct MeasureClosingStock;
+
+#[cube]
+impl Kernel for MeasureClosingStock {
+    type Input = ClosingStockInput;
+
+    fn execute(mut input: ClosingStockInput) {
+        let id = grid_position() as u32;
+        if id < input.config.actors {
+            let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+            let supply = index::Supply::new(&economy, id, input.good);
+            let raw = economy
+                .ledger
+                .value_at(household_production::trade_stock_field(input.good), id);
+            input.stock[id as usize * 2] = select(
+                household_production::supplier(&economy, id, input.good),
+                native(raw),
+                0,
+            );
+            input.stock[id as usize * 2 + 1] = select(supply.offered, native(supply.available), 0);
+        }
     }
 }
 
-#[cube(launch)]
-fn probe_alternatives(
-    state: &mut [u32],
-    actors: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct AlternativeProbeInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
     config: EconomyConfig,
-    buyers: &[u64],
-    sellers: &[u32],
-    faults: &[Atomic<u32>],
-    results: &mut [u32],
+    buyers: Box<[u64]>,
+    sellers: Box<[u32]>,
+    faults: Box<[Atomic<u32>]>,
+    results: Box<[u32]>,
     parameters: EconomyParameters,
-) {
-    let buyer = grid_position() as u32;
-    if buyer < config.actors {
-        let at = buyer as usize * 3;
-        let mut seller = no_actor();
-        let mut units = 0u64;
-        let mut margin_rejected = false;
-        if buyers[at] > buyers[at + 1] {
-            let economy = EconomyView::new(state, actors, &config);
-            let mut funds = enterprises::FirmPolicy::new(buyer, faults).purchasing_power(&economy);
-            if !economy.actors.kind(buyer).is_household() {
-                funds = positive(funds, economy.ledger.value(Field::CartagePayable, buyer));
-            }
-            let budget = min(buyers[at + 2], native(funds));
-            let missing = buyers[at] - buyers[at + 1];
-            let start = ((u64::cast_from(buyer) * 2654435761u64 + u64::cast_from(parameters.day))
-                % sellers.len() as u64) as u32;
-            for i in 0..min(sellers.len() as u32, 32) {
-                let peer = sellers[((start + i) % sellers.len() as u32) as usize];
-                let request = OfferRequest {
-                    buyer,
-                    seller: peer,
-                    trip: economy.actors.distance(buyer, peer),
-                    buyer_access: BuyerLocation::new(&economy.actors, &config, buyer).access,
-                    demand: BuyerDemand {
-                        wanted: ticks(missing as u32, (missing >> 32) as u32),
-                        purchasing_power: ticks(budget as u32, (budget >> 32) as u32),
-                    },
-                };
-                let supply = index::Supply::new(&economy, peer, parameters.traded_good());
-                let offer = request.with_supply(&economy, faults, &parameters, &supply);
-                let freight = cartage::FreightPayment::new(&economy, buyer, peer, request.trip);
-                let covered = freight.seller_rate <= supply.quote;
-                margin_rejected |= covered && offer.margin_rejected;
-                let quantity = native(offer.quantity);
-                if covered
-                    && offer.eligible
-                    && (quantity > units || (quantity == units && peer < seller))
-                {
-                    units = quantity;
-                    seller = peer;
+}
+
+struct ProbeAlternatives;
+
+#[cube]
+impl Kernel for ProbeAlternatives {
+    type Input = AlternativeProbeInput;
+
+    fn execute(mut input: AlternativeProbeInput) {
+        let buyer = grid_position() as u32;
+        if buyer < input.config.actors {
+            let at = buyer as usize * 3;
+            let mut seller = no_actor();
+            let mut units = 0u64;
+            let mut margin_rejected = false;
+            if input.buyers[at] > input.buyers[at + 1] {
+                let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+                let mut funds =
+                    enterprises::FirmPolicy::new(buyer, &input.faults).purchasing_power(&economy);
+                if !economy.actors.kind(buyer).is_household() {
+                    funds = positive(funds, economy.ledger.value(Field::CartagePayable, buyer));
+                }
+                let budget = min(input.buyers[at + 2], native(funds));
+                let missing = input.buyers[at] - input.buyers[at + 1];
+                let start = ((u64::cast_from(buyer) * 2654435761u64
+                    + u64::cast_from(input.parameters.day))
+                    % input.sellers.len() as u64) as u32;
+                for i in 0..min(input.sellers.len() as u32, 32) {
+                    let peer = input.sellers[((start + i) % input.sellers.len() as u32) as usize];
+                    let request = OfferRequest::located(
+                        &economy,
+                        buyer,
+                        peer,
+                        economy.actors.distance(buyer, peer),
+                        BuyerDemand::new(
+                            ticks(missing as u32, (missing >> 32) as u32),
+                            ticks(budget as u32, (budget >> 32) as u32),
+                        ),
+                    );
+                    let supply = index::Supply::new(&economy, peer, input.parameters.traded_good());
+                    let offer =
+                        request.with_supply(&economy, &input.faults, &input.parameters, &supply);
+                    let freight = cartage::FreightPayment::new(&economy, buyer, peer, request.trip);
+                    let covered = freight.seller_rate <= supply.quote;
+                    margin_rejected |= covered && offer.margin_rejected;
+                    let quantity = native(offer.quantity);
+                    if covered
+                        && offer.eligible
+                        && (quantity > units || (quantity == units && peer < seller))
+                    {
+                        units = quantity;
+                        seller = peer;
+                    }
                 }
             }
+            let result = buyer as usize * comptime!(Alternative::WORDS);
+            input.results[result + Alternative::SELLER] = seller;
+            input.results[result + Alternative::UNITS] = units as u32;
+            input.results[result + Alternative::UNITS + 1] = (units >> 32) as u32;
+            input.results[result + Alternative::MARGIN_REJECTED] = u32::cast_from(margin_rejected);
         }
-        let result = buyer as usize * comptime!(Alternative::WORDS);
-        results[result + Alternative::SELLER] = seller;
-        results[result + Alternative::UNITS] = units as u32;
-        results[result + Alternative::UNITS + 1] = (units >> 32) as u32;
-        results[result + Alternative::MARGIN_REJECTED] = u32::cast_from(margin_rejected);
     }
 }
 
@@ -493,7 +547,6 @@ fn partial_shipments_and_retries_count_one_buyer_demand_on_gpu() -> anyhow::Resu
     counts[SEARCHES_WORD] = 1;
     counts[CONSTRUCTED_EVENTS_WORD] = 1;
     let control = device.tensor(&counts);
-    let dim = CubeDim::new_1d(device.workgroup);
     for (wanted, quantity, status, shipped) in [
         (100, 5, EventStatus::Accepted, 5),
         (95, 95, EventStatus::Rejected, 5),
@@ -504,25 +557,27 @@ fn partial_shipments_and_retries_count_one_buyer_demand_on_gpu() -> anyhow::Resu
         offer[ProposalLayout::QUANTITY_LOW] = quantity;
         let proposals = device.tensor(&offer);
         let sorted = device.tensor(&[0, 0, 0, 0, status as u32]);
-        record_demand::launch(
-            &device.client,
-            device.count(1),
-            dim,
-            requests.buffer_arg(),
-            control.buffer_arg(),
-            buyers.buffer_arg(),
+        RecordDemand::launch_elements(
+            &device,
             1,
+            DemandRecordInputLaunch {
+                requests: requests.buffer_arg(),
+                control: control.buffer_arg(),
+                buyers: buyers.buffer_arg(),
+                actors: 1,
+            },
         );
-        record_deliveries::launch(
-            &device.client,
-            device.count(1),
-            dim,
-            proposals.buffer_arg(),
-            sorted.buffer_arg(),
-            control.buffer_arg(),
-            buyers.buffer_arg(),
+        RecordDeliveries::launch_elements(
+            &device,
             1,
-            0,
+            DeliveryRecordInputLaunch {
+                proposals: proposals.buffer_arg(),
+                scratch: sorted.buffer_arg(),
+                control: control.buffer_arg(),
+                buyers: buyers.buffer_arg(),
+                count: 1,
+                source: 0,
+            },
         );
         assert_eq!(device.read(&buyers)?, [100, 0, shipped, 0, 300, 0]);
     }

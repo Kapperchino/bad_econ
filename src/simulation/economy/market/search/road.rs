@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::parallel::bits::pack_pair;
+use spatial::SpatialView;
 
 pub(in crate::simulation) const SIDE: u32 = 32;
 const CAPACITY: u32 = 128;
@@ -24,6 +25,26 @@ fn base(config: &EconomyConfig, tile: u32) -> u32 {
         + tile * comptime!(RECORD)
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct RoadTile {
+    start: u32,
+}
+
+#[cube]
+impl RoadTile {
+    fn at(start: u32) -> RoadTile {
+        RoadTile { start }
+    }
+
+    fn count(&self) -> usize {
+        self.start as usize
+    }
+
+    fn entry(&self, position: u32) -> usize {
+        (self.start + position) as usize
+    }
+}
+
 #[cube]
 pub(super) fn prepare(
     actors: &ActorTable<'_>,
@@ -34,14 +55,15 @@ pub(super) fn prepare(
     control: &[Atomic<u32>],
 ) {
     let tile = grid_cube() as u32;
-    let count = spatial[1usize];
-    let start = base(config, tile);
+    let sellers = SpatialView::single_cell(spatial, config);
+    let count = sellers.seller_count();
+    let record = RoadTile::at(base(config, tile));
     let active = count > 0
         && count <= empty::LIMIT
         && control[SEARCHES_WORD].load() > config.actors / 16
         && empty::EmptySuppliers::new(config, spatial, scratch, count).stocked_count() <= 8;
     if UNIT_POS == 0 {
-        searches[start as usize] = u32::MAX;
+        searches[record.count()] = u32::MAX;
     }
     if active {
         let span = ceildiv(config.map_size, comptime!(SIDE));
@@ -54,7 +76,7 @@ pub(super) fn prepare(
         while member < count {
             let supply = index::Supply::load(scratch, member);
             if supply.empty_listing() {
-                let seller = spatial[(2 + member) as usize];
+                let seller = sellers.seller(member);
                 let sx = actors.x(seller);
                 let sy = actors.y(seller);
                 let far = farthest_axis(x, last_x, sx) + farthest_axis(y, last_y, sy);
@@ -73,7 +95,7 @@ pub(super) fn prepare(
             if member < count {
                 let supply = index::Supply::load(scratch, member);
                 if supply.empty_listing() {
-                    let seller = spatial[(2 + member) as usize];
+                    let seller = sellers.seller(member);
                     let sx = actors.x(seller);
                     let sy = actors.y(seller);
                     let near = nearest(x, last_x, sx) + nearest(y, last_y, sy);
@@ -86,13 +108,13 @@ pub(super) fn prepare(
             );
             let slot = stored + prefix.inclusive;
             if candidate && slot <= comptime!(CAPACITY) {
-                searches[(start + slot) as usize] = member;
+                searches[record.entry(slot)] = member;
             }
             stored += prefix.total;
             block += CUBE_DIM;
         }
         if UNIT_POS == 0 {
-            searches[start as usize] = stored;
+            searches[record.count()] = stored;
         }
     }
 }
@@ -105,7 +127,7 @@ pub(super) fn candidates(config: &EconomyConfig, x: u32, y: u32) -> u32 {
 
 #[cube]
 pub(super) fn available(searches: &[u32], start: u32) -> bool {
-    searches[start as usize] <= comptime!(CAPACITY)
+    searches[RoadTile::at(start).count()] <= comptime!(CAPACITY)
 }
 
 #[cube]
@@ -120,14 +142,16 @@ pub(super) fn query(
     rotation: u32,
     cash: Ticks,
 ) -> empty::Offer {
-    let count = spatial[1usize];
+    let sellers = SpatialView::single_cell(spatial, config);
+    let count = sellers.seller_count();
     let offset = (rotation + buyer) % max(count, 1);
     let mut best = u64::new(-1);
     let mut chosen = no_actor();
     let mut trip = 0u32;
-    for slot in 0..searches[start as usize] {
-        let member = searches[(start + 1 + slot) as usize];
-        let seller = spatial[(2 + member) as usize];
+    let record = RoadTile::at(start);
+    for slot in 0..searches[record.count()] {
+        let member = searches[record.entry(1 + slot)];
+        let seller = sellers.seller(member);
         let distance = actors.distance(buyer, seller);
         let price = index::Supply::load(scratch, member).quote;
         let rank = select(member >= offset, member - offset, member + count - offset);

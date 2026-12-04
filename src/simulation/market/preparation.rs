@@ -76,6 +76,21 @@ impl BrokerSearch {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum StapleShops {
+    Indexed,
+    Scanned,
+}
+
+impl StapleShops {
+    const fn local_shops(self) -> Feature {
+        match self {
+            Self::Indexed => Feature::Enabled,
+            Self::Scanned => Feature::Disabled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GrainSearch {
     Standard,
     FirmIndex,
@@ -324,38 +339,45 @@ impl<'a> OrderSearch<'a> {
     }
 
     fn input_offers(&self, simulation: &Simulation) -> Option<search::SupplySource> {
-        let listed = matches!(self.round.market, Market::Input(good) if !matches!(good, Good::Bread | Good::Grain | Good::Flour))
-            && self.round.count >= 4096
-            && simulation.device.capabilities.metal();
-        match listed {
-            true if self.round.parameters.discovery.indexed()
-                && search::exchange::applies(
-                    simulation.config.commercial_networks,
-                    self.round.market,
-                ) =>
-            {
-                Some(search::SupplySource::Exchange)
+        match (
+            self.round.market,
+            self.round.count,
+            simulation.device.capabilities.backend,
+            BrokerSearch::new(simulation, &self.round),
+        ) {
+            (Market::Input(Good::Bread | Good::Grain | Good::Flour), _, _, _) => None,
+            (Market::Input(_), 4096.., Backend::Metal, BrokerSearch::Disabled) => {
+                Some(search::SupplySource::Listed)
             }
-            true => Some(search::SupplySource::Listed),
-            false => None,
+            (Market::Input(_), 4096.., Backend::Metal, _) => Some(search::SupplySource::Exchange),
+            _ => None,
         }
     }
 
-    fn caches_staple_shops(&self, simulation: &Simulation) -> bool {
-        matches!(self.round.market, Market::Input(Good::Flour))
-            || (self.round.market == Market::Input(Good::Grain)
-                && simulation.config.economy == crate::domain::Economy::Industrial)
-    }
-
-    fn indexes_staple_shops(&self, simulation: &Simulation) -> bool {
-        self.caches_staple_shops(simulation)
-            && simulation.device.capabilities.fixed_planes(32)
-            && simulation.config.home_mode == Feature::Enabled
-            && matches!(self.round.trace, Trace::Discard)
-            && self.round.count >= 4096
-            && simulation.config.spatial_side == 1
-            && simulation.config.separate_stores == Feature::Enabled
-            && simulation.device.capabilities.metal()
+    fn staple_shops(&self, simulation: &Simulation) -> StapleShops {
+        let config = &simulation.config;
+        let capabilities = simulation.device.capabilities;
+        match (
+            (self.round.market, config.economy),
+            capabilities.backend,
+            capabilities.plane_width(),
+            (config.home_mode, config.separate_stores),
+            self.round.trace,
+            self.round.count,
+            config.spatial_side,
+        ) {
+            (
+                (Market::Input(Good::Flour), _)
+                | (Market::Input(Good::Grain), crate::domain::Economy::Industrial),
+                Backend::Metal,
+                PlaneWidth::Fixed(32),
+                (Feature::Enabled, Feature::Enabled),
+                Trace::Discard,
+                4096..,
+                1,
+            ) => StapleShops::Indexed,
+            _ => StapleShops::Scanned,
+        }
     }
 
     fn grain_search(&self, simulation: &Simulation) -> GrainSearch {
@@ -420,7 +442,7 @@ impl<'a> OrderSearch<'a> {
             }
             self.launch(simulation, SearchStage::ListBreadOffers);
         }
-        if self.indexes_staple_shops(simulation) {
+        if let StapleShops::Indexed = self.staple_shops(simulation) {
             if self.round.index == 0 {
                 self.launch(simulation, SearchStage::IndexLocalShops);
             }
@@ -503,7 +525,7 @@ impl<'a> OrderSearch<'a> {
             (Market::Household, _) => SearchBreadPool,
             (Market::Consumer(_), _) => SearchSpatialFuel,
             (Market::Input(Good::Bread), _) => SearchIndexed,
-            _ if self.indexes_staple_shops(simulation) => {
+            _ if self.staple_shops(simulation) == StapleShops::Indexed => {
                 self.launch(simulation, CollectStaple);
                 SearchStapleFirms
             }
@@ -674,10 +696,7 @@ impl<'a> OrderSearch<'a> {
             collection: self.collection,
             buyers: self.buyers,
             directory: self.shop_directory(simulation),
-            local_shops: match self.indexes_staple_shops(simulation) {
-                true => Feature::Enabled,
-                false => Feature::Disabled,
-            },
+            local_shops: self.staple_shops(simulation).local_shops(),
             quote_source: self.quote_source(simulation),
             input_offers: self
                 .input_offers(simulation)
