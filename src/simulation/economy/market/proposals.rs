@@ -99,6 +99,24 @@ struct Candidate {
     score: Ticks,
 }
 
+#[cube]
+impl Candidate {
+    fn none() -> Candidate {
+        Candidate {
+            seller: no_actor(),
+            quantity: zero(),
+            trip: 0u32,
+            score: ticks(u32::MAX, u32::MAX),
+        }
+    }
+
+    fn adopt(&mut self, other: &Candidate) {
+        self.seller = other.seller;
+        self.quantity = other.quantity;
+        self.trip = other.trip;
+    }
+}
+
 #[allow(
     clippy::collapsible_match,
     reason = "CubeCL uses explicit runtime branches"
@@ -114,7 +132,7 @@ pub(in crate::simulation::economy) fn propose(
     #[comptime] labor_round: employment::LaborRound,
 ) -> u32 {
     let config = economy.ledger.config;
-    let mut chosen = no_actor();
+    let mut chosen = Candidate::none();
     if invocation < config.actors {
         let market = comptime!(parameters.market);
         let mut id = invocation;
@@ -122,26 +140,14 @@ pub(in crate::simulation::economy) fn propose(
             let base = config.query_members();
             id = spatial[(base + invocation) as usize];
         }
-        let mut quantity = ticks(0u32, 0u32);
-        let mut trip = 0u32;
         let mut search = false;
         let good = parameters.traded_good();
         let mut wanted = ticks(0u32, 0u32);
         let mut seen_supply = false;
-        let mut empty = Candidate {
-            seller: no_actor(),
-            quantity: zero(),
-            trip: 0u32,
-            score: ticks(u32::MAX, u32::MAX),
-        };
+        let mut empty = Candidate::none();
         let mut missing_supply = false;
         let knowledge = search::ShopKnowledge::in_market(&economy.ledger, parameters, id);
-        let mut known = Candidate {
-            seller: no_actor(),
-            quantity: zero(),
-            trip: 0u32,
-            score: ticks(u32::MAX, u32::MAX),
-        };
+        let mut known = Candidate::none();
         let mut purchasing_power = economy.ledger.value(Field::Cash, id);
         match market {
             MarketFlag::Labor => {
@@ -152,9 +158,9 @@ pub(in crate::simulation::economy) fn propose(
                     id,
                     comptime!(labor_round),
                 );
-                chosen = labor.peer;
-                quantity = labor.quantity;
-                trip = labor.trip;
+                chosen.seller = labor.peer;
+                chosen.quantity = labor.quantity;
+                chosen.trip = labor.trip;
                 search = labor.vacancies;
             }
             MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
@@ -172,12 +178,12 @@ pub(in crate::simulation::economy) fn propose(
             }
             MarketFlag::Payroll | MarketFlag::Distribution => {
                 let payment = MarketProposal::payment(&*economy, control, id, comptime!(market));
-                chosen = payment.peer;
-                quantity = payment.quantity;
-                if comptime!(market == MarketFlag::Distribution) && chosen != NO_ACTOR {
-                    let estate = economy.ledger.number(Field::EstateSettled, chosen);
+                chosen.seller = payment.peer;
+                chosen.quantity = payment.quantity;
+                if comptime!(market == MarketFlag::Distribution) && chosen.seller != NO_ACTOR {
+                    let estate = economy.ledger.number(Field::EstateSettled, chosen.seller);
                     if estate == code_word::<EstateStatus>(EstateStatus::Unclaimed) {
-                        chosen = comptime!(NO_ACTOR);
+                        chosen.seller = comptime!(NO_ACTOR);
                     }
                 }
             }
@@ -188,9 +194,9 @@ pub(in crate::simulation::economy) fn propose(
             let rows = search::SearchAxis::around(economy.actors.y(id), config);
             let side = config.spatial_side;
             let segments = SpatialSegments::new(side * side, config.actors);
-            let mut best = ticks(u32::MAX, u32::MAX);
+            chosen.score = ticks(u32::MAX, u32::MAX);
             if comptime!(market == MarketFlag::Labor) {
-                best = ticks(0u32, 0u32);
+                chosen.score = ticks(0u32, 0u32);
             }
             let mut considered = 0u32;
             let supplier_limit = parameters.supplier_limit();
@@ -210,7 +216,7 @@ pub(in crate::simulation::economy) fn propose(
                     if economy.actors.kind(id).is_household()
                         || pricing::distributor(&economy.ledger, id)
                     {
-                        best = local.input_score(&*economy, parameters, id, wanted);
+                        chosen.score = local.input_score(&*economy, parameters, id, wanted);
                     } else {
                         y = side;
                     }
@@ -223,15 +229,15 @@ pub(in crate::simulation::economy) fn propose(
                     wanted,
                     purchasing_power,
                     &mut local,
-                    &mut best,
+                    &mut chosen.score,
                     comptime!(search::wholesale::RegionSearch::Buyer),
                 );
                 if complete {
                     y = side;
                 }
-                chosen = local.peer;
-                quantity = local.quantity;
-                trip = local.trip;
+                chosen.seller = local.peer;
+                chosen.quantity = local.quantity;
+                chosen.trip = local.trip;
             }
             while y <= rows.last && considered < supplier_limit {
                 let mut x = columns.first;
@@ -405,21 +411,21 @@ pub(in crate::simulation::economy) fn propose(
                                         );
                                         amount
                                     };
-                                    let mut improves = lt(score, best);
+                                    let mut improves = lt(score, chosen.score);
                                     if comptime!(market == MarketFlag::Labor) {
-                                        improves = lt(best, score);
+                                        improves = lt(chosen.score, score);
                                     }
-                                    improves = improves || chosen == NO_ACTOR;
+                                    improves = improves || chosen.seller == NO_ACTOR;
                                     considered += u32::cast_from(
                                         eligible
                                             && (comptime!(!matches!(market, MarketFlag::Input(_)))
                                                 || score.extract(HIGH_WORD) == 0),
                                     );
                                     if eligible && improves {
-                                        chosen = firm;
-                                        quantity = amount;
-                                        trip = dist;
-                                        best = score;
+                                        chosen.seller = firm;
+                                        chosen.quantity = amount;
+                                        chosen.trip = dist;
+                                        chosen.score = score;
                                     }
                                     if comptime!(market == MarketFlag::Household)
                                         && eligible
@@ -448,31 +454,27 @@ pub(in crate::simulation::economy) fn propose(
             }
         }
         if comptime!(market == MarketFlag::Household) && known.seller != NO_ACTOR {
-            chosen = known.seller;
-            quantity = known.quantity;
-            trip = known.trip;
+            chosen.adopt(&known);
         }
-        if chosen == NO_ACTOR && empty.seller != NO_ACTOR {
-            chosen = empty.seller;
-            quantity = empty.quantity;
-            trip = empty.trip;
+        if chosen.seller == NO_ACTOR && empty.seller != NO_ACTOR {
+            chosen.adopt(&empty);
             missing_supply = true;
         }
         if comptime!(market == MarketFlag::Household) {
             let cash = economy.ledger.value(Field::Cash, id);
             let result = FoodSearchResult {
-                seller: chosen,
+                seller: chosen.seller,
                 seen_supply,
                 used_fallback: missing_supply,
             };
             result.record(&mut economy.ledger, id, wanted, cash);
         }
         MarketProposal {
-            peer: chosen,
-            quantity,
-            trip,
+            peer: chosen.seller,
+            quantity: chosen.quantity,
+            trip: chosen.trip,
         }
         .store(proposals, id);
     }
-    chosen
+    chosen.seller
 }
