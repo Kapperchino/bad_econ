@@ -99,32 +99,41 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
     Ok(())
 }
 
-#[cube(launch)]
-fn compare_firm_quotes(
-    state: &mut [u32],
-    actors: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct CompareFirmQuotesInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
     config: EconomyConfig,
-    spatial: &mut [u32],
-    prices: &mut [u32],
+    spatial: Box<[u32]>,
+    prices: Box<[u32]>,
     parameters: EconomyParameters,
-) {
-    let economy = EconomyView::new(state, actors, &config);
-    pricing::index_offer_prices(&economy, spatial, &parameters);
-    let cells = config.spatial_side * config.spatial_side;
-    let segment = 2 * (cells + 1 + config.actors);
-    let member = ABSOLUTE_POS as u32;
-    if member < spatial[(segment + cells) as usize] {
-        let actor = spatial[(segment + cells + 1 + member) as usize];
-        match comptime!(parameters.market) {
-            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                prices[(2 * member) as usize] =
-                    pricing::offer_price(&economy, actor, good_word(Good::Coal));
-                prices[(2 * member + 1) as usize] =
-                    pricing::offer_price(&economy, actor, good_word(Good::Wood));
-            }
-            _ => {
-                prices[(2 * member) as usize] =
-                    pricing::offer_price(&economy, actor, parameters.traded_good())
+}
+
+struct CompareFirmQuotes;
+
+#[cube]
+impl Kernel for CompareFirmQuotes {
+    type Input = CompareFirmQuotesInput;
+
+    fn execute(mut input: CompareFirmQuotesInput) {
+        let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+        pricing::index_offer_prices(&economy, &mut input.spatial, &input.parameters);
+        let cells = input.config.spatial_side * input.config.spatial_side;
+        let segment = 2 * (cells + 1 + input.config.actors);
+        let member = ABSOLUTE_POS as u32;
+        if member < input.spatial[(segment + cells) as usize] {
+            let actor = input.spatial[(segment + cells + 1 + member) as usize];
+            match comptime!(input.parameters.market) {
+                MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+                    input.prices[(2 * member) as usize] =
+                        pricing::offer_price(&economy, actor, good_word(Good::Coal));
+                    input.prices[(2 * member + 1) as usize] =
+                        pricing::offer_price(&economy, actor, good_word(Good::Wood));
+                }
+                _ => {
+                    input.prices[(2 * member) as usize] =
+                        pricing::offer_price(&economy, actor, input.parameters.traded_good())
+                }
             }
         }
     }
@@ -160,16 +169,17 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
                 &simulation.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            compare_firm_quotes::launch(
-                &device.client,
-                device.count(firms.len()),
-                CubeDim::new_1d(device.workgroup),
-                simulation.state.buffer_arg(),
-                simulation.actors.buffer_arg(),
-                simulation.config.launch(),
-                simulation.spatial.buffer_arg(),
-                reference.buffer_arg(),
-                parameters.launch(),
+            CompareFirmQuotes::launch_elements(
+                &device,
+                firms.len(),
+                CompareFirmQuotesInputLaunch {
+                    state: simulation.state.buffer_arg(),
+                    actors: simulation.actors.buffer_arg(),
+                    config: simulation.config.launch(),
+                    spatial: simulation.spatial.buffer_arg(),
+                    prices: reference.buffer_arg(),
+                    parameters: parameters.launch(),
+                },
             );
             let indexed = device.read_range(
                 &simulation.spatial,
@@ -195,38 +205,63 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[cube(launch)]
-fn build_test_masks(spatial: &mut [u32], firms: u32, #[comptime] market: MarketFlag) {
-    pricing::index_quote_masks(spatial, firms, comptime!(market));
+#[derive(CubeType, CubeLaunch)]
+struct BuildTestMasksInput {
+    spatial: Box<[u32]>,
+    firms: u32,
+    #[cube(comptime)]
+    market: MarketFlag,
 }
 
-#[cube(launch)]
-fn sampled_offers(
-    spatial: &[u32],
-    results: &mut [u32],
+struct BuildTestMasks;
+
+#[cube]
+impl Kernel for BuildTestMasks {
+    type Input = BuildTestMasksInput;
+
+    fn execute(mut input: BuildTestMasksInput) {
+        pricing::index_quote_masks(&mut input.spatial, input.firms, comptime!(input.market));
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SampledOffersInput {
+    spatial: Box<[u32]>,
+    results: Box<[u32]>,
     firms: u32,
     origin: u32,
-    #[comptime] market: MarketFlag,
-    #[comptime] source: QuoteSource,
-) {
-    let start = ABSOLUTE_POS as u32;
-    if start < HOUSEHOLD_SEARCH_SAMPLES {
-        let rotation = pricing::QuoteSamples::new(firms, origin);
-        let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
-        let mut next = rotation.next(spatial, start, comptime!(source));
-        let mut found = samples;
-        while next < samples && found == samples {
-            let slot = pricing::FirmQuotes::new(1, firms).offer(rotation.member(next));
-            let mut price = spatial[slot as usize];
-            if comptime!(market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
-                price |= spatial[(slot + 1) as usize];
+    #[cube(comptime)]
+    market: MarketFlag,
+    #[cube(comptime)]
+    source: QuoteSource,
+}
+
+struct SampledOffers;
+
+#[cube]
+impl Kernel for SampledOffers {
+    type Input = SampledOffersInput;
+
+    fn execute(mut input: SampledOffersInput) {
+        let start = ABSOLUTE_POS as u32;
+        if start < HOUSEHOLD_SEARCH_SAMPLES {
+            let rotation = pricing::QuoteSamples::new(input.firms, input.origin);
+            let samples = min(input.firms, HOUSEHOLD_SEARCH_SAMPLES);
+            let mut next = rotation.next(&input.spatial, start, comptime!(input.source));
+            let mut found = samples;
+            while next < samples && found == samples {
+                let slot = pricing::FirmQuotes::new(1, input.firms).offer(rotation.member(next));
+                let mut price = input.spatial[slot as usize];
+                if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
+                    price |= input.spatial[(slot + 1) as usize];
+                }
+                if price > 0 {
+                    found = next;
+                }
+                next = rotation.next(&input.spatial, next + 1, comptime!(input.source));
             }
-            if price > 0 {
-                found = next;
-            }
-            next = rotation.next(spatial, next + 1, comptime!(source));
+            input.results[start as usize] = found;
         }
-        results[start as usize] = found;
     }
 }
 
@@ -256,30 +291,31 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                 words[quotes + member * 2 + 1] = u32::from((member + 2) % stride == 0);
             }
             let spatial = device.tensor(&words);
-            let dim = CubeDim::new_1d(device.workgroup);
-            build_test_masks::launch(
-                &device.client,
-                device.count(firms.max(1)),
-                dim,
-                spatial.buffer_arg(),
-                firms as u32,
-                market,
+            BuildTestMasks::launch_elements(
+                &device,
+                firms.max(1),
+                BuildTestMasksInputLaunch {
+                    spatial: spatial.buffer_arg(),
+                    firms: firms as u32,
+                    market,
+                },
             );
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
                 for (source, output) in [
                     (QuoteSource::Masked, &masked),
                     (QuoteSource::Indexed, &scanned),
                 ] {
-                    sampled_offers::launch(
-                        &device.client,
-                        device.count(width),
-                        dim,
-                        spatial.buffer_arg(),
-                        output.buffer_arg(),
-                        firms as u32,
-                        origin,
-                        market,
-                        source,
+                    SampledOffers::launch_elements(
+                        &device,
+                        width,
+                        SampledOffersInputLaunch {
+                            spatial: spatial.buffer_arg(),
+                            results: output.buffer_arg(),
+                            firms: firms as u32,
+                            origin,
+                            market,
+                            source,
+                        },
                     );
                 }
                 assert_eq!(

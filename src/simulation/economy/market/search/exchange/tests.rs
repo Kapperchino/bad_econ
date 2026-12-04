@@ -6,15 +6,33 @@ use crate::domain::{
     enterprise::MerchantSite,
 };
 
-#[cube(launch)]
-fn quote_quantities(inputs: &[u32], amounts: &mut [u32]) {
-    let slot = ABSOLUTE_POS;
-    if slot < amounts.len() {
-        let row = slot * 6;
-        let cash = ticks(inputs[row + 3], inputs[row + 4]);
-        let stock = ticks(inputs[row + 5], 0);
-        amounts[slot] = funded_quantity(inputs[row], inputs[row + 1], inputs[row + 2], cash, stock)
+#[derive(CubeType, CubeLaunch)]
+struct QuoteQuantitiesInput {
+    inputs: Box<[u32]>,
+    amounts: Box<[u32]>,
+}
+
+struct QuoteQuantities;
+
+#[cube]
+impl Kernel for QuoteQuantities {
+    type Input = QuoteQuantitiesInput;
+
+    fn execute(mut input: QuoteQuantitiesInput) {
+        let slot = ABSOLUTE_POS;
+        if slot < input.amounts.len() {
+            let row = slot * 6;
+            let cash = ticks(input.inputs[row + 3], input.inputs[row + 4]);
+            let stock = ticks(input.inputs[row + 5], 0);
+            input.amounts[slot] = funded_quantity(
+                input.inputs[row],
+                input.inputs[row + 1],
+                input.inputs[row + 2],
+                cash,
+                stock,
+            )
             .extract(LOW_WORD);
+        }
     }
 }
 
@@ -41,31 +59,45 @@ fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> any
         expected.push(affordable.min(u128::from(stock)) as u32);
     }
     let output = device.empty(expected.len());
-    quote_quantities::launch(
-        &device.client,
-        device.count(expected.len()),
-        CubeDim::new_1d(device.workgroup),
-        device.tensor(&inputs).buffer_arg(),
-        output.buffer_arg(),
+    QuoteQuantities::launch_elements(
+        &device,
+        expected.len(),
+        QuoteQuantitiesInputLaunch {
+            inputs: device.tensor(&inputs).buffer_arg(),
+            amounts: output.buffer_arg(),
+        },
     );
     assert_eq!(device.read(&output)?, expected);
     Ok(())
 }
 
-#[cube(launch)]
-fn settle_portfolio(config: EconomyConfig, buyer: u32, trades: &[u32]) {
-    refresh_topology(&config, buyer);
-    for row in 0..trades.len() / 3 {
-        Relationship::record(
-            &config,
-            buyer,
-            trades[row * 3 + 1],
-            trades[row * 3],
-            90,
-            ticks(1, 0),
-            ticks(trades[row * 3 + 2], 0),
-            comptime!(pricing::SearchLanes::Single),
-        );
+#[derive(CubeType, CubeLaunch)]
+struct SettlePortfolioInput {
+    config: EconomyConfig,
+    buyer: u32,
+    trades: Box<[u32]>,
+}
+
+struct SettlePortfolio;
+
+#[cube]
+impl Kernel for SettlePortfolio {
+    type Input = SettlePortfolioInput;
+
+    fn execute(input: SettlePortfolioInput) {
+        refresh_topology(&input.config, input.buyer);
+        for row in 0..input.trades.len() / 3 {
+            Relationship::record(
+                &input.config,
+                input.buyer,
+                input.trades[row * 3 + 1],
+                input.trades[row * 3],
+                90,
+                ticks(1, 0),
+                ticks(input.trades[row * 3 + 2], 0),
+                comptime!(pricing::SearchLanes::Single),
+            );
+        }
     }
 }
 
@@ -107,13 +139,13 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
     let trades = device.tensor(&[
         tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
     ]);
-    settle_portfolio::launch(
-        &device.client,
-        CubeCount::Static(1, 1, 1),
-        CubeDim::new_1d(1),
-        simulation.config.commercial_launch(),
-        buyer as u32,
-        trades.buffer_arg(),
+    SettlePortfolio::launch_single(
+        &device,
+        SettlePortfolioInputLaunch {
+            config: simulation.config.commercial_launch(),
+            buyer: buyer as u32,
+            trades: trades.buffer_arg(),
+        },
     );
     assert_eq!(
         device.read_range(&simulation.config.portfolios, start, expected.len())?,
@@ -693,23 +725,32 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
     Ok(())
 }
 
-#[cube(launch)]
-fn submit_profiled_quote(
+#[derive(CubeType, CubeLaunch)]
+struct SubmitProfiledQuoteInput {
     config: EconomyConfig,
     parameters: EconomyParameters,
-    control: &[Atomic<u32>],
+    control: Box<[Atomic<u32>]>,
     buyer: u32,
     broker: u32,
-) {
-    mark(
-        &config,
-        &parameters,
-        control,
-        buyer,
-        broker,
-        comptime!(SearchBuyers::Prepared),
-        comptime!(Feature::Disabled),
-    );
+}
+
+struct SubmitProfiledQuote;
+
+#[cube]
+impl Kernel for SubmitProfiledQuote {
+    type Input = SubmitProfiledQuoteInput;
+
+    fn execute(input: SubmitProfiledQuoteInput) {
+        mark(
+            &input.config,
+            &input.parameters,
+            &input.control,
+            input.buyer,
+            input.broker,
+            comptime!(SearchBuyers::Prepared),
+            comptime!(Feature::Disabled),
+        );
+    }
 }
 
 #[test]
@@ -804,15 +845,15 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
             0,
             sim.config.actors as usize,
         )?;
-        submit_profiled_quote::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(1),
-            sim.config.commercial_launch(),
-            params.launch(),
-            sim.control.buffer_arg(),
-            buyer as u32,
-            broker as u32,
+        SubmitProfiledQuote::launch_single(
+            &device,
+            SubmitProfiledQuoteInputLaunch {
+                config: sim.config.commercial_launch(),
+                parameters: params.launch(),
+                control: sim.control.buffer_arg(),
+                buyer: buyer as u32,
+                broker: broker as u32,
+            },
         );
         let forecast = device.read_range(
             &sim.config.portfolios,
@@ -1295,35 +1336,50 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     Ok(())
 }
 
-#[cube(launch)]
-fn check_seller(
-    state: &mut [u32],
-    actors: &[u32],
+#[derive(CubeType, CubeLaunch)]
+struct CheckSellerInput {
+    state: Box<[u32]>,
+    actors: Box<[u32]>,
     config: EconomyConfig,
-    proposals: &mut [u32],
-    control: &[Atomic<u32>],
+    proposals: Box<[u32]>,
+    control: Box<[Atomic<u32>]>,
     parameters: EconomyParameters,
     buyer: u32,
     seller: u32,
     prior: u32,
-) {
-    let mut economy = EconomyView::new(state, actors, &config);
-    let mut balances = PeerBalances::new(&mut economy, &parameters, seller, &*proposals, control);
-    let mut authorization = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-    if prior == comptime!(EventStatus::Accepted as u32) {
-        authorization.set(comptime!(EventStatus::Accepted));
+}
+
+struct CheckSeller;
+
+#[cube]
+impl Kernel for CheckSeller {
+    type Input = CheckSellerInput;
+
+    fn execute(mut input: CheckSellerInput) {
+        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
+        let mut balances = PeerBalances::new(
+            &mut economy,
+            &input.parameters,
+            input.seller,
+            &input.proposals,
+            &input.control,
+        );
+        let mut authorization = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+        if input.prior == comptime!(EventStatus::Accepted as u32) {
+            authorization.set(comptime!(EventStatus::Accepted));
+        }
+        balances.offer(
+            &mut economy,
+            &mut input.proposals,
+            &input.control,
+            &input.parameters,
+            PeerOffer {
+                actor: input.buyer,
+                peer: input.seller,
+                status: authorization,
+            },
+        );
     }
-    balances.offer(
-        &mut economy,
-        proposals,
-        control,
-        &parameters,
-        PeerOffer {
-            actor: buyer,
-            peer: seller,
-            status: authorization,
-        },
-    );
 }
 
 #[test]
@@ -1420,19 +1476,19 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
             config.actors as usize,
         )?;
         parameters.commercial_metrics = Feature::Enabled;
-        check_seller::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(1),
-            simulation.state.buffer_arg(),
-            simulation.actors.buffer_arg(),
-            config.launch(),
-            simulation.work.proposals.buffer_arg(),
-            simulation.control.buffer_arg(),
-            parameters.launch(),
-            buyer as u32,
-            seller as u32,
-            prior as u32,
+        CheckSeller::launch_single(
+            &device,
+            CheckSellerInputLaunch {
+                state: simulation.state.buffer_arg(),
+                actors: simulation.actors.buffer_arg(),
+                config: config.launch(),
+                proposals: simulation.work.proposals.buffer_arg(),
+                control: simulation.control.buffer_arg(),
+                parameters: parameters.launch(),
+                buyer: buyer as u32,
+                seller: seller as u32,
+                prior: prior as u32,
+            },
         );
         assert_eq!(
             device.read_range(
@@ -1446,27 +1502,38 @@ fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constrai
     Ok(())
 }
 
-#[cube(launch)]
-fn desk_workloads(grants: &mut [u32]) {
-    let order = ABSOLUTE_POS as u32;
-    if order < 100 {
-        let desk = BrokerLabor {
-            capacity: 100,
-            prior_orders: 0,
-            minutes: 1,
-            output: 1,
-        };
-        grants[order as usize] = desk.grant(u64::cast_from(order), order, 1);
-        if order == 0 {
-            grants[100usize] = desk.grant(0, 0, 100);
-            let shared = BrokerLabor {
+#[derive(CubeType, CubeLaunch)]
+struct DeskWorkloadsInput {
+    grants: Box<[u32]>,
+}
+
+struct DeskWorkloads;
+
+#[cube]
+impl Kernel for DeskWorkloads {
+    type Input = DeskWorkloadsInput;
+
+    fn execute(mut input: DeskWorkloadsInput) {
+        let order = ABSOLUTE_POS as u32;
+        if order < 100 {
+            let desk = BrokerLabor {
                 capacity: 100,
-                prior_orders: 1,
-                minutes: 60,
+                prior_orders: 0,
+                minutes: 1,
                 output: 1,
             };
-            grants[101usize] = shared.administration(1, 44) as u32;
-            grants[102usize] = shared.administration(1, 45) as u32;
+            input.grants[order as usize] = desk.grant(u64::cast_from(order), order, 1);
+            if order == 0 {
+                input.grants[100usize] = desk.grant(0, 0, 100);
+                let shared = BrokerLabor {
+                    capacity: 100,
+                    prior_orders: 1,
+                    minutes: 60,
+                    output: 1,
+                };
+                input.grants[101usize] = shared.administration(1, 44) as u32;
+                input.grants[102usize] = shared.administration(1, 45) as u32;
+            }
         }
     }
 }
@@ -1476,11 +1543,12 @@ fn paid_labor_serves_more_units_in_bulk_and_shares_setup_across_rounds_on_gpu() 
 {
     let device = crate::simulation::tests::device(64)?;
     let grants = device.empty(103);
-    desk_workloads::launch(
-        &device.client,
-        device.count(100),
-        CubeDim::new_1d(64),
-        grants.buffer_arg(),
+    DeskWorkloads::launch(
+        &device,
+        LaunchShape::new(device.count(100), CubeDim::new_1d(64)),
+        DeskWorkloadsInputLaunch {
+            grants: grants.buffer_arg(),
+        },
     );
     let amounts = device.read(&grants)?;
     assert_eq!(amounts[..100].iter().sum::<u32>(), 42);

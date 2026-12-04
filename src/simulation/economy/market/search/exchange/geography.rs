@@ -167,24 +167,38 @@ fn merge_shards(config: &EconomyConfig, searches: &[u32], at: usize, salt: u32) 
 mod tests {
     use super::*;
 
-    #[cube(launch)]
-    fn sample_pairs(results: &mut [u32], seed: u32, good: u32, day: u32) {
-        let id = grid_position() as u32;
-        let at = id as usize * 4;
-        if at < results.len() {
-            let salt = salt(id % 17, good, seed, day);
-            let weight = select(id % 3 == 0, u32::MAX, id + 1);
-            let left = Sample::new(id, weight, salt);
-            let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
-            let tie = Sample {
-                buyer: right.buyer,
-                log: left.log,
-                weight: left.weight,
-            };
-            results[at] = left.log;
-            results[at + 1] = select(left.precedes(&right), left.buyer, right.buyer);
-            results[at + 2] = select(right.precedes(&left), right.buyer, left.buyer);
-            results[at + 3] = u32::cast_from(left.precedes(&tie) && !tie.precedes(&left));
+    #[derive(CubeType, CubeLaunch)]
+    struct SamplePairsInput {
+        results: Box<[u32]>,
+        seed: u32,
+        good: u32,
+        day: u32,
+    }
+
+    struct SamplePairs;
+
+    #[cube]
+    impl Kernel for SamplePairs {
+        type Input = SamplePairsInput;
+
+        fn execute(mut input: SamplePairsInput) {
+            let id = grid_position() as u32;
+            let at = id as usize * 4;
+            if at < input.results.len() {
+                let salt = salt(id % 17, input.good, input.seed, input.day);
+                let weight = select(id % 3 == 0, u32::MAX, id + 1);
+                let left = Sample::new(id, weight, salt);
+                let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
+                let tie = Sample {
+                    buyer: right.buyer,
+                    log: left.log,
+                    weight: left.weight,
+                };
+                input.results[at] = left.log;
+                input.results[at + 1] = select(left.precedes(&right), left.buyer, right.buyer);
+                input.results[at + 2] = select(right.precedes(&left), right.buyer, left.buyer);
+                input.results[at + 3] = u32::cast_from(left.precedes(&tie) && !tie.precedes(&left));
+            }
         }
     }
 
@@ -195,14 +209,15 @@ mod tests {
         day: u32,
     ) -> anyhow::Result<Vec<u32>> {
         let output = device.empty(4096 * 4);
-        sample_pairs::launch(
-            &device.client,
-            device.count(4096),
-            CubeDim::new_1d(device.workgroup),
-            output.buffer_arg(),
-            seed,
-            good,
-            day,
+        SamplePairs::launch_elements(
+            &device,
+            4096,
+            SamplePairsInputLaunch {
+                results: output.buffer_arg(),
+                seed,
+                good,
+                day,
+            },
         );
         device.read(&output)
     }
