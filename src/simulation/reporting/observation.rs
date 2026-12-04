@@ -59,13 +59,13 @@ impl Simulation {
             partials: &self.work.events,
             summary: &self.summary,
             control: &self.control,
-            ring_mask: self.snapshot_copy.ring_mask(),
+            ring_mask: self.recovery.snapshot_copy.ring_mask(),
             rings,
         };
         #[cfg(test)]
         match self.modes.audit_execution {
             AuditExecution::Original => {
-                if let Some(mask) = self.snapshot_copy.ring_mask() {
+                if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
                 let groups = self

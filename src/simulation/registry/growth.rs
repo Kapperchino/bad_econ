@@ -4,10 +4,10 @@ use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
     domain::ActorRows,
     simulation::{
-        DeviceEconomy, Simulation, economy,
+        Device, DeviceEconomy, Simulation, economy,
         enterprise::{management, ownership},
         gpu::tensor,
-        runtime::profiling,
+        runtime::{checkpoint::Recovery, profiling},
         storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
@@ -25,6 +25,17 @@ impl StateStride {
             Self::Retained(rows) | Self::Grown(rows) => rows,
         }
     }
+
+    fn recovery(self, recovery: &Recovery, device: &Device, fields: usize) -> Recovery {
+        let words = self.rows() * fields * TICK_WORDS;
+        Recovery {
+            audited: recovery.audited.extended(device, words),
+            snapshot_copy: match self {
+                Self::Retained(_) => recovery.snapshot_copy.clone(),
+                Self::Grown(_) => tensor::SnapshotCopy::new(device, words),
+            },
+        }
+    }
 }
 
 struct EntryAllocation {
@@ -40,7 +51,7 @@ impl EntryAllocation {
         let actor_bytes = count as u64 * 192;
         let state_bytes = |stride| {
             let words = stride * scenario.fields() * TICK_WORDS;
-            ((words + simulation.audited.additional_words(words)) * WORD_BYTES) as u64
+            ((words + simulation.recovery.audited.additional_words(words)) * WORD_BYTES) as u64
         };
         let stride = match count > previous_stride {
             true => StateStride::Grown(registry::entries::registry_stride(
@@ -208,16 +219,11 @@ impl Simulation {
             metadata,
             clock: self.clock,
             state,
-            audited: self
-                .audited
-                .extended(&self.device, stride * self.scenario.fields() * TICK_WORDS),
-            snapshot_copy: match allocation.stride {
-                StateStride::Retained(_) => self.snapshot_copy.clone(),
-                StateStride::Grown(rows) => tensor::SnapshotCopy::new(
-                    &self.device,
-                    rows * self.scenario.fields() * TICK_WORDS,
-                ),
-            },
+            recovery: allocation.stride.recovery(
+                &self.recovery,
+                &self.device,
+                self.scenario.fields(),
+            ),
             actors,
             config,
             spatial,

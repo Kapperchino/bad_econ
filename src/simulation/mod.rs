@@ -28,6 +28,7 @@ use economy::settlement::ledger::execute;
 pub use economy::settlement::ledger::{LedgerResult, ledger};
 use economy::{market::orders, settlement::scheduler, transport::railway::settlement};
 use enterprise::{management, ownership};
+#[cfg(test)]
 use gpu::tensor;
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
 use market::{FreightActivity, FreightExecution, MarketExecution, MarketReplay, Provisioning};
@@ -37,7 +38,7 @@ use registry::RegistryAudit;
 use registry::RegistryExecution;
 #[cfg(test)]
 use reporting::observation::AuditExecution;
-use runtime::checkpoint::CopyDirection;
+use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
@@ -59,8 +60,7 @@ pub struct Simulation {
     metadata: State,
     clock: Clock,
     state: CubeTensor,
-    audited: tensor::AuditedBuffer,
-    snapshot_copy: tensor::SnapshotCopy,
+    recovery: Recovery,
     actors: CubeTensor,
     config: economy::configuration::Configuration,
     spatial: CubeTensor,

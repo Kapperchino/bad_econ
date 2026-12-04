@@ -974,14 +974,14 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         )?
         .expect("supported transitions");
         let previous_state = gpu.state.clone();
-        let previous_audited = gpu.audited.clone();
+        let previous_audited = gpu.recovery.audited.clone();
         let previous_stride = gpu.config.state_stride;
         gpu.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)
             .context("GPU growth")?;
         if gpu.actors().len() <= previous_stride as usize {
             assert!(tensor::same_buffer(&previous_state, &gpu.state));
         }
-        assert!(gpu.audited.shares_prefix(&previous_audited));
+        assert!(gpu.recovery.audited.shares_prefix(&previous_audited));
         assert!(gpu.config.state_stride as usize > gpu.actors().len());
         let mut expected = reference.download()?;
         let people = reference

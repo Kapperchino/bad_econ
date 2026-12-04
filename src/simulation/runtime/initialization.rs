@@ -1,7 +1,7 @@
 #[cfg(target_endian = "big")]
 use crate::simulation::encode;
 use crate::simulation::{
-    Clock, CopyDirection, Device, ExecutionModes, Simulation, demography,
+    Clock, CopyDirection, Device, ExecutionModes, Recovery, Simulation, demography,
     economy::{self, configuration},
     finance,
     gpu::tensor,
@@ -71,9 +71,7 @@ impl Simulation {
             let state = device.tensor(bytemuck::cast_slice(&encode(&values)));
             state
         };
-        let state_words = state.meta.num_elements();
-        let audited = tensor::AuditedBuffer::default().extended(&device, state_words);
-        let snapshot_copy = tensor::SnapshotCopy::new(&device, state_words);
+        let recovery = Recovery::new(&device, state.meta.num_elements());
         let research = scenario
             .config()
             .research
@@ -143,8 +141,7 @@ impl Simulation {
             clock: Clock::opening(initial.day),
             metadata: initial,
             state,
-            audited,
-            snapshot_copy,
+            recovery,
             actors,
             config,
             spatial,

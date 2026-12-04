@@ -38,7 +38,11 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
                 simulation.config.state_stride as usize,
             ))),
         );
-        let mask = simulation.snapshot_copy.ring_mask().expect("ring mask");
+        let mask = simulation
+            .recovery
+            .snapshot_copy
+            .ring_mask()
+            .expect("ring mask");
         let tracking = match (
             parallel::ScanMode::new(&simulation.device),
             simulation.device.capabilities.plane_width(),

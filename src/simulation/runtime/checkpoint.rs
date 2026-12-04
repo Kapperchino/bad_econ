@@ -1,12 +1,26 @@
 use crate::domain::{Checkpoint, State};
 use crate::runtime::{ProfileChannel, StageTimer};
-use crate::simulation::{Simulation, gpu::tensor};
+use crate::simulation::{Device, Simulation, gpu::tensor};
 use anyhow::Result;
 
 #[derive(Clone, Copy)]
 pub(in crate::simulation) enum CopyDirection {
     Save,
     Restore,
+}
+
+pub(in crate::simulation) struct Recovery {
+    pub(in crate::simulation) audited: tensor::AuditedBuffer,
+    pub(in crate::simulation) snapshot_copy: tensor::SnapshotCopy,
+}
+
+impl Recovery {
+    pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
+        Self {
+            audited: tensor::AuditedBuffer::default().extended(device, words),
+            snapshot_copy: tensor::SnapshotCopy::new(device, words),
+        }
+    }
 }
 
 impl Simulation {
@@ -17,7 +31,10 @@ impl Simulation {
                 self.device.read_ticks_into(&self.state, &mut ticks)?;
                 ticks
             }
-            CopyDirection::Restore => self.audited.read_ticks(&self.device, &self.state)?,
+            CopyDirection::Restore => self
+                .recovery
+                .audited
+                .read_ticks(&self.device, &self.state)?,
         };
         let count = self.metadata.actors.len();
         let stride = self.config.state_stride as usize;
@@ -70,16 +87,16 @@ impl Simulation {
         }
         started.synced(&self.device)?.report("COPYWAIT");
         match direction {
-            CopyDirection::Save => self.snapshot_copy.save_state(
+            CopyDirection::Save => self.recovery.snapshot_copy.save_state(
                 &self.device,
                 &self.state,
-                &self.audited,
+                &self.recovery.audited,
                 self.config.state_stride as usize,
                 self.scenario.ring(),
             ),
             CopyDirection::Restore => {
-                self.audited.restore(&self.device, &self.state);
-                if let Some(mask) = self.snapshot_copy.ring_mask() {
+                self.recovery.audited.restore(&self.device, &self.state);
+                if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
                     tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
                 }
             }
