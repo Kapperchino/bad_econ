@@ -1,9 +1,8 @@
 mod kernels;
 use super::{
     Device,
-    gpu::batch::GpuBatch,
+    gpu::batch,
     storage::{rows::word_layout, segments::Segmented},
-    system::{AsBufferArg, System},
 };
 use crate::domain::codes::{WordCode, word_codes};
 use crate::ledger::TickLayout;
@@ -217,23 +216,12 @@ pub fn evaluate(
     requests: &[HouseholdObservation],
 ) -> Result<Vec<HouseholdPolicyResult>> {
     let encoded = EncodedObservations::new(requests)?;
-    let input = device.record_tensor(&encoded.requests);
-    let services = device.record_tensor(&encoded.services);
-    let batch = GpuBatch::<ResultLayout>::new(device, requests.len());
-    kernels::HouseholdPolicy::launch_elements(
+    Ok(batch::segmented::<kernels::HouseholdPolicy, ResultLayout>(
         device,
-        requests.len(),
-        kernels::HouseholdInputLaunch {
-            requests: input.buffer_arg(),
-            services: services.buffer_arg(),
-            output: batch.output().buffer_arg(),
-            control: batch.control().buffer_arg(),
-            count: batch.count(),
-        },
-    );
-    Ok(batch
-        .results(device)?
-        .into_iter()
-        .map(HouseholdPolicyResult::from)
-        .collect())
+        &encoded.requests,
+        &encoded.services,
+    )?
+    .into_iter()
+    .map(HouseholdPolicyResult::from)
+    .collect())
 }

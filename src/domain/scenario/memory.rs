@@ -16,115 +16,73 @@ const CONTROL_BYTES: u64 = 12;
 const BATCH_BYTES: u64 = 16 * 8 * 4 + 16 * 4 * 3 + 28;
 const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 
-struct MemoryEstimate {
-    state: u64,
-    state_flags: u64,
-    finance: u64,
-    research: u64,
-    actor_table: u64,
-    actor_blocks: u64,
-    demography: u64,
-    actor_scratch: u64,
-    wholesale: u64,
-    commerce: u64,
-    route_books: u64,
-    supplier_cache: u64,
-    actor_words: u64,
-    calendar: u64,
-    control: u64,
-    railway: u64,
-    batch: u64,
-    reserve: u64,
-}
-
-impl MemoryEstimate {
-    fn of(scenario: &Scenario) -> Self {
-        let config = scenario.config();
-        let actors = scenario.actors() as u64;
-        let firms = scenario.actors() - scenario.population_rows();
-        let state_len = scenario.state_len() as u64;
-        Self {
-            state: state_len * TICK_BYTES * STATE_COPIES,
-            state_flags: (state_len * 2).div_ceil(512) * TICK_BYTES,
-            finance: config
-                .finance
-                .as_ref()
-                .map_or(0, finance::FinanceConfig::memory_estimate),
-            research: config
-                .research
-                .as_ref()
-                .map_or(0, research::ResearchConfig::memory_estimate),
-            actor_table: actors * ACTOR_TABLE_BYTES,
-            actor_blocks: (actors.div_ceil(ACTOR_BLOCK) + 1) * WORD_BYTES,
-            demography: match scenario.demographic_records() {
-                DemographicRecords::Cohorts => actors * COHORT_BYTES,
-                DemographicRecords::Registry => {
-                    config.demography.people.len().max(
-                        config.population_size() as usize
-                            * config.demography.initial_household_members as usize,
-                    ) as u64
-                        * PERSON_BYTES
-                }
-            },
-            actor_scratch: actors * ACTOR_SCRATCH_BYTES,
-            wholesale: (wholesale::words(firms)
-                + wholesale::quote_words(firms)
-                + wholesale::fare_words(config.search_radius)) as u64
-                * WORD_BYTES,
-            commerce: match config.commercial_networks {
-                enterprise::CommercialNetworks::Disabled => 0,
-                _ => {
-                    firms.next_multiple_of(256) as u64
-                        * commerce::PORTFOLIO_WORDS as u64
-                        * TICK_BYTES
-                        + scenario.population_rows() as u64
-                            * commerce::HOUSEHOLD_FLOW_WORDS as u64
-                            * TICK_BYTES
-                }
-            },
-            route_books: match config.commercial_networks {
-                enterprise::CommercialNetworks::Enabled
-                | enterprise::CommercialNetworks::Information => {
-                    config.distributors.len() * Good::COUNT * commerce::listings::CACHE_WORDS
-                }
-                _ => 0,
-            } as u64
-                * WORD_BYTES,
-            supplier_cache: actors
-                * SupplierCacheLayout::new(&scenario.initial_actors).extra_words as u64
-                * WORD_BYTES,
-            actor_words: actors * WORD_BYTES,
-            calendar: u64::from(calendar::DAYS_PER_YEAR) * WORD_BYTES,
-            control: CONTROL_BYTES,
-            railway: railway_words(scenario, actors) * WORD_BYTES,
-            batch: u64::from(config.batch_size).min(actors) * BATCH_BYTES,
-            reserve: RUNTIME_RESERVE_BYTES,
-        }
+impl Scenario {
+    pub fn memory_estimate(&self) -> u64 {
+        let config = self.config();
+        let actors = self.actors() as u64;
+        let state_len = self.state_len() as u64;
+        let state = state_len * TICK_BYTES * STATE_COPIES;
+        let state_flags = (state_len * 2).div_ceil(512) * TICK_BYTES;
+        let actor_buffers = actors * (ACTOR_TABLE_BYTES + ACTOR_SCRATCH_BYTES + WORD_BYTES)
+            + (actors.div_ceil(ACTOR_BLOCK) + 1) * WORD_BYTES;
+        let demography = match self.demographic_records() {
+            DemographicRecords::Cohorts => actors * COHORT_BYTES,
+            DemographicRecords::Registry => {
+                let people = config.demography.people.len().max(
+                    config.population_size() as usize
+                        * config.demography.initial_household_members as usize,
+                );
+                people as u64 * PERSON_BYTES
+            }
+        };
+        let finance = config
+            .finance
+            .as_ref()
+            .map_or(0, finance::FinanceConfig::memory_estimate);
+        let research = config
+            .research
+            .as_ref()
+            .map_or(0, research::ResearchConfig::memory_estimate);
+        let calendar = u64::from(calendar::DAYS_PER_YEAR) * WORD_BYTES;
+        let batch = u64::from(config.batch_size).min(actors) * BATCH_BYTES;
+        state
+            + state_flags
+            + actor_buffers
+            + demography
+            + finance
+            + research
+            + calendar
+            + batch
+            + self.market_bytes()
+            + railway_words(self, actors) * WORD_BYTES
+            + CONTROL_BYTES
+            + RUNTIME_RESERVE_BYTES
     }
 
-    fn total(&self) -> u64 {
-        [
-            self.state,
-            self.state_flags,
-            self.finance,
-            self.research,
-            self.actor_table,
-            self.actor_blocks,
-            self.demography,
-            self.actor_scratch,
-            self.wholesale,
-            self.commerce,
-            self.route_books,
-            self.supplier_cache,
-            self.actor_words,
-            self.calendar,
-            self.control,
-            self.railway,
-            self.batch,
-            self.reserve,
-        ]
-        .into_iter()
-        .sum()
+    fn market_bytes(&self) -> u64 {
+        let config = self.config();
+        let firms = self.actors() - self.population_rows();
+        let wholesale_words = wholesale::words(firms)
+            + wholesale::quote_words(firms)
+            + wholesale::fare_words(config.search_radius);
+        let portfolio_ticks = match config.commercial_networks {
+            enterprise::CommercialNetworks::Disabled => 0,
+            _ => {
+                firms.next_multiple_of(256) as u64 * commerce::PORTFOLIO_WORDS as u64
+                    + self.population_rows() as u64 * commerce::HOUSEHOLD_FLOW_WORDS as u64
+            }
+        };
+        let route_words = match config.commercial_networks {
+            enterprise::CommercialNetworks::Enabled
+            | enterprise::CommercialNetworks::Information => {
+                config.distributors.len() * Good::COUNT * commerce::listings::CACHE_WORDS
+            }
+            _ => 0,
+        };
+        let cache_words = SupplierCacheLayout::new(&self.initial_actors).extra_words as u64
+            * self.actors() as u64;
+        (wholesale_words as u64 + route_words as u64 + cache_words) * WORD_BYTES
+            + portfolio_ticks * TICK_BYTES
     }
 }
 
@@ -168,11 +126,5 @@ fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
                 + railway::FREIGHT_DISPATCH_WORDS as u64
                 + railway::FREIGHT_PROGRESS_WORDS as u64
         }
-    }
-}
-
-impl Scenario {
-    pub fn memory_estimate(&self) -> u64 {
-        MemoryEstimate::of(self).total()
     }
 }

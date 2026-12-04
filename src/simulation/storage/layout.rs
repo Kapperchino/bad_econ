@@ -302,6 +302,15 @@ row_layout!(ActorMetadataRows, ActorLayout {
     entrepreneurial_interest: u32 => ENTREPRENEURIAL_INTEREST,
     expansion_draw: u32 => EXPANSION_DRAW,
 });
+impl ActorMetadataRows {
+    pub(in crate::simulation) fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
+        actors
+            .iter()
+            .map(|actor| ActorLayout::new(&actor, scenario))
+            .collect()
+    }
+}
+
 impl ActorLayout {
     pub fn new(actor: &Actor, scenario: &Scenario) -> Self {
         Self {

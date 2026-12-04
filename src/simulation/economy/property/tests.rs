@@ -88,14 +88,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
     let device = crate::simulation::tests::device(workgroup)?;
     let config = Configuration::new(&device, &scenario, &initial);
     let spatial = device.tensor(&SpatialIndex::new(&scenario, &initial).words);
-    let actors = device.tensor(
-        &initial
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<crate::simulation::storage::layout::ActorMetadataRows>()
-            .words(),
-    );
+    let actors = device.tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words());
     for required in [0, 1, 3, 127, 255, 257, 1024, u32::MAX] {
         let mut results = Vec::new();
         for selection in [Selection::Serial, Selection::Bulk] {

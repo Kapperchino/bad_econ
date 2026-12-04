@@ -197,13 +197,13 @@ pub(in crate::simulation::economy) fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Experiment, RentPolicy, Scenario};
+    use crate::domain::{Experiment, RentPolicy, Scenario, State};
     use crate::simulation::{
         decode,
         economy::configuration::Configuration,
         encode,
         gpu::control::ControlBuffer,
-        system::{Kernel, LaunchShape, System},
+        system::{Kernel, System},
         tests::device,
     };
     use anyhow::Result;
@@ -233,6 +233,29 @@ mod tests {
                 Tenants::Households,
             );
         }
+    }
+
+    fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
+        let device = device(workgroup)?;
+        let config = Configuration::new(&device, scenario, initial);
+        let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
+        let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
+        let actors = device.tensor(&metadata.words());
+        let control = ControlBuffer::new(&device);
+        RentCollection::launch_elements(
+            &device,
+            initial.actors.len(),
+            RentInputLaunch {
+                state: state.buffer_arg(),
+                actors: actors.into_buffer_arg(),
+                config: config.launch(),
+                control: control.tensor().buffer_arg(),
+            },
+        );
+        let mut actual = initial.clone();
+        actual.values = decode(&device.read(&state)?);
+        control.check(&device)?;
+        Ok(actual)
     }
 
     struct TenantCase {
@@ -276,35 +299,10 @@ mod tests {
         let freight = 10;
         initial.set(Field::Cash, tenant, bread_cash + freight + 8);
         initial.set(Field::CartagePayable, tenant, freight);
-        let workgroup = 64;
-        let device = device(workgroup)?;
-        let config = Configuration::new(&device, &scenario, &initial);
-        let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-        let metadata = initial
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<ActorMetadataRows>();
-        let actors = device.tensor(&metadata.words());
-        let control = ControlBuffer::new(&device);
-        RentCollection::launch(
-            &device,
-            LaunchShape::new(
-                device.count(initial.actors.len()),
-                CubeDim::new_1d(workgroup),
-            ),
-            RentInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.into_buffer_arg(),
-                config: config.launch(),
-                control: control.tensor().buffer_arg(),
-            },
-        );
-        initial.values = decode(&device.read(&state)?);
-        assert_eq!(initial.get(Field::Cash, tenant), bread_cash + freight);
-        assert_eq!(initial.get(Field::RentPending, tenant), 8);
-        assert_eq!(initial.get(Field::RentArrears, tenant), 2);
-        control.check(&device)?;
+        let actual = collect_rent(64, &scenario, &initial)?;
+        assert_eq!(actual.get(Field::Cash, tenant), bread_cash + freight);
+        assert_eq!(actual.get(Field::RentPending, tenant), 8);
+        assert_eq!(actual.get(Field::RentArrears, tenant), 2);
         Ok(())
     }
 
@@ -448,31 +446,7 @@ mod tests {
             }
         }
         for workgroup in [32, 128] {
-            let device = device(workgroup)?;
-            let config = Configuration::new(&device, &scenario, &initial);
-            let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let metadata = initial
-                .actors
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
-            let actors = device.tensor(&metadata.words());
-            let control = ControlBuffer::new(&device);
-            RentCollection::launch(
-                &device,
-                LaunchShape::new(
-                    device.count(initial.actors.len()),
-                    CubeDim::new_1d(workgroup),
-                ),
-                RentInputLaunch {
-                    state: state.buffer_arg(),
-                    actors: actors.into_buffer_arg(),
-                    config: config.launch(),
-                    control: control.tensor().buffer_arg(),
-                },
-            );
-            let mut actual = initial.clone();
-            actual.values = decode(&device.read(&state)?);
+            let actual = collect_rent(workgroup, &scenario, &initial)?;
             for case in &cases {
                 assert_eq!(actual.get(Field::Cash, case.actor), case.cash - case.paid);
                 assert_eq!(
@@ -495,7 +469,6 @@ mod tests {
                 assert_eq!(actual.get(Field::HousingStatus, actor), housing as u64);
             }
             assert_eq!(actual.get(Field::RentOverdueDays, 7), 1);
-            control.check(&device)?;
         }
         Ok(())
     }
@@ -687,31 +660,7 @@ mod tests {
             initial.set(Field::Bread, actor, 1000);
         }
         for workgroup in [32, 128] {
-            let device = device(workgroup)?;
-            let config = Configuration::new(&device, &scenario, &initial);
-            let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
-            let metadata = initial
-                .actors
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
-            let actors = device.tensor(&metadata.words());
-            let control = ControlBuffer::new(&device);
-            RentCollection::launch(
-                &device,
-                LaunchShape::new(
-                    device.count(initial.actors.len()),
-                    CubeDim::new_1d(workgroup),
-                ),
-                RentInputLaunch {
-                    state: state.buffer_arg(),
-                    actors: actors.into_buffer_arg(),
-                    config: config.launch(),
-                    control: control.tensor().buffer_arg(),
-                },
-            );
-            let mut actual = initial.clone();
-            actual.values = decode(&device.read(&state)?);
+            let actual = collect_rent(workgroup, &scenario, &initial)?;
             for (actor, case) in cases.iter().enumerate() {
                 assert_eq!(
                     actual.get(Field::Cash, actor),
@@ -744,7 +693,6 @@ mod tests {
                     "actor {actor}"
                 );
             }
-            control.check(&device)?;
         }
         Ok(())
     }

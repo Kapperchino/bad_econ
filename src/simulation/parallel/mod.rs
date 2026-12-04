@@ -385,8 +385,8 @@ pub(super) fn scan_histogram(
     let mode = ScanMode::new(device);
     let span = device.workgroup * items;
     let hierarchy = ScanHierarchy::new(offset, count, span, 1);
-    for (index, level) in hierarchy.levels.iter().enumerate() {
-        ActiveBlockScan::launch(
+    let launch = |index: usize, level: &ScanLevel, pass| {
+        HistogramKernel::launch(
             device,
             LaunchShape::dispatched(
                 device,
@@ -396,133 +396,34 @@ pub(super) fn scan_histogram(
                     level.blocks,
                 ),
             ),
-            ActiveScanInputLaunch {
+            HistogramInputLaunch {
                 buffer: buffer.buffer_arg(),
                 control: control.buffer_arg(),
                 offset: level.offset as u32,
                 bound: level.count as u32,
                 divisor: span.pow(index as u32),
                 items,
-                mode,
+                pass,
                 histogram_bins: layout.bins,
                 source_workgroup: layout.source_workgroup,
             },
         );
+    };
+    for (index, level) in hierarchy.levels.iter().enumerate() {
+        launch(index, level, HistogramPass::Scan(mode));
     }
+    let first = match output {
+        HistogramScan::Complete => 0,
+        HistogramScan::BlockLocal => 1,
+    };
     for (index, level) in hierarchy
         .offset_levels()
         .iter()
         .enumerate()
+        .skip(first)
         .rev()
-        .filter(|(index, _)| match output {
-            HistogramScan::Complete => true,
-            HistogramScan::BlockLocal => *index > 0,
-        })
     {
-        ActiveBlockOffsets::launch(
-            device,
-            LaunchShape::dispatched(
-                device,
-                crate::simulation::orders::dispatch(
-                    dispatches,
-                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                    level.blocks,
-                ),
-            ),
-            ActiveOffsetInputLaunch {
-                buffer: buffer.buffer_arg(),
-                control: control.buffer_arg(),
-                offset: level.offset as u32,
-                bound: level.count as u32,
-                divisor: span.pow(index as u32),
-                items,
-                histogram_bins: layout.bins,
-                source_workgroup: layout.source_workgroup,
-            },
-        );
-    }
-}
-
-#[cube]
-fn scan_active_blocks(
-    buffer: &mut [u32],
-    control: &[Atomic<u32>],
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-    #[comptime] items: u32,
-    #[comptime] mode: ScanMode,
-    #[comptime] histogram_bins: u32,
-    #[comptime] source_workgroup: u32,
-) {
-    let count = ceildiv(
-        histogram_bins
-            * ceildiv(
-                control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load(),
-                source_workgroup,
-            ),
-        divisor,
-    );
-    let block = CUBE_POS as u32;
-    let start = block * CUBE_DIM * items + UNIT_POS * items;
-    if block * CUBE_DIM * items < count && crate::simulation::orders::faults_clear(control) {
-        let level = LevelSlots::new(offset, bound);
-        let mut values = Array::<u32>::new(items as usize);
-        let mut total = 0u32;
-        #[unroll]
-        for item in 0..items {
-            let id = start + item;
-            if id < count {
-                total += buffer[level.value(id)];
-            }
-            values[item as usize] = total;
-        }
-        let prefix = scan_prefix(total, mode);
-        let preceding = prefix.inclusive - total;
-        #[unroll]
-        for item in 0..items {
-            let id = start + item;
-            if id < count {
-                buffer[level.value(id)] = preceding + values[item as usize];
-            }
-        }
-        if UNIT_POS == 0 {
-            buffer[level.block_total(block)] = prefix.total;
-        }
-    }
-}
-
-#[cube]
-fn add_active_offsets(
-    buffer: &mut [u32],
-    control: &[Atomic<u32>],
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-    #[comptime] items: u32,
-    #[comptime] histogram_bins: u32,
-    #[comptime] source_workgroup: u32,
-) {
-    let count = ceildiv(
-        histogram_bins
-            * ceildiv(
-                control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load(),
-                source_workgroup,
-            ),
-        divisor,
-    );
-    let block = CUBE_POS as u32;
-    let start = block * CUBE_DIM * items + UNIT_POS;
-    if start < count && block > 0 && crate::simulation::orders::faults_clear(control) {
-        let level = LevelSlots::new(offset, bound);
-        let preceding = buffer[level.preceding_total(block)];
-        #[unroll]
-        for item in 0..items {
-            let id = start + item * CUBE_DIM;
-            if id < count {
-                buffer[level.value(id)] += preceding;
-            }
-        }
+        launch(index, level, HistogramPass::AddOffsets);
     }
 }
 

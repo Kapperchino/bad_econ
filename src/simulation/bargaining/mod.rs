@@ -1,9 +1,4 @@
-use super::{
-    Device,
-    gpu::batch::GpuBatch,
-    storage::rows::word_layout,
-    system::{AsBufferArg, System},
-};
+use super::{Device, gpu::batch, storage::rows::word_layout};
 use crate::ledger::TickLayout;
 use anyhow::{Result, anyhow};
 
@@ -237,21 +232,10 @@ pub fn evaluate(device: &Device, requests: &[BargainingRequest]) -> Result<Vec<B
         .iter()
         .map(RequestLayout::try_from)
         .collect::<Result<Vec<_>>>()?;
-    let input = device.record_tensor(&encoded);
-    let batch = GpuBatch::<ResultLayout>::new(device, requests.len());
-    kernels::BargainingEvaluation::launch_elements(
-        device,
-        requests.len(),
-        kernels::BargainingInputLaunch {
-            requests: input.buffer_arg(),
-            output: batch.output().buffer_arg(),
-            control: batch.control().buffer_arg(),
-            count: batch.count(),
-        },
-    );
-    Ok(batch
-        .results(device)?
-        .into_iter()
-        .map(BargainingResult::from)
-        .collect())
+    Ok(
+        batch::records::<kernels::BargainingEvaluation, ResultLayout>(device, &encoded)?
+            .into_iter()
+            .map(BargainingResult::from)
+            .collect(),
+    )
 }

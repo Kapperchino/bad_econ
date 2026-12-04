@@ -85,7 +85,7 @@ pub struct ObservationSnapshot {
 impl ObservationSnapshot {
     pub fn from_state(scenario: &Scenario, state: &State) -> Result<Self> {
         let state = StateAudit::new(scenario, state)?.state;
-        let opening = Self {
+        let mut snapshot = Self {
             day: state.day,
             weather: scenario.weather(state.day),
             economy: diagnostics::EconomyObservation::from_state(scenario, state)?,
@@ -94,11 +94,6 @@ impl ObservationSnapshot {
                 .as_ref()
                 .map(|research| research.summary.clone())
                 .unwrap_or_default(),
-            households: state
-                .actors
-                .iter()
-                .filter(|actor| actor.kind.is_household())
-                .count() as u64,
             population: demography::PopulationObservation::for_scenario(state, scenario),
             minimum_wage: u64::MAX,
             minimum_price: u64::MAX,
@@ -106,58 +101,50 @@ impl ObservationSnapshot {
             regions: vec![0; 256],
             ..Self::default()
         };
-        let snapshot = state
-            .actors
-            .iter()
-            .enumerate()
-            .try_fold(opening, |snapshot, (row, actor)| {
-                snapshot.with_actor(scenario, state, row, &actor)
-            })?
+        for (row, actor) in state.actors.iter().enumerate() {
+            snapshot.include_actor(scenario, state, row, &actor)?;
+        }
+        let snapshot = snapshot
             .with_observed_extremes()
             .with_finance(scenario, state)?;
         snapshot.audit(state.initial_cash, state.initial_goods)?;
         Ok(snapshot)
     }
 
-    fn with_actor(
-        self,
+    fn include_actor(
+        &mut self,
         scenario: &Scenario,
         state: &State,
         i: usize,
         actor: &Actor,
-    ) -> Result<Self> {
-        let ring = scenario.ring();
-        let balanced = self.with_balances(state, i)?.with_inventories(state, i)?;
-        let tally = Good::ALL.into_iter().try_fold(
-            GoodsTally {
-                snapshot: balanced,
-                freight_due: 0,
-            },
-            |tally, good| tally.with_good(scenario, state, i, actor, good),
-        )?;
-        let snapshot = match actor.kind {
-            ActorKind::Household => tally.snapshot.with_household(scenario, state, i, actor)?,
-            ActorKind::Firm(output) => tally.snapshot.with_firm(scenario, state, i, output)?,
-        };
-        let in_ring = Good::ALL
-            .into_iter()
-            .flat_map(|good| (0..ring).map(move |slot| StateColumn::Shipment { good, slot, ring }))
-            .try_fold(0, |total, column| add(total, state.get(column, i)))?;
-        match add(in_ring, state.get(Field::RoadFreight, i))? == state.get(Field::Transit, i)
-            && tally.freight_due
-                == add(
-                    state.get(Field::CartagePayable, i),
-                    state.get(Field::DeliveryEscrow, i),
-                )? {
-            true => Ok(snapshot),
-            false => Err(anyhow!(
-                "transit ownership audit failed for {}",
-                actor.identity
-            )),
+    ) -> Result<()> {
+        self.include_balances(state, i)?;
+        let mut freight = FreightTally::default();
+        for good in Good::ALL {
+            let index = good.index();
+            self.inventories[index] = add(
+                self.inventories[index],
+                state.get(StateColumn::Inventory(good), i),
+            )?;
+            let transit = freight.include_good(scenario, state, i, actor, good)?;
+            self.transit[index] = add(self.transit[index], transit)?;
+            let output = state.get(StateColumn::HouseholdOutput(good), i);
+            self.household_production[index] = add(self.household_production[index], output)?;
+            self.produced[index] = add(self.produced[index], output)?;
+            self.used[index] = add(self.used[index], state.get(StateColumn::Used(good), i))?;
+            self.consumption[index] = add(
+                self.consumption[index],
+                state.get(StateColumn::Consumption(good), i),
+            )?;
         }
+        match actor.kind {
+            ActorKind::Household => self.include_household(scenario, state, i, actor)?,
+            ActorKind::Firm(output) => self.include_firm(scenario, state, i, output)?,
+        }
+        freight.audit(state, i, actor)
     }
 
-    fn with_balances(mut self, state: &State, i: usize) -> Result<Self> {
+    fn include_balances(&mut self, state: &State, i: usize) -> Result<()> {
         self.cash = add(
             self.cash,
             add(state.get(Field::Cash, i), state.get(Field::Escrow, i))?,
@@ -174,27 +161,17 @@ impl ObservationSnapshot {
         self.income_tax = add(self.income_tax, tax)?;
         self.employee_charges = add(self.employee_charges, charge)?;
         self.cash = add(self.cash, add(reserve, add(tax, charge)?)?)?;
-        Ok(self)
+        Ok(())
     }
 
-    fn with_inventories(mut self, state: &State, i: usize) -> Result<Self> {
-        Good::ALL.into_iter().try_for_each(|good| -> Result<()> {
-            self.inventories[good.index()] = add(
-                self.inventories[good.index()],
-                state.get(StateColumn::Inventory(good), i),
-            )?;
-            Ok(())
-        })?;
-        Ok(self)
-    }
-
-    fn with_household(
-        mut self,
+    fn include_household(
+        &mut self,
         scenario: &Scenario,
         state: &State,
         i: usize,
         actor: &Actor,
-    ) -> Result<Self> {
+    ) -> Result<()> {
+        self.households += 1;
         self.employed += state.get(Field::Employed, i);
         self.homeless_households += u64::from(
             state.get(Field::LivingMembers, i) > 0
@@ -211,85 +188,75 @@ impl ObservationSnapshot {
         let x = actor.position.x * 16 / scenario.config().map_size;
         let y = actor.position.y * 16 / scenario.config().map_size;
         self.regions[(y * 16 + x) as usize] += state.get(Field::Shortage, i);
-        Ok(self)
+        Ok(())
     }
 
-    fn with_firm(
-        mut self,
+    fn include_firm(
+        &mut self,
         scenario: &Scenario,
         state: &State,
         i: usize,
         output: Good,
-    ) -> Result<Self> {
+    ) -> Result<()> {
+        let status = state.code::<enterprise::EnterpriseState>(i)?;
         self.firms += 1;
         self.firm_entries += u64::from(i >= scenario.actors());
-        self.firm_closures += u64::from(
-            state.get(Field::EnterpriseStatus, i) == enterprise::EnterpriseState::Closed as u64,
-        );
+        self.firm_closures += u64::from(status == enterprise::EnterpriseState::Closed);
         self.distributors += u64::from(
             state.get(Field::EnterpriseModel, i) == enterprise::EnterpriseModel::Distributor as u64
-                && state.get(Field::EnterpriseStatus, i)
-                    != enterprise::EnterpriseState::Closed as u64,
+                && status != enterprise::EnterpriseState::Closed,
         );
-        let j = output.index();
-        let quoted = match state.code::<enterprise::EnterpriseState>(i)? {
-            enterprise::EnterpriseState::Operating | enterprise::EnterpriseState::Dormant => {
-                self.with_quotes(scenario, state, i, output)?
-            }
-            _ => self,
-        };
-        quoted.with_output(state, i, j)
+        if matches!(
+            status,
+            enterprise::EnterpriseState::Operating | enterprise::EnterpriseState::Dormant
+        ) {
+            self.include_quotes(scenario, state, i, output)?;
+        }
+        let index = output.index();
+        self.produced[index] = add(self.produced[index], state.get(Field::Produced, i))?;
+        self.inventories[index] = add(self.inventories[index], state.get(Field::Pipeline, i))?;
+        Ok(())
     }
 
-    fn with_quotes(
-        mut self,
+    fn include_quotes(
+        &mut self,
         scenario: &Scenario,
         state: &State,
         i: usize,
         output: Good,
-    ) -> Result<Self> {
-        self.markets[output.index()]
-            .wages
-            .include(state.get(Field::Wage, i))?;
-        self.minimum_wage = self.minimum_wage.min(state.get(Field::Wage, i));
-        self.maximum_wage = self.maximum_wage.max(state.get(Field::Wage, i));
+    ) -> Result<()> {
+        let wage = state.get(Field::Wage, i);
+        self.markets[output.index()].wages.include(wage)?;
+        self.minimum_wage = self.minimum_wage.min(wage);
+        self.maximum_wage = self.maximum_wage.max(wage);
         let dealer =
             state.get(Field::EnterpriseModel, i) != enterprise::EnterpriseModel::Producer as u64;
-        Good::ALL
-            .into_iter()
-            .filter_map(|good| {
-                let primary = good == output;
-                let stocked = state.get(Field::inventory(good), i) > 0
-                    || (primary && matches!(good, Good::Housing | Good::Railway));
-                let price = match primary {
-                    true => state.get(Field::Price, i),
-                    false => state.get(
+        for good in Good::ALL {
+            let stock = state.get(Field::inventory(good), i);
+            let price = match good {
+                primary if primary == output => (stock > 0
+                    || matches!(primary, Good::Housing | Good::Railway))
+                .then(|| state.get(Field::Price, i)),
+                _ if dealer && stock > 0 => {
+                    let quote = state.get(
                         StateColumn::Retail {
                             account: super::RetailAccount::Quote,
                             good,
                             fields: scenario.fields(),
                         },
                         i,
-                    ),
-                };
-                (stocked && (primary || dealer) && (primary || price > 0)).then_some((good, price))
-            })
-            .try_fold(self, |snapshot, (good, price)| {
-                snapshot.with_price(good, price)
-            })
-    }
-
-    fn with_price(mut self, good: Good, price: u64) -> Result<Self> {
-        self.markets[good.index()].prices.include(price)?;
-        self.minimum_price = self.minimum_price.min(price);
-        self.maximum_price = self.maximum_price.max(price);
-        Ok(self)
-    }
-
-    fn with_output(mut self, state: &State, i: usize, j: usize) -> Result<Self> {
-        self.produced[j] = add(self.produced[j], state.get(Field::Produced, i))?;
-        self.inventories[j] = add(self.inventories[j], state.get(Field::Pipeline, i))?;
-        Ok(self)
+                    );
+                    (quote > 0).then_some(quote)
+                }
+                _ => None,
+            };
+            if let Some(price) = price {
+                self.markets[good.index()].prices.include(price)?;
+                self.minimum_price = self.minimum_price.min(price);
+                self.maximum_price = self.maximum_price.max(price);
+            }
+        }
+        Ok(())
     }
 
     fn with_observed_extremes(self) -> Self {
@@ -351,20 +318,21 @@ impl ObservationSnapshot {
     }
 }
 
-struct GoodsTally {
-    snapshot: ObservationSnapshot,
-    freight_due: u64,
+#[derive(Default)]
+struct FreightTally {
+    shipped: u64,
+    payable: u64,
 }
 
-impl GoodsTally {
-    fn with_good(
-        mut self,
+impl FreightTally {
+    fn include_good(
+        &mut self,
         scenario: &Scenario,
         state: &State,
         i: usize,
         actor: &Actor,
         good: Good,
-    ) -> Result<Self> {
+    ) -> Result<u64> {
         let ring = scenario.ring();
         let deliveries = (0..ring).try_fold(0, |total, slot| {
             let in_transit = state.get(StateColumn::Shipment { good, slot, ring }, i);
@@ -378,33 +346,36 @@ impl GoodsTally {
             );
             let rate = slot as u64
                 * u64::from(railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY * scenario.config().wage);
-            self.freight_due = add(
-                self.freight_due,
+            self.shipped = add(self.shipped, in_transit)?;
+            self.payable = add(
+                self.payable,
                 crate::arithmetic::mul(awaiting_carriage, rate)?,
             )?;
             add(total, add(in_transit, awaiting_carriage)?)
         })?;
         let transit = state.get(StateColumn::Transit(good), i);
         match deliveries == transit {
-            true => (),
+            true => Ok(transit),
             false => Err(anyhow!(
                 "shipment ownership mismatch for actor {} and {:?}",
                 actor.identity,
                 good
-            ))?,
+            )),
         }
-        let snapshot = &mut self.snapshot;
-        let index = good.index();
-        snapshot.transit[index] = add(snapshot.transit[index], transit)?;
-        let household_output = state.get(StateColumn::HouseholdOutput(good), i);
-        snapshot.household_production[index] =
-            add(snapshot.household_production[index], household_output)?;
-        snapshot.produced[index] = add(snapshot.produced[index], household_output)?;
-        snapshot.used[index] = add(snapshot.used[index], state.get(StateColumn::Used(good), i))?;
-        snapshot.consumption[index] = add(
-            snapshot.consumption[index],
-            state.get(StateColumn::Consumption(good), i),
-        )?;
-        Ok(self)
+    }
+
+    fn audit(self, state: &State, i: usize, actor: &Actor) -> Result<()> {
+        match add(self.shipped, state.get(Field::RoadFreight, i))? == state.get(Field::Transit, i)
+            && self.payable
+                == add(
+                    state.get(Field::CartagePayable, i),
+                    state.get(Field::DeliveryEscrow, i),
+                )? {
+            true => Ok(()),
+            false => Err(anyhow!(
+                "transit ownership audit failed for {}",
+                actor.identity
+            )),
+        }
     }
 }

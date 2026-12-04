@@ -3,6 +3,7 @@ use super::{
     RequestLayout, ResultLayout, ServiceLayout,
 };
 use crate::simulation::{
+    gpu::batch::SegmentedInput,
     pass::GpuPass,
     storage::{
         codes::{Code, code_word},
@@ -133,22 +134,13 @@ impl KernelObservation {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct HouseholdInput {
-    pub requests: Box<[u32]>,
-    pub services: Box<[u32]>,
-    pub output: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub count: u32,
-}
-
 pub(super) struct MeasureDeficits;
 pub(super) struct EvaluateCapacity;
 pub(super) struct UpdateFatigue;
 pub(super) struct UpdateForecast;
 
 pub(super) type HouseholdPolicy = Pipeline<
-    HouseholdInput,
+    SegmentedInput,
     gpu_passes![
         MeasureDeficits,
         EvaluateCapacity,
@@ -158,13 +150,13 @@ pub(super) type HouseholdPolicy = Pipeline<
 >;
 
 #[cube]
-impl GpuPass<HouseholdInput> for MeasureDeficits {
-    type Output = HouseholdInput;
+impl GpuPass<SegmentedInput> for MeasureDeficits {
+    type Output = SegmentedInput;
 
-    fn execute(mut input: HouseholdInput) -> HouseholdInput {
+    fn execute(mut input: SegmentedInput) -> SegmentedInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
             let mut result = RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS);
             let mut lower = 0u32;
             let mut upper = 0u32;
@@ -172,7 +164,7 @@ impl GpuPass<HouseholdInput> for MeasureDeficits {
             let end = start + request.number(RequestLayout::SERVICE_COUNT);
             for service in start..end {
                 let record =
-                    RecordView::at(&input.services, service as usize * ServiceLayout::WORDS);
+                    RecordView::at(&input.entries, service as usize * ServiceLayout::WORDS);
                 let deficit = KernelDeficit::measure(
                     record.amount(ServiceLayout::NEED),
                     record.amount(ServiceLayout::DELIVERED),
@@ -189,13 +181,13 @@ impl GpuPass<HouseholdInput> for MeasureDeficits {
 }
 
 #[cube]
-impl GpuPass<HouseholdInput> for EvaluateCapacity {
-    type Output = HouseholdInput;
+impl GpuPass<SegmentedInput> for EvaluateCapacity {
+    type Output = SegmentedInput;
 
-    fn execute(mut input: HouseholdInput) -> HouseholdInput {
+    fn execute(mut input: SegmentedInput) -> SegmentedInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
             let capacity = KernelCapacity {
                 participation: Code::load(request.number(RequestLayout::PARTICIPATION)),
                 capacity_minutes: request.number(RequestLayout::CAPACITY),
@@ -210,13 +202,13 @@ impl GpuPass<HouseholdInput> for EvaluateCapacity {
 }
 
 #[cube]
-impl GpuPass<HouseholdInput> for UpdateFatigue {
-    type Output = HouseholdInput;
+impl GpuPass<SegmentedInput> for UpdateFatigue {
+    type Output = SegmentedInput;
 
-    fn execute(mut input: HouseholdInput) -> HouseholdInput {
+    fn execute(mut input: SegmentedInput) -> SegmentedInput {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
             let fatigue = KernelFatigue {
                 fatigue: request.number(RequestLayout::FATIGUE),
                 response: request.number(RequestLayout::FATIGUE_RESPONSE),
@@ -231,13 +223,13 @@ impl GpuPass<HouseholdInput> for UpdateFatigue {
 }
 
 #[cube]
-impl GpuPass<HouseholdInput> for UpdateForecast {
+impl GpuPass<SegmentedInput> for UpdateForecast {
     type Output = ();
 
-    fn execute(mut input: HouseholdInput) {
+    fn execute(mut input: SegmentedInput) {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
             let observation = KernelObservation {
                 kind: request.number(RequestLayout::OBSERVATION),
                 value: request.amount(RequestLayout::SIGNAL),

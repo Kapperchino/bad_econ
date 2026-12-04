@@ -52,16 +52,22 @@ pub enum Month {
 }
 
 impl Month {
+    const STARTS: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+
     pub fn days(self) -> u32 {
-        match self {
-            Self::February => 28,
-            Self::April | Self::June | Self::September | Self::November => 30,
-            _ => 31,
-        }
+        Self::STARTS
+            .get(self as usize)
+            .copied()
+            .unwrap_or(DAYS_PER_YEAR)
+            - self.first_day()
     }
 
     fn first_day(self) -> u32 {
-        [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][self as usize - 1]
+        Self::STARTS[self as usize - 1]
+    }
+
+    fn containing(day_of_year: u32) -> Self {
+        Self::ALL[Self::STARTS.partition_point(|&start| start <= day_of_year) - 1]
     }
 }
 
@@ -103,20 +109,7 @@ impl CalendarDate {
 
     pub fn on_day(elapsed_days: u64) -> Self {
         let day_of_year = (elapsed_days % u64::from(DAYS_PER_YEAR)) as u32;
-        let month = match day_of_year {
-            0..=30 => Month::January,
-            31..=58 => Month::February,
-            59..=89 => Month::March,
-            90..=119 => Month::April,
-            120..=150 => Month::May,
-            151..=180 => Month::June,
-            181..=211 => Month::July,
-            212..=242 => Month::August,
-            243..=272 => Month::September,
-            273..=303 => Month::October,
-            304..=333 => Month::November,
-            _ => Month::December,
-        };
+        let month = Month::containing(day_of_year);
         Self {
             year: elapsed_days / u64::from(DAYS_PER_YEAR) + 1,
             month,

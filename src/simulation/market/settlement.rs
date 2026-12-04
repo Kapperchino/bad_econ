@@ -13,9 +13,10 @@ use crate::{
             },
             parameters::{Discovery, EconomyParameters, MarketClock},
             settlement::batch::{
+                SettlementInputLaunch,
                 labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
-                payroll::{PayrollInputLaunch, PayrollSettlement},
-                quantity::{QuantityInputLaunch, QuantitySettlement},
+                payroll::PayrollSettlement,
+                quantity::QuantitySettlement,
             },
             transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
         },
@@ -24,7 +25,6 @@ use crate::{
     },
 };
 use anyhow::Result;
-use cubecl::CubeDim;
 
 #[derive(Clone, Copy)]
 enum BatchSettlement {
@@ -229,31 +229,23 @@ impl MarketRound<'_> {
 
     fn settle_batch(&self, simulation: &Simulation, settlement: BatchSettlement) {
         let device = &simulation.device;
-        let groups = || {
+        let shape = LaunchShape::dispatched(
+            device,
             orders::job_dispatch(
                 &simulation.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
                 self.count,
-            )
-        };
-        let workgroup = CubeDim::new_1d(device.workgroup);
+            ),
+        );
         match settlement {
             BatchSettlement::Payroll => PayrollSettlement::launch(
                 device,
-                LaunchShape::new(groups(), workgroup),
-                PayrollInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.launch(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    scratch: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: self.parameters.launch(),
-                },
+                shape,
+                SettlementInputLaunch::for_market(simulation, &self.parameters),
             ),
             BatchSettlement::Labor(execution) => LaborSettlement::launch(
                 device,
-                LaunchShape::new(groups(), workgroup),
+                shape,
                 LaborInputLaunch {
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     state: simulation.economy.state.buffer_arg(),
@@ -267,16 +259,8 @@ impl MarketRound<'_> {
             BatchSettlement::Quantity => {
                 QuantitySettlement::launch(
                     device,
-                    LaunchShape::new(groups(), workgroup),
-                    QuantityInputLaunch {
-                        state: simulation.economy.state.buffer_arg(),
-                        actors: simulation.economy.actors.buffer_arg(),
-                        config: simulation.economy.config.launch(),
-                        proposals: simulation.market.work.proposals.buffer_arg(),
-                        scratch: simulation.market.work.scratch.buffer_arg(),
-                        control: simulation.economy.control.buffer_arg(),
-                        parameters: self.parameters.launch(),
-                    },
+                    shape,
+                    SettlementInputLaunch::for_market(simulation, &self.parameters),
                 );
                 self.launch_stage(simulation, EconomyStage::GroupRemainder, self.count);
             }

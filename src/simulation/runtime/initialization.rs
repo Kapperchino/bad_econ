@@ -60,11 +60,7 @@ impl Simulation {
         };
         config.state_stride = stride as u32;
         config.initialize_ring_occupancy(&device);
-        let actor_layouts = initial
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<ActorMetadataRows>();
+        let actor_layouts = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&actor_layouts.words());
         let spatial = device.tensor(&SpatialIndex::new(&scenario, &initial).words);
         let state = {

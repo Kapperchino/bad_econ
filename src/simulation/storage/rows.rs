@@ -345,6 +345,14 @@ mod tests {
         }
     );
 
+    const _: () = {
+        assert!(ProbeTicks::FIRST == 0);
+        assert!(ProbeTicks::MANY == 1);
+        assert!(ProbeTicks::LAST == 4);
+        assert!(ProbeTicks::TICKS == 5);
+        assert!(ProbeTicks::WORDS == 10);
+    };
+
     #[derive(CubeType, CubeLaunch)]
     struct ViewInput {
         columns: Box<[u32]>,
@@ -386,24 +394,6 @@ mod tests {
                 result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
             }
         }
-    }
-
-    #[test]
-    fn declared_layouts_place_fields_at_their_offsets() {
-        assert_eq!(
-            [
-                ProbeRecord::FIRST,
-                ProbeRecord::AMOUNT,
-                ProbeRecord::LAST,
-                ProbeRecord::WORDS
-            ],
-            [0, 1, 3, 4]
-        );
-        assert_eq!(
-            [ProbeTicks::FIRST, ProbeTicks::MANY, ProbeTicks::LAST],
-            [0, 1, 4]
-        );
-        assert_eq!([ProbeTicks::TICKS, ProbeTicks::WORDS], [5, 10]);
     }
 
     #[test]

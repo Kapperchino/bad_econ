@@ -507,7 +507,7 @@ fn migrate_rows(
 mod tests {
     use super::*;
     use crate::domain::Experiment;
-    use crate::simulation::storage::layout::{ActorLayout, ActorMetadataRows};
+    use crate::simulation::storage::layout::ActorMetadataRows;
 
     #[test]
     fn migrating_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {
@@ -555,10 +555,7 @@ mod tests {
                     birth: 0,
                 })
                 .collect::<Vec<_>>();
-            let rows = previous
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
+            let rows = ActorMetadataRows::from_actors(&scenario, &previous);
             let actors = device.tensor(&rows.words());
             let spatial = device.tensor(&SpatialIndex::from_actors(&scenario, &previous).words);
             let actual = migrate(
@@ -596,21 +593,11 @@ mod tests {
         for before in [1, 31, 128, initial.actors.len() - 1] {
             let prior = initial.actors.iter().take(before).collect::<ActorRows>();
             let additions = initial.actors.iter().skip(before).collect::<ActorRows>();
-            let prior_rows = prior
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
-            let added_rows = additions
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
+            let prior_rows = ActorMetadataRows::from_actors(&scenario, &prior);
+            let added_rows = ActorMetadataRows::from_actors(&scenario, &additions);
             let prior_actors = device.tensor(&prior_rows.words());
             let actors = super::super::extend_actors(&device, &prior_actors, &added_rows);
-            let complete_rows = initial
-                .actors
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>();
+            let complete_rows = ActorMetadataRows::from_actors(&scenario, &initial.actors);
             assert_eq!(device.read(&actors)?, complete_rows.words());
             let prior_index = device.tensor(&SpatialIndex::from_actors(&scenario, &prior).words);
             let actual = extend(&device, &scenario, &prior_index, &actors, &additions);

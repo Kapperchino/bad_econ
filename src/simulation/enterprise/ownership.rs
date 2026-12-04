@@ -405,11 +405,7 @@ mod tests {
         enterprise::{Ownership, OwnershipShare},
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{
-        encode,
-        storage::layout::{ActorLayout, ActorMetadataRows},
-        system::LaunchShape,
-    };
+    use crate::simulation::{encode, storage::layout::ActorMetadataRows, system::LaunchShape};
     use std::collections::BTreeMap;
 
     #[test]
@@ -483,11 +479,7 @@ mod tests {
         let device = crate::simulation::tests::device(workgroup)?;
         let original = device.tensor(&original);
         let runtime = OwnershipRuntime::new(&device, &initial)?;
-        let rows = initial
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<ActorMetadataRows>();
+        let rows = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&rows.words());
         let mut config = Configuration::new(&device, &scenario, &initial);
         for rate in [0, 333, 1000] {

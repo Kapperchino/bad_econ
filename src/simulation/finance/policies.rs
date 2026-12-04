@@ -1,7 +1,7 @@
 use super::*;
 use crate::ledger::TickLayout;
 use crate::simulation::{
-    gpu::batch::GpuBatch,
+    gpu::batch::{self, RecordInput, SegmentedInput},
     storage::{
         flags::KernelFaults,
         rows::{RecordView, RecordViewMut, word_layout},
@@ -161,25 +161,14 @@ impl FinancePolicies {
             .iter()
             .map(LendingRecord::try_from)
             .collect::<Result<Vec<_>>>()?;
-        let input = device.record_tensor(&records);
-        let batch = GpuBatch::<LendingOutcome>::new(device, inputs.len());
-        LendingEvaluation::launch_elements(
-            device,
-            inputs.len(),
-            PolicyInputLaunch {
-                input: input.buffer_arg(),
-                output: batch.output().buffer_arg(),
-                control: batch.control().buffer_arg(),
-                count: batch.count(),
-            },
-        );
-        Ok(batch
-            .results(device)?
-            .into_iter()
-            .map(|outcome| LendingResult {
-                amount: outcome.amount.into(),
-            })
-            .collect())
+        Ok(
+            batch::records::<LendingEvaluation, LendingOutcome>(device, &records)?
+                .into_iter()
+                .map(|outcome| LendingResult {
+                    amount: outcome.amount.into(),
+                })
+                .collect(),
+        )
     }
 
     pub fn funding(device: &Device, inputs: &[FundingPlan]) -> Result<Vec<FundingResult>> {
@@ -201,28 +190,17 @@ impl FinancePolicies {
                 cushion: plan.opening_cushion.into(),
             })
             .collect::<Vec<_>>();
-        let records = device.record_tensor(&records);
-        let flows = device.record_tensor(&segmented.entries);
-        let batch = GpuBatch::<FundingOutcome>::new(device, inputs.len());
-        FundingEvaluation::launch_elements(
+        Ok(batch::segmented::<FundingEvaluation, FundingOutcome>(
             device,
-            inputs.len(),
-            FlowInputLaunch {
-                plans: records.buffer_arg(),
-                flows: flows.buffer_arg(),
-                output: batch.output().buffer_arg(),
-                control: batch.control().buffer_arg(),
-                count: batch.count(),
-            },
-        );
-        Ok(batch
-            .results(device)?
-            .into_iter()
-            .map(|outcome| FundingResult {
-                opening_need: outcome.opening_need.into(),
-                gap: outcome.gap.into(),
-            })
-            .collect())
+            &records,
+            &segmented.entries,
+        )?
+        .into_iter()
+        .map(|outcome| FundingResult {
+            opening_need: outcome.opening_need.into(),
+            gap: outcome.gap.into(),
+        })
+        .collect())
     }
 
     pub fn pools(device: &Device, inputs: &[DivisiblePool]) -> Result<Vec<PoolResult>> {
@@ -434,26 +412,15 @@ impl FinancePolicies {
             false => Err(anyhow!("rent fraction exceeds one")),
         }?;
         let records = inputs.iter().map(BudgetRecord::from).collect::<Vec<_>>();
-        let input = device.record_tensor(&records);
-        let batch = GpuBatch::<BudgetOutcome>::new(device, inputs.len());
-        BudgetEvaluation::launch_elements(
-            device,
-            inputs.len(),
-            PolicyInputLaunch {
-                input: input.buffer_arg(),
-                output: batch.output().buffer_arg(),
-                control: batch.control().buffer_arg(),
-                count: batch.count(),
-            },
-        );
-        Ok(batch
-            .results(device)?
-            .into_iter()
-            .map(|outcome| BudgetResult {
-                earmark: outcome.earmark.into(),
-                rent: outcome.rent.into(),
-            })
-            .collect())
+        Ok(
+            batch::records::<BudgetEvaluation, BudgetOutcome>(device, &records)?
+                .into_iter()
+                .map(|outcome| BudgetResult {
+                    earmark: outcome.earmark.into(),
+                    rent: outcome.rent.into(),
+                })
+                .collect(),
+        )
     }
 
     pub fn discounted_flows(
@@ -476,37 +443,18 @@ impl FinancePolicies {
                 rate: plan.daily_rate,
             })
             .collect::<Vec<_>>();
-        let records = device.record_tensor(&records);
-        let flows = device.record_tensor(&segmented.entries);
-        let batch = GpuBatch::<DiscountOutcome>::new(device, inputs.len());
-        DiscountEvaluation::launch_elements(
+        Ok(batch::segmented::<DiscountEvaluation, DiscountOutcome>(
             device,
-            inputs.len(),
-            FlowInputLaunch {
-                plans: records.buffer_arg(),
-                flows: flows.buffer_arg(),
-                output: batch.output().buffer_arg(),
-                control: batch.control().buffer_arg(),
-                count: batch.count(),
-            },
-        );
-        Ok(batch
-            .results(device)?
-            .into_iter()
-            .map(|outcome| DiscountedValue {
-                lower: SignedAmount::decode(outcome.lower_sign, outcome.lower_magnitude),
-                upper: SignedAmount::decode(outcome.upper_sign, outcome.upper_magnitude),
-            })
-            .collect())
+            &records,
+            &segmented.entries,
+        )?
+        .into_iter()
+        .map(|outcome| DiscountedValue {
+            lower: SignedAmount::decode(outcome.lower_sign, outcome.lower_magnitude),
+            upper: SignedAmount::decode(outcome.upper_sign, outcome.upper_magnitude),
+        })
+        .collect())
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct PolicyInput {
-    pub input: Box<[u32]>,
-    pub output: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub count: u32,
 }
 
 pub(super) struct LendingEvaluation;
@@ -515,12 +463,12 @@ pub(super) struct BudgetEvaluation;
 
 #[cube]
 impl Kernel for LendingEvaluation {
-    type Input = PolicyInput;
+    type Input = RecordInput;
 
-    fn execute(mut input: PolicyInput) {
+    fn execute(mut input: RecordInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let record = RecordView::at(&input.input, id as usize * LendingRecord::WORDS);
+            let record = RecordView::at(&input.records, id as usize * LendingRecord::WORDS);
             let mut faults = KernelFaults::none();
             let value = super::credit::CreditTerms {
                 requested: record.amount(LendingRecord::REQUESTED),
@@ -552,12 +500,12 @@ impl Kernel for LendingEvaluation {
 
 #[cube]
 impl Kernel for BudgetEvaluation {
-    type Input = PolicyInput;
+    type Input = RecordInput;
 
-    fn execute(mut input: PolicyInput) {
+    fn execute(mut input: RecordInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let record = RecordView::at(&input.input, id as usize * BudgetRecord::WORDS);
+            let record = RecordView::at(&input.records, id as usize * BudgetRecord::WORDS);
             let earmark = minimum(
                 positive(
                     record.amount(BudgetRecord::TARGET),
@@ -586,34 +534,25 @@ impl Kernel for BudgetEvaluation {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct FlowInput {
-    pub plans: Box<[u32]>,
-    pub flows: Box<[u32]>,
-    pub output: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub count: u32,
-}
-
 pub(super) struct FundingEvaluation;
 
 pub(super) struct DiscountEvaluation;
 
 #[cube]
 impl Kernel for FundingEvaluation {
-    type Input = FlowInput;
+    type Input = SegmentedInput;
 
-    fn execute(mut input: FlowInput) {
+    fn execute(mut input: SegmentedInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let plan = RecordView::at(&input.plans, id as usize * PlanRecord::WORDS);
+            let plan = RecordView::at(&input.records, id as usize * PlanRecord::WORDS);
             let first = plan.number(PlanRecord::FIRST);
             let end = first + plan.number(PlanRecord::COUNT);
             let mut outflows = zero();
             let mut receipts = zero();
             let mut need = plan.amount(PlanRecord::CUSHION);
             for index in first..end {
-                let flow = RecordView::at(&input.flows, index as usize * FlowRecord::WORDS);
+                let flow = RecordView::at(&input.entries, index as usize * FlowRecord::WORDS);
                 let outgoing = plus(outflows, flow.amount(FlowRecord::OUTFLOW));
                 let incoming = plus(receipts, flow.amount(FlowRecord::RECEIPT));
                 outgoing
@@ -639,12 +578,12 @@ impl Kernel for FundingEvaluation {
 
 #[cube]
 impl Kernel for DiscountEvaluation {
-    type Input = FlowInput;
+    type Input = SegmentedInput;
 
-    fn execute(mut input: FlowInput) {
+    fn execute(mut input: SegmentedInput) {
         let id = ABSOLUTE_POS as u32;
         if id < input.count {
-            let plan = RecordView::at(&input.plans, id as usize * DiscountRecord::WORDS);
+            let plan = RecordView::at(&input.records, id as usize * DiscountRecord::WORDS);
             let first = plan.number(DiscountRecord::FIRST);
             let end = first + plan.number(DiscountRecord::COUNT);
             let denominator = FINANCE_SCALE + plan.number(DiscountRecord::RATE);
@@ -666,7 +605,8 @@ impl Kernel for DiscountEvaluation {
                     )
                     .extract(0usize);
                 }
-                let flow = RecordView::at(&input.flows, index as usize * DiscountFlowRecord::WORDS);
+                let flow =
+                    RecordView::at(&input.entries, index as usize * DiscountFlowRecord::WORDS);
                 let receipt = flow.amount(DiscountFlowRecord::RECEIPT);
                 let outflow = flow.amount(DiscountFlowRecord::OUTFLOW);
                 let r_lower = ratio(receipt, lower_weight, DISCOUNT_SCALE);

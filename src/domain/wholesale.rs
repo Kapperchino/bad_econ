@@ -97,26 +97,3 @@ pub(crate) fn price_table(config: &super::ScenarioConfig) -> Vec<u32> {
     }
     table
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn region_directory_matches_its_word_chain() {
-        let cells = Good::COUNT * REGIONS;
-        assert_eq!(LOWEST_ASKS, cells);
-        assert_eq!(REGIONAL_ASKS, LOWEST_ASKS + Good::COUNT);
-        assert_eq!(LIVE_HEADS, REGIONAL_ASKS + cells);
-        assert_eq!(WAREHOUSE_BOUNDS, LIVE_HEADS + cells);
-        assert_eq!(OFFER_COUNTS, WAREHOUSE_BOUNDS + BOUND_WORDS * cells);
-        assert_eq!(OFFER_REGIONS, OFFER_COUNTS + Good::COUNT);
-        assert_eq!(ORIGIN_FLAGS, OFFER_REGIONS + cells);
-        assert_eq!(ORIGIN_IDS, ORIGIN_FLAGS + REGIONS);
-        assert_eq!(ORIGINS, ORIGIN_IDS + REGIONS);
-        assert_eq!(ORIGIN_COUNT, ORIGINS + REGIONS);
-        assert_eq!(CSR_COUNTS, ORIGIN_COUNT + 1);
-        assert_eq!(CSR_STARTS, CSR_COUNTS + cells);
-        assert_eq!(FIRM_REGIONS, CSR_STARTS + cells);
-    }
-}

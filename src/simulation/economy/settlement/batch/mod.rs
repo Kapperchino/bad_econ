@@ -5,6 +5,34 @@ pub(in crate::simulation) mod labor;
 pub(in crate::simulation) mod payroll;
 pub(in crate::simulation) mod quantity;
 
+#[derive(CubeType, CubeLaunch)]
+pub(in crate::simulation) struct SettlementInput {
+    pub state: Box<[u32]>,
+    pub actors: Box<[u32]>,
+    pub config: EconomyConfig,
+    pub proposals: Box<[u32]>,
+    pub scratch: Box<[u32]>,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+}
+
+impl SettlementInputLaunch {
+    pub(in crate::simulation) fn for_market(
+        simulation: &crate::simulation::Simulation,
+        parameters: &EconomyParameters,
+    ) -> Self {
+        Self {
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            config: simulation.economy.config.launch(),
+            proposals: simulation.market.work.proposals.buffer_arg(),
+            scratch: simulation.market.work.scratch.buffer_arg(),
+            control: simulation.economy.control.buffer_arg(),
+            parameters: parameters.launch(),
+        }
+    }
+}
+
 #[derive(CubeType)]
 struct UniformCapacity {
     available: u32,

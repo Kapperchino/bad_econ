@@ -118,94 +118,60 @@ struct CheckpointFields {
     checksum: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LegacyVersion {
+enum LegacyLayout {
     MissingRetail,
     MissingUsedFields,
-    MissingBreadShops,
     CommercialColumns,
     NarrowPortfolios { stride: usize },
-    Current,
 }
 
-impl LegacyVersion {
-    fn of(version: u32) -> Self {
+impl LegacyLayout {
+    fn of(version: u32) -> Option<Self> {
         match version {
-            23..=28 => Self::MissingRetail,
-            29..=34 => Self::MissingUsedFields,
-            35..=40 => Self::MissingBreadShops,
-            _ => Self::Current,
-        }
-    }
-
-    fn commercial(version: u32) -> Self {
-        match version {
-            35 => Self::CommercialColumns,
-            36 => Self::NarrowPortfolios {
+            23..=28 => Some(Self::MissingRetail),
+            29..=34 => Some(Self::MissingUsedFields),
+            35 => Some(Self::CommercialColumns),
+            36 => Some(Self::NarrowPortfolios {
                 stride: commerce::LEGACY_PORTFOLIO_WORDS,
-            },
-            37 => Self::NarrowPortfolios {
+            }),
+            37 => Some(Self::NarrowPortfolios {
                 stride: commerce::V37_PORTFOLIO_WORDS,
-            },
-            38 => Self::NarrowPortfolios {
+            }),
+            38 => Some(Self::NarrowPortfolios {
                 stride: commerce::V38_PORTFOLIO_WORDS,
-            },
-            39 => Self::NarrowPortfolios {
+            }),
+            39 => Some(Self::NarrowPortfolios {
                 stride: commerce::V39_PORTFOLIO_WORDS,
-            },
-            _ => Self::Current,
-        }
-    }
-
-    fn next(self, version: u32) -> Self {
-        match self {
-            Self::MissingRetail => Self::MissingUsedFields,
-            Self::MissingBreadShops => Self::commercial(version),
-            Self::MissingUsedFields
-            | Self::CommercialColumns
-            | Self::NarrowPortfolios { .. }
-            | Self::Current => Self::Current,
+            }),
+            _ => None,
         }
     }
 
     fn migrate(self, fields: CheckpointFields) -> Result<CheckpointFields> {
+        let scenario = Scenario::new(fields.scenario.clone())?;
         match self {
-            Self::Current => Ok(fields),
-            Self::MissingBreadShops => fields
-                .restore_bread_shops()
-                .and_then(|fields| self.next(fields.version).migrate(fields)),
-            legacy => Scenario::new(fields.scenario.clone())
-                .and_then(|scenario| legacy.migrate_with(fields, &scenario)),
-        }
-    }
-
-    fn migrate_with(
-        self,
-        fields: CheckpointFields,
-        scenario: &Scenario,
-    ) -> Result<CheckpointFields> {
-        match self {
-            Self::Current => Ok(fields),
-            legacy => {
-                let fields = legacy.step(fields, scenario)?;
-                legacy.next(fields.version).migrate_with(fields, scenario)
-            }
-        }
-    }
-
-    fn step(self, fields: CheckpointFields, scenario: &Scenario) -> Result<CheckpointFields> {
-        match self {
-            Self::MissingRetail => fields.restore_retail(scenario),
-            Self::MissingUsedFields => fields.restore_used_fields(scenario),
-            Self::MissingBreadShops => fields.restore_bread_shops(),
-            Self::CommercialColumns => fields.move_commercial_columns(scenario),
-            Self::NarrowPortfolios { stride } => fields.widen_portfolios(scenario, stride),
-            Self::Current => Ok(fields),
+            Self::MissingRetail => fields
+                .restore_retail(&scenario)?
+                .restore_used_fields(&scenario),
+            Self::MissingUsedFields => fields.restore_used_fields(&scenario),
+            Self::CommercialColumns => fields.move_commercial_columns(&scenario),
+            Self::NarrowPortfolios { stride } => fields.widen_portfolios(&scenario, stride),
         }
     }
 }
 
 impl CheckpointFields {
+    fn migrate(self) -> Result<Self> {
+        let fields = match self.version {
+            35..=40 => self.restore_bread_shops()?,
+            _ => self,
+        };
+        match LegacyLayout::of(fields.version) {
+            Some(layout) => layout.migrate(fields),
+            None => Ok(fields),
+        }
+    }
+
     fn restore_retail(mut self, scenario: &Scenario) -> Result<Self> {
         let count = self.state.actors.len();
         let retail = super::RetailAccount::FIELDS * count;
@@ -435,7 +401,7 @@ impl TryFrom<CheckpointDocument> for Checkpoint {
             ))?,
         }
         let fields: CheckpointFields = serde_json::from_value(document.0)?;
-        let migrated = LegacyVersion::of(fields.version).migrate(fields)?;
+        let migrated = fields.migrate()?;
         Ok(Self {
             version: migrated.version,
             profile: migrated.profile,

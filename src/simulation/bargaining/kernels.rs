@@ -3,6 +3,7 @@ use super::{
     ResultLayout, UNFUNDED_REFUSAL,
 };
 use crate::simulation::{
+    gpu::batch::RecordInput,
     storage::{
         flags::KernelFaults,
         rows::{RecordView, RecordViewMut},
@@ -205,24 +206,16 @@ impl WageQuote {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct BargainingInput {
-    pub requests: Box<[u32]>,
-    pub output: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub count: u32,
-}
-
 pub(super) struct BargainingEvaluation;
 
 #[cube]
 impl Kernel for BargainingEvaluation {
-    type Input = BargainingInput;
+    type Input = RecordInput;
 
-    fn execute(mut input: BargainingInput) {
+    fn execute(mut input: RecordInput) {
         let index = ABSOLUTE_POS;
         if index < input.count as usize {
-            let request = RecordView::at(&input.requests, index * RequestLayout::WORDS);
+            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
             let gross = inverse_bracket(
                 request.amount(RequestLayout::THRESHOLD),
                 request.amount(RequestLayout::NET_THRESHOLD),

@@ -145,6 +145,16 @@ impl Leg {
             authorization: Authorization::Equal(value),
         }
     }
+    fn balance_after(&self, state: &[u64]) -> Result<Option<u64>> {
+        let value = *state
+            .get(self.coordinate.0 as usize)
+            .context("invalid ledger coordinate")?;
+        let after = value
+            .checked_sub(self.debit)
+            .map(|remainder| add(remainder, self.credit))
+            .transpose()?;
+        Ok(after.filter(|_| self.authorization.admits(value)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -211,34 +221,19 @@ impl Bundle {
         &self.legs
     }
     pub fn apply(&self, state: &mut [u64]) -> Result<Decision> {
-        let proposals = self
-            .legs
-            .iter()
-            .map(|leg| -> Result<_> {
-                let value = *state
-                    .get(leg.coordinate.0 as usize)
-                    .context("invalid ledger coordinate")?;
-                let after = value
-                    .checked_sub(leg.debit)
-                    .map(|remainder| add(remainder, leg.credit))
-                    .transpose()?;
-                Ok(after
-                    .filter(|_| leg.authorization.admits(value))
-                    .map(|value| Posting {
-                        coordinate: leg.coordinate,
-                        value,
-                    }))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let decision = match proposals.into_iter().collect::<Option<Vec<_>>>() {
-            Some(postings) => {
-                postings
-                    .iter()
-                    .for_each(|posting| state[posting.coordinate.0 as usize] = posting.value);
-                Decision::Accepted
+        let mut balances = [0; MAX_LEGS];
+        let mut decision = Decision::Accepted;
+        for (leg, balance) in self.legs.iter().zip(&mut balances) {
+            match leg.balance_after(state)? {
+                Some(value) => *balance = value,
+                None => decision = Decision::Rejected,
             }
-            None => Decision::Rejected,
-        };
+        }
+        if decision == Decision::Accepted {
+            for (leg, balance) in self.legs.iter().zip(balances) {
+                state[leg.coordinate.0 as usize] = balance;
+            }
+        }
         Ok(decision)
     }
     pub fn encode(&self) -> Vec<u32> {
@@ -251,10 +246,6 @@ impl Bundle {
                 .map_or_else(LegLayout::empty, LegLayout::new)
         })
     }
-}
-struct Posting {
-    coordinate: Coordinate,
-    value: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

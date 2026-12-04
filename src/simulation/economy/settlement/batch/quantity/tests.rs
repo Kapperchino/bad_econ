@@ -232,15 +232,7 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             QuantitySettlement::launch(
                 &device,
                 LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                QuantityInputLaunch {
-                    state: actual.economy.state.buffer_arg(),
-                    actors: actual.economy.actors.buffer_arg(),
-                    config: actual.economy.config.launch(),
-                    proposals: actual.market.work.proposals.buffer_arg(),
-                    scratch: actual.market.work.scratch.buffer_arg(),
-                    control: actual.economy.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                },
+                SettlementInputLaunch::for_market(&actual, &parameters),
             );
             EconomySystem::launch(
                 &device,

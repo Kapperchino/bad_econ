@@ -2,24 +2,13 @@ use super::*;
 use crate::simulation::scheduler::settle;
 use crate::simulation::system::Kernel;
 
-#[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct PayrollInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
-    pub proposals: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub parameters: EconomyParameters,
-}
-
 pub(in crate::simulation) struct PayrollSettlement;
 
 #[cube]
 impl Kernel for PayrollSettlement {
-    type Input = PayrollInput;
+    type Input = SettlementInput;
 
-    fn execute(mut input: PayrollInput) {
+    fn execute(mut input: SettlementInput) {
         input.parameters.refresh(&mut input.config);
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
         let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);
@@ -241,15 +230,7 @@ mod tests {
                 PayrollSettlement::launch(
                     &device,
                     LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                    PayrollInputLaunch {
-                        state: actual.economy.state.buffer_arg(),
-                        actors: actual.economy.actors.buffer_arg(),
-                        config: actual.economy.config.launch(),
-                        proposals: actual.market.work.proposals.buffer_arg(),
-                        scratch: actual.market.work.scratch.buffer_arg(),
-                        control: actual.economy.control.buffer_arg(),
-                        parameters: parameters.launch(),
-                    },
+                    SettlementInputLaunch::for_market(&actual, &parameters),
                 );
                 for (name, actual, expected) in [
                     ("state", &actual.economy.state, &expected.economy.state),

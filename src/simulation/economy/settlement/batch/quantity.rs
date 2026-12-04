@@ -144,24 +144,13 @@ impl QuantityBalances {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct QuantityInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
-    pub proposals: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub parameters: EconomyParameters,
-}
-
 pub(in crate::simulation) struct QuantitySettlement;
 
 #[cube]
 impl Kernel for QuantitySettlement {
-    type Input = QuantityInput;
+    type Input = SettlementInput;
 
-    fn execute(mut input: QuantityInput) {
+    fn execute(mut input: SettlementInput) {
         input.parameters.refresh(&mut input.config);
         let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
         let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);

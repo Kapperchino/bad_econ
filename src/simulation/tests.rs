@@ -1389,11 +1389,7 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
             simulation.device.read(&simulation.economy.spatial)?,
             spatial
         );
-        let rows = expected
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<ActorMetadataRows>();
+        let rows = ActorMetadataRows::from_actors(&scenario, &expected.actors);
         assert_eq!(
             simulation.device.read(&simulation.economy.actors)?,
             rows.words()
@@ -1627,14 +1623,9 @@ fn partitioned_audits_match_original_tiles_extrema_and_overflow_on_gpu() -> Resu
             initial.set(Field::HousingStatus, index, (index % 2) as u64);
             initial.set(Field::LivingMembers, index, (index % 3) as u64);
         }
-        simulation.economy.actors = simulation.device.tensor(
-            &initial
-                .actors
-                .iter()
-                .map(|actor| ActorLayout::new(&actor, &scenario))
-                .collect::<ActorMetadataRows>()
-                .words(),
-        );
+        simulation.economy.actors = simulation
+            .device
+            .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words());
         simulation.economy.spatial = simulation
             .device
             .tensor(&SpatialIndex::new(&scenario, &initial).words);

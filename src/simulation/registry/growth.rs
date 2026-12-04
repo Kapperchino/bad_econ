@@ -9,7 +9,7 @@ use crate::{
         gpu::tensor,
         reporting::observation::ObservationBuffers,
         runtime::{checkpoint::Recovery, profiling},
-        storage::layout::{ActorLayout, ActorMetadataRows, TICK_WORDS, WORD_BYTES},
+        storage::layout::{ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
 use anyhow::Result;
@@ -165,10 +165,7 @@ impl Simulation {
             .actors
             .iter_from(self.metadata.actors.len())
             .collect::<ActorRows>();
-        let rows = additions
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &self.scenario))
-            .collect::<ActorMetadataRows>();
+        let rows = ActorMetadataRows::from_actors(&self.scenario, &additions);
         let previous_actors = registry::extend_actors(&self.device, &self.economy.actors, &rows);
         let enterprise_requests =
             registry::records::upload_requests(&self.device, &entries.transitions, count);

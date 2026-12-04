@@ -490,11 +490,7 @@ mod tests {
         let workgroup = 64;
         let device = device(workgroup)?;
         let config = Configuration::new(&device, &scenario, &initial);
-        let metadata = initial
-            .actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, &scenario))
-            .collect::<ActorMetadataRows>();
+        let metadata = ActorMetadataRows::from_actors(&scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         for capacity in [0, 65, 257, u32::MAX] {
             initial.set(Field::OutputTicks, firm, u64::from(capacity));
