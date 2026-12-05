@@ -2,7 +2,7 @@ use crate::simulation::DeviceEconomy;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 use burn_wgpu::CubeTensor;
 
 use crate::domain::railway::{CART_BILLABLE_MINUTES_PER_UNIT_DAY, CART_MINUTES_PER_UNIT_DAY};
@@ -193,6 +193,25 @@ struct CartageInput {
     drivers: Box<[u32]>,
     roster: Box<[u32]>,
     manifest: Box<[u32]>,
+    config: EconomySettings,
+    control: Box<[Atomic<u32>]>,
+    day: u32,
+    offset: u32,
+    round: u32,
+    firms: u32,
+    #[cube(comptime)]
+    stage: CartageStage,
+    #[cube(comptime)]
+    manifest_mode: Feature,
+}
+
+#[derive(CubeType)]
+struct CartageTiles {
+    state: Words,
+    actors: ActorTable,
+    drivers: Words,
+    roster: Words,
+    manifest: Words,
     config: EconomyConfig,
     control: Box<[Atomic<u32>]>,
     day: u32,
@@ -205,6 +224,27 @@ struct CartageInput {
     manifest_mode: Feature,
 }
 
+#[cube]
+impl CartageTiles {
+    fn of(input: CartageInput) -> CartageTiles {
+        CartageTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            drivers: Words::buffer(&input.drivers),
+            roster: Words::buffer(&input.roster),
+            manifest: Words::buffer(&input.manifest),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            day: input.day,
+            offset: input.offset,
+            round: input.round,
+            firms: input.firms,
+            stage: comptime!(input.stage),
+            manifest_mode: comptime!(input.manifest_mode),
+        }
+    }
+}
+
 struct Cartage;
 
 #[derive(CubeType, Clone, Copy)]
@@ -215,46 +255,68 @@ struct CarterRoster {
 
 #[cube]
 impl CarterRoster {
-    fn new(drivers: &[u32], firms: u32) -> CarterRoster {
+    fn new(drivers: &Words, firms: u32) -> CarterRoster {
         CarterRoster {
             firms,
-            partners: drivers.len() as u32 - firms,
+            partners: drivers.len() - firms,
         }
     }
 
-    fn partner(&self, index: u32) -> usize {
-        (self.firms + index) as usize
+    fn partner(&self, index: u32) -> u32 {
+        self.firms + index
     }
 
-    fn previous(&self, index: u32) -> usize {
-        (max(index, 1) - 1) as usize
+    fn previous(&self, index: u32) -> u32 {
+        max(index, 1) - 1
     }
 
-    fn assigned(&self, position: u32) -> usize {
-        (self.partners + position - 1) as usize
+    fn assigned(&self, position: u32) -> u32 {
+        self.partners + position - 1
     }
 
-    fn available(&self) -> usize {
-        (self.partners - 1) as usize
+    fn available(&self) -> u32 {
+        self.partners - 1
     }
 
-    fn household(&self, index: u32) -> usize {
-        (self.partners + index) as usize
+    fn household(&self, index: u32) -> u32 {
+        self.partners + index
     }
 }
 
 #[cube]
-fn pickup_word(config: &EconomyConfig, days: u32, client: u32) -> usize {
-    ((days - 1) * config.actors + client) as usize
+fn pickup_word(config: &EconomyConfig, days: u32, client: u32) -> u32 {
+    (days - 1) * config.actors + client
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct AvailabilityInput {
     state: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     drivers: Box<[u32]>,
     roster: Box<[u32]>,
     firms: u32,
+}
+
+#[derive(CubeType)]
+struct AvailabilityTiles {
+    state: Words,
+    config: EconomyConfig,
+    drivers: Words,
+    roster: Words,
+    firms: u32,
+}
+
+#[cube]
+impl AvailabilityTiles {
+    fn of(input: AvailabilityInput) -> AvailabilityTiles {
+        AvailabilityTiles {
+            state: Words::buffer(&input.state),
+            config: EconomyConfig::of(input.config),
+            drivers: Words::buffer(&input.drivers),
+            roster: Words::buffer(&input.roster),
+            firms: input.firms,
+        }
+    }
 }
 
 struct AvailableCarters;
@@ -263,15 +325,21 @@ struct AvailableCarters;
 impl Kernel for AvailableCarters {
     type Input = AvailabilityInput;
 
-    fn execute(mut input: AvailabilityInput) {
-        let ledger = Ledger::new(&mut input.state, &input.config);
-        let index = ABSOLUTE_POS as u32;
-        let roster = CarterRoster::new(&input.drivers, input.firms);
-        if index < roster.partners {
-            let actor = input.drivers[roster.partner(index)];
-            let available = ledger.number(Field::Time, actor) > 0
-                && ledger.number(Field::Worker, actor) != NO_ACTOR;
-            input.roster[index as usize] = u32::cast_from(available);
+    fn execute(input: AvailabilityInput, space: &Partitioning) {
+        let mut input = AvailabilityTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let ledger = Ledger::new(&input.state, &input.config);
+                let index = members.item;
+                let roster = CarterRoster::new(&input.drivers, input.firms);
+                if index < roster.partners {
+                    let actor = input.drivers.get(roster.partner(index));
+                    let available = ledger.number(Field::Time, actor) > 0
+                        && ledger.number(Field::Worker, actor) != NO_ACTOR;
+                    input.roster.set(index, u32::cast_from(available));
+                }
+            }
         }
     }
 }
@@ -283,20 +351,47 @@ struct AssignmentInput {
     firms: u32,
 }
 
+#[derive(CubeType)]
+struct AssignmentTiles {
+    drivers: Words,
+    roster: Words,
+    firms: u32,
+}
+
+#[cube]
+impl AssignmentTiles {
+    fn of(input: AssignmentInput) -> AssignmentTiles {
+        AssignmentTiles {
+            drivers: Words::buffer(&input.drivers),
+            roster: Words::buffer(&input.roster),
+            firms: input.firms,
+        }
+    }
+}
+
 struct AssignCarters;
 
 #[cube]
 impl Kernel for AssignCarters {
     type Input = AssignmentInput;
 
-    fn execute(mut input: AssignmentInput) {
-        let index = ABSOLUTE_POS as u32;
-        let roster = CarterRoster::new(&input.drivers, input.firms);
-        if index < roster.partners {
-            let position = input.roster[index as usize];
-            let previous = select(index > 0, input.roster[roster.previous(index)], 0);
-            if position > previous {
-                input.roster[roster.assigned(position)] = input.drivers[roster.partner(index)];
+    fn execute(input: AssignmentInput, space: &Partitioning) {
+        let mut input = AssignmentTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let index = members.item;
+                let roster = CarterRoster::new(&input.drivers, input.firms);
+                if index < roster.partners {
+                    let position = input.roster.get(index);
+                    let previous = select(index > 0, input.roster.get(roster.previous(index)), 0);
+                    if position > previous {
+                        input.roster.set(
+                            roster.assigned(position),
+                            input.drivers.get(roster.partner(index)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -305,8 +400,26 @@ impl Kernel for AssignCarters {
 #[derive(CubeType, CubeLaunch)]
 struct PickupInput {
     state: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     manifest: Box<[u32]>,
+}
+
+#[derive(CubeType)]
+struct PickupTiles {
+    state: Words,
+    config: EconomyConfig,
+    manifest: Words,
+}
+
+#[cube]
+impl PickupTiles {
+    fn of(input: PickupInput) -> PickupTiles {
+        PickupTiles {
+            state: Words::buffer(&input.state),
+            config: EconomyConfig::of(input.config),
+            manifest: Words::buffer(&input.manifest),
+        }
+    }
 }
 
 struct IndexPickups;
@@ -315,29 +428,35 @@ struct IndexPickups;
 impl Kernel for IndexPickups {
     type Input = PickupInput;
 
-    fn execute(mut input: PickupInput) {
-        let config = &input.config;
-        let ledger = Ledger::new(&mut input.state, config);
-        let client = ABSOLUTE_POS as u32;
-        if client < config.actors {
-            let waiting = ledger.value(Field::RoadFreight, client);
-            let funds = plus(
-                ledger.value(Field::DeliveryEscrow, client),
-                ledger.value(Field::Cash, client),
-            )
-            .value;
-            let mut days = 1u32;
-            while days < config.ring
-                && !equal(waiting, zero())
-                && !lt(funds, ticks(rate(config, days), 0))
-            {
-                let mut goods = 0u32;
-                for good in 1..Good::COUNT as u32 + 1 {
-                    let amount = ledger.value_at(waiting_field(config, good, days), client);
-                    goods |= u32::cast_from(!equal(amount, zero())) << (good - 1);
+    fn execute(input: PickupInput, space: &Partitioning) {
+        let mut input = PickupTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let config = &input.config;
+                let ledger = Ledger::new(&input.state, config);
+                let client = members.item;
+                if client < config.actors {
+                    let waiting = ledger.value(Field::RoadFreight, client);
+                    let funds = plus(
+                        ledger.value(Field::DeliveryEscrow, client),
+                        ledger.value(Field::Cash, client),
+                    )
+                    .value;
+                    let mut days = 1u32;
+                    while days < config.ring
+                        && !equal(waiting, zero())
+                        && !lt(funds, ticks(rate(config, days), 0))
+                    {
+                        let mut goods = 0u32;
+                        for good in 1..Good::COUNT as u32 + 1 {
+                            let amount = ledger.value_at(waiting_field(config, good, days), client);
+                            goods |= u32::cast_from(!equal(amount, zero())) << (good - 1);
+                        }
+                        input.manifest.set(pickup_word(config, days, client), goods);
+                        days += 1;
+                    }
                 }
-                input.manifest[pickup_word(config, days, client)] = goods;
-                days += 1;
             }
         }
     }
@@ -347,7 +466,7 @@ impl Kernel for IndexPickups {
 fn collect(
     economy: &mut EconomyView<'_>,
     control: &[Atomic<u32>],
-    manifest: &[u32],
+    manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
     client: u32,
@@ -384,7 +503,7 @@ fn collect(
             let effort = days * comptime!(CART_MINUTES_PER_UNIT_DAY);
             let rate = rate(config, days);
             let mut goods = match comptime!(manifest_mode) {
-                Feature::Enabled => manifest[pickup_word(config, days, client)],
+                Feature::Enabled => manifest.get(pickup_word(config, days, client)),
                 Feature::Disabled => candidate_goods,
             };
             while goods != 0
@@ -448,7 +567,7 @@ fn first_client(index: u32, offset: u32, round: u32, count: u32) -> u32 {
 fn haul_plane(
     economy: &mut EconomyView<'_>,
     control: &[Atomic<u32>],
-    manifest: &[u32],
+    manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
     first: u32,
@@ -500,66 +619,76 @@ fn haul_plane(
 impl Kernel for Cartage {
     type Input = CartageInput;
 
-    fn execute(mut input: CartageInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let index = ABSOLUTE_POS as u32 / comptime!(input.stage.lanes());
-        let roster = CarterRoster::new(&input.drivers, input.firms);
-        let count = match comptime!(input.stage) {
-            CartageStage::Fleet | CartageStage::FleetPlane => input.firms,
-            CartageStage::Household => input.roster[roster.available()],
-            CartageStage::Pay => input.drivers.len() as u32,
-        };
-        if index < count && input.control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
-        {
-            let driver = match comptime!(input.stage) {
-                CartageStage::Fleet | CartageStage::FleetPlane | CartageStage::Pay => {
-                    input.drivers[index as usize]
-                }
-                CartageStage::Household => input.roster[roster.household(index)],
-            };
-            match comptime!(input.stage) {
-                CartageStage::Fleet | CartageStage::Household => {
-                    let time_field = comptime!(match input.stage {
-                        CartageStage::Fleet => Field::CartageCapacity,
-                        _ => Field::Time,
-                    });
-                    let slots = ceildiv(input.config.actors, count);
-                    let first = first_client(index, input.offset, input.round, count);
-                    let mut slot = 0;
-                    while slot < slots && economy.ledger.number(comptime!(time_field), driver) > 0 {
-                        let client = first + ((slot + input.day % slots) % slots) * count;
-                        if client < input.config.actors && (client != driver || count == 1) {
-                            collect(
-                                &mut economy,
-                                &input.control,
-                                &input.manifest,
-                                comptime!(input.manifest_mode),
-                                driver,
-                                client,
-                                input.day,
-                                comptime!(time_field),
-                            );
+    fn execute(input: CartageInput, space: &Partitioning) {
+        let input = CartageTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let index = members.item / comptime!(input.stage.lanes());
+                let roster = CarterRoster::new(&input.drivers, input.firms);
+                let count = match comptime!(input.stage) {
+                    CartageStage::Fleet | CartageStage::FleetPlane => input.firms,
+                    CartageStage::Household => input.roster.get(roster.available()),
+                    CartageStage::Pay => input.drivers.len(),
+                };
+                if index < count
+                    && input.control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
+                {
+                    let driver = match comptime!(input.stage) {
+                        CartageStage::Fleet | CartageStage::FleetPlane | CartageStage::Pay => {
+                            input.drivers.get(index)
                         }
-                        slot += 1;
+                        CartageStage::Household => input.roster.get(roster.household(index)),
+                    };
+                    match comptime!(input.stage) {
+                        CartageStage::Fleet | CartageStage::Household => {
+                            let time_field = comptime!(match input.stage {
+                                CartageStage::Fleet => Field::CartageCapacity,
+                                _ => Field::Time,
+                            });
+                            let slots = ceildiv(input.config.actors, count);
+                            let first = first_client(index, input.offset, input.round, count);
+                            let mut slot = 0;
+                            while slot < slots
+                                && economy.ledger.number(comptime!(time_field), driver) > 0
+                            {
+                                let client = first + ((slot + input.day % slots) % slots) * count;
+                                if client < input.config.actors && (client != driver || count == 1)
+                                {
+                                    collect(
+                                        &mut economy,
+                                        &input.control,
+                                        &input.manifest,
+                                        comptime!(input.manifest_mode),
+                                        driver,
+                                        client,
+                                        input.day,
+                                        comptime!(time_field),
+                                    );
+                                }
+                                slot += 1;
+                            }
+                        }
+                        CartageStage::FleetPlane => haul_plane(
+                            &mut economy,
+                            &input.control,
+                            &input.manifest,
+                            comptime!(input.manifest_mode),
+                            driver,
+                            first_client(index, input.offset, input.round, count),
+                            count,
+                            input.day,
+                        ),
+                        CartageStage::Pay => {
+                            let fee = economy.ledger.value(Field::FreightEscrow, driver);
+                            economy
+                                .ledger
+                                .increase(&input.control, Field::Cash, driver, fee);
+                            economy.ledger.set(Field::CartageIncome, driver, fee);
+                            economy.ledger.set_number(Field::FreightEscrow, driver, 0);
+                        }
                     }
-                }
-                CartageStage::FleetPlane => haul_plane(
-                    &mut economy,
-                    &input.control,
-                    &input.manifest,
-                    comptime!(input.manifest_mode),
-                    driver,
-                    first_client(index, input.offset, input.round, count),
-                    count,
-                    input.day,
-                ),
-                CartageStage::Pay => {
-                    let fee = economy.ledger.value(Field::FreightEscrow, driver);
-                    economy
-                        .ledger
-                        .increase(&input.control, Field::Cash, driver, fee);
-                    economy.ledger.set(Field::CartageIncome, driver, fee);
-                    economy.ledger.set_number(Field::FreightEscrow, driver, 0);
                 }
             }
         }
@@ -596,10 +725,10 @@ pub(in crate::simulation) fn dispatch(
         (config.ring as usize - 1) * config.actors as usize <= manifest.meta.num_elements(),
     ) {
         (Feature::Disabled, MANIFEST_ACTORS.., true) => {
-            IndexPickups::launch_elements(
+            IndexPickups::launch_tiled(
                 device,
-                config.actors as usize,
-                PickupInputLaunch {
+                Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
+                |_| PickupInputLaunch {
                     state: state.buffer_arg(),
                     config: config.launch(),
                     manifest: manifest.buffer_arg(),
@@ -611,10 +740,10 @@ pub(in crate::simulation) fn dispatch(
     };
     if partners > 0 {
         let count = partners as usize;
-        AvailableCarters::launch_elements(
+        AvailableCarters::launch_tiled(
             device,
-            count,
-            AvailabilityInputLaunch {
+            Tiling::whole(ITEMS, count, device.workgroup),
+            |_| AvailabilityInputLaunch {
                 state: state.buffer_arg(),
                 config: config.launch(),
                 drivers: config.cartage_accounts.buffer_arg(),
@@ -623,10 +752,10 @@ pub(in crate::simulation) fn dispatch(
             },
         );
         parallel::scan(device, roster, 0, count);
-        AssignCarters::launch_elements(
+        AssignCarters::launch_tiled(
             device,
-            count,
-            AssignmentInputLaunch {
+            Tiling::whole(ITEMS, count, device.workgroup),
+            |_| AssignmentInputLaunch {
                 drivers: config.cartage_accounts.buffer_arg(),
                 roster: roster.buffer_arg(),
                 firms: config.cartage_firms,
@@ -677,10 +806,10 @@ pub(in crate::simulation) fn dispatch(
         .chain(households)
         .chain(std::iter::once(pay))
     {
-        Cartage::launch_elements(
+        Cartage::launch_tiled(
             device,
-            count as usize,
-            CartageInputLaunch {
+            Tiling::whole(ITEMS, count as usize, device.workgroup),
+            |_| CartageInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 drivers: config.cartage_accounts.buffer_arg(),

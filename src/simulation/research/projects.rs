@@ -9,7 +9,6 @@ use crate::{
     simulation::storage::{
         codes::{Code, ConsentCode, code_word},
         rows::RowIndex,
-        state::{ReadLedger, ReadLedgerExpand},
         words::*,
     },
 };
@@ -121,8 +120,8 @@ impl<'a> ResearchView<'a> {
                 + self.records.number(&strike.definition, StrikeLayout::RISK)
                 + 1500;
             let score = i32::cast_from(positive) - i32::cast_from(negative);
-            let probability = sigmoid(score, self.table);
-            let random = self.samples[id];
+            let probability = sigmoid(score, &self.table);
+            let random = self.sample(id);
             let participation = Code::<StrikeParticipation>::select(
                 random < probability as f32 / PROBABILITY_SCALE as f32,
                 Code::<StrikeParticipation>::of(StrikeParticipation::Striking),
@@ -222,7 +221,7 @@ impl<'a> ResearchView<'a> {
                 ticks(1, 0),
                 self.control,
             );
-            if self.samples[id] < probability as f32 / PROBABILITY_SCALE as f32 {
+            if self.sample(id) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome = code_word::<AttemptOutcome>(AttemptOutcome::Discovered);
                 self.state.increase(
                     &project.saved,
@@ -243,7 +242,7 @@ impl<'a> ResearchView<'a> {
         let signal = hazard(
             self.records
                 .number(&project.definition, ProjectLayout::SIGNAL),
-            self.table,
+            &self.table,
         );
         self.state.set_number(
             &project.saved,
@@ -266,7 +265,7 @@ impl<'a> ResearchView<'a> {
         let scale = minimum + (pioneer - minimum) * power / RESEARCH_SCALE;
         hazard(
             min(effort * RESEARCH_SCALE / scale, 16 * RESEARCH_SCALE),
-            self.table,
+            &self.table,
         )
     }
 

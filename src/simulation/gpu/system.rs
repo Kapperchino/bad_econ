@@ -1,9 +1,20 @@
+use crate::simulation::storage::words::ceildiv;
 use crate::simulation::{Device, pass::GpuPass};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::kind::Boundary;
+use cubecl::tile::launch::Grid;
+use cubecl::tile::launch::{AccumulateArgLaunch, Bound, BoundaryPolicy};
+use cubecl::tile::space::{CubeOrder, PlaneOrder};
+use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch, Walk};
 use std::marker::PhantomData;
 
-pub(in crate::simulation) const MAX_GRID_GROUPS: usize = 65535;
+pub use cubecl::tile::Partitioning;
+
+pub const ITEMS: Dimension = Dimension(0);
+pub const LANES: Dimension = Dimension(1);
+const PERSISTENT_GROUPS_PER_CORE: usize = 32;
+pub const WORD: Dimension = Dimension(20);
 
 pub struct PassList<First, Next> {
     first: PhantomData<First>,
@@ -28,7 +39,7 @@ pub use crate::gpu_passes;
 impl<Input: CubeType> GpuPass<Input> for End {
     type Output = Input;
 
-    fn execute(input: Input) -> Input {
+    fn execute(input: Input, _space: &Partitioning) -> Input {
         input
     }
 }
@@ -39,8 +50,8 @@ impl<Input: CubeType, First: GpuPass<Input>, Next: GpuPass<First::Output>> GpuPa
 {
     type Output = Next::Output;
 
-    fn execute(input: Input) -> Self::Output {
-        Next::execute(First::execute(input))
+    fn execute(input: Input, space: &Partitioning) -> Self::Output {
+        Next::execute(First::execute(input, space), space)
     }
 }
 
@@ -48,7 +59,7 @@ impl<Input: CubeType, First: GpuPass<Input>, Next: GpuPass<First::Output>> GpuPa
 pub trait Kernel: Send + Sync + 'static {
     type Input: LaunchArg;
 
-    fn execute(input: Self::Input);
+    fn execute(input: Self::Input, space: &Partitioning);
 }
 
 pub struct Pipeline<Input, Passes> {
@@ -59,9 +70,49 @@ pub struct Pipeline<Input, Passes> {
 impl<Input: LaunchArg, Passes: GpuPass<Input, Output = ()>> Kernel for Pipeline<Input, Passes> {
     type Input = Input;
 
-    fn execute(input: Input) {
-        Passes::execute(input);
+    fn execute(input: Input, space: &Partitioning) {
+        Passes::execute(input, space);
     }
+}
+
+#[derive(CubeType, Clone)]
+pub struct Members {
+    pub unit: u32,
+    pub width: u32,
+    pub item: u32,
+    pub group: u32,
+}
+
+#[cube]
+impl Members {
+    pub fn of(space: &Partitioning, unit: &Region) -> Members {
+        let work = comptime!(space.levels()[0].dimensions()[0]);
+        let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+        let item = unit.origin(work) as u32;
+        Members {
+            unit: unit.coord(work) as u32,
+            width,
+            item,
+            group: item / width,
+        }
+    }
+}
+
+#[cube]
+pub fn active_walk(space: &Partitioning, active: u32) -> Walk {
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+    let walk = space.walk();
+    let total = walk.total() as u32;
+    let first = walk.region(0usize).origin(work) as u32 / width;
+    let next = walk.region(min(1u32, total - 1) as usize).origin(work) as u32 / width;
+    let stride = max(next - first, 1u32);
+    let steps = select(
+        active > first,
+        min(total, ceildiv(active - first, stride)),
+        0u32,
+    );
+    walk.range(0usize, steps as usize)
 }
 
 pub(in crate::simulation) trait AsBufferArg {
@@ -85,100 +136,269 @@ impl AsBufferArg for CubeTensor {
 }
 
 pub enum Dispatch {
-    Grid(CubeCount),
-    Bounded {
-        counts: BufferArg,
-        offset: u32,
-        max_groups: u32,
-    },
+    Levels,
+    Device(CubeCount),
+    Bounded { counts: BufferArg, offset: u32 },
 }
 
-impl From<CubeCount> for Dispatch {
-    fn from(count: CubeCount) -> Self {
-        Self::Grid(count)
-    }
+struct Work {
+    dimension: Dimension,
+    extent: usize,
+    axes: Vec<(Dimension, usize)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) struct GroupSpan {
-    pub columns: usize,
-    pub layers: usize,
+#[derive(Clone, Copy)]
+enum LaneAxis {
+    Absent,
+    Launched,
 }
 
-impl GroupSpan {
-    pub(in crate::simulation) fn new(groups: usize) -> Self {
+#[derive(Clone, Copy)]
+enum Launch {
+    Full,
+    Capped(usize),
+}
+
+pub struct Tiling {
+    width: u32,
+    lanes: u32,
+    lane_axis: LaneAxis,
+    launch: Launch,
+    dispatch: Dispatch,
+    work: Work,
+}
+
+impl Tiling {
+    pub fn over(dimension: Dimension, extent: usize, width: u32) -> Self {
         Self {
-            columns: groups.min(MAX_GRID_GROUPS),
-            layers: groups.div_ceil(MAX_GRID_GROUPS),
+            width,
+            lanes: 1,
+            lane_axis: LaneAxis::Absent,
+            launch: Launch::Full,
+            dispatch: Dispatch::Levels,
+            work: Work {
+                dimension,
+                extent: extent.max(1),
+                axes: Vec::new(),
+            },
         }
     }
 
-    fn bounded(max_groups: u32) -> CubeCount {
-        let span = Self::new(max_groups as usize);
-        CubeCount::Static(span.columns.max(1) as u32, span.layers.max(1) as u32, 1)
-    }
-}
-
-pub struct LaunchShape {
-    pub dispatch: Dispatch,
-    pub dim: CubeDim,
-}
-
-impl LaunchShape {
-    pub fn new(dispatch: impl Into<Dispatch>, dim: CubeDim) -> Self {
-        Self {
-            dispatch: dispatch.into(),
-            dim,
-        }
-    }
-
-    pub fn elements(device: &Device, elements: usize) -> Self {
-        Self::new(device.count(elements), CubeDim::new_1d(device.workgroup))
-    }
-
-    pub fn groups(device: &Device, groups: u32) -> Self {
-        Self::new(
-            CubeCount::Static(groups, 1, 1),
-            CubeDim::new_1d(device.workgroup),
+    pub fn whole(dimension: Dimension, extent: usize, width: u32) -> Self {
+        Self::over(
+            dimension,
+            extent.div_ceil(width as usize).max(1) * width as usize,
+            width,
         )
     }
 
-    pub fn dispatched(device: &Device, dispatch: impl Into<Dispatch>) -> Self {
-        Self::new(dispatch, CubeDim::new_1d(device.workgroup))
+    pub fn persistent(self, device: &Device) -> Self {
+        let cores = device
+            .client
+            .properties()
+            .hardware
+            .num_streaming_multiprocessors
+            .unwrap_or(16) as usize;
+        Self {
+            launch: Launch::Capped(cores * PERSISTENT_GROUPS_PER_CORE),
+            ..self
+        }
     }
 
-    pub fn single() -> Self {
-        Self::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(1))
+    pub fn axis(mut self, dimension: Dimension, extent: usize) -> Self {
+        self.work.axes.push((dimension, extent.max(1)));
+        self
+    }
+
+    pub fn lanes(self, lanes: u32) -> Self {
+        Self {
+            lanes: lanes.max(1),
+            lane_axis: LaneAxis::Launched,
+            ..self
+        }
+    }
+
+    pub fn dispatched(self, dispatch: Dispatch) -> Self {
+        Self { dispatch, ..self }
+    }
+
+    pub fn spread(self, lanes: u32) -> Self {
+        match &self.dispatch {
+            Dispatch::Levels => self.lanes(lanes),
+            Dispatch::Device(_) | Dispatch::Bounded { .. } => self.lanes(1),
+        }
+    }
+
+    fn order(&self) -> PlaneOrder {
+        match (self.launch, self.lane_axis) {
+            (Launch::Capped(cubes), LaneAxis::Absent) => {
+                PlaneOrder::new(&[(self.work.dimension, 1)], CubeOrder::RowMajor).capped(cubes)
+            }
+            _ => PlaneOrder::new(&[], CubeOrder::RowMajor),
+        }
+    }
+
+    fn partitioning(&self) -> Partitioning {
+        let Work {
+            dimension,
+            extent,
+            axes,
+        } = &self.work;
+        let launched = match self.lane_axis {
+            LaneAxis::Absent => vec![(*dimension, *extent)],
+            LaneAxis::Launched => vec![(*dimension, *extent), (LANES, self.lanes as usize)],
+        };
+        let leaf = launched
+            .iter()
+            .map(|&(dimension, _)| (dimension, 1))
+            .collect::<Vec<_>>();
+        let planes = launched
+            .iter()
+            .map(|&(dimension, _)| dimension)
+            .collect::<Vec<_>>();
+        Partitioning::new(
+            Space::new(
+                &launched
+                    .iter()
+                    .copied()
+                    .chain(axes.iter().copied())
+                    .collect::<Vec<_>>(),
+            ),
+            Levels::leaf(&leaf)
+                .units(&[(*dimension, self.width as usize)])
+                .launch_planes(&planes, self.order())
+                .build(),
+        )
+    }
+
+    fn launcher(&self, device: &Device) -> Launcher {
+        let concrete = self.partitioning();
+        let cube_count = match &self.dispatch {
+            Dispatch::Device(count) => count.clone(),
+            Dispatch::Levels | Dispatch::Bounded { .. } => concrete.cube_count(),
+        };
+        let space = concrete.space().clone();
+        Launcher::new(
+            &device.client,
+            concrete.all_dynamic(),
+            &space,
+            Grid::Stated {
+                cube_count,
+                cube_dim: CubeDim::new_1d(self.width),
+            },
+        )
+        .unwrap_or_else(|decline| panic!("kernel launch declined: {decline}"))
+    }
+}
+
+pub struct Binder<'a> {
+    launcher: &'a Launcher,
+}
+
+pub(in crate::simulation) fn word_count(tensor: &CubeTensor) -> usize {
+    tensor.handle.size_in_used() as usize / size_of::<u32>()
+}
+
+impl Binder<'_> {
+    pub fn bind(
+        &self,
+        tensor: &CubeTensor,
+        dimensions: &[Dimension],
+        shape: &[usize],
+    ) -> TileTensorLaunch {
+        self.bind_handle(&tensor.handle, dimensions, shape)
+    }
+
+    pub fn bind_as<E: Scalar>(
+        &self,
+        tensor: &CubeTensor,
+        dimensions: &[Dimension],
+        shape: &[usize],
+    ) -> TileTensorLaunch {
+        self.bound::<E>(&tensor.handle, dimensions, shape).arg()
+    }
+
+    pub fn bind_handle(
+        &self,
+        handle: &cubecl::server::Handle,
+        dimensions: &[Dimension],
+        shape: &[usize],
+    ) -> TileTensorLaunch {
+        self.bound::<u32>(handle, dimensions, shape).arg()
+    }
+
+    pub fn accumulate(
+        &self,
+        tensor: &CubeTensor,
+        dimensions: &[Dimension],
+        shape: &[usize],
+    ) -> AccumulateArgLaunch<'static, u32> {
+        let bound = self.bound::<u32>(&tensor.handle, dimensions, shape);
+        let (spec, width) = (bound.spec.clone(), bound.vector_size);
+        AccumulateArgLaunch::new(bound.tensor(), width, spec)
+    }
+
+    fn bound<E: Scalar>(
+        &self,
+        handle: &cubecl::server::Handle,
+        dimensions: &[Dimension],
+        shape: &[usize],
+    ) -> Bound {
+        let strides = shape
+            .iter()
+            .rev()
+            .scan(1usize, |stride, &extent| {
+                let current = *stride;
+                *stride *= extent.max(1);
+                Some(current)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>();
+        let binding = TensorBinding {
+            handle: handle.clone().binding(),
+            shape: shape
+                .iter()
+                .map(|&extent| extent.max(1))
+                .collect::<Vec<_>>()
+                .into(),
+            strides: strides.into(),
+            tiling: Default::default(),
+        };
+        self.launcher
+            .arg(binding, E::elem_type_native())
+            .dimensions(dimensions)
+            .boundary(BoundaryPolicy::AnyExtent(Boundary::Zero))
+            .build()
+            .unwrap_or_else(|decline| panic!("kernel operand declined: {decline}"))
     }
 }
 
 pub trait System: Kernel + Sized {
-    fn launch_elements(
+    fn launch_tiled(
         device: &Device,
-        elements: usize,
-        input: <Self::Input as LaunchArg>::RuntimeArg,
+        tiling: Tiling,
+        input: impl FnOnce(&Binder<'_>) -> <Self::Input as LaunchArg>::RuntimeArg,
     ) {
-        Self::launch(device, LaunchShape::elements(device, elements), input);
-    }
-
-    fn launch_single(device: &Device, input: <Self::Input as LaunchArg>::RuntimeArg) {
-        Self::launch(device, LaunchShape::single(), input);
-    }
-
-    fn launch(device: &Device, shape: LaunchShape, input: <Self::Input as LaunchArg>::RuntimeArg) {
-        match shape.dispatch {
-            Dispatch::Grid(count) => {
-                launch_system::launch::<Self>(&device.client, count, shape.dim, input)
-            }
-            Dispatch::Bounded {
-                counts,
-                offset,
-                max_groups,
-            } => launch_bounded::launch::<Self>(
+        let launcher = tiling.launcher(device);
+        let input = input(&Binder {
+            launcher: &launcher,
+        });
+        match tiling.dispatch {
+            Dispatch::Levels | Dispatch::Device(_) => launch_tiles::launch::<Self>(
                 &device.client,
-                GroupSpan::bounded(max_groups),
-                shape.dim,
+                launcher.cube_count(),
+                launcher.cube_dim(),
                 input,
+                launcher.partitioning_arg(),
+            ),
+            Dispatch::Bounded { counts, offset } => launch_tiles_bounded::launch::<Self>(
+                &device.client,
+                launcher.cube_count(),
+                launcher.cube_dim(),
+                input,
+                launcher.partitioning_arg(),
                 counts,
                 offset,
             ),
@@ -188,21 +408,22 @@ pub trait System: Kernel + Sized {
 
 impl<K: Kernel> System for K {}
 
-#[cfg(test)]
-#[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct ProbeBuffers {
-    pub input: Box<[u32]>,
-    pub output: Box<[u32]>,
+#[cube(launch)]
+fn launch_tiles<K: Kernel>(input: K::Input, space: Partitioning) {
+    K::execute(input, &space);
 }
 
 #[cube(launch)]
-fn launch_system<K: Kernel>(input: K::Input) {
-    K::execute(input);
-}
-
-#[cube(launch)]
-fn launch_bounded<K: Kernel>(input: K::Input, counts: &[u32], offset: u32) {
-    if CUBE_POS_X < counts[offset as usize] && CUBE_POS_Y < counts[offset as usize + 1] {
-        K::execute(input);
+fn launch_tiles_bounded<K: Kernel>(
+    input: K::Input,
+    space: Partitioning,
+    counts: &[u32],
+    offset: u32,
+) {
+    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let group = space.walk().region(0usize).coord(work);
+    let active = counts[offset as usize] as usize * counts[offset as usize + 1] as usize;
+    if group < active {
+        K::execute(input, &space);
     }
 }

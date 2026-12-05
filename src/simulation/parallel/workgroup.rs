@@ -1,3 +1,4 @@
+use crate::simulation::system::Members;
 use crate::simulation::{
     gpu::device::MAX_WORKGROUP_SIZE,
     storage::{
@@ -23,19 +24,19 @@ impl WorkgroupTree {
         ))
     }
 
-    pub fn lanes<T: CubePrimitive>(value: T) -> Shared<[T]> {
+    pub fn lanes<T: CubePrimitive>(value: T, members: &Members) -> Shared<[T]> {
         let mut lanes = Shared::<[T]>::new_slice(MAX_WORKGROUP_SIZE as usize);
-        lanes[UNIT_POS as usize] = value;
+        lanes[members.unit as usize] = value;
         lanes
     }
 
-    pub fn reduce<S: TreeStorage>(storage: &mut S) {
+    pub fn reduce<S: TreeStorage>(storage: &mut S, members: &Members) {
         sync_cube();
-        let lane = UNIT_POS as usize;
+        let lane = members.unit as usize;
         #[unroll]
         for level in 0..comptime!(MAX_WORKGROUP_SIZE.ilog2()) {
-            let stride = CUBE_DIM >> (level + 1);
-            if UNIT_POS < stride {
+            let stride = members.width >> (level + 1);
+            if members.unit < stride {
                 storage.merge(lane, lane + stride as usize);
             }
             if stride > 0 {
@@ -44,21 +45,21 @@ impl WorkgroupTree {
         }
     }
 
-    pub fn inclusive_scan<S: TreeStorage>(storage: &mut S) {
+    pub fn inclusive_scan<S: TreeStorage>(storage: &mut S, members: &Members) {
         sync_cube();
         let mut stride = 1u32;
-        while stride < CUBE_DIM {
-            let end = (UNIT_POS + 1) * stride * 2 - 1;
-            if end < CUBE_DIM {
+        while stride < members.width {
+            let end = (members.unit + 1) * stride * 2 - 1;
+            if end < members.width {
                 storage.merge(end as usize, (end - stride) as usize);
             }
             sync_cube();
             stride *= 2;
         }
-        stride = CUBE_DIM / 4;
+        stride = members.width / 4;
         while stride > 0 {
-            let end = (UNIT_POS + 1) * stride * 2 - 1;
-            if end + stride < CUBE_DIM {
+            let end = (members.unit + 1) * stride * 2 - 1;
+            if end + stride < members.width {
                 storage.merge((end + stride) as usize, end as usize);
             }
             sync_cube();
@@ -83,9 +84,9 @@ struct WorkgroupValues<T: Numeric> {
 
 #[cube]
 impl<T: Numeric> WorkgroupValues<T> {
-    fn new(value: T, #[comptime] operation: Reduction) -> Self {
+    fn new(value: T, #[comptime] operation: Reduction, members: &Members) -> Self {
         WorkgroupValues::<T> {
-            lanes: WorkgroupTree::lanes::<T>(value),
+            lanes: WorkgroupTree::lanes::<T>(value, members),
             operation,
         }
     }
@@ -105,9 +106,13 @@ impl<T: Numeric> TreeStorage for WorkgroupValues<T> {
 }
 
 #[cube]
-pub(in crate::simulation) fn reduce<T: Numeric>(value: T, #[comptime] operation: Reduction) -> T {
-    let mut values = WorkgroupValues::new(value, operation);
-    WorkgroupTree::reduce::<WorkgroupValues<T>>(&mut values);
+pub(in crate::simulation) fn reduce<T: Numeric>(
+    value: T,
+    #[comptime] operation: Reduction,
+    members: &Members,
+) -> T {
+    let mut values = WorkgroupValues::new(value, operation, members);
+    WorkgroupTree::reduce::<WorkgroupValues<T>>(&mut values, members);
     values.lanes[0]
 }
 
@@ -118,12 +123,12 @@ pub(in crate::simulation) struct PrefixSum<T: CubePrimitive = u32> {
 }
 
 #[cube]
-pub(in crate::simulation) fn prefix_sum<T: Numeric>(value: T) -> PrefixSum<T> {
-    let mut values = WorkgroupValues::new(value, comptime!(Reduction::Sum));
-    WorkgroupTree::inclusive_scan::<WorkgroupValues<T>>(&mut values);
+pub(in crate::simulation) fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
+    let mut values = WorkgroupValues::new(value, comptime!(Reduction::Sum), members);
+    WorkgroupTree::inclusive_scan::<WorkgroupValues<T>>(&mut values, members);
     PrefixSum::<T> {
-        inclusive: values.lanes[UNIT_POS as usize],
-        total: values.lanes[CUBE_DIM as usize - 1],
+        inclusive: values.lanes[members.unit as usize],
+        total: values.lanes[members.width as usize - 1],
     }
 }
 
@@ -141,10 +146,10 @@ pub(in crate::simulation) struct WideSumTree {
 
 #[cube]
 impl WideSumTree {
-    pub fn new(value: u64, flags: u32) -> Self {
+    pub fn new(value: u64, flags: u32, members: &Members) -> Self {
         WideSumTree {
-            values: WorkgroupTree::lanes::<u64>(value),
-            flags: WorkgroupTree::lanes::<u32>(flags),
+            values: WorkgroupTree::lanes::<u64>(value, members),
+            flags: WorkgroupTree::lanes::<u32>(flags, members),
         }
     }
 }
@@ -160,9 +165,9 @@ impl TreeStorage for WideSumTree {
 }
 
 #[cube]
-pub(in crate::simulation) fn sum_wide(value: u64) -> WideSum {
-    let mut tree = WideSumTree::new(value, 0);
-    WorkgroupTree::reduce::<WideSumTree>(&mut tree);
+pub(in crate::simulation) fn sum_wide(value: u64, members: &Members) -> WideSum {
+    let mut tree = WideSumTree::new(value, 0, members);
+    WorkgroupTree::reduce::<WideSumTree>(&mut tree, members);
     let result = WideSum {
         value: tree.values[0],
         overflow: tree.flags[0],
@@ -188,9 +193,9 @@ impl TreeStorage for TickTree {
 
 #[cube]
 impl TickTree {
-    pub fn new(value: Ticks) -> Self {
+    pub fn new(value: Ticks, members: &Members) -> Self {
         TickTree {
-            values: WorkgroupTree::lanes::<Ticks>(value),
+            values: WorkgroupTree::lanes::<Ticks>(value, members),
             faults: KernelFaults::none(),
         }
     }

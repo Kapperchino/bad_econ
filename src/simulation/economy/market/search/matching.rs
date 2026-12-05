@@ -1,17 +1,17 @@
 use super::{ranking::MatchSelection, *};
 
 #[cube]
-impl SearchInput {
-    pub(super) fn match_suppliers(&mut self, #[comptime] plan: MatchPlan) {
+impl SearchTiles {
+    pub(super) fn match_suppliers(&mut self, #[comptime] plan: MatchPlan, members: &Members) {
         let source = comptime!(plan.source);
-        let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
+        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
-        let spatial: &mut [u32] = &mut self.spatial;
-        let proposals: &mut [u32] = &mut self.proposals;
-        let searches: &mut [u32] = &mut self.searches;
+        let spatial = &mut self.spatial;
+        let proposals = &mut self.proposals;
+        let searches = &mut self.searches;
         let successes: &[Atomic<u32>] = &self.successes;
-        let scratch: &[u32] = &self.scratch;
+        let scratch = &self.scratch;
         let control: &[Atomic<u32>] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
@@ -22,8 +22,8 @@ impl SearchInput {
         } else {
             orders::job_count(control, comptime!(plan.queue.count_word()))
         };
-        let mut job = grid_cube() as u32;
-        while job < jobs {
+        let job = members.group;
+        if job < jobs {
             let id = if retry {
                 exchange::queued(config, job)
             } else {
@@ -60,16 +60,17 @@ impl SearchInput {
             });
             let mut candidates = CandidateTile::new(lanes, comptime!(parameters.market));
             let mut y = rows.first;
+            let slot = id * comptime!(ProposalLayout::WORDS as u32);
             if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
-                && proposals[id as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR]
-                    != NO_ACTOR
+                && proposals.get(slot + comptime!(ProposalLayout::ACTOR as u32)) != NO_ACTOR
             {
-                let slot = id as usize * ProposalLayout::WORDS;
-                selection.proposal.peer = proposals[slot + ProposalLayout::ACTOR];
-                selection.proposal.trip = proposals[slot + ProposalLayout::DISTANCE];
+                selection.proposal.peer =
+                    proposals.get(slot + comptime!(ProposalLayout::ACTOR as u32));
+                selection.proposal.trip =
+                    proposals.get(slot + comptime!(ProposalLayout::DISTANCE as u32));
                 selection.proposal.quantity = ticks(
-                    proposals[slot + ProposalLayout::QUANTITY_LOW],
-                    proposals[slot + ProposalLayout::QUANTITY_HIGH],
+                    proposals.get(slot + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
+                    proposals.get(slot + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
                 );
                 if retry {
                     selection.score = exchange::fallback_score(config, id);
@@ -132,6 +133,7 @@ impl SearchInput {
                     &mut selection.proposal,
                     &mut selection.score,
                     comptime!(wholesale::RegionSearch::Workgroup),
+                    members,
                 );
                 if complete && !compare_market {
                     y = side;
@@ -260,13 +262,13 @@ impl SearchInput {
                             let mut offset = 0u32;
                             while offset < visibility && !selection.seen_supply {
                                 let mut offered = 0u32;
-                                if offset + UNIT_POS < visibility {
-                                    let seller = sellers.seller(rotated + offset + UNIT_POS);
+                                if offset + members.unit < visibility {
+                                    let seller = sellers.seller(rotated + offset + members.unit);
                                     let supply = index::Supply::for_search(
                                         &*economy,
                                         scratch,
                                         parameters,
-                                        rotated + offset + UNIT_POS,
+                                        rotated + offset + members.unit,
                                         seller,
                                         source,
                                     );
@@ -275,11 +277,14 @@ impl SearchInput {
                                             && supply.offered,
                                     );
                                 }
-                                let visible =
-                                    parallel::reduce::<u32>(offered, comptime!(Reduction::Sum));
+                                let visible = parallel::reduce::<u32>(
+                                    offered,
+                                    comptime!(Reduction::Sum),
+                                    members,
+                                );
                                 sync_cube();
                                 selection.seen_supply = visible > 0;
-                                offset += CUBE_DIM;
+                                offset += members.width;
                             }
                         }
                         if skipped == 0 {
@@ -289,8 +294,8 @@ impl SearchInput {
                                 32u32,
                                 8u32,
                             );
-                            let width = select(j == begin, initial_width, CUBE_DIM);
-                            let lane = UNIT_POS as usize;
+                            let width = select(j == begin, initial_width, members.width);
+                            let lane = members.unit as usize;
                             candidates.clear_faults(lane, comptime!(parameters.market));
                             let window = CandidateWindow {
                                 width,
@@ -299,15 +304,15 @@ impl SearchInput {
                             };
                             let mut offer = Candidate::empty();
                             let mut firm = no_actor();
-                            if window.includes_lane() {
-                                let rotated = scan.strided(cursor, UNIT_POS);
+                            if window.includes_lane(members) {
+                                let rotated = scan.strided(cursor, members.unit);
                                 firm = sellers.seller(rotated);
                                 let supply = index::Supply::for_search(
                                     &*economy, scratch, parameters, rotated, firm, source,
                                 );
                                 offer.replace(candidates.evaluate(
                                     &*economy, parameters, &buyer, &selection, firm, &supply,
-                                    source,
+                                    source, members,
                                 ));
                             }
                             candidates.store(lane, &offer, firm);
@@ -318,13 +323,14 @@ impl SearchInput {
                             }
                             let mut cooperative = false;
                             if comptime!(source == index::SupplySource::Index) {
-                                cooperative = CUBE_DIM >= 32;
+                                cooperative = members.width >= 32;
                                 if cooperative {
                                     selection.rank_indexed(
                                         &candidates,
                                         &offer,
                                         parameters,
                                         &window,
+                                        members,
                                     );
                                 }
                             }
@@ -333,7 +339,7 @@ impl SearchInput {
                                     && parameters.scan
                                         == crate::simulation::parallel::ScanMode::Plane
                             ) {
-                                cooperative = CUBE_DIM <= PLANE_DIM;
+                                cooperative = members.width <= PLANE_DIM;
                                 if cooperative {
                                     selection.rank_plane(
                                         &candidates,
@@ -342,6 +348,7 @@ impl SearchInput {
                                         parameters,
                                         control,
                                         &window,
+                                        members,
                                     );
                                 }
                             }
@@ -351,6 +358,7 @@ impl SearchInput {
                                     parameters,
                                     control,
                                     &window,
+                                    members,
                                 );
                             }
                             sync_cube();
@@ -363,7 +371,7 @@ impl SearchInput {
                 }
                 y += 1;
             }
-            if UNIT_POS == 0 {
+            if members.unit == 0 {
                 let mut missing_supply = false;
                 if selection.proposal.peer == NO_ACTOR && selection.fallback.peer != NO_ACTOR {
                     selection.proposal.assign(&selection.fallback);
@@ -450,7 +458,6 @@ impl SearchInput {
                 }
             }
             sync_cube();
-            job += grid_cubes() as u32;
         }
     }
 }
@@ -458,8 +465,8 @@ impl SearchInput {
 #[cube]
 pub(super) fn record_purchase(
     config: &EconomyConfig,
-    actors: &ActorTable<'_>,
-    searches: &mut [u32],
+    actors: &ActorTable,
+    searches: &mut Words,
     successes: &[Atomic<u32>],
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,

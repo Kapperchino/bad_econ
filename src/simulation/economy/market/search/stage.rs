@@ -480,14 +480,10 @@ pub(in crate::simulation) enum Grid {
     Fixed(u32),
     Elements(Population),
     Elementwise,
-    Groups {
-        population: Population,
-        limit: usize,
-    },
-    Capped {
-        population: Population,
-        limit: usize,
-    },
+    Units(Population),
+    Groups(Population),
+    PersistentUnits(Population),
+    PersistentGroups(Population),
     CheckoutTiles,
     Jobs,
     Queued(usize),
@@ -580,46 +576,31 @@ impl SearchStage {
 
     fn grid(self, context: LaunchContext) -> Grid {
         use SearchStage::*;
-        let groups = |population: Population, limit: usize| Grid::Groups { population, limit };
-        match (self, context.backend, context.round) {
-            (RetryBrokerCapacity, _, _) => groups(Population::Brokers, 32),
-            (SearchBreadPool | SearchBreadOffers, Backend::Metal, SearchRound::Repeat) => {
-                groups(Population::SortedOrders, 1024)
-            }
-            (SearchBreadPool | SearchBreadOffers | SearchSpatialFuel, Backend::Metal, _) => {
-                groups(Population::Buyers, 1024)
-            }
+        match (self, context.backend) {
+            (RetryBrokerCapacity, _) => Grid::Units(Population::Brokers),
             (
                 SearchBreadPool | SearchBreadOffers | SearchSpatialFuel | GrainFirms
                 | RefreshGrainSupply,
                 _,
-                _,
             ) => Grid::Elements(Population::Buyers),
-            (RoadCandidates, _, _) => Grid::Fixed(ROAD_TILE_SIDE.pow(2)),
-            (MergeOrderTiles, Backend::Metal, _) => groups(Population::SortedOrders, 64),
-            (PlaceBreadOrders | MergeOrderTiles | PostBreadOrders, _, _) => {
-                Grid::Elements(Population::SortedOrders)
-            }
-            (FillBreadOrders, _, _) => Grid::Capped {
-                population: Population::Members,
-                limit: 256,
-            },
-            (SortOrderTiles, _, _) => Grid::CheckoutTiles,
-            (EmptySort | OrderShopsByPrice | ListBreadOffers | RefreshBreadOffers, _, _) => {
+            (RoadCandidates, _) => Grid::Fixed(ROAD_TILE_SIDE.pow(2)),
+            (PlaceBreadOrders, _) => Grid::Elements(Population::Buyers),
+            (MergeOrderTiles | PostBreadOrders, _) => Grid::Elements(Population::SortedOrders),
+            (FillBreadOrders, _) => Grid::Groups(Population::Members),
+            (SortOrderTiles, _) => Grid::CheckoutTiles,
+            (EmptySort | OrderShopsByPrice | ListBreadOffers | RefreshBreadOffers, _) => {
                 Grid::Fixed(1)
             }
-            (EmptyBounds, _, _) => Grid::Elements(Population::EmptyBoundsLanes),
-            (FilterEmpty, _, _) => Grid::Elements(Population::BuyerMasks),
-            (FinishFiltered | StockLimits | QuoteMasks, _, _) => {
-                Grid::Elements(Population::Members)
-            }
-            (Index, _, _) => Grid::Elements(Population::IndexLanes),
-            (Prepare | ContinueBreadOrders | FilterBuyers | PrepareCandidates, _, _) => {
+            (EmptyBounds, _) => Grid::Elements(Population::EmptyBoundsLanes),
+            (FilterEmpty, _) => Grid::Elements(Population::BuyerMasks),
+            (FinishFiltered | StockLimits | QuoteMasks, _) => Grid::Elements(Population::Members),
+            (Index, _) => Grid::Elements(Population::IndexLanes),
+            (Prepare | ContinueBreadOrders | FilterBuyers | PrepareCandidates, _) => {
                 Grid::Elementwise
             }
-            (PrepareSelected, Backend::Metal, _) => groups(Population::Buyers, 512),
-            (PrepareSelected, _, _) => Grid::Queued(orders::PREPARATION_DISPATCH),
-            (ResetExchangeQuotes, _, _) => {
+            (PrepareSelected, Backend::Metal) => Grid::PersistentUnits(Population::Buyers),
+            (PrepareSelected, _) => Grid::Queued(orders::PREPARATION_DISPATCH),
+            (ResetExchangeQuotes, _) => {
                 Grid::Elements(Population::Exchange(match context.market {
                     Market::Input(Good::Grain | Good::Bread) => ExchangeSlots::FirmsOrHomes,
                     _ => ExchangeSlots::Firms,
@@ -631,7 +612,6 @@ impl SearchStage {
                 | ForwardExchangeListingsPlane
                 | ExtendExchangeListingsPlane,
                 _,
-                _,
             ) => Grid::Elements(Population::BrokerSlots),
             (
                 BuildExchangeQuotes
@@ -640,8 +620,16 @@ impl SearchStage {
                 | ExtendExchangeListings
                 | ReserveBrokerCapacity,
                 _,
-                _,
             ) => Grid::Elements(Population::Brokers),
+            (QueueBrokerDiscovery, Backend::Metal) => Grid::Units(Population::Buyers),
+            (
+                LocateBrokerCustomers
+                | RequestBroker
+                | ScanBrokerRelationships
+                | QueueBrokerShortfalls
+                | PublishBrokerOrders,
+                Backend::Metal,
+            ) => Grid::PersistentUnits(Population::Buyers),
             (
                 LocateBrokerCustomers
                 | RequestBroker
@@ -649,35 +637,28 @@ impl SearchStage {
                 | QueueBrokerDiscovery
                 | QueueBrokerShortfalls
                 | PublishBrokerOrders,
-                backend,
                 _,
-            ) => match backend {
-                Backend::Metal => groups(Population::Buyers, 32),
-                _ => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
-            },
-            (RequestBrokerPlane, _, _)
-            | (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, Backend::Metal, _) => {
-                Grid::Capped {
-                    population: Population::Firms,
-                    limit: match (self, context.market) {
-                        (DiscoverBrokers, Market::Input(Good::Grain | Good::Flour)) => 4096,
-                        _ => 1024,
-                    },
-                }
+            ) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+            (RequestBrokerPlane, Backend::Metal) => Grid::PersistentGroups(Population::Buyers),
+            (RequestBrokerPlane, _) => Grid::Groups(Population::Buyers),
+            (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, Backend::Metal) => {
+                Grid::PersistentGroups(Population::Firms)
             }
-            (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, _, _) => {
+            (DiscoverBrokers | DiscoverRetryBrokers | ScanRegionalBrokers, _) => {
                 Grid::Discovery(self)
             }
-            (IndexLocalShops, _, _) => Grid::Elements(Population::LocalTiles),
-            (ListInputOffers | IndexStapleShops, _, _) => Grid::Elements(Population::Members),
-            (CollectStaple | CollectLocal, _, _) => groups(Population::Buyers, 512),
+            (IndexLocalShops, _) => Grid::Elements(Population::LocalTiles),
+            (ListInputOffers | IndexStapleShops, _) => Grid::Elements(Population::Members),
+            (CollectStaple | CollectLocal, Backend::Metal) => {
+                Grid::PersistentUnits(Population::Buyers)
+            }
+            (CollectStaple | CollectLocal, _) => Grid::Units(Population::Buyers),
             (
                 Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
                 | SearchIndexed,
                 _,
-                _,
             ) => Grid::Jobs,
-            (SearchFuel | SearchHousehold | Compact, _, _) => {
+            (SearchFuel | SearchHousehold | Compact, _) => {
                 Grid::Queued(orders::SEARCH_COMPACT_DISPATCH)
             }
         }

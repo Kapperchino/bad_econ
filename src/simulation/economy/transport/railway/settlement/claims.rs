@@ -9,7 +9,7 @@ use crate::simulation::parallel::{
     },
 };
 use crate::simulation::storage::rows::{RecordView, RecordViewMut};
-use crate::simulation::system::{Kernel, LaunchShape};
+use crate::simulation::system::{Kernel, Partitioning, Tiling};
 
 #[cfg(test)]
 mod tests;
@@ -71,14 +71,14 @@ impl ClaimTable {
         ClaimTable::at(capacity * (2 * FREIGHT_CLAIM_WORDS as u32 + 1) - source)
     }
 
-    fn word(&self, position: u32) -> usize {
-        (self.start + position) as usize
+    fn word(&self, position: u32) -> u32 {
+        self.start + position
     }
 }
 
 #[cube]
 impl Claim {
-    fn load(words: &[u32], index: u32) -> Self {
+    fn load(words: &Words, index: u32) -> Self {
         let record = RecordView::at(words, index as usize * ClaimWords::WORDS);
         Claim {
             resource: record.number(ClaimWords::RESOURCE),
@@ -88,7 +88,7 @@ impl Claim {
         }
     }
 
-    fn store(&self, words: &mut [u32], index: u32) {
+    fn store(&self, words: &mut Words, index: u32) {
         let mut record = RecordViewMut::at(words, index as usize * ClaimWords::WORDS);
         record.set_number(ClaimWords::RESOURCE, self.resource);
         record.set_number(ClaimWords::PRIORITY, self.priority);
@@ -134,8 +134,8 @@ struct ClaimTile {
 
 #[cube]
 impl BitonicStep for ClaimTile {
-    fn exchange(&mut self, width: u32, stride: u32) {
-        let mut slot = UNIT_POS;
+    fn exchange(&mut self, width: u32, stride: u32, members: &Members) {
+        let mut slot = members.unit;
         while slot < self.extent {
             let other = slot ^ stride;
             if other > slot {
@@ -151,14 +151,14 @@ impl BitonicStep for ClaimTile {
                 self.keys[other as usize] = select(preferred, key, other_key);
                 self.indices[other as usize] = select(preferred, index, other_index);
             }
-            slot += CUBE_DIM;
+            slot += members.width;
         }
     }
 }
 
 #[derive(CubeType)]
 struct ClaimOrder<'a> {
-    claims: &'a [u32],
+    claims: &'a Words,
     source: ClaimTable,
     claim: Claim,
     left: bool,
@@ -167,7 +167,7 @@ struct ClaimOrder<'a> {
 #[cube]
 impl<'a> SortedProbe for ClaimOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let other = Claim::load(self.claims, self.claims[self.source.word(index)]);
+        let other = Claim::load(self.claims, self.claims.get(self.source.word(index)));
         select(
             self.left,
             other.before(&self.claim),
@@ -177,7 +177,7 @@ impl<'a> SortedProbe for ClaimOrder<'a> {
 }
 
 #[cube]
-fn claim_rank<'a>(claims: &'a [u32], source: ClaimTable, claim: Claim, run: &MergeRun) -> u32 {
+fn claim_rank<'a>(claims: &'a Words, source: ClaimTable, claim: Claim, run: &MergeRun) -> u32 {
     let order = ClaimOrder::<'a> {
         claims,
         source,
@@ -189,7 +189,7 @@ fn claim_rank<'a>(claims: &'a [u32], source: ClaimTable, claim: Claim, run: &Mer
 
 #[derive(CubeType)]
 struct ClaimsBefore<'a> {
-    claims: &'a [u32],
+    claims: &'a Words,
     source: ClaimTable,
     resource: u32,
 }
@@ -197,13 +197,13 @@ struct ClaimsBefore<'a> {
 #[cube]
 impl<'a> SortedProbe for ClaimsBefore<'a> {
     fn precedes(&self, index: u32) -> bool {
-        let claim = Claim::load(self.claims, self.claims[self.source.word(index)]);
+        let claim = Claim::load(self.claims, self.claims.get(self.source.word(index)));
         claim.resource < self.resource
     }
 }
 
 #[cube]
-fn first_claim_at<'a>(claims: &'a [u32], source: ClaimTable, resource: u32, count: u32) -> u32 {
+fn first_claim_at<'a>(claims: &'a Words, source: ClaimTable, resource: u32, count: u32) -> u32 {
     let probe = ClaimsBefore::<'a> {
         claims,
         source,
@@ -222,6 +222,33 @@ struct SortInput {
     capacity: u32,
     source: u32,
     width: u32,
+}
+
+#[derive(CubeType)]
+struct SortTiles {
+    control: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    execution: Execution,
+    claims: Words,
+    progress: Box<[Atomic<u32>]>,
+    capacity: u32,
+    source: u32,
+    width: u32,
+}
+
+#[cube]
+impl SortTiles {
+    fn of(input: SortInput) -> SortTiles {
+        SortTiles {
+            control: input.control,
+            execution: comptime!(input.execution),
+            claims: Words::buffer(&input.claims),
+            progress: input.progress,
+            capacity: input.capacity,
+            source: input.source,
+            width: input.width,
+        }
+    }
 }
 
 struct ClaimSort;
@@ -284,17 +311,14 @@ fn sort_blocks(
     let tile = buffers.sorting.tile();
     match buffers.sorting {
         SortMethod::Block2048 => {
-            ClaimBlocks::launch(
+            ClaimBlocks::launch_tiled(
                 device,
-                LaunchShape::new(
-                    orders::dispatch(
-                        &buffers.dispatches,
-                        BLOCK_SORT_DISPATCH,
-                        buffers.claim_capacity.div_ceil(tile),
-                    ),
-                    CubeDim::new_1d(256),
+                orders::dispatch(
+                    &buffers.dispatches,
+                    BLOCK_SORT_DISPATCH,
+                    Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256),
                 ),
-                BlockInputLaunch {
+                |_| BlockInputLaunch {
                     claims: buffers.claims.buffer_arg(),
                     progress: buffers.progress.buffer_arg(),
                     capacity: buffers.claim_capacity as u32,
@@ -316,17 +340,19 @@ fn merge_passes(
     execution: Execution,
 ) -> usize {
     claim_passes(buffers).fold(0, |launches, pass| {
-        ClaimSort::launch(
+        ClaimSort::launch_tiled(
             device,
-            LaunchShape::dispatched(
-                device,
-                orders::dispatch(
-                    &buffers.dispatches,
-                    MERGE_SORT_DISPATCH,
-                    buffers.claim_capacity.div_ceil(device.workgroup as usize),
+            orders::dispatch(
+                &buffers.dispatches,
+                MERGE_SORT_DISPATCH,
+                Tiling::whole(
+                    ITEMS,
+                    buffers.claim_capacity.div_ceil(device.workgroup as usize)
+                        * device.workgroup as usize,
+                    device.workgroup,
                 ),
             ),
-            SortInputLaunch {
+            |_| SortInputLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
                 capacity: buffers.claim_capacity as u32,
@@ -352,50 +378,88 @@ struct BlockInput {
     tile: usize,
 }
 
+#[derive(CubeType)]
+struct BlockTiles {
+    control: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    execution: Execution,
+    claims: Words,
+    progress: Box<[Atomic<u32>]>,
+    capacity: u32,
+    #[cube(comptime)]
+    tile: usize,
+}
+
+#[cube]
+impl BlockTiles {
+    fn of(input: BlockInput) -> BlockTiles {
+        BlockTiles {
+            control: input.control,
+            execution: comptime!(input.execution),
+            claims: Words::buffer(&input.claims),
+            progress: input.progress,
+            capacity: input.capacity,
+            tile: comptime!(input.tile),
+        }
+    }
+}
+
 struct ClaimBlocks;
 
 #[cube]
 impl Kernel for ClaimBlocks {
     type Input = BlockInput;
 
-    fn execute(mut input: BlockInput) {
-        let count = input.progress[CLAIM_COUNT].load();
-        let start = CUBE_POS as u32 * comptime!(input.tile as u32);
-        if start < count
-            && execution_enabled(&input.progress, &input.control, comptime!(input.execution))
-        {
-            let mut extent = 1u32;
-            while extent < min(count - start, comptime!(input.tile as u32)) {
-                extent *= 2;
-            }
-            let source = ClaimTable::emitted(input.capacity);
-            let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
-            let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
-            let mut slot = UNIT_POS;
-            while slot < extent {
-                let position = start + slot;
-                let mut key = u64::new(-1);
-                let mut index = u32::new(comptime!(i64::from(u32::MAX)));
-                if position < count {
-                    index = input.claims[source.word(position)];
-                    let claim = Claim::load(&input.claims, index);
-                    key = pack_pair(claim.resource, claim.priority);
+    fn execute(input: BlockInput, space: &Partitioning) {
+        let mut input = BlockTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let count = input.progress[CLAIM_COUNT].load();
+                let start = members.group * comptime!(input.tile as u32);
+                if start < count
+                    && execution_enabled(
+                        &input.progress,
+                        &input.control,
+                        comptime!(input.execution),
+                    )
+                {
+                    let mut extent = 1u32;
+                    while extent < min(count - start, comptime!(input.tile as u32)) {
+                        extent *= 2;
+                    }
+                    let source = ClaimTable::emitted(input.capacity);
+                    let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
+                    let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
+                    let mut slot = members.unit;
+                    while slot < extent {
+                        let position = start + slot;
+                        let mut key = u64::new(-1);
+                        let mut index = u32::new(comptime!(i64::from(u32::MAX)));
+                        if position < count {
+                            index = input.claims.get(source.word(position));
+                            let claim = Claim::load(&input.claims, index);
+                            key = pack_pair(claim.resource, claim.priority);
+                        }
+                        keys[slot as usize] = key;
+                        indices[slot as usize] = index;
+                        slot += members.width;
+                    }
+                    sync_cube();
+                    let mut tile = ClaimTile {
+                        keys,
+                        indices,
+                        extent,
+                    };
+                    bitonic_network::<ClaimTile>(&mut tile, extent, &members);
+                    let mut slot = members.unit;
+                    while slot < min(count - start, comptime!(input.tile as u32)) {
+                        input
+                            .claims
+                            .set(source.word(start + slot), tile.indices[slot as usize]);
+                        slot += members.width;
+                    }
                 }
-                keys[slot as usize] = key;
-                indices[slot as usize] = index;
-                slot += CUBE_DIM;
-            }
-            sync_cube();
-            let mut tile = ClaimTile {
-                keys,
-                indices,
-                extent,
-            };
-            bitonic_network::<ClaimTile>(&mut tile, extent);
-            let mut slot = UNIT_POS;
-            while slot < min(count - start, comptime!(input.tile as u32)) {
-                input.claims[source.word(start + slot)] = tile.indices[slot as usize];
-                slot += CUBE_DIM;
             }
         }
     }
@@ -405,19 +469,31 @@ impl Kernel for ClaimBlocks {
 impl Kernel for ClaimSort {
     type Input = SortInput;
 
-    fn execute(mut input: SortInput) {
-        let invocation = ABSOLUTE_POS as u32;
-        let count = input.progress[CLAIM_COUNT].load();
-        if invocation < count
-            && execution_enabled(&input.progress, &input.control, comptime!(input.execution))
-        {
-            let source = ClaimTable::at(input.source);
-            let index = input.claims[source.word(invocation)];
-            let claim = Claim::load(&input.claims, index);
-            let run = MergeRun::new(invocation, input.width, count);
-            let low = claim_rank(&input.claims, source, claim, &run);
-            input.claims[ClaimTable::merged(input.capacity, input.source).word(run.target(low))] =
-                index;
+    fn execute(input: SortInput, space: &Partitioning) {
+        let mut input = SortTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let invocation = members.item;
+                let count = input.progress[CLAIM_COUNT].load();
+                if invocation < count
+                    && execution_enabled(
+                        &input.progress,
+                        &input.control,
+                        comptime!(input.execution),
+                    )
+                {
+                    let source = ClaimTable::at(input.source);
+                    let index = input.claims.get(source.word(invocation));
+                    let claim = Claim::load(&input.claims, index);
+                    let run = MergeRun::new(invocation, input.width, count);
+                    let low = claim_rank(&input.claims, source, claim, &run);
+                    input.claims.set(
+                        ClaimTable::merged(input.capacity, input.source).word(run.target(low)),
+                        index,
+                    );
+                }
+            }
         }
     }
 }
@@ -428,7 +504,7 @@ enum PrefixState { Available = 0, Exceeded = 1 }
 }
 
 #[cube]
-impl FreightSettlementInput {
+impl FreightSettlementTiles {
     pub(super) fn contested(&self, resource: u32) -> bool {
         let base = resource as usize * RESOURCE_WORDS;
         self.resources[base + ResourceWords::REQUEST_OVERFLOW].load() != 0
@@ -445,7 +521,8 @@ impl FreightSettlementInput {
             let capacity = self.claim_offsets
                 / (FREIGHT_CLAIM_WORDS as u32
                     + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS as u32);
-            self.claims[ClaimTable::emitted(capacity).word(index)] = index;
+            self.claims
+                .set(ClaimTable::emitted(capacity).word(index), index);
         }
     }
 
@@ -481,8 +558,10 @@ impl FreightSettlementInput {
 
     pub(super) fn store_claim_offset(&mut self, resource: u32) {
         if resource <= self.config.actors + self.config.railway.region_count {
-            self.claims[ClaimTable::at(self.claim_offsets).word(resource)] =
-                self.first_claim(resource);
+            self.claims.set(
+                ClaimTable::at(self.claim_offsets).word(resource),
+                self.first_claim(resource),
+            );
         }
     }
 
@@ -493,7 +572,9 @@ impl FreightSettlementInput {
             let mut remaining = self.budget(resource);
             let mut state = code_word::<PrefixState>(PrefixState::Available);
             for position in start..end {
-                let index = self.claims[ClaimTable::at(self.claim_source).word(position)];
+                let index = self
+                    .claims
+                    .get(ClaimTable::at(self.claim_source).word(position));
                 let claim = Claim::load(&self.claims, index);
                 state = select(
                     lt(remaining, claim.amount),

@@ -4,6 +4,8 @@ use crate::domain::CONSUMPTION_FIELDS;
 use crate::simulation::storage::state::EconomyViewExpand;
 #[cfg(test)]
 use crate::simulation::system::Kernel;
+#[cfg(test)]
+use crate::simulation::system::Partitioning;
 use crate::simulation::{economy::*, storage::state::LedgerExpand};
 
 #[cube]
@@ -24,7 +26,7 @@ pub(in crate::simulation::economy) fn wealth_bin<L: ReadLedger>(
 
 #[cube]
 pub(in crate::simulation::economy) fn histogram_region(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
     actor: u32,
 ) -> u32 {
@@ -39,9 +41,33 @@ pub(in crate::simulation::economy) fn histogram_region(
 pub(in crate::simulation) struct SummaryReferenceInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub bundles: Box<[u32]>,
     pub control: Box<[Atomic<u32>]>,
+}
+
+#[cfg(test)]
+#[derive(CubeType)]
+pub(in crate::simulation) struct SummaryReferenceTiles {
+    pub state: Words,
+    pub actors: ActorTable,
+    pub config: EconomyConfig,
+    pub bundles: Words,
+    pub control: Box<[Atomic<u32>]>,
+}
+
+#[cfg(test)]
+#[cube]
+impl SummaryReferenceTiles {
+    pub(in crate::simulation) fn of(input: SummaryReferenceInput) -> SummaryReferenceTiles {
+        SummaryReferenceTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            bundles: Words::buffer(&input.bundles),
+            control: input.control,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -52,9 +78,15 @@ pub(in crate::simulation) struct SummaryReference;
 impl Kernel for SummaryReference {
     type Input = SummaryReferenceInput;
 
-    fn execute(mut input: SummaryReferenceInput) {
-        let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        economy.summarize(&mut input.bundles, &input.control, ABSOLUTE_POS as u32);
+    fn execute(input: SummaryReferenceInput, space: &Partitioning) {
+        let mut input = SummaryReferenceTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                economy.summarize(&mut input.bundles, &input.control, members.item);
+            }
+        }
     }
 }
 
@@ -113,7 +145,7 @@ impl<'a> ObservationTotals<'a> {
         self.raise(SummaryLayout::MAXIMUM_PRICE, price);
     }
 
-    fn write(&self, bundles: &mut [u32], id: u32) {
+    fn write(&self, bundles: &mut Words, id: u32) {
         for metric in 0u32..SummaryLayout::METRICS as u32 {
             let base = (id * SummaryLayout::METRICS as u32 + metric) * TICK_WORDS as u32;
             write_tick_words(bundles, base as usize, self.values[metric as usize]);
@@ -124,7 +156,7 @@ impl<'a> ObservationTotals<'a> {
 #[cfg(test)]
 #[cube]
 impl<'a> EconomyView<'a> {
-    fn summarize(&self, bundles: &mut [u32], control: &[Atomic<u32>], id: u32) {
+    fn summarize(&self, bundles: &mut Words, control: &[Atomic<u32>], id: u32) {
         let config = self.ledger.config;
         let groups = ceildiv(config.actors, SummaryLayout::ACTORS_PER_GROUP);
         if id < groups {
@@ -439,7 +471,7 @@ impl<'a> EconomyView<'a> {
 impl<'a> Ledger<'a> {
     pub(in crate::simulation::economy) fn inspect(
         &self,
-        proposals: &mut [u32],
+        proposals: &mut Words,
         parameters: &EconomyParameters,
         id: u32,
     ) {

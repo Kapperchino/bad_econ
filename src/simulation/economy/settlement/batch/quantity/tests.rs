@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
-use crate::simulation::system::LaunchShape;
+use crate::simulation::system::Tiling;
 use crate::simulation::{MarketExecution, Simulation, encode};
 use anyhow::Result;
 
@@ -213,10 +213,10 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
             let market = Market::Consumer(Good::Coal);
             let mut original = expected.parameters(Phase::ProvisionPurchase, market, 0, count)?;
             original.sort_count = case.length as u32;
-            EconomySystem::launch(
+            EconomySystem::launch_tiled(
                 &device,
-                LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
-                EconomyInputLaunch {
+                Tiling::whole(ITEMS, case.length, workgroup),
+                |_| EconomyInputLaunch {
                     state: expected.economy.state.buffer_arg(),
                     actors: expected.economy.actors.buffer_arg(),
                     config: expected.economy.config.launch(),
@@ -229,15 +229,15 @@ fn quantity_batches_match_ordered_settlement_with_shortages_and_wide_faults_on_g
                 },
             );
             let parameters = actual.parameters(Phase::ProvisionPurchase, market, 0, count)?;
-            QuantitySettlement::launch(
+            QuantitySettlement::launch_tiled(
                 &device,
-                LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                SettlementInputLaunch::for_market(&actual, &parameters),
+                Tiling::whole(ITEMS, workgroup as usize, workgroup),
+                |_| SettlementInputLaunch::for_market(&actual, &parameters),
             );
-            EconomySystem::launch(
+            EconomySystem::launch_tiled(
                 &device,
-                LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
-                EconomyInputLaunch {
+                Tiling::whole(ITEMS, case.length, workgroup),
+                |_| EconomyInputLaunch {
                     state: actual.economy.state.buffer_arg(),
                     actors: actual.economy.actors.buffer_arg(),
                     config: actual.economy.config.launch(),

@@ -213,7 +213,7 @@ pub(in crate::simulation::economy) fn shifts(config: &EconomyConfig, quantity: T
 
 #[cube]
 pub(in crate::simulation::economy) fn payroll_members(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
     actor: u32,
 ) -> u32 {

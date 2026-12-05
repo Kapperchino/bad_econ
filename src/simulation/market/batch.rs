@@ -6,6 +6,11 @@ use super::{
 };
 use crate::simulation::capabilities::Backend;
 use crate::simulation::storage::flags::{ConsumerMarket, MarketFlag};
+use crate::simulation::storage::tiles::Words;
+use crate::simulation::system::ITEMS;
+use crate::simulation::system::Members;
+use crate::simulation::system::Partitioning;
+use crate::simulation::system::Tiling;
 use crate::{
     domain::{Good, Market, Phase, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{
@@ -28,7 +33,7 @@ use crate::{
         },
         market::{FreightExecution, MarketExecution},
         runtime::profiling::MarketProfile,
-        storage::{flags, rows::WordOffset},
+        storage::flags,
         system::{AsBufferArg, Kernel, System},
     },
 };
@@ -55,35 +60,39 @@ struct InstallControl;
 impl Kernel for InstallControl {
     type Input = ControlTransfer;
 
-    fn execute(input: ControlTransfer) {
-        if ABSOLUTE_POS == 0 {
-            input.target[flags::FAULT_WORD].fetch_or(input.source[flags::FAULT_WORD].load());
-            for word in comptime!([
-                flags::CONSTRUCTED_EVENTS_WORD,
-                flags::LATCH_WORD,
-                flags::RANGE_SLOTS_WORD,
-                flags::SEARCHES_WORD,
-                flags::PREPARATION_ACTORS_WORD,
-                flags::WIDE_ORDERS_WORD,
-                flags::MINIMUM_QUOTE_WORD,
-                flags::GRAIN_FIRMS_WORD,
-                flags::UNMATCHED_WORD,
-                flags::BREAD_FILLED_WORD
-            ]) {
-                input.target[word].store(input.source[word].load());
+    fn execute(input: ControlTransfer, space: &Partitioning) {
+        for group in space {
+            for unit in &group {
+                if Members::of(space, &unit).item == 0 {
+                    input.target[flags::FAULT_WORD]
+                        .fetch_or(input.source[flags::FAULT_WORD].load());
+                    for word in comptime!([
+                        flags::CONSTRUCTED_EVENTS_WORD,
+                        flags::LATCH_WORD,
+                        flags::RANGE_SLOTS_WORD,
+                        flags::SEARCHES_WORD,
+                        flags::PREPARATION_ACTORS_WORD,
+                        flags::WIDE_ORDERS_WORD,
+                        flags::MINIMUM_QUOTE_WORD,
+                        flags::GRAIN_FIRMS_WORD,
+                        flags::UNMATCHED_WORD,
+                        flags::BREAD_FILLED_WORD
+                    ]) {
+                        input.target[word].store(input.source[word].load());
+                    }
+                }
             }
         }
     }
 }
 
 fn install(simulation: &Simulation, target: &CubeTensor, source: &CubeTensor) {
-    InstallControl::launch_single(
-        &simulation.device,
+    InstallControl::launch_tiled(&simulation.device, Tiling::whole(ITEMS, 1, 1), |_| {
         ControlTransferLaunch {
             target: target.buffer_arg(),
             source: source.buffer_arg(),
-        },
-    );
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -714,18 +723,44 @@ struct BroadcastInput {
     lanes: u32,
 }
 
+#[derive(CubeType)]
+struct BroadcastTiles {
+    source: Words,
+    backing: Words,
+    stride: u32,
+    lanes: u32,
+}
+
+#[cube]
+impl BroadcastTiles {
+    fn of(input: BroadcastInput) -> BroadcastTiles {
+        BroadcastTiles {
+            source: Words::buffer(&input.source),
+            backing: Words::buffer(&input.backing),
+            stride: input.stride,
+            lanes: input.lanes,
+        }
+    }
+}
+
 struct BroadcastWords;
 
 #[cube]
 impl Kernel for BroadcastWords {
     type Input = BroadcastInput;
 
-    fn execute(mut input: BroadcastInput) {
-        let index = ABSOLUTE_POS as u32;
-        if index < input.source.len() as u32 {
-            let value = input.source[index as usize];
-            for lane in 0..input.lanes {
-                input.backing[WordOffset::new(lane * input.stride).word(index)] = value;
+    fn execute(input: BroadcastInput, space: &Partitioning) {
+        let mut input = BroadcastTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let index = members.item;
+                if index < input.source.len() as u32 {
+                    let value = input.source.get(index);
+                    for lane in 0..input.lanes {
+                        input.backing.set(lane * input.stride + index, value);
+                    }
+                }
             }
         }
     }
@@ -734,10 +769,10 @@ impl Kernel for BroadcastWords {
 fn broadcast(device: &Device, source: &CubeTensor, backing: &LaneBacking, lanes: usize) {
     let words = source.meta.num_elements();
     if words > 0 {
-        BroadcastWords::launch_elements(
+        BroadcastWords::launch_tiled(
             device,
-            words,
-            BroadcastInputLaunch {
+            Tiling::whole(ITEMS, words, device.workgroup),
+            |_| BroadcastInputLaunch {
                 source: source.buffer_arg(),
                 backing: backing.backing.buffer_arg(),
                 stride: backing.stride as u32,

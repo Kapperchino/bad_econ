@@ -35,54 +35,89 @@ pub(in crate::simulation) fn partition_point<P: SortedProbe>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{AsBufferArg, Kernel, LaunchShape, System};
+    use crate::simulation::storage::tiles::{Row, RowMut, Words};
+    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
+    use cubecl::tile::{Dimension, Tile, TileTensor};
+
+    const TARGET: Dimension = Dimension(2);
+    const TARGET_WORD: Dimension = Dimension(3);
+    const VALUE: Dimension = Dimension(4);
+    const RESULT_WORD: Dimension = Dimension(5);
 
     #[derive(CubeType)]
-    struct BelowTarget<'a> {
-        values: &'a [u32],
+    struct BelowTarget {
+        values: Words,
         target: u32,
     }
 
     #[cube]
-    impl<'a> SortedProbe for BelowTarget<'a> {
+    impl SortedProbe for BelowTarget {
         fn precedes(&self, index: u32) -> bool {
-            self.values[index as usize] < self.target
+            self.values.get(index) < self.target
         }
     }
 
     #[cube]
-    fn below<'a>(
-        values: &'a [u32],
+    fn below(
+        values: &Tile,
+        count: u32,
         target: u32,
         start: u32,
         #[comptime] midpoint: Midpoint,
     ) -> u32 {
-        let probe = BelowTarget::<'a> { values, target };
-        partition_point::<BelowTarget<'a>>(&probe, start, values.len() as u32, midpoint)
+        let probe = BelowTarget {
+            values: Words::of(values, VALUE),
+            target,
+        };
+        partition_point::<BelowTarget>(&probe, start, count, midpoint)
     }
 
     #[derive(CubeType, CubeLaunch)]
-    struct PartitionInput {
-        values: Box<[u32]>,
-        targets: Box<[u32]>,
-        output: Box<[u32]>,
+    struct PartitionTiles {
+        values: TileTensor<'static>,
+        targets: TileTensor<'static>,
+        output: TileTensor<'static>,
+        value_count: u32,
+        count: u32,
     }
 
     struct PartitionProbe;
 
     #[cube]
     impl Kernel for PartitionProbe {
-        type Input = PartitionInput;
+        type Input = PartitionTiles;
 
-        fn execute(mut input: PartitionInput) {
-            let values: &[u32] = &input.values;
-            let targets: &[u32] = &input.targets;
-            let output: &mut [u32] = &mut input.output;
-            let index = ABSOLUTE_POS;
-            if index < targets.len() {
-                let target = targets[index];
-                output[index * 2] = below(values, target, 0u32, comptime!(Midpoint::Sum));
-                output[index * 2 + 1] = below(values, target, 1u32, comptime!(Midpoint::Offset));
+        fn execute(mut input: PartitionTiles, space: &Partitioning) {
+            let values = input.values.tile(space);
+            let targets = input.targets.tile(space);
+            let output = input.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(TARGET) as u32) < input.count {
+                        let target = Row::of(&targets.at(&unit), TARGET_WORD).number(0usize);
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(
+                            0usize,
+                            below(
+                                &values,
+                                input.value_count,
+                                target,
+                                0u32,
+                                comptime!(Midpoint::Sum),
+                            ),
+                        );
+                        result.set_number(
+                            1usize,
+                            below(
+                                &values,
+                                input.value_count,
+                                target,
+                                1u32,
+                                comptime!(Midpoint::Offset),
+                            ),
+                        );
+                    }
+                }
             }
         }
     }
@@ -93,16 +128,20 @@ mod tests {
         let values = [1u32, 3, 3, 3, 7, 9, 12, 12, 40];
         let targets = [0u32, 1, 2, 3, 4, 12, 13, 41];
         let output = device.empty(targets.len() * 2);
-        PartitionProbe::launch(
+        let sorted = device.tensor(&values);
+        let probes = device.tensor(&targets);
+        PartitionProbe::launch_tiled(
             &device,
-            LaunchShape::new(
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(targets.len() as u32),
-            ),
-            PartitionInputLaunch {
-                values: device.tensor(&values).into_buffer_arg(),
-                targets: device.tensor(&targets).into_buffer_arg(),
-                output: output.buffer_arg(),
+            Tiling::over(TARGET, targets.len(), device.workgroup)
+                .axis(TARGET_WORD, 1)
+                .axis(VALUE, values.len())
+                .axis(RESULT_WORD, 2),
+            |binder| PartitionTilesLaunch {
+                values: binder.bind(&sorted, &[VALUE], &[values.len()]),
+                targets: binder.bind(&probes, &[TARGET, TARGET_WORD], &[targets.len(), 1]),
+                output: binder.bind(&output, &[TARGET, RESULT_WORD], &[targets.len(), 2]),
+                value_count: values.len() as u32,
+                count: targets.len() as u32,
             },
         );
         let expected = targets

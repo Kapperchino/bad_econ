@@ -360,7 +360,7 @@ impl<'a> FarmProduction<'a> {
     ) -> Self {
         let date = CropCalendar::new(ledger.config).on(day);
         FarmProduction::<'a> {
-            ledger: Ledger::new(&mut ledger.words, ledger.config),
+            ledger: Ledger::new(&ledger.words, ledger.config),
             control,
             site,
             day: date,

@@ -8,7 +8,7 @@ use crate::simulation::{
         parameters::{EconomyParameters, SchedulerParameters},
     },
     scheduler::{self, SchedulerStage},
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, ITEMS, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
 
@@ -183,10 +183,14 @@ impl EconomyBuffers<'_> {
         ) && config.separate_stores == Feature::Enabled
             && config.price_response > 0
         {
-            economy::EconomySystem::launch_elements(
+            economy::EconomySystem::launch_tiled(
                 self.economy.device,
-                (config.actors - config.first_firm).div_ceil(WORD_BITS) as usize,
-                self.launch_input(EconomyStage::IndexStores, parameters),
+                Tiling::whole(
+                    ITEMS,
+                    (config.actors - config.first_firm).div_ceil(WORD_BITS) as usize,
+                    self.economy.device.workgroup,
+                ),
+                |_| self.launch_input(EconomyStage::IndexStores, parameters),
             );
         }
         match (stage, parameters.phase) {
@@ -199,10 +203,10 @@ impl EconomyBuffers<'_> {
                     parameters.day,
                 )
             }
-            _ => economy::EconomySystem::launch_elements(
+            _ => economy::EconomySystem::launch_tiled(
                 self.economy.device,
-                count,
-                self.launch_input(stage, parameters),
+                Tiling::whole(ITEMS, count, self.economy.device.workgroup),
+                |_| self.launch_input(stage, parameters),
             ),
         }
     }
@@ -216,10 +220,10 @@ impl SchedulerBuffers<'_> {
         count: usize,
         parameters: SchedulerParameters,
     ) {
-        scheduler::EventScheduling::launch_elements(
+        scheduler::EventScheduling::launch_tiled(
             device,
-            count,
-            scheduler::ScheduleInputLaunch {
+            Tiling::whole(ITEMS, count, device.workgroup),
+            |_| scheduler::ScheduleInputLaunch {
                 balances: self.state.buffer_arg(),
                 events: self.events.buffer_arg(),
                 scratch: self.scratch.buffer_arg(),

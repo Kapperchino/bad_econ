@@ -97,8 +97,11 @@ impl PayrollAccrual {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::economy::configuration::{Configuration, TaxBracket};
-    use crate::simulation::system::{AsBufferArg, Kernel, LaunchShape, System};
+    use crate::simulation::economy::configuration::{Configuration, EconomySettings, TaxBracket};
+    use crate::simulation::storage::tiles::Words;
+    use crate::simulation::system::{
+        AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling,
+    };
     use crate::simulation::{
         economy::policy::{KernelStarts, proposed_starts},
         storage::flags::{CONTROL_WORDS, FAULT_WORD},
@@ -109,8 +112,28 @@ mod tests {
     struct TeachingInput {
         gross: Box<[u32]>,
         output: Box<[u32]>,
+        config: EconomySettings,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    #[derive(CubeType)]
+    struct TeachingTiles {
+        gross: Words,
+        output: Words,
         config: EconomyConfig,
         control: Box<[Atomic<u32>]>,
+    }
+
+    #[cube]
+    impl TeachingTiles {
+        fn of(input: TeachingInput) -> TeachingTiles {
+            TeachingTiles {
+                gross: Words::buffer(&input.gross),
+                output: Words::buffer(&input.output),
+                config: EconomyConfig::of(input.config),
+                control: input.control,
+            }
+        }
     }
 
     struct TeachingCases;
@@ -119,25 +142,33 @@ mod tests {
     impl Kernel for TeachingCases {
         type Input = TeachingInput;
 
-        fn execute(mut input: TeachingInput) {
-            teaching_cases(
-                &input.gross,
-                &mut input.output,
-                &input.config,
-                &input.control,
-            );
+        fn execute(input: TeachingInput, space: &Partitioning) {
+            let mut input = TeachingTiles::of(input);
+            for group in space {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    teaching_cases(
+                        &input.gross,
+                        &mut input.output,
+                        &input.config,
+                        &input.control,
+                        &members,
+                    );
+                }
+            }
         }
     }
 
     #[cube]
     fn teaching_cases(
-        gross: &[u32],
-        output: &mut [u32],
+        gross: &Words,
+        output: &mut Words,
         config: &EconomyConfig,
         control: &[Atomic<u32>],
+        members: &Members,
     ) {
-        let id = ABSOLUTE_POS;
-        if id < gross.len() / TICK_WORDS {
+        let id = members.item;
+        if id < gross.len() / TICK_WORDS as u32 {
             store(
                 output,
                 id as u32,
@@ -174,10 +205,10 @@ mod tests {
         let gross = device.tensor(&[8000, 0, 10_000, 0, 11_080, 0]);
         let output = device.empty(4 * TICK_WORDS);
         let control = device.tensor(&[0; CONTROL_WORDS]);
-        TeachingCases::launch(
+        TeachingCases::launch_tiled(
             &device,
-            LaunchShape::groups(&device, 1),
-            TeachingInputLaunch {
+            Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup),
+            |_| TeachingInputLaunch {
                 gross: gross.buffer_arg(),
                 output: output.buffer_arg(),
                 config: config.launch(),

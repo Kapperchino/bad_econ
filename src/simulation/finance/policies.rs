@@ -1,14 +1,18 @@
 use super::*;
 use crate::ledger::TickLayout;
 use crate::simulation::{
-    gpu::batch::{self, RecordInput, SegmentedInput},
+    gpu::batch::{
+        self, ENTRY, ENTRY_WORD, RECORD, RECORD_WORD, RESULT_WORD, RecordTiles, SegmentedTiles,
+    },
     storage::{
         flags::KernelFaults,
-        rows::{RecordView, RecordViewMut, word_layout},
+        rows::word_layout,
         segments::Segmented,
+        tiles::{CellMut, Row, RowMut},
     },
-    system::Kernel,
+    system::{Kernel, Partitioning},
 };
+use cubecl::tile::{Level, TileTensor};
 
 #[derive(Clone, Debug)]
 pub struct LendingInput {
@@ -161,7 +165,7 @@ impl FinancePolicies {
             .map(LendingRecord::try_from)
             .collect::<Result<Vec<_>>>()?;
         Ok(
-            batch::records::<LendingEvaluation, LendingOutcome>(device, &records)?
+            batch::records::<LendingEvaluation, LendingOutcome, _>(device, &records)?
                 .into_iter()
                 .map(|outcome| LendingResult {
                     amount: outcome.amount.into(),
@@ -187,7 +191,7 @@ impl FinancePolicies {
                 cushion: plan.opening_cushion.into(),
             })
             .collect::<Vec<_>>();
-        Ok(batch::segmented::<FundingEvaluation, FundingOutcome>(
+        Ok(batch::segmented::<FundingEvaluation, FundingOutcome, _, _>(
             device,
             &records,
             &segmented.entries,
@@ -217,14 +221,27 @@ impl FinancePolicies {
         let input = device.record_tensor(&segmented.entries);
         let output = device.empty(segmented.entries.len().max(1) * TICK_WORDS);
         let remaining = device.empty(inputs.len().max(1) * TICK_WORDS);
-        PoolAllocation::launch_elements(
+        let entries = segmented.entries.len();
+        PoolAllocation::launch_tiled(
             device,
-            inputs.len(),
-            PoolInputLaunch {
-                plans: metadata.buffer_arg(),
-                demands: input.buffer_arg(),
-                output: output.buffer_arg(),
-                remaining: remaining.buffer_arg(),
+            Tiling::over(RECORD, inputs.len(), device.workgroup)
+                .axis(RECORD_WORD, PoolRecord::WORDS)
+                .axis(RESULT_WORD, TICK_WORDS)
+                .axis(ENTRY, entries)
+                .axis(ENTRY_WORD, TICK_WORDS),
+            |binder| PoolTilesLaunch {
+                plans: binder.bind(
+                    &metadata,
+                    &[RECORD, RECORD_WORD],
+                    &[inputs.len(), PoolRecord::WORDS],
+                ),
+                demands: binder.bind(&input, &[ENTRY, ENTRY_WORD], &[entries, TICK_WORDS]),
+                fills: binder.bind(&output, &[ENTRY, ENTRY_WORD], &[entries, TICK_WORDS]),
+                remaining: binder.bind(
+                    &remaining,
+                    &[RECORD, RESULT_WORD],
+                    &[inputs.len(), TICK_WORDS],
+                ),
                 count: inputs.len() as u32,
             },
         );
@@ -365,7 +382,7 @@ fn discount_ceil(
     amount: Ticks,
     numerator: u32,
     denominator: u32,
-    control: &[Atomic<u32>],
+    faults: &mut KernelFaults,
 ) -> Ticks {
     let quotient = ratio(amount, numerator, denominator);
     let remaining = minus(
@@ -381,13 +398,13 @@ fn discount_ceil(
         quotient.value,
         ticks(u32::cast_from(!equal(fractional, zero())), 0),
     );
-    quotient.faults.union(result.faults).record(control);
+    faults.insert(quotient.faults.union(result.faults));
     result.value
 }
 
 #[cube]
-fn signed_difference<'a>(
-    output: &mut RecordViewMut<'a>,
+fn signed_difference(
+    output: &mut RowMut,
     #[comptime] sign: usize,
     #[comptime] magnitude: usize,
     credit: Ticks,
@@ -408,7 +425,7 @@ impl FinancePolicies {
             .context("rent fraction exceeds one")?;
         let records = inputs.iter().map(BudgetRecord::from).collect::<Vec<_>>();
         Ok(
-            batch::records::<BudgetEvaluation, BudgetOutcome>(device, &records)?
+            batch::records::<BudgetEvaluation, BudgetOutcome, _>(device, &records)?
                 .into_iter()
                 .map(|outcome| BudgetResult {
                     earmark: outcome.earmark.into(),
@@ -439,17 +456,19 @@ impl FinancePolicies {
                 rate: plan.daily_rate,
             })
             .collect::<Vec<_>>();
-        Ok(batch::segmented::<DiscountEvaluation, DiscountOutcome>(
-            device,
-            &records,
-            &segmented.entries,
-        )?
-        .into_iter()
-        .map(|outcome| DiscountedValue {
-            lower: SignedAmount::decode(outcome.lower_sign, outcome.lower_magnitude),
-            upper: SignedAmount::decode(outcome.upper_sign, outcome.upper_magnitude),
-        })
-        .collect())
+        Ok(
+            batch::segmented::<DiscountEvaluation, DiscountOutcome, _, _>(
+                device,
+                &records,
+                &segmented.entries,
+            )?
+            .into_iter()
+            .map(|outcome| DiscountedValue {
+                lower: SignedAmount::decode(outcome.lower_sign, outcome.lower_magnitude),
+                upper: SignedAmount::decode(outcome.upper_sign, outcome.upper_magnitude),
+            })
+            .collect(),
+        )
     }
 }
 
@@ -459,73 +478,83 @@ pub(super) struct BudgetEvaluation;
 
 #[cube]
 impl Kernel for LendingEvaluation {
-    type Input = RecordInput;
+    type Input = RecordTiles;
 
-    fn execute(mut input: RecordInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let record = RecordView::at(&input.records, id as usize * LendingRecord::WORDS);
-            let mut faults = KernelFaults::none();
-            let value = super::credit::CreditTerms {
-                requested: record.amount(LendingRecord::REQUESTED),
-                term: record.number(LendingRecord::TERM),
-                rate: record.number(LendingRecord::RATE),
-                surplus: record.amount(LendingRecord::SURPLUS),
-                debt_service: record.amount(LendingRecord::DEBT_SERVICE),
-                service_fraction: record.number(LendingRecord::SERVICE_FRACTION),
-                advance: record.number(LendingRecord::ADVANCE),
-                collateral: record.amount(LendingRecord::COLLATERAL),
-                secured: record.amount(LendingRecord::SECURED),
+    fn execute(mut input: RecordTiles, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        let fault_cells = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let record = Row::of(&records.at(&unit), RECORD_WORD);
+                    let mut faults = KernelFaults::none();
+                    let value = super::credit::CreditTerms {
+                        requested: record.amount(LendingRecord::REQUESTED),
+                        term: record.number(LendingRecord::TERM),
+                        rate: record.number(LendingRecord::RATE),
+                        surplus: record.amount(LendingRecord::SURPLUS),
+                        debt_service: record.amount(LendingRecord::DEBT_SERVICE),
+                        service_fraction: record.number(LendingRecord::SERVICE_FRACTION),
+                        advance: record.number(LendingRecord::ADVANCE),
+                        collateral: record.amount(LendingRecord::COLLATERAL),
+                        secured: record.amount(LendingRecord::SECURED),
+                    }
+                    .limit(
+                        &super::credit::CreditCapacity {
+                            equity: record.amount(LendingRecord::EQUITY),
+                            minimum_capital: record.number(LendingRecord::MINIMUM_CAPITAL),
+                            risk_assets: record.amount(LendingRecord::RISK_ASSETS),
+                            risk_weight: record.number(LendingRecord::RISK_WEIGHT),
+                            liquidity: record.amount(LendingRecord::LIQUIDITY),
+                        },
+                        &mut faults,
+                    );
+                    RowMut::of(output.at(&unit)).set_amount(LendingOutcome::AMOUNT, value);
+                    CellMut::of(fault_cells.at(&unit)).set(faults.bits());
+                }
             }
-            .limit(
-                &super::credit::CreditCapacity {
-                    equity: record.amount(LendingRecord::EQUITY),
-                    minimum_capital: record.number(LendingRecord::MINIMUM_CAPITAL),
-                    risk_assets: record.amount(LendingRecord::RISK_ASSETS),
-                    risk_weight: record.number(LendingRecord::RISK_WEIGHT),
-                    liquidity: record.amount(LendingRecord::LIQUIDITY),
-                },
-                &mut faults,
-            );
-            faults.record(&input.control);
-            RecordViewMut::at(&mut input.output, id as usize * LendingOutcome::WORDS)
-                .set_amount(LendingOutcome::AMOUNT, value);
         }
     }
 }
 
 #[cube]
 impl Kernel for BudgetEvaluation {
-    type Input = RecordInput;
+    type Input = RecordTiles;
 
-    fn execute(mut input: RecordInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let record = RecordView::at(&input.records, id as usize * BudgetRecord::WORDS);
-            let earmark = minimum(
-                positive(
-                    record.amount(BudgetRecord::TARGET),
-                    record.amount(BudgetRecord::EARMARKED),
-                ),
-                record.amount(BudgetRecord::FREE_CASH),
-            );
-            let rent_base = minimum(
-                positive(
-                    record.amount(BudgetRecord::BEFORE_RENT),
-                    record.amount(BudgetRecord::RETAINED),
-                ),
-                record.amount(BudgetRecord::BUDGET),
-            );
-            let rent = ratio(
-                rent_base,
-                record.number(BudgetRecord::FRACTION),
-                FINANCE_SCALE,
-            );
-            rent.faults.record(&input.control);
-            let mut outcome =
-                RecordViewMut::at(&mut input.output, id as usize * BudgetOutcome::WORDS);
-            outcome.set_amount(BudgetOutcome::EARMARK, earmark);
-            outcome.set_amount(BudgetOutcome::RENT, rent.value);
+    fn execute(mut input: RecordTiles, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        let fault_cells = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let record = Row::of(&records.at(&unit), RECORD_WORD);
+                    let earmark = minimum(
+                        positive(
+                            record.amount(BudgetRecord::TARGET),
+                            record.amount(BudgetRecord::EARMARKED),
+                        ),
+                        record.amount(BudgetRecord::FREE_CASH),
+                    );
+                    let rent_base = minimum(
+                        positive(
+                            record.amount(BudgetRecord::BEFORE_RENT),
+                            record.amount(BudgetRecord::RETAINED),
+                        ),
+                        record.amount(BudgetRecord::BUDGET),
+                    );
+                    let rent = ratio(
+                        rent_base,
+                        record.number(BudgetRecord::FRACTION),
+                        FINANCE_SCALE,
+                    );
+                    let mut outcome = RowMut::of(output.at(&unit));
+                    outcome.set_amount(BudgetOutcome::EARMARK, earmark);
+                    outcome.set_amount(BudgetOutcome::RENT, rent.value);
+                    CellMut::of(fault_cells.at(&unit)).set(rent.faults.bits());
+                }
+            }
         }
     }
 }
@@ -536,122 +565,151 @@ pub(super) struct DiscountEvaluation;
 
 #[cube]
 impl Kernel for FundingEvaluation {
-    type Input = SegmentedInput;
+    type Input = SegmentedTiles;
 
-    fn execute(mut input: SegmentedInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let plan = RecordView::at(&input.records, id as usize * PlanRecord::WORDS);
-            let first = plan.number(PlanRecord::FIRST);
-            let end = first + plan.number(PlanRecord::COUNT);
-            let mut outflows = zero();
-            let mut receipts = zero();
-            let mut need = plan.amount(PlanRecord::CUSHION);
-            for index in first..end {
-                let flow = RecordView::at(&input.entries, index as usize * FlowRecord::WORDS);
-                let outgoing = plus(outflows, flow.amount(FlowRecord::OUTFLOW));
-                let incoming = plus(receipts, flow.amount(FlowRecord::RECEIPT));
-                outgoing
-                    .faults
-                    .union(incoming.faults)
-                    .record(&input.control);
-                outflows = outgoing.value;
-                receipts = incoming.value;
-                let required = plus(outflows, flow.amount(FlowRecord::CUSHION));
-                required.faults.record(&input.control);
-                need = maximum(need, positive(required.value, receipts));
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let entries = input.entries.tile(space);
+        let output = input.output.tile_mut(space);
+        let fault_cells = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let plan = Row::of(&records.at(&unit), RECORD_WORD);
+                    let first = plan.number(PlanRecord::FIRST);
+                    let end = first + plan.number(PlanRecord::COUNT);
+                    let flows = entries.within(ENTRY, first as usize, end as usize);
+                    let mut faults = KernelFaults::none();
+                    let mut outflows = zero();
+                    let mut receipts = zero();
+                    let mut need = plan.amount(PlanRecord::CUSHION);
+                    for step in flows
+                        .over(&comptime!(Level::every(&[(ENTRY, 1)])))
+                        .range(0usize, (end - first) as usize)
+                    {
+                        let flow = Row::of(&flows.at(&step), ENTRY_WORD);
+                        let outgoing = plus(outflows, flow.amount(FlowRecord::OUTFLOW));
+                        let incoming = plus(receipts, flow.amount(FlowRecord::RECEIPT));
+                        faults.insert(outgoing.faults.union(incoming.faults));
+                        outflows = outgoing.value;
+                        receipts = incoming.value;
+                        let required = plus(outflows, flow.amount(FlowRecord::CUSHION));
+                        faults.insert(required.faults);
+                        need = maximum(need, positive(required.value, receipts));
+                    }
+                    let mut outcome = RowMut::of(output.at(&unit));
+                    outcome.set_amount(FundingOutcome::OPENING_NEED, need);
+                    outcome.set_amount(
+                        FundingOutcome::GAP,
+                        positive(need, plan.amount(PlanRecord::CASH)),
+                    );
+                    CellMut::of(fault_cells.at(&unit)).set(faults.bits());
+                }
             }
-            let mut outcome =
-                RecordViewMut::at(&mut input.output, id as usize * FundingOutcome::WORDS);
-            outcome.set_amount(FundingOutcome::OPENING_NEED, need);
-            outcome.set_amount(
-                FundingOutcome::GAP,
-                positive(need, plan.amount(PlanRecord::CASH)),
-            );
         }
     }
 }
 
 #[cube]
 impl Kernel for DiscountEvaluation {
-    type Input = SegmentedInput;
+    type Input = SegmentedTiles;
 
-    fn execute(mut input: SegmentedInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let plan = RecordView::at(&input.records, id as usize * DiscountRecord::WORDS);
-            let first = plan.number(DiscountRecord::FIRST);
-            let end = first + plan.number(DiscountRecord::COUNT);
-            let denominator = FINANCE_SCALE + plan.number(DiscountRecord::RATE);
-            let mut lower_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
-            let mut upper_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
-            let mut receipt_lower = zero();
-            let mut receipt_upper = zero();
-            let mut outflow_lower = zero();
-            let mut outflow_upper = zero();
-            for index in first..end {
-                if index > first {
-                    lower_weight =
-                        divide(times32(lower_weight, FINANCE_SCALE), denominator).extract(0usize);
-                    upper_weight = discount_ceil(
-                        ticks(upper_weight, 0),
-                        FINANCE_SCALE,
-                        denominator,
-                        &input.control,
-                    )
-                    .extract(0usize);
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let entries = input.entries.tile(space);
+        let output = input.output.tile_mut(space);
+        let fault_cells = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let plan = Row::of(&records.at(&unit), RECORD_WORD);
+                    let first = plan.number(DiscountRecord::FIRST);
+                    let end = first + plan.number(DiscountRecord::COUNT);
+                    let flows = entries.within(ENTRY, first as usize, end as usize);
+                    let denominator = FINANCE_SCALE + plan.number(DiscountRecord::RATE);
+                    let mut faults = KernelFaults::none();
+                    let mut lower_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
+                    let mut upper_weight = u32::new(comptime!(i64::from(DISCOUNT_SCALE)));
+                    let mut receipt_lower = zero();
+                    let mut receipt_upper = zero();
+                    let mut outflow_lower = zero();
+                    let mut outflow_upper = zero();
+                    for step in flows
+                        .over(&comptime!(Level::every(&[(ENTRY, 1)])))
+                        .range(0usize, (end - first) as usize)
+                    {
+                        let later = step.coord(ENTRY) > 0;
+                        let mut weight_faults = KernelFaults::none();
+                        let next_upper = discount_ceil(
+                            ticks(upper_weight, 0),
+                            FINANCE_SCALE,
+                            denominator,
+                            &mut weight_faults,
+                        )
+                        .extract(0usize);
+                        faults.insert(KernelFaults::when(later, weight_faults));
+                        lower_weight = select(
+                            later,
+                            divide(times32(lower_weight, FINANCE_SCALE), denominator)
+                                .extract(0usize),
+                            lower_weight,
+                        );
+                        upper_weight = select(later, next_upper, upper_weight);
+                        let flow = Row::of(&flows.at(&step), ENTRY_WORD);
+                        let receipt = flow.amount(DiscountFlowRecord::RECEIPT);
+                        let outflow = flow.amount(DiscountFlowRecord::OUTFLOW);
+                        let r_lower = ratio(receipt, lower_weight, DISCOUNT_SCALE);
+                        let o_lower = ratio(outflow, lower_weight, DISCOUNT_SCALE);
+                        let r_upper =
+                            discount_ceil(receipt, upper_weight, DISCOUNT_SCALE, &mut faults);
+                        let o_upper =
+                            discount_ceil(outflow, upper_weight, DISCOUNT_SCALE, &mut faults);
+                        let next_r_lower = plus(receipt_lower, r_lower.value);
+                        let next_r_upper = plus(receipt_upper, r_upper);
+                        let next_o_lower = plus(outflow_lower, o_lower.value);
+                        let next_o_upper = plus(outflow_upper, o_upper);
+                        faults.insert(
+                            r_lower
+                                .faults
+                                .union(o_lower.faults)
+                                .union(next_r_lower.faults)
+                                .union(next_r_upper.faults)
+                                .union(next_o_lower.faults)
+                                .union(next_o_upper.faults),
+                        );
+                        receipt_lower = next_r_lower.value;
+                        receipt_upper = next_r_upper.value;
+                        outflow_lower = next_o_lower.value;
+                        outflow_upper = next_o_upper.value;
+                    }
+                    let mut outcome = RowMut::of(output.at(&unit));
+                    signed_difference(
+                        &mut outcome,
+                        DiscountOutcome::LOWER_SIGN,
+                        DiscountOutcome::LOWER_MAGNITUDE,
+                        receipt_lower,
+                        outflow_upper,
+                    );
+                    signed_difference(
+                        &mut outcome,
+                        DiscountOutcome::UPPER_SIGN,
+                        DiscountOutcome::UPPER_MAGNITUDE,
+                        receipt_upper,
+                        outflow_lower,
+                    );
+                    CellMut::of(fault_cells.at(&unit)).set(faults.bits());
                 }
-                let flow =
-                    RecordView::at(&input.entries, index as usize * DiscountFlowRecord::WORDS);
-                let receipt = flow.amount(DiscountFlowRecord::RECEIPT);
-                let outflow = flow.amount(DiscountFlowRecord::OUTFLOW);
-                let r_lower = ratio(receipt, lower_weight, DISCOUNT_SCALE);
-                let o_lower = ratio(outflow, lower_weight, DISCOUNT_SCALE);
-                let r_upper = discount_ceil(receipt, upper_weight, DISCOUNT_SCALE, &input.control);
-                let o_upper = discount_ceil(outflow, upper_weight, DISCOUNT_SCALE, &input.control);
-                let next_r_lower = plus(receipt_lower, r_lower.value);
-                let next_r_upper = plus(receipt_upper, r_upper);
-                let next_o_lower = plus(outflow_lower, o_lower.value);
-                let next_o_upper = plus(outflow_upper, o_upper);
-                r_lower
-                    .faults
-                    .union(o_lower.faults)
-                    .union(next_r_lower.faults)
-                    .union(next_r_upper.faults)
-                    .union(next_o_lower.faults)
-                    .union(next_o_upper.faults)
-                    .record(&input.control);
-                receipt_lower = next_r_lower.value;
-                receipt_upper = next_r_upper.value;
-                outflow_lower = next_o_lower.value;
-                outflow_upper = next_o_upper.value;
             }
-            let mut outcome =
-                RecordViewMut::at(&mut input.output, id as usize * DiscountOutcome::WORDS);
-            signed_difference(
-                &mut outcome,
-                DiscountOutcome::LOWER_SIGN,
-                DiscountOutcome::LOWER_MAGNITUDE,
-                receipt_lower,
-                outflow_upper,
-            );
-            signed_difference(
-                &mut outcome,
-                DiscountOutcome::UPPER_SIGN,
-                DiscountOutcome::UPPER_MAGNITUDE,
-                receipt_upper,
-                outflow_lower,
-            );
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct PoolInput {
-    pub plans: Box<[u32]>,
-    pub demands: Box<[u32]>,
-    pub output: Box<[u32]>,
-    pub remaining: Box<[u32]>,
+pub(super) struct PoolTiles {
+    pub plans: TileTensor<'static>,
+    pub demands: TileTensor<'static>,
+    pub fills: TileTensor<'static>,
+    pub remaining: TileTensor<'static>,
     pub count: u32,
 }
 
@@ -659,21 +717,36 @@ pub(super) struct PoolAllocation;
 
 #[cube]
 impl Kernel for PoolAllocation {
-    type Input = PoolInput;
+    type Input = PoolTiles;
 
-    fn execute(mut input: PoolInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let pool = RecordView::at(&input.plans, id as usize * PoolRecord::WORDS);
-            let first = pool.number(PoolRecord::FIRST);
-            let end = first + pool.number(PoolRecord::COUNT);
-            let mut capacity = pool.amount(PoolRecord::CAPACITY);
-            for index in first..end {
-                let fill = minimum(capacity, load(&mut input.demands, index));
-                store(&mut input.output, index, fill);
-                capacity = minus(capacity, fill);
+    fn execute(mut input: PoolTiles, space: &Partitioning) {
+        let plans = input.plans.tile(space);
+        let demands = input.demands.tile(space);
+        let fills = input.fills.tile_mut(space);
+        let remaining = input.remaining.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let pool = Row::of(&plans.at(&unit), RECORD_WORD);
+                    let first = pool.number(PoolRecord::FIRST);
+                    let end = first + pool.number(PoolRecord::COUNT);
+                    let requested = demands.within(ENTRY, first as usize, end as usize);
+                    let granted = fills.within(ENTRY, first as usize, end as usize);
+                    let mut capacity = pool.amount(PoolRecord::CAPACITY);
+                    for step in requested
+                        .over(&comptime!(Level::every(&[(ENTRY, 1)])))
+                        .range(0usize, (end - first) as usize)
+                    {
+                        let fill = minimum(
+                            capacity,
+                            Row::of(&requested.at(&step), ENTRY_WORD).amount(0usize),
+                        );
+                        RowMut::of(granted.at(&step)).set_amount(0usize, fill);
+                        capacity = minus(capacity, fill);
+                    }
+                    RowMut::of(remaining.at(&unit)).set_amount(0usize, capacity);
+                }
             }
-            store(&mut input.remaining, id, capacity);
         }
     }
 }

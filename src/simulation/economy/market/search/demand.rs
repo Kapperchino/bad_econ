@@ -17,7 +17,7 @@ impl BuyerDemand {
         }
     }
 
-    pub fn load(requests: &[u32], count: u32, buyer: u32) -> Self {
+    pub fn load(requests: &Words, count: u32, buyer: u32) -> Self {
         let columns = Columns::<SearchColumn>::new(requests, count);
         BuyerDemand {
             wanted: ticks(
@@ -31,7 +31,7 @@ impl BuyerDemand {
         }
     }
 
-    pub fn store(&self, requests: &mut [u32], count: u32, buyer: u32) {
+    pub fn store(&self, requests: &mut Words, count: u32, buyer: u32) {
         let mut columns = ColumnsMut::<SearchColumn>::new(requests, count);
         columns.set(
             SearchColumn::WantedLow,

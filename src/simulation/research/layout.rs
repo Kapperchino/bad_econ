@@ -3,6 +3,7 @@ use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::{row_layout, word_layout};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
+use cubecl::tile::TileTensor;
 
 macro_rules! state_layout {
     ($rows:ident, $record:ident { $($field:ident : $ty:ty => $constant:ident),+ $(,)? }) => {
@@ -101,7 +102,7 @@ pub struct ResearchParameters {
 #[derive(CubeType, CubeLaunch)]
 pub struct KernelResearchConfig {
     pub parameters: ResearchParameters,
-    pub records: Box<[u32]>,
+    pub records: TileTensor<'static>,
 }
 
 row_layout!(LabLayoutRows, LabLayout {

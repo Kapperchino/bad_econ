@@ -1,12 +1,17 @@
 use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
-    system::{AsBufferArg, Kernel, LaunchShape, System},
+    storage::{
+        flags::FAULT_WORD,
+        tiles::{CellMut, Words},
+    },
+    system::{Kernel, Partitioning, System, Tiling},
 };
 use anyhow::{Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::{Dimension, TileTensor};
 use cubek::{
     matmul::{definition::MatmulElems, strategy::Strategy},
     std::InputBinding,
@@ -14,6 +19,12 @@ use cubek::{
 
 pub(in crate::simulation) const SNAPSHOT_PARTS: usize = 4;
 pub(in crate::simulation) const SNAPSHOT_BLOCK_WORDS: usize = SNAPSHOT_PARTS * 32 * 4;
+
+const WORD: Dimension = Dimension(2);
+const BLOCK: Dimension = Dimension(3);
+const LANE: Dimension = Dimension(4);
+const SNAPSHOT_LANES: u32 = 32;
+const LINE_WORDS: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::simulation) enum RingMaskState {
@@ -31,14 +42,14 @@ impl Device {
     }
 
     fn clear_scope(&self, tensor: &CubeTensor, scope: ClearScope) {
-        ClearWords::launch_elements(
-            self,
-            tensor.meta.num_elements(),
-            ClearInputLaunch {
-                output: tensor.buffer_arg(),
+        let words = tensor.meta.num_elements();
+        ClearWords::launch_tiled(self, Tiling::over(WORD, words, self.workgroup), |binder| {
+            ClearTilesLaunch {
+                words: binder.bind(tensor, &[WORD], &[words]),
+                count: words as u32,
                 scope,
-            },
-        );
+            }
+        });
     }
 }
 
@@ -49,8 +60,9 @@ enum ClearScope {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct ClearInput {
-    output: Box<[u32]>,
+struct ClearTiles {
+    words: TileTensor<'static>,
+    count: u32,
     #[cube(comptime)]
     scope: ClearScope,
 }
@@ -59,23 +71,26 @@ struct ClearWords;
 
 #[cube]
 impl Kernel for ClearWords {
-    type Input = ClearInput;
+    type Input = ClearTiles;
 
-    fn execute(mut input: ClearInput) {
-        match comptime!(input.scope) {
-            ClearScope::Everything => {
-                if ABSOLUTE_POS < input.output.len() {
-                    input.output[ABSOLUTE_POS] = 0;
-                }
-            }
-            ClearScope::ExceptFault => {
-                if ABSOLUTE_POS < input.output.len()
-                    && ABSOLUTE_POS != comptime!(crate::simulation::storage::flags::FAULT_WORD)
-                {
-                    input.output[ABSOLUTE_POS] = 0;
+    fn execute(mut input: ClearTiles, space: &Partitioning) {
+        let words = input.words.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(WORD) as u32;
+                if index < input.count && cleared(index, comptime!(input.scope)) {
+                    CellMut::of(words.at(&unit)).set(0u32);
                 }
             }
         }
+    }
+}
+
+#[cube]
+fn cleared(index: u32, #[comptime] clearing: ClearScope) -> bool {
+    match clearing {
+        ClearScope::Everything => true,
+        ClearScope::ExceptFault => index != FAULT_WORD as u32,
     }
 }
 
@@ -84,19 +99,22 @@ pub(in crate::simulation) fn reset_ring_mask(
     mask: &CubeTensor,
     state: RingMaskState,
 ) {
-    RingMaskReset::launch_elements(
+    let blocks = mask.meta.num_elements();
+    RingMaskReset::launch_tiled(
         device,
-        mask.meta.num_elements(),
-        RingMaskInputLaunch {
-            mask: mask.buffer_arg(),
+        Tiling::over(BLOCK, blocks, device.workgroup),
+        |binder| RingMaskTilesLaunch {
+            mask: binder.bind(mask, &[BLOCK], &[blocks]),
+            count: blocks as u32,
             state,
         },
     );
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct RingMaskInput {
-    mask: Box<[Atomic<u32>]>,
+struct RingMaskTiles {
+    mask: TileTensor<'static>,
+    count: u32,
     #[cube(comptime)]
     state: RingMaskState,
 }
@@ -105,14 +123,19 @@ struct RingMaskReset;
 
 #[cube]
 impl Kernel for RingMaskReset {
-    type Input = RingMaskInput;
+    type Input = RingMaskTiles;
 
-    fn execute(input: RingMaskInput) {
-        if ABSOLUTE_POS < input.mask.len() {
-            input.mask[ABSOLUTE_POS].store(comptime!(match input.state {
-                RingMaskState::Empty => 0,
-                RingMaskState::Unknown => 1,
-            }));
+    fn execute(mut input: RingMaskTiles, space: &Partitioning) {
+        let mask = input.mask.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(BLOCK) as u32) < input.count {
+                    CellMut::of(mask.at(&unit)).set(comptime!(match input.state {
+                        RingMaskState::Empty => 0u32,
+                        RingMaskState::Unknown => 1u32,
+                    }));
+                }
+            }
         }
     }
 }
@@ -137,15 +160,6 @@ pub(in crate::simulation) fn state_values(
                 .collect(),
         )
     }
-}
-
-pub(in crate::simulation) fn vector_width(device: &Device, elements: usize) -> usize {
-    device
-        .client
-        .io_optimized_vector_sizes(size_of::<f32>())
-        .filter(|&width| width <= 4 && elements.max(1).is_multiple_of(width))
-        .max()
-        .unwrap_or(1)
 }
 
 pub(in crate::simulation) fn floats(
@@ -289,19 +303,16 @@ pub(in crate::simulation) fn copy_contiguous(
     source: &CubeTensor,
     target: &CubeTensor,
 ) {
-    if source.meta.num_elements().is_multiple_of(4) {
-        ContiguousCopy::launch_elements(
-            device,
-            source.meta.num_elements().div_ceil(32),
-            CopyInputLaunch {
-                source: source.buffer_arg(),
-                target: target.buffer_arg(),
-                copies: 8,
-            },
-        )
-    } else {
-        copy(device, source, target)
-    }
+    let words = source.meta.num_elements();
+    ContiguousCopy::launch_tiled(
+        device,
+        Tiling::over(WORD, words, device.workgroup),
+        |binder| CopyTilesLaunch {
+            source: binder.bind(source, &[WORD], &[words]),
+            target: binder.bind(target, &[WORD], &[words]),
+            count: words as u32,
+        },
+    );
 }
 
 #[derive(Clone, Default)]
@@ -502,51 +513,92 @@ impl SnapshotCopy {
                         );
                     }
                 }
-                let dim = CubeDim::new_1d(256);
-                RingBlockCopy::launch(
+                let words = past - first;
+                let blocks = nonzero.meta.num_elements();
+                let units = groups.next_multiple_of(RING_WIDTH as usize);
+                RingBlockCopy::launch_tiled(
                     device,
-                    LaunchShape::new(
-                        cubecl::calculate_cube_count_elemwise(&device.client, groups, dim),
-                        dim,
-                    ),
-                    RingBlockInputLaunch {
-                        source: word_slice(source, first, past - first).buffer_arg(),
-                        target: word_slice(target, first, past - first).buffer_arg(),
-                        previous: nonzero.buffer_arg(),
-                        current: current.buffer_arg(),
+                    Tiling::over(LANE, units, RING_WIDTH)
+                        .axis(WORD, words)
+                        .axis(BLOCK, blocks),
+                    |binder| RingBlockTilesLaunch {
+                        source: binder.bind(&word_slice(source, first, words), &[WORD], &[words]),
+                        target: binder.bind(&word_slice(target, first, words), &[WORD], &[words]),
+                        previous: binder.bind(nonzero, &[BLOCK], &[blocks]),
+                        current: binder.bind(current, &[BLOCK], &[blocks]),
                         offset: (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
                         groups: groups as u32,
                     },
                 );
             }
-            Self::Sparse { nonzero, current } => SparseCopy::launch(
-                device,
-                LaunchShape::new(
-                    cubecl::calculate_cube_count_elemwise(
-                        &device.client,
-                        source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 4),
-                        CubeDim::new_1d(workgroup),
-                    ),
-                    CubeDim::new_1d(workgroup),
-                ),
-                SnapshotInputLaunch {
-                    source: source.buffer_arg(),
-                    target: target.buffer_arg(),
-                    nonzero: nonzero.buffer_arg(),
-                    current: current.buffer_arg(),
-                    groups: source.meta.num_elements().div_ceil(SNAPSHOT_PARTS * 32 * 4) as u32,
-                    parts: SNAPSHOT_PARTS as u32,
-                    ring_start: ring_start as u32,
-                    ring_end: ring_end as u32,
-                    group_offset: group_offset as u32,
-                    range: if ring_start < ring_end {
-                        SnapshotRange::Ring
-                    } else {
-                        SnapshotRange::Unobserved
-                    },
-                },
-            ),
+            Self::Sparse { nonzero, current } => SparseSave {
+                source,
+                target,
+                nonzero,
+                current,
+                ring_start,
+                ring_end,
+                group_offset,
+            }
+            .launch(device, workgroup),
         }
+    }
+}
+
+const RING_WIDTH: u32 = 256;
+
+struct SparseSave<'a> {
+    source: &'a CubeTensor,
+    target: &'a CubeTensor,
+    nonzero: &'a CubeTensor,
+    current: &'a CubeTensor,
+    ring_start: usize,
+    ring_end: usize,
+    group_offset: usize,
+}
+
+impl SparseSave<'_> {
+    fn groups(&self) -> usize {
+        self.source
+            .meta
+            .num_elements()
+            .div_ceil(SNAPSHOT_BLOCK_WORDS)
+    }
+
+    fn launch(&self, device: &Device, workgroup: u32) {
+        self.launch_units(
+            device,
+            workgroup,
+            self.groups() * SNAPSHOT_LANES as usize,
+            self.groups(),
+        );
+    }
+
+    fn launch_units(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
+        let words = self.source.meta.num_elements();
+        let blocks = self.nonzero.meta.num_elements();
+        SparseCopy::launch_tiled(
+            device,
+            Tiling::over(LANE, units.next_multiple_of(workgroup as usize), workgroup)
+                .axis(WORD, words)
+                .axis(BLOCK, blocks),
+            |binder| SnapshotTilesLaunch {
+                source: binder.bind(self.source, &[WORD], &[words]),
+                target: binder.bind(self.target, &[WORD], &[words]),
+                nonzero: binder.bind(self.nonzero, &[BLOCK], &[blocks]),
+                current: binder.bind(self.current, &[BLOCK], &[blocks]),
+                words: words as u32,
+                groups: groups as u32,
+                ring_start: self.ring_start as u32,
+                ring_end: self.ring_end as u32,
+                group_offset: self.group_offset as u32,
+                parts: SNAPSHOT_PARTS as u32,
+                range: match self.ring_start < self.ring_end {
+                    true => SnapshotRange::Ring,
+                    false => SnapshotRange::Unobserved,
+                },
+            },
+        );
     }
 }
 
@@ -557,11 +609,12 @@ enum SnapshotRange {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct SnapshotInput {
-    source: Box<[Vector<u32, Const<4>>]>,
-    target: Box<[Vector<u32, Const<4>>]>,
-    nonzero: Box<[u32]>,
-    current: Box<[Atomic<u32>]>,
+struct SnapshotTiles {
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
+    nonzero: TileTensor<'static>,
+    current: TileTensor<'static>,
+    words: u32,
     groups: u32,
     ring_start: u32,
     ring_end: u32,
@@ -572,52 +625,112 @@ struct SnapshotInput {
     range: SnapshotRange,
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct SnapshotLine {
+    first: u32,
+    second: u32,
+    third: u32,
+    fourth: u32,
+}
+
+#[cube]
+impl SnapshotLine {
+    fn load(&mut self, words: &Words, line: u32) {
+        let base = line * LINE_WORDS;
+        self.first = words.get(base);
+        self.second = words.get(base + 1);
+        self.third = words.get(base + 2);
+        self.fourth = words.get(base + 3);
+    }
+
+    fn empty() -> SnapshotLine {
+        SnapshotLine {
+            first: 0u32,
+            second: 0u32,
+            third: 0u32,
+            fourth: 0u32,
+        }
+    }
+
+    fn bits(&self) -> u32 {
+        self.first | self.second | self.third | self.fourth
+    }
+
+    fn write(&self, words: &mut Words, line: u32) {
+        let base = line * LINE_WORDS;
+        words.set(base, self.first);
+        words.set(base + 1, self.second);
+        words.set(base + 2, self.third);
+        words.set(base + 3, self.fourth);
+    }
+}
+
+#[cube]
+fn observed_zero(input: &SnapshotTiles, current: &Words, block: u32, mask: u32) -> bool {
+    match comptime!(input.range) {
+        SnapshotRange::Ring => {
+            let width = comptime!(input.parts) * SNAPSHOT_LANES * LINE_WORDS;
+            let start = block * width;
+            start >= input.ring_start && start + width <= input.ring_end && current.get(mask) == 0
+        }
+        SnapshotRange::Unobserved => false,
+    }
+}
+
+#[cube]
+fn plane_block_any(local: u32) -> bool {
+    plane_any(local != 0)
+}
+
+#[cube]
+fn plane_blocks_unaligned() -> bool {
+    PLANE_DIM != SNAPSHOT_LANES
+}
+
 struct SparseCopy;
 
 #[cube]
 impl Kernel for SparseCopy {
-    type Input = SnapshotInput;
+    type Input = SnapshotTiles;
 
-    fn execute(mut input: SnapshotInput) {
-        let group = CUBE_POS * (CUBE_DIM as usize / 32) + UNIT_POS as usize / 32;
-        if group < input.groups as usize {
-            let mask = input.group_offset as usize + group;
-            let previous = input.nonzero[mask];
-            let observed_zero = match comptime!(input.range) {
-                SnapshotRange::Ring => {
-                    let width = comptime!(input.parts) as usize * 32 * 4;
-                    let start = group * width;
-                    start >= input.ring_start as usize
-                        && start + width <= input.ring_end as usize
-                        && input.current[mask].load() == 0
-                }
-                SnapshotRange::Unobserved => false,
-            };
-            if PLANE_DIM != 32 || !observed_zero || previous > 0 {
-                let mut local = 0u32;
-                #[unroll]
-                for part in 0..comptime!(input.parts) {
-                    let index = group * (comptime!(input.parts) as usize * 32)
-                        + part as usize * 32
-                        + UNIT_POS as usize % 32;
-                    if index < input.source.len() && (!observed_zero || previous > 0) {
-                        let mut value = Vector::<u32, Const<4>>::new(0);
-                        if !observed_zero {
-                            value = input.source[index];
+    fn execute(mut input: SnapshotTiles, space: &Partitioning) {
+        let source = Words::of(&input.source.tile(space), WORD);
+        let mut target = Words::of(&input.target.tile_mut(space), WORD);
+        let mut nonzero = Words::of(&input.nonzero.tile_mut(space), BLOCK);
+        let current = Words::of(&input.current.tile(space), BLOCK);
+        for group in space {
+            for unit in &group {
+                let position = unit.origin(LANE) as u32;
+                let block = position / SNAPSHOT_LANES;
+                let lane = position % SNAPSHOT_LANES;
+                if block < input.groups {
+                    let mask = input.group_offset + block;
+                    let previous = nonzero.get(mask);
+                    let zeroed = observed_zero(&input, &current, block, mask);
+                    if plane_blocks_unaligned() || !zeroed || previous > 0 {
+                        let mut local = 0u32;
+                        #[unroll]
+                        for part in 0..comptime!(input.parts) {
+                            let line = block * (comptime!(input.parts) * SNAPSHOT_LANES)
+                                + part * SNAPSHOT_LANES
+                                + lane;
+                            if line * LINE_WORDS < input.words && (!zeroed || previous > 0) {
+                                let mut value = SnapshotLine::empty();
+                                if !zeroed {
+                                    value.load(&source, line);
+                                }
+                                let bits = value.bits();
+                                local |= bits;
+                                if (bits | previous) != 0 {
+                                    value.write(&mut target, line);
+                                }
+                            }
                         }
-                        let nonzero = value.extract(0usize)
-                            | value.extract(1usize)
-                            | value.extract(2usize)
-                            | value.extract(3usize);
-                        local |= nonzero;
-                        if (nonzero | previous) != 0 {
-                            input.target[index] = value;
+                        let present = plane_block_any(local);
+                        if lane == 0 {
+                            nonzero.set(mask, u32::cast_from(present));
                         }
                     }
-                }
-                let current = plane_any(local != 0);
-                if UNIT_POS % 32 == 0 {
-                    input.nonzero[mask] = u32::cast_from(current);
                 }
             }
         }
@@ -625,74 +738,100 @@ impl Kernel for SparseCopy {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct RingBlockInput {
-    source: Box<[Vector<u32, Const<4>>]>,
-    target: Box<[Vector<u32, Const<4>>]>,
-    previous: Box<[u32]>,
-    current: Box<[u32]>,
+struct RingBlockTiles {
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
+    previous: TileTensor<'static>,
+    current: TileTensor<'static>,
     offset: u32,
     groups: u32,
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct RingBallot {
+    populated: u32,
+    pending: u32,
+}
+
+#[cube]
+impl RingBallot {
+    fn cast(present: u32, changed: u32) -> RingBallot {
+        RingBallot {
+            populated: plane_ballot(present != 0).extract(0usize),
+            pending: plane_ballot(changed != 0).extract(0usize),
+        }
+    }
 }
 
 struct RingBlockCopy;
 
 #[cube]
 impl Kernel for RingBlockCopy {
-    type Input = RingBlockInput;
+    type Input = RingBlockTiles;
 
-    fn execute(mut input: RingBlockInput) {
-        let group = ABSOLUTE_POS as u32;
-        let lane = UNIT_POS_PLANE;
-        let mut present = 0u32;
-        let mut changed = false;
-        if group < input.groups {
-            let mask = (input.offset + group) as usize;
-            present = input.current[mask];
-            changed = (present | input.previous[mask]) != 0;
-            input.previous[mask] = present;
-        }
-        let populated = plane_ballot(present != 0).extract(0usize);
-        let mut pending = plane_ballot(changed).extract(0usize);
-        let first = group - lane;
-        while pending != 0 {
-            let next = pending.trailing_zeros();
-            let copy = (populated & (1u32 << next)) != 0;
-            let base = (first + next) * comptime!(SNAPSHOT_PARTS as u32 * 32) + lane;
-            #[unroll]
-            for part in 0..SNAPSHOT_PARTS {
-                let index = (base + part as u32 * 32) as usize;
-                let mut value = Vector::<u32, Const<4>>::new(0);
-                if copy {
-                    value = input.source[index];
+    fn execute(mut input: RingBlockTiles, space: &Partitioning) {
+        let source = Words::of(&input.source.tile(space), WORD);
+        let mut target = Words::of(&input.target.tile_mut(space), WORD);
+        let mut previous = Words::of(&input.previous.tile_mut(space), BLOCK);
+        let current = Words::of(&input.current.tile(space), BLOCK);
+        for group in space {
+            for unit in &group {
+                let block = unit.origin(LANE) as u32;
+                let lane = block % SNAPSHOT_LANES;
+                let mut present = 0u32;
+                let mut prior = 0u32;
+                if block < input.groups {
+                    let mask = input.offset + block;
+                    present = current.get(mask);
+                    prior = previous.get(mask);
+                    previous.set(mask, present);
                 }
-                input.target[index] = value;
+                let ballot = RingBallot::cast(present, present | prior);
+                let mut pending = ballot.pending;
+                let first = block - lane;
+                while pending != 0 {
+                    let next = pending.trailing_zeros();
+                    let copy = (ballot.populated & (1u32 << next)) != 0;
+                    let base =
+                        (first + next) * comptime!(SNAPSHOT_PARTS as u32 * SNAPSHOT_LANES) + lane;
+                    #[unroll]
+                    for part in 0..SNAPSHOT_PARTS {
+                        let line = base + part as u32 * SNAPSHOT_LANES;
+                        let mut value = SnapshotLine::empty();
+                        if copy {
+                            value.load(&source, line);
+                        }
+                        value.write(&mut target, line);
+                    }
+                    pending &= pending - 1;
+                }
             }
-            pending &= pending - 1;
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct CopyInput {
-    source: Box<[Vector<u32, Const<4>>]>,
-    target: Box<[Vector<u32, Const<4>>]>,
-    #[cube(comptime)]
-    copies: u32,
+struct CopyTiles {
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
+    count: u32,
 }
 
 struct ContiguousCopy;
 
 #[cube]
 impl Kernel for ContiguousCopy {
-    type Input = CopyInput;
+    type Input = CopyTiles;
 
-    fn execute(mut input: CopyInput) {
-        let first = ABSOLUTE_POS as u32 / CUBE_DIM * CUBE_DIM * comptime!(input.copies) + UNIT_POS;
-        #[unroll]
-        for part in 0..comptime!(input.copies) {
-            let index = (first + part * CUBE_DIM) as usize;
-            if index < input.source.len() {
-                input.target[index] = input.source[index];
+    fn execute(mut input: CopyTiles, space: &Partitioning) {
+        let source = Words::of(&input.source.tile(space), WORD);
+        let target = input.target.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(WORD) as u32;
+                if index < input.count {
+                    CellMut::of(target.at(&unit)).set(source.get(index));
+                }
             }
         }
     }
@@ -796,22 +935,16 @@ mod tests {
         let target = device.tensor(&vec![sentinel; group_words * 2]);
         let metadata = device.tensor(&[1, sentinel]);
         let current = device.tensor(&[1]);
-        SparseCopy::launch(
-            &device,
-            LaunchShape::new(CubeCount::Static(2, 1, 1), CubeDim::new_1d(32)),
-            SnapshotInputLaunch {
-                source: source.into_buffer_arg(),
-                target: target.buffer_arg(),
-                nonzero: metadata.buffer_arg(),
-                current: current.into_buffer_arg(),
-                groups: 1,
-                parts: SNAPSHOT_PARTS as u32,
-                ring_start: 0,
-                ring_end: 0,
-                group_offset: 0,
-                range: SnapshotRange::Unobserved,
-            },
-        );
+        SparseSave {
+            source: &source,
+            target: &target,
+            nonzero: &metadata,
+            current: &current,
+            ring_start: 0,
+            ring_end: 0,
+            group_offset: 0,
+        }
+        .launch_units(&device, 32, 64, 1);
         assert_eq!(
             device.read_range(&target, 0, group_words)?,
             vec![17; group_words],

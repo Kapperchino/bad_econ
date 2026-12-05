@@ -95,17 +95,4 @@ impl ControlWords {
     pub fn faults(&self) -> Result<()> {
         self.fault_flags()?.into_result()
     }
-
-    pub fn checked(self) -> Result<Self> {
-        self.faults()?;
-        Ok(self)
-    }
-
-    pub fn progress(&self) -> Result<u32> {
-        self.word(PROGRESS_WORD)
-    }
-
-    pub fn phase_data(&self) -> Result<u32> {
-        self.word(PHASE_DATA_WORD)
-    }
 }

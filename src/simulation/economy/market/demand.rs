@@ -57,7 +57,7 @@ pub(in crate::simulation::economy) struct PurchaseRequest {
 impl PurchaseRequest {
     pub fn new(
         economy: &mut EconomyView<'_>,
-        spatial: &[u32],
+        spatial: &Words,
         control: &[Atomic<u32>],
         parameters: &EconomyParameters,
         id: u32,
@@ -76,7 +76,7 @@ impl PurchaseRequest {
 
     pub(super) fn with_reserves(
         economy: &mut EconomyView<'_>,
-        spatial: &[u32],
+        spatial: &Words,
         control: &[Atomic<u32>],
         parameters: &EconomyParameters,
         id: u32,

@@ -1,84 +1,141 @@
-use super::*;
-use crate::simulation::system::{Kernel, LaunchShape};
+use super::{
+    systems::{GroupOutcome, WORD},
+    *,
+};
+use crate::simulation::storage::{flags::FaultFlags, tiles::Words};
+use crate::simulation::system::{Binder, Kernel, Members, Partitioning, System, Tiling};
 use crate::simulation::{
     parallel::{
-        ScanHierarchy, ScanMode,
+        ScanHierarchy, ScanLevel, ScanMode,
         workgroup::{TickTree, WorkgroupTree},
     },
     storage::flags::KernelFaults,
 };
+use cubecl::tile::{Dimension, TileTensor};
+
+const LANE: Dimension = Dimension(2);
 
 pub(super) struct Scan {
+    shape: ScanShape,
+    mode: ScanMode,
+    faults: CubeTensor,
+}
+
+struct ScanShape {
     hierarchy: ScanHierarchy,
     channels: usize,
-    cube_dim: CubeDim,
-    mode: ScanMode,
+    width: u32,
+}
+
+#[derive(Clone, Copy)]
+enum ScanStep {
+    Blocks,
+    Offsets,
+}
+
+struct ScanPass<'a> {
+    step: ScanStep,
+    level: &'a ScanLevel,
+    first_fault: usize,
+}
+
+impl ScanShape {
+    fn groups(&self, step: ScanStep, level: &ScanLevel) -> usize {
+        match step {
+            ScanStep::Blocks => level.blocks * self.channels,
+            ScanStep::Offsets => (level.count * self.channels).div_ceil(self.width as usize),
+        }
+    }
+
+    fn steps(&self) -> impl Iterator<Item = (ScanStep, &ScanLevel)> {
+        self.hierarchy
+            .levels
+            .iter()
+            .map(|level| (ScanStep::Blocks, level))
+            .chain(
+                self.hierarchy
+                    .offset_levels()
+                    .iter()
+                    .rev()
+                    .map(|level| (ScanStep::Offsets, level)),
+            )
+    }
+
+    fn passes(&self) -> impl Iterator<Item = ScanPass<'_>> {
+        self.steps().scan(0usize, |first_fault, (step, level)| {
+            let pass = ScanPass {
+                step,
+                level,
+                first_fault: *first_fault,
+            };
+            *first_fault += self.groups(step, level);
+            Some(pass)
+        })
+    }
+
+    fn fault_words(&self) -> usize {
+        self.steps()
+            .map(|(step, level)| self.groups(step, level))
+            .sum()
+    }
 }
 
 impl Scan {
     pub(super) fn new(device: &Device, count: usize, channels: usize) -> Self {
-        Self {
+        let shape = ScanShape {
             hierarchy: ScanHierarchy::new(0, count, device.workgroup, channels),
             channels,
-            cube_dim: CubeDim::new_1d(device.workgroup),
+            width: device.workgroup,
+        };
+        Self {
+            faults: device.empty(shape.fault_words().max(1)),
+            shape,
             mode: ScanMode::new(device),
         }
     }
 
     pub(super) fn words(&self) -> usize {
-        self.hierarchy.end.max(1) * TICK_WORDS
+        self.shape.hierarchy.end.max(1) * TICK_WORDS
     }
 
-    pub(super) fn run(&self, device: &Device, buffer: &CubeTensor, control: &CubeTensor) {
-        for level in &self.hierarchy.levels {
-            TickBlockScan::launch(
-                device,
-                LaunchShape::new(
-                    cubecl::calculate_cube_count_elemwise(
-                        &device.client,
-                        level.blocks * self.channels * self.cube_dim.num_elems() as usize,
-                        self.cube_dim,
-                    ),
-                    self.cube_dim,
-                ),
-                TickScanInputLaunch {
-                    buffer: buffer.buffer_arg(),
-                    control: control.buffer_arg(),
-                    offset: level.offset as u32,
-                    count: level.count as u32,
-                    channels: self.channels as u32,
-                    mode: self.mode,
-                },
-            );
-        }
-        for level in self.hierarchy.offset_levels().iter().rev() {
-            TickBlockOffsets::launch(
-                device,
-                LaunchShape::new(
-                    cubecl::calculate_cube_count_elemwise(
-                        &device.client,
-                        level.count * self.channels,
-                        self.cube_dim,
-                    ),
-                    self.cube_dim,
-                ),
-                TickScanInputLaunch {
-                    buffer: buffer.buffer_arg(),
-                    control: control.buffer_arg(),
-                    offset: level.offset as u32,
-                    count: level.count as u32,
-                    channels: self.channels as u32,
-                    mode: self.mode,
-                },
-            );
-        }
+    pub(super) fn run(&self, device: &Device, buffer: &CubeTensor) -> Result<FaultFlags> {
+        let words = buffer.meta.shape()[0];
+        let faults = self.faults.meta.shape()[0];
+        self.shape.passes().for_each(|pass| {
+            let tiling = Tiling::over(
+                LANE,
+                self.shape.groups(pass.step, pass.level) * self.shape.width as usize,
+                self.shape.width,
+            )
+            .axis(WORD, words.max(faults));
+            let input = |binder: &Binder<'_>| TickScanTilesLaunch {
+                buffer: binder.bind(buffer, &[WORD], &[words]),
+                faults: binder.bind(&self.faults, &[WORD], &[faults]),
+                first_fault: pass.first_fault as u32,
+                offset: pass.level.offset as u32,
+                count: pass.level.count as u32,
+                channels: self.shape.channels as u32,
+                mode: self.mode,
+            };
+            match pass.step {
+                ScanStep::Blocks => TickBlockScan::launch_tiled(device, tiling, input),
+                ScanStep::Offsets => TickBlockOffsets::launch_tiled(device, tiling, input),
+            }
+        });
+        FaultFlags::new(
+            device
+                .read_range(&self.faults, 0, self.shape.fault_words())?
+                .into_iter()
+                .fold(0, |bits, word| bits | word),
+        )
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct TickScanInput {
-    buffer: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+struct TickScanTiles {
+    buffer: TileTensor<'static>,
+    faults: TileTensor<'static>,
+    first_fault: u32,
     offset: u32,
     count: u32,
     channels: u32,
@@ -91,56 +148,76 @@ struct TickBlockOffsets;
 
 #[cube]
 impl Kernel for TickBlockScan {
-    type Input = TickScanInput;
+    type Input = TickScanTiles;
 
-    fn execute(mut input: TickScanInput) {
-        let blocks = ceildiv(input.count, CUBE_DIM);
-        let channel = CUBE_POS as u32 / blocks;
-        let block = CUBE_POS as u32 % blocks;
-        let id = block * CUBE_DIM + UNIT_POS;
-        let mut value = zero();
-        if channel < input.channels && id < input.count {
-            value = load(&mut input.buffer, input.offset + channel * input.count + id);
-        }
-        let prefix = TickPrefix::scan(value, comptime!(input.mode));
-        prefix.faults.record(&input.control);
-        if channel < input.channels && id < input.count {
-            store(
-                &mut input.buffer,
-                input.offset + channel * input.count + id,
-                prefix.inclusive,
-            );
-        }
-        if channel < input.channels && UNIT_POS == 0 {
-            store(
-                &mut input.buffer,
-                input.offset + input.count * input.channels + channel * blocks + block,
-                prefix.total,
-            );
+    fn execute(mut input: TickScanTiles, space: &Partitioning) {
+        let mut buffer = Words::of(&input.buffer.tile_mut(space), WORD);
+        let mut faults = Words::of(&input.faults.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let blocks = ceildiv(input.count, members.width);
+                let channel = group.coord(LANE) as u32 / blocks;
+                let block = group.coord(LANE) as u32 % blocks;
+                let id = block * members.width + members.unit;
+                let slot = (input.offset + channel * input.count + id) * TICK_WORDS as u32;
+                let mut value = zero();
+                if channel < input.channels && id < input.count {
+                    value = buffer.amount(slot);
+                }
+                let prefix = TickPrefix::scan(value, comptime!(input.mode), &members);
+                let folded = GroupOutcome::fold(prefix.faults.bits(), 0u32, &members);
+                if members.unit == 0 {
+                    faults.set(input.first_fault + group.coord(LANE) as u32, folded.faults);
+                }
+                if channel < input.channels && id < input.count {
+                    buffer.set_amount(slot, prefix.inclusive);
+                }
+                if channel < input.channels && members.unit == 0 {
+                    buffer.set_amount(
+                        (input.offset + input.count * input.channels + channel * blocks + block)
+                            * TICK_WORDS as u32,
+                        prefix.total,
+                    );
+                }
+            }
         }
     }
 }
 
 #[cube]
 impl Kernel for TickBlockOffsets {
-    type Input = TickScanInput;
+    type Input = TickScanTiles;
 
-    fn execute(mut input: TickScanInput) {
-        let id = ABSOLUTE_POS as u32;
-        let channel = id / input.count;
-        let block = (id % input.count) / CUBE_DIM;
-        if channel < input.channels && block > 0 {
-            let preceding = input.offset
-                + input.count * input.channels
-                + channel * ceildiv(input.count, CUBE_DIM)
-                + block
-                - 1;
-            let sum = plus(
-                load(&mut input.buffer, input.offset + id),
-                load(&mut input.buffer, preceding),
-            );
-            sum.faults.record(&input.control);
-            store(&mut input.buffer, input.offset + id, sum.value);
+    fn execute(mut input: TickScanTiles, space: &Partitioning) {
+        let mut buffer = Words::of(&input.buffer.tile_mut(space), WORD);
+        let mut faults = Words::of(&input.faults.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let id = unit.origin(LANE) as u32;
+                let channel = id / input.count;
+                let block = (id % input.count) / members.width;
+                let mut bits = 0u32;
+                if channel < input.channels && block > 0 {
+                    let preceding = input.offset
+                        + input.count * input.channels
+                        + channel * ceildiv(input.count, members.width)
+                        + block
+                        - 1;
+                    let slot = (input.offset + id) * TICK_WORDS as u32;
+                    let sum = plus(
+                        buffer.amount(slot),
+                        buffer.amount(preceding * TICK_WORDS as u32),
+                    );
+                    bits = sum.faults.bits();
+                    buffer.set_amount(slot, sum.value);
+                }
+                let folded = GroupOutcome::fold(bits, 0u32, &members);
+                if members.unit == 0 {
+                    faults.set(input.first_fault + group.coord(LANE) as u32, folded.faults);
+                }
+            }
         }
     }
 }
@@ -154,24 +231,24 @@ struct TickPrefix {
 
 #[cube]
 impl TickPrefix {
-    fn scan(value: Ticks, #[comptime] mode: ScanMode) -> TickPrefix {
+    fn scan(value: Ticks, #[comptime] mode: ScanMode, members: &Members) -> TickPrefix {
         match mode {
-            ScanMode::Shared => Self::shared(value),
-            ScanMode::Plane => Self::plane(value),
+            ScanMode::Shared => Self::shared(value, members),
+            ScanMode::Plane => Self::plane(value, members),
         }
     }
 
-    fn shared(value: Ticks) -> TickPrefix {
-        let mut tree = TickTree::new(value);
-        WorkgroupTree::inclusive_scan::<TickTree>(&mut tree);
+    fn shared(value: Ticks, members: &Members) -> TickPrefix {
+        let mut tree = TickTree::new(value, members);
+        WorkgroupTree::inclusive_scan::<TickTree>(&mut tree, members);
         TickPrefix {
-            inclusive: tree.values[UNIT_POS as usize],
-            total: tree.values[CUBE_DIM as usize - 1],
+            inclusive: tree.values[members.unit as usize],
+            total: tree.values[members.width as usize - 1],
             faults: tree.faults,
         }
     }
 
-    fn plane(value: Ticks) -> TickPrefix {
+    fn plane(value: Ticks, members: &Members) -> TickPrefix {
         let mut inclusive = value;
         let mut faults = KernelFaults::none();
         let mut stride = 1u32;
@@ -184,15 +261,15 @@ impl TickPrefix {
             }
             stride *= 2;
         }
-        let plane = UNIT_POS / PLANE_DIM;
+        let plane = members.unit / PLANE_DIM;
         let mut planes = WorkgroupTree::planes::<Ticks>();
-        if UNIT_POS_PLANE == min(PLANE_DIM, CUBE_DIM - plane * PLANE_DIM) - 1 {
+        if UNIT_POS_PLANE == min(PLANE_DIM, members.width - plane * PLANE_DIM) - 1 {
             planes[plane as usize] = inclusive;
         }
         sync_cube();
         let mut preceding = zero();
         let mut total = zero();
-        for index in 0..ceildiv(CUBE_DIM, PLANE_DIM) {
+        for index in 0..ceildiv(members.width, PLANE_DIM) {
             let count = planes[index as usize];
             let sum = plus(total, count);
             total = sum.value;
@@ -214,7 +291,6 @@ impl TickPrefix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::{gpu::control::ControlBuffer, storage::flags::FaultFlags};
 
     fn check_scan(device: &Device, input: &[u64], channels: usize, mode: ScanMode) -> Result<()> {
         let count = input.len() / channels;
@@ -225,8 +301,7 @@ mod tests {
             words.copy_from_slice(&[*value as u32, (value >> 32) as u32]);
         }
         let buffer = device.tensor(&words);
-        let control = ControlBuffer::new(device);
-        plan.run(device, &buffer, control.tensor());
+        let faults = plan.run(device, &buffer)?;
         let actual = device.read(&buffer)?;
         let mut expected_faults = FaultFlags::empty();
         for (channel, values) in input.chunks(count.max(1)).enumerate() {
@@ -245,7 +320,7 @@ mod tests {
                 expected_faults.insert(FaultFlags::ARITHMETIC_OVERFLOW);
             }
         }
-        assert_eq!(control.read(device)?.fault_flags()?, expected_faults);
+        assert_eq!(faults, expected_faults);
         assert_eq!(actual[plan.words()..], [u32::MAX; 16]);
         Ok(())
     }

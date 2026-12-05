@@ -1,14 +1,36 @@
 use crate::domain::{RetailAccount, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
-use crate::simulation::system::Pipeline;
+use crate::simulation::system::{Partitioning, Pipeline};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct IndexInput {
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub spatial: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[Atomic<u32>]>,
     pub parameters: EconomyParameters,
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation) struct IndexTiles {
+    pub config: EconomyConfig,
+    pub spatial: Words,
+    pub scratch: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+}
+
+#[cube]
+impl IndexTiles {
+    pub(in crate::simulation) fn of(input: IndexInput) -> IndexTiles {
+        IndexTiles {
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            parameters: input.parameters,
+        }
+    }
 }
 
 pub(in crate::simulation) struct StoreOffsets;
@@ -19,36 +41,49 @@ pub(in crate::simulation) type MarketIndex =
 
 #[cube]
 impl GpuPass<IndexInput> for StoreOffsets {
-    type Output = IndexInput;
+    type Output = IndexTiles;
 
-    fn execute(mut input: IndexInput) -> IndexInput {
+    fn execute(input: IndexInput, space: &Partitioning) -> IndexTiles {
+        let mut input = IndexTiles::of(input);
         input.parameters.refresh(&mut input.config);
-        if input.control[LATCH_WORD].load() == 0 {
-            index_offsets(
-                &input.config,
-                &mut input.spatial,
-                &mut input.scratch,
-                &input.parameters,
-                grid_position() as u32,
-            );
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if input.control[LATCH_WORD].load() == 0 {
+                    index_offsets(
+                        &input.config,
+                        &mut input.spatial,
+                        &mut input.scratch,
+                        &input.parameters,
+                        members.item,
+                        &members,
+                    );
+                }
+            }
         }
         input
     }
 }
 
 #[cube]
-impl GpuPass<IndexInput> for StoreMembers {
+impl GpuPass<IndexTiles> for StoreMembers {
     type Output = ();
 
-    fn execute(mut input: IndexInput) {
-        if input.control[LATCH_WORD].load() == 0 {
-            index_fill(
-                &input.config,
-                &mut input.spatial,
-                &mut input.scratch,
-                &input.parameters,
-                grid_position() as u32,
-            );
+    fn execute(mut input: IndexTiles, space: &Partitioning) {
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if input.control[LATCH_WORD].load() == 0 {
+                    index_fill(
+                        &input.config,
+                        &mut input.spatial,
+                        &mut input.scratch,
+                        &input.parameters,
+                        members.item,
+                        &members,
+                    );
+                }
+            }
         }
     }
 }
@@ -147,53 +182,54 @@ impl SellerSlots {
         cell <= self.cells
     }
 
-    fn cell_start(&self, cell: u32) -> usize {
-        cell as usize
+    fn cell_start(&self, cell: u32) -> u32 {
+        cell
     }
 
-    fn ranked_seller(&self, rank: u32) -> usize {
-        (self.segments.total(SpatialSegment::Sellers) + rank) as usize
+    fn ranked_seller(&self, rank: u32) -> u32 {
+        self.segments.total(SpatialSegment::Sellers) + rank
     }
 
-    pub(in crate::simulation::economy) fn discovery_quote(&self, block: u32) -> usize {
-        (self.segments.discovery() + block) as usize
+    pub(in crate::simulation::economy) fn discovery_quote(&self, block: u32) -> u32 {
+        self.segments.discovery() + block
     }
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn index_count(
     economy: &EconomyView<'_>,
-    spatial: &mut [u32],
-    scratch: &mut [u32],
+    spatial: &mut Words,
+    scratch: &mut Words,
     parameters: &EconomyParameters,
     member: u32,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
     let segment = index_segment(config, parameters);
-    let members = spatial[segment.total()];
+    let listed = spatial.get(segment.total());
     let mut eligible = 0u32;
-    if member < members {
-        let firm = spatial[segment.member(member)];
+    if member < listed {
+        let firm = spatial.get(segment.member(member));
         eligible = u32::cast_from(discoverable(economy, parameters, firm));
     }
-    let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan));
+    let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan), members);
     if member < config.actors {
-        scratch[index_rank(config, member)] = prefix.inclusive;
+        scratch.set(index_rank(config, member), prefix.inclusive);
     }
-    let block = grid_cube() as u32;
-    if UNIT_POS == 0 && block < ceildiv(config.actors, CUBE_DIM) {
-        scratch[index_block(config, block)] = prefix.total;
+    let block = members.group;
+    if members.unit == 0 && block < ceildiv(config.actors, members.width) {
+        scratch.set(index_block(config, block), prefix.total);
     }
 }
 
 #[cube]
-fn index_rank(config: &EconomyConfig, member: u32) -> usize {
-    scratch_slot(ScratchRegion::INDEX_RANKS, config.actors, member) as usize
+fn index_rank(config: &EconomyConfig, member: u32) -> u32 {
+    scratch_slot(ScratchRegion::INDEX_RANKS, config.actors, member)
 }
 
 #[cube]
-fn index_block(config: &EconomyConfig, block: u32) -> usize {
-    scratch_slot(ScratchRegion::INDEX_BLOCKS, config.actors, block) as usize
+fn index_block(config: &EconomyConfig, block: u32) -> u32 {
+    scratch_slot(ScratchRegion::INDEX_BLOCKS, config.actors, block)
 }
 
 #[cube]
@@ -212,14 +248,19 @@ fn index_segment(config: &EconomyConfig, parameters: &EconomyParameters) -> Segm
 }
 
 #[cube]
-fn index_offset(config: &EconomyConfig, scratch: &mut [u32], members: u32) -> u32 {
+fn index_offset(
+    config: &EconomyConfig,
+    scratch: &mut Words,
+    listed: u32,
+    members: &Members,
+) -> u32 {
     let mut offset = 0u32;
-    if members > 0 {
-        let member = members - 1;
-        offset = scratch[index_rank(config, member)];
-        let block = member / CUBE_DIM;
+    if listed > 0 {
+        let member = listed - 1;
+        offset = scratch.get(index_rank(config, member));
+        let block = member / members.width;
         if block > 0 {
-            offset += scratch[index_block(config, block - 1)];
+            offset += scratch.get(index_block(config, block - 1));
         }
     }
     offset
@@ -228,38 +269,46 @@ fn index_offset(config: &EconomyConfig, scratch: &mut [u32], members: u32) -> u3
 #[cube]
 pub(in crate::simulation::economy) fn index_offsets(
     config: &EconomyConfig,
-    spatial: &mut [u32],
-    scratch: &mut [u32],
+    spatial: &mut Words,
+    scratch: &mut Words,
     parameters: &EconomyParameters,
     cell: u32,
+    members: &Members,
 ) {
     let slots = SellerSlots::new(config);
     if slots.has_cell_start(cell) {
         let segment = index_segment(config, parameters);
-        let member = spatial[segment.cell(cell)];
-        spatial[slots.cell_start(cell)] = index_offset(config, scratch, member);
+        let member = spatial.get(segment.cell(cell));
+        spatial.set(
+            slots.cell_start(cell),
+            index_offset(config, scratch, member, members),
+        );
     }
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn index_fill(
     config: &EconomyConfig,
-    spatial: &mut [u32],
-    scratch: &mut [u32],
+    spatial: &mut Words,
+    scratch: &mut Words,
     parameters: &EconomyParameters,
     member: u32,
+    members: &Members,
 ) {
     let slots = SellerSlots::new(config);
     let segment = index_segment(config, parameters);
-    let members = spatial[segment.total()];
-    if member < members {
+    let listed = spatial.get(segment.total());
+    if member < listed {
         let mut previous = 0u32;
-        if UNIT_POS > 0 {
-            previous = scratch[index_rank(config, member) - 1];
+        if members.unit > 0 {
+            previous = scratch.get(index_rank(config, member) - 1);
         }
-        if scratch[index_rank(config, member)] > previous {
-            let offset = index_offset(config, scratch, member + 1);
-            spatial[slots.ranked_seller(offset)] = spatial[segment.member(member)];
+        if scratch.get(index_rank(config, member)) > previous {
+            let offset = index_offset(config, scratch, member + 1, members);
+            spatial.set(
+                slots.ranked_seller(offset),
+                spatial.get(segment.member(member)),
+            );
         }
     }
 }
@@ -267,23 +316,27 @@ pub(in crate::simulation::economy) fn index_fill(
 #[cube]
 pub(in crate::simulation::economy) fn index_prices(
     economy: &EconomyView<'_>,
-    spatial: &mut [u32],
+    spatial: &mut Words,
     good: u32,
+    members: &Members,
 ) {
     let ledger = &economy.ledger;
     let config = ledger.config;
     let sellers = SpatialView::new(&*spatial, config);
     let count = sellers.seller_count();
-    let block = grid_cube() as u32;
+    let block = members.group;
     let mut quote = max_word();
-    let mut member = block * DISCOVERY_BLOCK + UNIT_POS;
+    let mut member = block * DISCOVERY_BLOCK + members.unit;
     while member < min((block + 1) * DISCOVERY_BLOCK, count) {
         let actor = sellers.seller(member);
         quote = min(quote, pricing::posted_price(economy, actor, good));
-        member += CUBE_DIM;
+        member += members.width;
     }
-    let minimum = parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum));
-    if UNIT_POS == 0 && block * DISCOVERY_BLOCK < count {
-        spatial[SellerSlots::new(config).discovery_quote(block)] = minimum;
+    let minimum = parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum), members);
+    if members.unit == 0 && block * DISCOVERY_BLOCK < count {
+        spatial.set(
+            SellerSlots::new(config).discovery_quote(block) as u32,
+            minimum,
+        );
     }
 }

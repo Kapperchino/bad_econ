@@ -2,7 +2,7 @@ use super::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 use spatial::Bounds;
 
-const FIELDS: usize = 10;
+const FIELDS: u32 = 10;
 pub(super) const BLOCK: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -80,7 +80,7 @@ pub(super) struct Supply {
 impl Supply {
     pub fn for_search(
         economy: &EconomyView<'_>,
-        scratch: &[u32],
+        scratch: &Words,
         parameters: &EconomyParameters,
         member: u32,
         actor: u32,
@@ -118,7 +118,7 @@ impl Supply {
         }
     }
 
-    pub(super) fn store(&self, scratch: &mut [u32], member: u32) {
+    pub(super) fn store(&self, scratch: &mut Words, member: u32) {
         let mut record = RecordViewMut::at(scratch, supply_record(member));
         record.set_number(SupplyRecord::QUOTE, self.quote);
         record.set_amount(SupplyRecord::AVAILABLE, self.available);
@@ -133,7 +133,7 @@ impl Supply {
         self.producer && !self.offered && self.quote > 0
     }
 
-    pub fn load(scratch: &[u32], member: u32) -> Self {
+    pub fn load(scratch: &Words, member: u32) -> Self {
         let record = RecordView::at(scratch, supply_record(member));
         let flags = record.number(SupplyRecord::FLAGS);
         Supply {
@@ -151,9 +151,11 @@ fn supply_record(member: u32) -> usize {
 }
 
 #[cube]
-fn reduce_minimum(value: u32, #[comptime] reduction: parallel::ScanMode) -> u32 {
+fn reduce_minimum(value: u32, #[comptime] reduction: parallel::ScanMode, members: &Members) -> u32 {
     match comptime!(reduction) {
-        parallel::ScanMode::Shared => parallel::reduce::<u32>(value, comptime!(Reduction::Minimum)),
+        parallel::ScanMode::Shared => {
+            parallel::reduce::<u32>(value, comptime!(Reduction::Minimum), members)
+        }
         parallel::ScanMode::Plane => plane_min(value),
     }
 }
@@ -207,56 +209,76 @@ impl SupplierBlockStats {
         self.maximum_quote = max(self.maximum_quote, select(offered, quote, 0));
     }
 
-    fn reduce(&mut self, config: &EconomyConfig, #[comptime] reduction: parallel::ScanMode) {
-        self.stocked_price = reduce_minimum(self.stocked_price, comptime!(reduction));
-        self.empty_price = reduce_minimum(self.empty_price, comptime!(reduction));
-        self.bounds.min_x = reduce_minimum(self.bounds.min_x, comptime!(reduction));
-        self.bounds.max_x = !reduce_minimum(!self.bounds.max_x, comptime!(reduction));
-        self.bounds.min_y = reduce_minimum(self.bounds.min_y, comptime!(reduction));
-        self.bounds.max_y = !reduce_minimum(!self.bounds.max_y, comptime!(reduction));
-        self.stocked = !reduce_minimum(!self.stocked, comptime!(reduction));
-        self.maximum_available = !reduce_minimum(!self.maximum_available, comptime!(reduction));
-        self.maximum_quote = !reduce_minimum(!self.maximum_quote, comptime!(reduction));
+    fn reduce(
+        &mut self,
+        config: &EconomyConfig,
+        #[comptime] reduction: parallel::ScanMode,
+        members: &Members,
+    ) {
+        self.stocked_price = reduce_minimum(self.stocked_price, comptime!(reduction), members);
+        self.empty_price = reduce_minimum(self.empty_price, comptime!(reduction), members);
+        self.bounds.min_x = reduce_minimum(self.bounds.min_x, comptime!(reduction), members);
+        self.bounds.max_x = !reduce_minimum(!self.bounds.max_x, comptime!(reduction), members);
+        self.bounds.min_y = reduce_minimum(self.bounds.min_y, comptime!(reduction), members);
+        self.bounds.max_y = !reduce_minimum(!self.bounds.max_y, comptime!(reduction), members);
+        self.stocked = !reduce_minimum(!self.stocked, comptime!(reduction), members);
+        self.maximum_available =
+            !reduce_minimum(!self.maximum_available, comptime!(reduction), members);
+        self.maximum_quote = !reduce_minimum(!self.maximum_quote, comptime!(reduction), members);
         if config.railway.has_routes() {
-            self.min_access = reduce_minimum(self.min_access, comptime!(reduction));
+            self.min_access = reduce_minimum(self.min_access, comptime!(reduction), members);
         }
     }
 
-    fn store(&self, scratch: &mut [u32], actors: u32, block: u32) {
-        let base = comptime!(ScratchRegion::BLOCK_STATS.column() as usize) * actors as usize
-            + block as usize * FIELDS;
-        scratch[base + comptime!(BlockField::StockedPrice as usize)] = self.stocked_price;
-        scratch[base + comptime!(BlockField::EmptyPrice as usize)] = self.empty_price;
-        scratch[base + comptime!(BlockField::MinX as usize)] = self.bounds.min_x;
-        scratch[base + comptime!(BlockField::MaxX as usize)] = self.bounds.max_x;
-        scratch[base + comptime!(BlockField::MinY as usize)] = self.bounds.min_y;
-        scratch[base + comptime!(BlockField::MaxY as usize)] = self.bounds.max_y;
-        scratch[base + comptime!(BlockField::Stocked as usize)] = self.stocked;
-        scratch[base + comptime!(BlockField::MinAccess as usize)] = self.min_access;
-        scratch[base + comptime!(BlockField::MaximumAvailable as usize)] = self.maximum_available;
-        scratch[base + comptime!(BlockField::MaximumQuote as usize)] = self.maximum_quote;
+    fn store(&self, scratch: &mut Words, actors: u32, block: u32) {
+        let base = comptime!(ScratchRegion::BLOCK_STATS.column()) * actors + block * FIELDS;
+        scratch.set(
+            base + comptime!(BlockField::StockedPrice as u32),
+            self.stocked_price,
+        );
+        scratch.set(
+            base + comptime!(BlockField::EmptyPrice as u32),
+            self.empty_price,
+        );
+        scratch.set(base + comptime!(BlockField::MinX as u32), self.bounds.min_x);
+        scratch.set(base + comptime!(BlockField::MaxX as u32), self.bounds.max_x);
+        scratch.set(base + comptime!(BlockField::MinY as u32), self.bounds.min_y);
+        scratch.set(base + comptime!(BlockField::MaxY as u32), self.bounds.max_y);
+        scratch.set(base + comptime!(BlockField::Stocked as u32), self.stocked);
+        scratch.set(
+            base + comptime!(BlockField::MinAccess as u32),
+            self.min_access,
+        );
+        scratch.set(
+            base + comptime!(BlockField::MaximumAvailable as u32),
+            self.maximum_available,
+        );
+        scratch.set(
+            base + comptime!(BlockField::MaximumQuote as u32),
+            self.maximum_quote,
+        );
     }
 }
 
 #[cube]
-impl SearchInput {
-    pub(super) fn list_input_offers(&mut self) {
-        let member = grid_position() as u32;
+impl SearchTiles {
+    pub(super) fn list_input_offers(&mut self, members: &Members) {
+        let member = members.item;
         let sellers = SpatialView::new(&self.spatial, &self.config);
         if member < sellers.seller_count() {
             let firm = sellers.seller(member);
-            let economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
+            let economy = EconomyView::new(&self.state, &self.actors, &self.config);
             Supply::new(&economy, firm, self.parameters.traded_good())
                 .store(&mut self.scratch, member);
         }
     }
 
-    pub(super) fn build_supplier_index(&mut self) {
-        let view = EconomyView::new(&mut self.state, &self.actors, &self.config);
+    pub(super) fn build_supplier_index(&mut self, members: &Members) {
+        let view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &view;
-        let spatial: &mut [u32] = &mut self.spatial;
-        let scratch: &mut [u32] = &mut self.scratch;
-        let searches: &mut [u32] = &mut self.searches;
+        let spatial = &mut self.spatial;
+        let scratch = &mut self.scratch;
+        let searches = &mut self.searches;
         let successes: &[Atomic<u32>] = &self.successes;
         let control: &[Atomic<u32>] = &self.control;
         let parameters = &self.parameters;
@@ -266,22 +288,22 @@ impl SearchInput {
         let slots = indexing::SellerSlots::new(config);
         let count = SpatialView::new(&*spatial, config).seller_count();
         if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
-            pricing::index_offer_prices(economy, spatial, parameters);
+            pricing::index_offer_prices(economy, spatial, parameters, members);
         }
-        let start = grid_cube() as u32 * (DISCOVERY_BLOCK / BLOCK);
+        let start = members.group * (DISCOVERY_BLOCK / BLOCK);
         let end = min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK));
         let width = match comptime!(reduction) {
-            parallel::ScanMode::Plane => min(PLANE_DIM, CUBE_DIM),
-            parallel::ScanMode::Shared => CUBE_DIM,
+            parallel::ScanMode::Plane => min(PLANE_DIM, members.width),
+            parallel::ScanMode::Shared => members.width,
         };
         let lane = match comptime!(reduction) {
             parallel::ScanMode::Plane => UNIT_POS_PLANE,
-            parallel::ScanMode::Shared => UNIT_POS,
+            parallel::ScanMode::Shared => members.unit,
         };
-        let step = ceildiv(CUBE_DIM, width);
+        let step = ceildiv(members.width, width);
         let mut block = start
             + match comptime!(reduction) {
-                parallel::ScanMode::Plane => PLANE_POS,
+                parallel::ScanMode::Plane => members.unit / PLANE_DIM,
                 parallel::ScanMode::Shared => 0u32,
             };
         let good = parameters.traded_good();
@@ -354,7 +376,7 @@ impl SearchInput {
                 stats.collect(&supply, x, y, access);
                 member += width;
             }
-            stats.reduce(config, comptime!(reduction));
+            stats.reduce(config, comptime!(reduction), members);
             if lane == 0 {
                 stats.store(scratch, config.actors, block);
             }
@@ -365,15 +387,17 @@ impl SearchInput {
             MarketFlag::Input(_) | MarketFlag::Household
         )) && good == good_word(Good::Bread)
         {
-            let minimum = parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum));
-            if UNIT_POS == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
+            let minimum =
+                parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum), members);
+            if members.unit == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
                 control[MINIMUM_QUOTE_WORD].fetch_min(minimum);
             }
         }
         if good == good_word(Good::Bread) {
-            let minimum = parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum));
-            if UNIT_POS == 0 && grid_cube() as u32 * DISCOVERY_BLOCK < count {
-                spatial[slots.discovery_quote(grid_cube() as u32)] = minimum;
+            let minimum =
+                parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum), members);
+            if members.unit == 0 && members.group * DISCOVERY_BLOCK < count {
+                spatial.set(slots.discovery_quote(members.group) as u32, minimum);
             }
         }
     }
@@ -382,23 +406,22 @@ impl SearchInput {
 #[derive(CubeType)]
 pub(super) struct SupplierBlock<'a> {
     config: &'a EconomyConfig,
-    words: &'a [u32],
-    base: usize,
+    words: &'a Words,
+    base: u32,
 }
 
 #[cube]
 impl<'a> SupplierBlock<'a> {
-    pub(super) fn new(words: &'a [u32], config: &'a EconomyConfig, block: u32) -> Self {
+    pub(super) fn new(words: &'a Words, config: &'a EconomyConfig, block: u32) -> Self {
         SupplierBlock::<'a> {
             config,
             words,
-            base: comptime!(ScratchRegion::BLOCK_STATS.column() as usize) * config.actors as usize
-                + block as usize * FIELDS,
+            base: comptime!(ScratchRegion::BLOCK_STATS.column()) * config.actors + block * FIELDS,
         }
     }
 
     fn field(&self, #[comptime] field: BlockField) -> u32 {
-        self.words[self.base + comptime!(field as usize)]
+        self.words.get(self.base + comptime!(field as u32))
     }
 
     fn distance(&self, buyer: &BuyerLocation) -> u32 {

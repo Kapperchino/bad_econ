@@ -1,6 +1,7 @@
 use super::{
     flags::{FaultFlags, KernelFaults},
     layout::*,
+    tiles::Words,
 };
 use crate::simulation::economy::policy::{PRICE_INDEX_BITS, PRICE_INDEX_LIMIT};
 use cubecl::prelude::*;
@@ -289,28 +290,27 @@ pub fn ceildiv(a: u32, b: u32) -> u32 {
     a / b + u32::cast_from(a % b != 0)
 }
 #[cube]
-pub fn load(values: &mut [u32], coordinate: u32) -> Ticks {
-    read_ticks(&*values, coordinate)
+pub fn load(values: &Words, coordinate: u32) -> Ticks {
+    read_ticks(values, coordinate)
 }
 
 #[cube]
-pub fn read_ticks(values: &[u32], coordinate: u32) -> Ticks {
-    read_tick_words(values, (coordinate * TICK_WORDS as u32) as usize)
+pub fn read_ticks(values: &Words, coordinate: u32) -> Ticks {
+    values.amount(coordinate * comptime!(TICK_WORDS as u32))
 }
 #[cube]
-pub fn store(values: &mut [u32], coordinate: u32, value: Ticks) {
-    write_tick_words(values, (coordinate * TICK_WORDS as u32) as usize, value);
-}
-
-#[cube]
-pub fn read_tick_words(values: &[u32], word: usize) -> Ticks {
-    ticks(values[word + LOW_WORD], values[word + HIGH_WORD])
+pub fn store(values: &mut Words, coordinate: u32, value: Ticks) {
+    values.set_amount(coordinate * comptime!(TICK_WORDS as u32), value);
 }
 
 #[cube]
-pub fn write_tick_words(values: &mut [u32], word: usize, value: Ticks) {
-    values[word + LOW_WORD] = value.extract(LOW_WORD);
-    values[word + HIGH_WORD] = value.extract(HIGH_WORD);
+pub fn read_tick_words(values: &Words, word: usize) -> Ticks {
+    values.amount(word as u32)
+}
+
+#[cube]
+pub fn write_tick_words(values: &mut Words, word: usize, value: Ticks) {
+    values.set_amount(word as u32, value);
 }
 
 #[cube]
@@ -328,22 +328,20 @@ pub fn store_tick_pair(words: &[Atomic<u32>], at: usize, #[comptime] offset: usi
 }
 
 #[cube]
-pub fn read_wide_words(values: &[u32], word: usize) -> u64 {
-    u64::cast_from(values[word]) | (u64::cast_from(values[word + 1]) << 32)
+pub fn read_wide_words(values: &Words, word: usize) -> u64 {
+    values.wide(word as u32)
 }
 
 #[cube]
-pub fn write_wide_words(values: &mut [u32], word: usize, value: u64) {
-    values[word] = value as u32;
-    values[word + 1] = (value >> 32) as u32;
+pub fn write_wide_words(values: &mut Words, word: usize, value: u64) {
+    values.set_wide(word as u32, value);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{
-        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
-    };
+    use crate::simulation::storage::tiles::{Row, RowMut};
+    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
     use crate::{
         arithmetic::DrawKey,
         ledger::TickLayout,
@@ -351,6 +349,7 @@ mod tests {
     };
     use anyhow::Result;
     use bytemuck::{Pod, Zeroable};
+    use cubecl::tile::{Dimension, TileTensor};
     use std::mem::offset_of;
 
     #[repr(C)]
@@ -394,10 +393,15 @@ mod tests {
         const WORDS: usize = size_of::<Self>() / WORD_BYTES;
     }
 
+    const CASE: Dimension = Dimension(2);
+    const CASE_WORD: Dimension = Dimension(3);
+    const RESULT_WORD: Dimension = Dimension(4);
+
     #[derive(CubeType, CubeLaunch)]
-    struct ArithmeticInput {
-        input: Box<[u32]>,
-        output: Box<[u32]>,
+    struct ArithmeticTiles {
+        cases: TileTensor<'static>,
+        output: TileTensor<'static>,
+        count: u32,
         #[cube(comptime)]
         fixed_divisor: Option<u32>,
     }
@@ -406,54 +410,44 @@ mod tests {
 
     #[cube]
     impl Kernel for ArithmeticProbe {
-        type Input = ArithmeticInput;
+        type Input = ArithmeticTiles;
 
-        fn execute(mut probe: ArithmeticInput) {
-            let input: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
+        fn execute(mut probe: ArithmeticTiles, space: &Partitioning) {
             let fixed_divisor = comptime!(probe.fixed_divisor);
-            let id = ABSOLUTE_POS;
-            if id < input.len() / ProbeInput::WORDS {
-                let base = id * ProbeInput::WORDS;
-                let a = ticks(
-                    input[base + ProbeInput::LEFT + LOW_WORD],
-                    input[base + ProbeInput::LEFT + HIGH_WORD],
-                );
-                let numerator = input[base + ProbeInput::NUMERATOR];
-                let denominator = input[base + ProbeInput::DENOMINATOR];
-                let b = ticks(
-                    input[base + ProbeInput::RIGHT + LOW_WORD],
-                    input[base + ProbeInput::RIGHT + HIGH_WORD],
-                );
-                let sum = plus(a, b);
-                let product = times(a, numerator);
-                let divisor = match comptime!(fixed_divisor) {
-                    Some(value) => TickDivisor::fixed(comptime!(value)),
-                    None => TickDivisor {
-                        value: denominator,
-                        method: DivisionMethod::Restoring,
-                    },
-                };
-                let quotient = divisor.quotient(a);
-                let scaled = divisor.ratio(a, numerator);
-                let difference = minus(a, b);
-                let target = id * ProbeOutput::WORDS;
-                output[target + ProbeOutput::SUM + LOW_WORD] = sum.value.extract(LOW_WORD);
-                output[target + ProbeOutput::SUM + HIGH_WORD] = sum.value.extract(HIGH_WORD);
-                output[target + ProbeOutput::SUM_FAULTS] = sum.faults.bits();
-                output[target + ProbeOutput::PRODUCT + LOW_WORD] = product.value.extract(LOW_WORD);
-                output[target + ProbeOutput::PRODUCT + HIGH_WORD] =
-                    product.value.extract(HIGH_WORD);
-                output[target + ProbeOutput::PRODUCT_FAULTS] = product.faults.bits();
-                output[target + ProbeOutput::QUOTIENT + LOW_WORD] = quotient.extract(LOW_WORD);
-                output[target + ProbeOutput::QUOTIENT + HIGH_WORD] = quotient.extract(HIGH_WORD);
-                output[target + ProbeOutput::RATIO + LOW_WORD] = scaled.value.extract(LOW_WORD);
-                output[target + ProbeOutput::RATIO + HIGH_WORD] = scaled.value.extract(HIGH_WORD);
-                output[target + ProbeOutput::RATIO_FAULTS] = scaled.faults.bits();
-                output[target + ProbeOutput::FRACTION] = fraction_index(a, b);
-                output[target + ProbeOutput::DIFFERENCE + LOW_WORD] = difference.extract(LOW_WORD);
-                output[target + ProbeOutput::DIFFERENCE + HIGH_WORD] =
-                    difference.extract(HIGH_WORD);
+            let cases = probe.cases.tile(space);
+            let output = probe.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(CASE) as u32) < probe.count {
+                        let case = Row::of(&cases.at(&unit), CASE_WORD);
+                        let a = case.amount(ProbeInput::LEFT);
+                        let numerator = case.number(ProbeInput::NUMERATOR);
+                        let denominator = case.number(ProbeInput::DENOMINATOR);
+                        let b = case.amount(ProbeInput::RIGHT);
+                        let sum = plus(a, b);
+                        let product = times(a, numerator);
+                        let divisor = match comptime!(fixed_divisor) {
+                            Some(value) => TickDivisor::fixed(comptime!(value)),
+                            None => TickDivisor {
+                                value: denominator,
+                                method: DivisionMethod::Restoring,
+                            },
+                        };
+                        let quotient = divisor.quotient(a);
+                        let scaled = divisor.ratio(a, numerator);
+                        let difference = minus(a, b);
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_amount(ProbeOutput::SUM, sum.value);
+                        result.set_number(ProbeOutput::SUM_FAULTS, sum.faults.bits());
+                        result.set_amount(ProbeOutput::PRODUCT, product.value);
+                        result.set_number(ProbeOutput::PRODUCT_FAULTS, product.faults.bits());
+                        result.set_amount(ProbeOutput::QUOTIENT, quotient);
+                        result.set_amount(ProbeOutput::RATIO, scaled.value);
+                        result.set_number(ProbeOutput::RATIO_FAULTS, scaled.faults.bits());
+                        result.set_number(ProbeOutput::FRACTION, fraction_index(a, b));
+                        result.set_amount(ProbeOutput::DIFFERENCE, difference);
+                    }
+                }
             }
         }
     }
@@ -515,12 +509,23 @@ mod tests {
             .collect::<Vec<_>>();
         let input = device.tensor(bytemuck::cast_slice(&cases));
         let output = device.empty(cases.len() * ProbeOutput::WORDS);
-        ArithmeticProbe::launch(
-            &device,
-            LaunchShape::new(device.count(cases.len()), CubeDim::new_1d(TEST_WORKGROUP)),
-            ArithmeticInputLaunch {
-                input: input.buffer_arg(),
-                output: output.buffer_arg(),
+        ArithmeticProbe::launch_tiled(
+            device,
+            Tiling::over(CASE, cases.len(), TEST_WORKGROUP)
+                .axis(CASE_WORD, ProbeInput::WORDS)
+                .axis(RESULT_WORD, ProbeOutput::WORDS),
+            |binder| ArithmeticTilesLaunch {
+                cases: binder.bind(
+                    &input,
+                    &[CASE, CASE_WORD],
+                    &[cases.len(), ProbeInput::WORDS],
+                ),
+                output: binder.bind(
+                    &output,
+                    &[CASE, RESULT_WORD],
+                    &[cases.len(), ProbeOutput::WORDS],
+                ),
+                count: cases.len() as u32,
                 fixed_divisor,
             },
         );
@@ -635,12 +640,23 @@ mod tests {
             let device = crate::simulation::tests::device(workgroup)?;
             let input = device.tensor(bytemuck::cast_slice(&cases));
             let output = device.empty(cases.len() * TICK_WORDS);
-            DivisionProbe::launch(
+            DivisionProbe::launch_tiled(
                 &device,
-                LaunchShape::new(device.count(cases.len()), CubeDim::new_1d(workgroup)),
-                ProbeBuffersLaunch {
-                    input: input.into_buffer_arg(),
-                    output: output.buffer_arg(),
+                Tiling::over(CASE, cases.len(), workgroup)
+                    .axis(CASE_WORD, ProbeInput::WORDS)
+                    .axis(RESULT_WORD, TICK_WORDS),
+                |binder| DivisionTilesLaunch {
+                    cases: binder.bind(
+                        &input,
+                        &[CASE, CASE_WORD],
+                        &[cases.len(), ProbeInput::WORDS],
+                    ),
+                    quotients: binder.bind(
+                        &output,
+                        &[CASE, RESULT_WORD],
+                        &[cases.len(), TICK_WORDS],
+                    ),
+                    count: cases.len() as u32,
                 },
             );
             let actual = device.read(&output)?;
@@ -658,25 +674,33 @@ mod tests {
         Ok(())
     }
 
+    #[derive(CubeType, CubeLaunch)]
+    struct DivisionTiles {
+        cases: TileTensor<'static>,
+        quotients: TileTensor<'static>,
+        count: u32,
+    }
+
     struct DivisionProbe;
 
     #[cube]
     impl Kernel for DivisionProbe {
-        type Input = ProbeBuffers;
+        type Input = DivisionTiles;
 
-        fn execute(mut probe: ProbeBuffers) {
-            let input: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let id = ABSOLUTE_POS;
-            if id < input.len() / ProbeInput::WORDS {
-                let base = id * ProbeInput::WORDS;
-                let numerator = ticks(
-                    input[base + ProbeInput::LEFT + LOW_WORD],
-                    input[base + ProbeInput::LEFT + HIGH_WORD],
-                );
-                let quotient = divide(numerator, input[base + ProbeInput::DENOMINATOR]);
-                output[id * TICK_WORDS + LOW_WORD] = quotient.extract(LOW_WORD);
-                output[id * TICK_WORDS + HIGH_WORD] = quotient.extract(HIGH_WORD);
+        fn execute(mut probe: DivisionTiles, space: &Partitioning) {
+            let cases = probe.cases.tile(space);
+            let quotients = probe.quotients.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(CASE) as u32) < probe.count {
+                        let case = Row::of(&cases.at(&unit), CASE_WORD);
+                        let quotient = divide(
+                            case.amount(ProbeInput::LEFT),
+                            case.number(ProbeInput::DENOMINATOR),
+                        );
+                        RowMut::of(quotients.at(&unit)).set_amount(0usize, quotient);
+                    }
+                }
             }
         }
     }

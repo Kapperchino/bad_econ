@@ -1,10 +1,26 @@
 use super::*;
-use crate::simulation::system::LaunchShape;
+use crate::simulation::system::{Partitioning, Tiling};
 
 #[derive(CubeType, CubeLaunch)]
 struct SelectSupplierStrideInput {
     lengths: Box<[u32]>,
     strides: Box<[u32]>,
+}
+
+#[derive(CubeType)]
+struct SelectSupplierStrideTiles {
+    lengths: Words,
+    strides: Words,
+}
+
+#[cube]
+impl SelectSupplierStrideTiles {
+    fn of(input: SelectSupplierStrideInput) -> SelectSupplierStrideTiles {
+        SelectSupplierStrideTiles {
+            lengths: Words::buffer(&input.lengths),
+            strides: Words::buffer(&input.strides),
+        }
+    }
 }
 
 struct SelectSupplierStride;
@@ -13,10 +29,18 @@ struct SelectSupplierStride;
 impl Kernel for SelectSupplierStride {
     type Input = SelectSupplierStrideInput;
 
-    fn execute(mut input: SelectSupplierStrideInput) {
-        let length = input.lengths[CUBE_POS];
-        let offset = UNIT_POS % max(length / 2, 1);
-        input.strides[ABSOLUTE_POS] = coprime_stride(length, offset);
+    fn execute(input: SelectSupplierStrideInput, space: &Partitioning) {
+        let mut input = SelectSupplierStrideTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let length = input.lengths.get(members.group);
+                let offset = members.unit % max(length / 2, 1);
+                input
+                    .strides
+                    .set(members.item, coprime_stride(length, offset));
+            }
+        }
     }
 }
 
@@ -28,14 +52,12 @@ fn supplier_strides_match_the_first_coprime_candidate_on_gpu() -> Result<()> {
         .chain([1024, 104_729, 1_000_000, 16_777_216, 1_000_000_000])
         .collect::<Vec<u32>>();
     let strides = device.empty(lengths.len() * workgroup as usize);
-    SelectSupplierStride::launch(
+    let length_buffer = device.tensor(&lengths);
+    SelectSupplierStride::launch_tiled(
         &device,
-        LaunchShape::new(
-            CubeCount::Static(lengths.len() as u32, 1, 1),
-            CubeDim::new_1d(workgroup),
-        ),
-        SelectSupplierStrideInputLaunch {
-            lengths: device.tensor(&lengths).into_buffer_arg(),
+        Tiling::whole(ITEMS, lengths.len() * workgroup as usize, workgroup),
+        |_| SelectSupplierStrideInputLaunch {
+            lengths: length_buffer.buffer_arg(),
             strides: strides.buffer_arg(),
         },
     );
@@ -470,18 +492,20 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
     let search = |groups, scan| -> Result<Vec<u32>> {
         device.write(&simulation.market.work.proposals, &empty);
         device.clear(&simulation.market.searches.successes);
-        MarketSearch::launch(
+        MarketSearch::launch_tiled(
             device,
-            LaunchShape::new(CubeCount::Static(groups, 1, 1), CubeDim::new_1d(32)),
-            simulation.search_input(
-                simulation.economy.config.commercial_launch(),
-                EconomyParameters {
-                    scan,
-                    ..probe.parameters
-                },
-                StatusReset::Full,
-                SearchStage::Search.program(&simulation.economy.config),
-            ),
+            Tiling::whole(ITEMS, (buyers + groups as usize) * 32, 32),
+            |_| {
+                simulation.search_input(
+                    simulation.economy.config.commercial_launch(),
+                    EconomyParameters {
+                        scan,
+                        ..probe.parameters
+                    },
+                    StatusReset::Full,
+                    SearchStage::Search.program(&simulation.economy.config),
+                )
+            },
         );
         device.read_range(
             &simulation.market.work.proposals,
@@ -566,11 +590,36 @@ fn regional_wholesale_search_finds_unsampled_stock_at_delivered_prices_on_gpu() 
 struct WholesaleSourcesInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     quotes: Box<[u32]>,
     budget: u32,
     #[cube(comptime)]
     search: wholesale::RegionSearch,
+}
+
+#[derive(CubeType)]
+struct WholesaleSourcesTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    quotes: Words,
+    budget: u32,
+    #[cube(comptime)]
+    search: wholesale::RegionSearch,
+}
+
+#[cube]
+impl WholesaleSourcesTiles {
+    fn of(input: WholesaleSourcesInput) -> WholesaleSourcesTiles {
+        WholesaleSourcesTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            quotes: Words::buffer(&input.quotes),
+            budget: input.budget,
+            search: comptime!(input.search),
+        }
+    }
 }
 
 struct WholesaleSources;
@@ -579,24 +628,33 @@ struct WholesaleSources;
 impl Kernel for WholesaleSources {
     type Input = WholesaleSourcesInput;
 
-    fn execute(mut input: WholesaleSourcesInput) {
-        let slot = match comptime!(input.search) {
-            wholesale::RegionSearch::Buyer => ABSOLUTE_POS,
-            wholesale::RegionSearch::Workgroup => CUBE_POS,
-        };
-        if slot < input.quotes.len() / 2 {
-            let economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-            let quote = wholesale::source(
-                &economy,
-                input.config.first_firm + slot as u32,
-                Good::Steel as u32,
-                ticks(input.budget, 0),
-                comptime!(input.search),
-                comptime!(ScanMode::Shared),
-            );
-            if comptime!(matches!(input.search, wholesale::RegionSearch::Buyer)) || UNIT_POS == 0 {
-                input.quotes[2 * slot] = quote.seller;
-                input.quotes[2 * slot + 1] = quote.delivered;
+    fn execute(input: WholesaleSourcesInput, space: &Partitioning) {
+        let mut input = WholesaleSourcesTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let slot = match comptime!(input.search) {
+                    wholesale::RegionSearch::Buyer => members.item,
+                    wholesale::RegionSearch::Workgroup => members.group,
+                };
+                if slot < input.quotes.len() / 2 {
+                    let economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                    let quote = wholesale::source(
+                        &economy,
+                        input.config.first_firm + slot as u32,
+                        Good::Steel as u32,
+                        ticks(input.budget, 0),
+                        comptime!(input.search),
+                        comptime!(ScanMode::Shared),
+                        &members,
+                    );
+                    if comptime!(matches!(input.search, wholesale::RegionSearch::Buyer))
+                        || members.unit == 0
+                    {
+                        input.quotes.set(2 * slot, quote.seller);
+                        input.quotes.set(2 * slot + 1, quote.delivered);
+                    }
+                }
             }
         }
     }
@@ -685,24 +743,24 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
                 })
                 .collect::<Vec<_>>();
             assert!(expected.iter().any(|quote| quote[0] != NO_ACTOR));
-            let groups = match search {
-                wholesale::RegionSearch::Buyer => device.count(expected.len()),
-                wholesale::RegionSearch::Workgroup => {
-                    CubeCount::Static(expected.len() as u32, 1, 1)
+            let tiling = match search {
+                wholesale::RegionSearch::Buyer => {
+                    Tiling::whole(ITEMS, expected.len(), device.workgroup)
                 }
+                wholesale::RegionSearch::Workgroup => Tiling::whole(
+                    ITEMS,
+                    expected.len() * device.workgroup as usize,
+                    device.workgroup,
+                ),
             };
-            WholesaleSources::launch(
-                &device,
-                LaunchShape::new(groups, CubeDim::new_1d(device.workgroup)),
-                WholesaleSourcesInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: simulation.economy.config.launch(),
-                    quotes: quotes.buffer_arg(),
-                    budget,
-                    search,
-                },
-            );
+            WholesaleSources::launch_tiled(&device, tiling, |_| WholesaleSourcesInputLaunch {
+                state: simulation.economy.state.buffer_arg(),
+                actors: simulation.economy.actors.buffer_arg(),
+                config: simulation.economy.config.launch(),
+                quotes: quotes.buffer_arg(),
+                budget,
+                search,
+            });
             assert_eq!(
                 device.read(&quotes)?,
                 bytemuck::cast_slice::<[u32; 2], u32>(&expected),

@@ -4,7 +4,7 @@ use crate::simulation::gpu::random::mix;
 const EPOCH_DAYS: u32 = 30;
 
 #[cube]
-pub(super) fn weight(searches: &[u32], actors: u32, buyer: u32) -> u32 {
+pub(super) fn weight(searches: &Words, actors: u32, buyer: u32) -> u32 {
     let wanted = BuyerDemand::load(searches, actors, buyer).wanted;
     select(
         wanted.extract(HIGH_WORD) > 0,
@@ -62,7 +62,7 @@ impl Sample {
 }
 
 #[cube]
-pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, demand: u32) {
+pub(super) fn record(input: &SearchTiles, broker: u32, buyer: u32, zone: u32, demand: u32) {
     let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
     let at = CustomerZones::of(broker_row(&input.config, broker))
         .zone(zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
@@ -96,7 +96,7 @@ pub(super) fn record(input: &SearchInput, broker: u32, buyer: u32, zone: u32, de
 }
 
 #[cube]
-pub(super) fn merge(config: &EconomyConfig, searches: &[u32], broker: u32, good: u32, day: u32) {
+pub(super) fn merge(config: &EconomyConfig, searches: &Words, broker: u32, good: u32, day: u32) {
     let zones = CustomerZones::of(broker_row(config, broker));
     let salt = salt(broker, good, config.checkout_seed, day);
     for zone in 0..comptime!(CUSTOMER_ZONES) {
@@ -107,7 +107,7 @@ pub(super) fn merge(config: &EconomyConfig, searches: &[u32], broker: u32, good:
 #[cube]
 pub(super) fn merge_zone(
     config: &EconomyConfig,
-    searches: &[u32],
+    searches: &Words,
     broker: u32,
     good: u32,
     day: u32,
@@ -123,7 +123,7 @@ pub(super) fn merge_zone(
 }
 
 #[cube]
-fn merge_shards(config: &EconomyConfig, searches: &[u32], at: usize, salt: u32) {
+fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) {
     let customers = &config.commercial().brokers;
     let mut total = 0u64;
     let mut best = Sample::empty();
@@ -161,29 +161,64 @@ mod tests {
         day: u32,
     }
 
+    #[derive(CubeType)]
+    struct SamplePairsTiles {
+        results: Words,
+        seed: u32,
+        good: u32,
+        day: u32,
+    }
+
+    #[cube]
+    impl SamplePairsTiles {
+        fn of(input: SamplePairsInput) -> SamplePairsTiles {
+            SamplePairsTiles {
+                results: Words::buffer(&input.results),
+                seed: input.seed,
+                good: input.good,
+                day: input.day,
+            }
+        }
+    }
+
     struct SamplePairs;
 
     #[cube]
     impl Kernel for SamplePairs {
         type Input = SamplePairsInput;
 
-        fn execute(mut input: SamplePairsInput) {
-            let id = grid_position() as u32;
-            let at = id as usize * 4;
-            if at < input.results.len() {
-                let salt = salt(id % 17, input.good, input.seed, input.day);
-                let weight = select(id % 3 == 0, u32::MAX, id + 1);
-                let left = Sample::new(id, weight, salt);
-                let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
-                let tie = Sample {
-                    buyer: right.buyer,
-                    log: left.log,
-                    weight: left.weight,
-                };
-                input.results[at] = left.log;
-                input.results[at + 1] = select(left.precedes(&right), left.buyer, right.buyer);
-                input.results[at + 2] = select(right.precedes(&left), right.buyer, left.buyer);
-                input.results[at + 3] = u32::cast_from(left.precedes(&tie) && !tie.precedes(&left));
+        fn execute(input: SamplePairsInput, space: &Partitioning) {
+            let mut input = SamplePairsTiles::of(input);
+            for group in space {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    let id = members.item;
+                    let at = id * 4;
+                    if at < input.results.len() {
+                        let salt = salt(id % 17, input.good, input.seed, input.day);
+                        let weight = select(id % 3 == 0, u32::MAX, id + 1);
+                        let left = Sample::new(id, weight, salt);
+                        let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
+                        let tie = Sample {
+                            buyer: right.buyer,
+                            log: left.log,
+                            weight: left.weight,
+                        };
+                        input.results.set(at, left.log);
+                        input.results.set(
+                            at + 1,
+                            select(left.precedes(&right), left.buyer, right.buyer),
+                        );
+                        input.results.set(
+                            at + 2,
+                            select(right.precedes(&left), right.buyer, left.buyer),
+                        );
+                        input.results.set(
+                            at + 3,
+                            u32::cast_from(left.precedes(&tie) && !tie.precedes(&left)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -195,16 +230,14 @@ mod tests {
         day: u32,
     ) -> anyhow::Result<Vec<u32>> {
         let output = device.empty(4096 * 4);
-        SamplePairs::launch_elements(
-            &device,
-            4096,
+        SamplePairs::launch_tiled(device, Tiling::whole(ITEMS, 4096, device.workgroup), |_| {
             SamplePairsInputLaunch {
                 results: output.buffer_arg(),
                 seed,
                 good,
                 day,
-            },
-        );
+            }
+        });
         device.read(&output)
     }
 

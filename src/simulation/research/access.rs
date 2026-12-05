@@ -1,12 +1,19 @@
-use super::{kernels::ResearchInput, layout::*};
+use super::{
+    kernels::{ResearchInput, WORD},
+    layout::*,
+};
 use crate::{
-    domain::{Field, Good},
-    simulation::storage::{
-        flags::{FaultFlags, KernelFaults},
-        layout::TICK_WORDS,
-        rows::RowIndex,
-        state::{ActorBalances, ReadLedger, ReadLedgerExpand},
-        words::*,
+    domain::{Field, Good, GoodAccount},
+    simulation::{
+        storage::{
+            flags::{FaultFlags, KernelFaults},
+            layout::TICK_WORDS,
+            rows::RowIndex,
+            state::good_column,
+            tiles::Words,
+            words::*,
+        },
+        system::Partitioning,
     },
 };
 
@@ -37,31 +44,103 @@ impl ShardRange {
 }
 use cubecl::prelude::*;
 
+#[derive(CubeType, Clone)]
+pub(super) struct ActorWords {
+    words: Words,
+    stride: u32,
+}
+
+#[cube]
+impl ActorWords {
+    pub fn new(words: Words, stride: u32) -> ActorWords {
+        ActorWords { words, stride }
+    }
+
+    fn word(&self, field: u32, actor: u32) -> u32 {
+        (field * self.stride + actor) * comptime!(TICK_WORDS as u32)
+    }
+
+    pub fn value_at(&self, field: u32, actor: u32) -> Ticks {
+        self.words.amount(self.word(field, actor))
+    }
+
+    pub fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
+        self.value_at(comptime!(field as u32), actor)
+    }
+
+    pub fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
+        self.value_at(good_column(account, good), actor)
+    }
+
+    pub fn set_at(&mut self, field: u32, actor: u32, value: Ticks) {
+        let word = self.word(field, actor);
+        self.words.set_amount(word, value);
+    }
+
+    pub fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
+        self.set_at(comptime!(field as u32), actor, value);
+    }
+
+    pub fn set_number(&mut self, #[comptime] field: Field, actor: u32, value: u32) {
+        self.set(field, actor, ticks(value, 0));
+    }
+
+    pub fn set_good(
+        &mut self,
+        #[comptime] account: GoodAccount,
+        good: u32,
+        actor: u32,
+        value: Ticks,
+    ) {
+        self.set_at(good_column(account, good), actor, value);
+    }
+
+    pub fn increase(
+        &mut self,
+        control: &[Atomic<u32>],
+        #[comptime] field: Field,
+        actor: u32,
+        amount: Ticks,
+    ) {
+        let total = plus(self.value(field, actor), amount).record(control);
+        self.set(field, actor, total);
+    }
+}
+
 #[derive(CubeType)]
 pub(super) struct ResearchView<'a> {
-    pub main: ActorBalances<'a>,
-    pub state: ResearchState<'a>,
+    pub main: ActorWords,
+    pub state: ResearchState,
     pub parameters: &'a ResearchParameters,
-    pub records: ResearchRecords<'a>,
-    pub table: &'a [u32],
-    pub samples: &'a [f32],
-    pub output: &'a mut [u32],
+    pub records: ResearchRecords,
+    pub table: Words,
+    pub samples: Words,
+    pub output: Words,
+    pub shards: u32,
     pub control: &'a [Atomic<u32>],
 }
 
 #[cube]
 impl<'a> ResearchView<'a> {
-    pub fn new(input: &'a mut ResearchInput) -> Self {
+    pub fn new(input: &'a mut ResearchInput, space: &Partitioning) -> Self {
         ResearchView::<'a> {
-            main: ActorBalances::new(&mut input.main, input.config.parameters.state_stride),
-            state: ResearchState::new(&mut input.state),
+            main: ActorWords::new(
+                Words::of(&input.main.tile_mut(space), WORD),
+                input.config.parameters.state_stride,
+            ),
+            state: ResearchState::new(Words::of(&input.state.tile_mut(space), WORD)),
             parameters: &input.config.parameters,
-            records: ResearchRecords::new(&input.config.records),
-            table: &input.table,
-            samples: &input.samples,
-            output: &mut input.output,
+            records: ResearchRecords::new(Words::of(&input.config.records.tile(space), WORD)),
+            table: Words::of(&input.table.tile(space), WORD),
+            samples: Words::of(&input.samples.tile(space), WORD),
+            output: Words::of(&input.output.tile_mut(space), WORD),
+            shards: input.shards,
             control: &input.control,
         }
+    }
+
+    pub fn sample(&self, id: usize) -> f32 {
+        f32::reinterpret(self.samples.get(id as u32))
     }
 
     pub fn cap_plan(&mut self, firm: u32, capacity: Ticks) {
@@ -169,55 +248,57 @@ impl ResearchParameters {
     }
 }
 
-#[derive(CubeType)]
-pub(super) struct ResearchRecords<'a> {
-    words: &'a [u32],
+#[derive(CubeType, Clone)]
+pub(super) struct ResearchRecords {
+    words: Words,
 }
 
 #[cube]
-impl<'a> ResearchRecords<'a> {
-    pub fn new(words: &'a [u32]) -> Self {
-        ResearchRecords::<'a> { words }
+impl ResearchRecords {
+    pub fn new(words: Words) -> Self {
+        ResearchRecords { words }
     }
 
     pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
-        row.number(self.words, field)
+        self.words.get(row.field(field, 1usize) as u32)
     }
 
     pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
-        row.amount(self.words, field)
+        self.words.amount(row.field(field, TICK_WORDS) as u32)
     }
 
     pub fn project_input(&self, project: &RowIndex, good: usize) -> u32 {
-        self.words[project.field(ProjectLayout::INPUTS, Good::COUNT) + good]
+        self.words
+            .get((project.field(ProjectLayout::INPUTS, Good::COUNT) + good) as u32)
     }
 }
 
-#[derive(CubeType)]
-pub(super) struct ResearchState<'a> {
-    words: &'a mut [u32],
+#[derive(CubeType, Clone)]
+pub(super) struct ResearchState {
+    words: Words,
 }
 
 #[cube]
-impl<'a> ResearchState<'a> {
-    pub fn new(words: &'a mut [u32]) -> Self {
-        ResearchState::<'a> { words }
+impl ResearchState {
+    pub fn new(words: Words) -> Self {
+        ResearchState { words }
     }
 
     pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
-        row.number(&*self.words, field)
+        self.words.get(row.field(field, 1usize) as u32)
     }
 
     pub fn set_number(&mut self, row: &RowIndex, #[comptime] field: usize, value: u32) {
-        row.set_number(&mut self.words, field, value);
+        self.words.set(row.field(field, 1usize) as u32, value);
     }
 
     pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
-        row.amount(&*self.words, field)
+        self.words.amount(row.field(field, TICK_WORDS) as u32)
     }
 
     pub fn set_amount(&mut self, row: &RowIndex, #[comptime] field: usize, value: Ticks) {
-        row.set_amount(&mut self.words, field, value);
+        self.words
+            .set_amount(row.field(field, TICK_WORDS) as u32, value);
     }
 
     pub fn increase(
@@ -231,15 +312,18 @@ impl<'a> ResearchState<'a> {
         self.set_amount(row, field, sum);
     }
 
+    fn consumed_word(&self, lab: &RowIndex, good: usize) -> u32 {
+        (lab.field(LabState::CONSUMED, Good::COUNT * TICK_WORDS) + good * TICK_WORDS) as u32
+    }
+
     pub fn lab_consumed(&self, lab: &RowIndex, good: usize) -> Ticks {
-        let word = lab.field(LabState::CONSUMED, Good::COUNT * TICK_WORDS) + good * TICK_WORDS;
-        read_tick_words(&*self.words, word)
+        self.words.amount(self.consumed_word(lab, good))
     }
 
     pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &[Atomic<u32>]) {
-        let word = lab.field(LabState::CONSUMED, Good::COUNT * TICK_WORDS) + good * TICK_WORDS;
-        let sum = plus(read_tick_words(&*self.words, word), used).record(control);
-        write_tick_words(&mut self.words, word, sum);
+        let word = self.consumed_word(lab, good);
+        let sum = plus(self.words.amount(word), used).record(control);
+        self.words.set_amount(word, sum);
     }
 
     pub fn lab_access(&self, lab: &RowIndex) -> u32 {

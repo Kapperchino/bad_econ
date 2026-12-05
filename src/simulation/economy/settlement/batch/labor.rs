@@ -1,7 +1,7 @@
 use super::*;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::state::good_column;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
 #[derive(CubeType)]
 struct UniformBalance {
@@ -163,7 +163,7 @@ pub(in crate::simulation) enum LaborExecution {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct LaborInput {
     pub state: Box<[u32]>,
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub proposals: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[Atomic<u32>]>,
@@ -172,39 +172,76 @@ pub(in crate::simulation) struct LaborInput {
     pub execution: LaborExecution,
 }
 
+#[derive(CubeType)]
+pub(in crate::simulation) struct LaborTiles {
+    pub state: Words,
+    pub config: EconomyConfig,
+    pub proposals: Words,
+    pub scratch: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+    #[cube(comptime)]
+    pub execution: LaborExecution,
+}
+
+#[cube]
+impl LaborTiles {
+    pub(in crate::simulation) fn of(input: LaborInput) -> LaborTiles {
+        LaborTiles {
+            state: Words::buffer(&input.state),
+            config: EconomyConfig::of(input.config),
+            proposals: Words::buffer(&input.proposals),
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            parameters: input.parameters,
+            execution: comptime!(input.execution),
+        }
+    }
+}
+
 pub(in crate::simulation) struct LaborSettlement;
 
 #[cube]
 impl Kernel for LaborSettlement {
     type Input = LaborInput;
 
-    fn execute(mut input: LaborInput) {
+    fn execute(input: LaborInput, space: &Partitioning) {
+        let mut input = LaborTiles::of(input);
         input.parameters.refresh(&mut input.config);
-        let mut ledger = Ledger::new(&mut input.state, &input.config);
-        settle_labor(
-            &mut ledger,
-            &mut input.proposals,
-            &mut input.scratch,
-            &input.control,
-            &input.parameters,
-            comptime!(input.execution),
-        );
+        let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
+        for group in active_walk(space, active) {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut ledger = Ledger::new(&input.state, &input.config);
+                settle_labor(
+                    &mut ledger,
+                    &mut input.proposals,
+                    &mut input.scratch,
+                    &input.control,
+                    &input.parameters,
+                    comptime!(input.execution),
+                    &members,
+                );
+            }
+            sync_cube();
+        }
     }
 }
 
 #[cube]
 fn settle_labor(
     ledger: &mut Ledger<'_>,
-    proposals: &mut [u32],
-    scratch: &mut [u32],
+    proposals: &mut Words,
+    scratch: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     #[comptime] execution: LaborExecution,
+    members: &Members,
 ) {
     let config = ledger.config;
     let jobs = orders::job_count(control, RANGE_SLOTS_WORD);
-    let mut job = CUBE_POS as u32;
-    while job < jobs {
+    let job = members.group;
+    if job < jobs {
         let count = parameters.count;
         let range = JobRange::load(&*scratch, count, parameters.sort_source, job);
         let start = range.start;
@@ -225,11 +262,11 @@ fn settle_labor(
                 || capacity.overflow <= capacity.available
                 || accepted < capacity.available)
         {
-            let index = cursor + UNIT_POS;
+            let index = cursor + members.unit;
             let mut actor = 0u32;
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
             if index < end {
-                actor = scratch[SortedOrders::of(parameters).buyer(index)];
+                actor = scratch.get(SortedOrders::of(parameters).buyer(index) as u32);
                 prior.replace(KernelEventStatus::load(
                     scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
@@ -239,15 +276,18 @@ fn settle_labor(
                 + ProposalLayout::QUANTITY_HIGH;
             let mut shifts = 1u32;
             if comptime!(config.cohorts == Feature::Enabled) && index < end {
-                shifts = max(proposals[word], 1);
+                shifts = max(proposals.get(word as u32), 1);
             }
             let eligible = select(prior.contains(comptime!(EventStatus::Accepted)), shifts, 0);
-            let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan));
+            let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan), members);
             if index < end {
                 let before = accepted + prefix.inclusive - eligible;
                 let decision = capacity.decision(prior, before);
                 if comptime!(config.cohorts == Feature::Enabled) {
-                    proposals[word] = min(eligible, max(capacity.limit(), before) - before);
+                    proposals.set(
+                        word as u32,
+                        min(eligible, max(capacity.limit(), before) - before),
+                    );
                 }
                 faulted |= u32::cast_from(decision.overflow);
                 decision
@@ -256,23 +296,24 @@ fn settle_labor(
             }
             accepted = min(accepted + prefix.total, capacity.limit());
             sync_cube();
-            cursor += CUBE_DIM;
+            cursor += members.width;
         }
-        let faults = parallel::scan_prefix(faulted, comptime!(parameters.scan));
-        if UNIT_POS == 0 && faults.total > 0 {
+        let faults = parallel::scan_prefix(faulted, comptime!(parameters.scan), members);
+        if members.unit == 0 && faults.total > 0 {
             KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             if comptime!(execution == LaborExecution::Deferred) {
-                scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] =
-                    min(cursor, end);
+                scratch.set(
+                    scratch_slot(ScratchRegion::FILL_CURSORS, count, peer),
+                    min(cursor, end),
+                );
             }
             balances.faults.record(control);
             balances.store(ledger, peer, accepted);
             range.complete(control);
         }
         sync_cube();
-        job += CUBE_COUNT as u32;
     }
 }
 
@@ -280,7 +321,7 @@ fn settle_labor(
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
-    use crate::simulation::system::LaunchShape;
+    use crate::simulation::system::Tiling;
     use crate::simulation::{MarketExecution, Simulation, encode};
     use anyhow::Result;
 
@@ -437,10 +478,10 @@ mod tests {
                 let mut original =
                     expected.parameters(Phase::Commitment, Market::Labor, 0, count)?;
                 original.sort_count = case.length as u32;
-                EconomySystem::launch(
+                EconomySystem::launch_tiled(
                     &device,
-                    LaunchShape::new(device.count(case.length), CubeDim::new_1d(workgroup)),
-                    EconomyInputLaunch {
+                    Tiling::whole(ITEMS, case.length, workgroup),
+                    |_| EconomyInputLaunch {
                         state: expected.economy.state.buffer_arg(),
                         actors: expected.economy.actors.buffer_arg(),
                         config: expected.economy.config.launch(),
@@ -455,10 +496,14 @@ mod tests {
                 let mut parameters =
                     actual.parameters(Phase::Commitment, Market::Labor, 0, count)?;
                 parameters.scan = mode;
-                LaborSettlement::launch(
+                LaborSettlement::launch_tiled(
                     &device,
-                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                    LaborInputLaunch {
+                    Tiling::whole(
+                        ITEMS,
+                        control[RANGE_SLOTS_WORD] as usize * workgroup as usize,
+                        workgroup,
+                    ),
+                    |_| LaborInputLaunch {
                         proposals: actual.market.work.proposals.buffer_arg(),
                         state: actual.economy.state.buffer_arg(),
                         config: actual.economy.config.launch(),

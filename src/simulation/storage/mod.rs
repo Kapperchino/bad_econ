@@ -8,4 +8,5 @@ pub(super) mod scratch;
 pub(super) mod segments;
 pub(super) mod spatial;
 pub(super) mod state;
+pub(super) mod tiles;
 pub(super) mod words;

@@ -1,17 +1,73 @@
 use super::request::{KernelRequest, RequestKind};
+use super::views::{ActorColumns, ITEM, StateWords, WORD};
 use super::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::storage::tiles::CellMut;
+use crate::simulation::system::{Kernel, Partitioning};
+use cubecl::tile::TileTensor;
+use cubecl::tile::launch::AccumulateArg;
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct IncomingClearInput {
+    pub incoming: TileTensor<'static>,
+    pub actors: u32,
+}
+
+pub(super) struct IncomingClearing;
+
+#[cube]
+impl Kernel for IncomingClearing {
+    type Input = IncomingClearInput;
+
+    fn execute(mut input: IncomingClearInput, space: &Partitioning) {
+        let mut incoming = Words::of(&input.incoming.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let actor = unit.origin(ITEM) as u32;
+                if actor < input.actors {
+                    incoming.set(actor, 0);
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct IncomingCountInput {
+    pub requests: TileTensor<'static>,
+    pub incoming: AccumulateArg<'static, u32>,
+    pub actors: u32,
+}
+
+pub(super) struct IncomingCounting;
+
+#[cube]
+impl Kernel for IncomingCounting {
+    type Input = IncomingCountInput;
+
+    fn execute(mut input: IncomingCountInput, space: &Partitioning) {
+        let requests = Words::of(&input.requests.tile(space), WORD);
+        let mut incoming = Words::of(&input.incoming.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let actor = unit.origin(ITEM) as u32;
+                let request = KernelRequest::load(requests.get(actor));
+                let moving = actor < input.actors && request.is(RequestKind::Move);
+                if moving {
+                    incoming.set(request.target(), 1);
+                }
+            }
+        }
+    }
+}
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct TransitionInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
-    pub requests: Box<[u32]>,
-    pub incoming: Box<[Atomic<u32>]>,
-    pub day: u32,
-    #[cube(comptime)]
-    pub stage: Stage,
+    pub state: TileTensor<'static>,
+    pub actors: TileTensor<'static>,
+    pub requests: TileTensor<'static>,
+    pub incoming: TileTensor<'static>,
+    pub relocation: Relocation,
+    pub count: u32,
 }
 
 pub(super) struct RegistryTransitions;
@@ -20,22 +76,44 @@ pub(super) struct RegistryTransitions;
 impl Kernel for RegistryTransitions {
     type Input = TransitionInput;
 
-    fn execute(mut input: TransitionInput) {
-        transition(
-            &mut EconomyView::new(&mut input.state, &input.actors, &input.config),
-            &input.requests,
-            &input.incoming,
-            input.day,
-            comptime!(input.stage),
+    fn execute(mut input: TransitionInput, space: &Partitioning) {
+        let mut state = StateWords::new(
+            Words::of(&input.state.tile_mut(space), WORD),
+            input.relocation.state_stride,
         );
+        let actors = ActorColumns::new(
+            Words::of(&input.actors.tile(space), WORD),
+            input.relocation.actor_stride,
+        );
+        let requests = Words::of(&input.requests.tile(space), WORD);
+        let incoming = Words::of(&input.incoming.tile(space), WORD);
+        for group in space {
+            for unit in &group {
+                let actor = unit.origin(ITEM) as u32;
+                if actor < input.count {
+                    let request = KernelRequest::load(requests.get(actor));
+                    let received = times32(incoming.get(actor), MOVING_COST);
+                    let available = plus(state.value(Field::Cash, actor), received).value;
+                    let moving_cost =
+                        select(request.is(RequestKind::Move), ticks(MOVING_COST, 0), zero());
+                    state.set(Field::Cash, actor, minus(available, moving_cost));
+                    move_actor(&mut state, &actors, &requests, actor, &input.relocation);
+                    if request.is(RequestKind::Expand) {
+                        state.set(Field::PendingCapacity, actor, zero());
+                    }
+                }
+            }
+        }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct CapacityInput {
-    pub actors: Box<[u32]>,
-    pub requests: Box<[u32]>,
-    pub output: Box<[u32]>,
+    pub actors: TileTensor<'static>,
+    pub requests: TileTensor<'static>,
+    pub output: TileTensor<'static>,
+    pub words: u32,
+    pub count: u32,
 }
 
 pub(super) struct CapacityPatching;
@@ -44,28 +122,36 @@ pub(super) struct CapacityPatching;
 impl Kernel for CapacityPatching {
     type Input = CapacityInput;
 
-    fn execute(mut input: CapacityInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.actors.len() {
-            let count = input.requests.len();
-            let request = KernelRequest::load(input.requests[index % count]);
-            let mut value = input.actors[index];
-            let field = index / count;
-            let capacity = field == A::CAPACITY || (field == A::GEOGRAPHIC_CAPACITY && value > 0);
-            let expanding = request.is(RequestKind::Expand);
-            if capacity && expanding {
-                value += request.payload();
+    fn execute(mut input: CapacityInput, space: &Partitioning) {
+        let actors = Words::of(&input.actors.tile(space), ITEM);
+        let requests = Words::of(&input.requests.tile(space), WORD);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.words {
+                    let request = KernelRequest::load(requests.get(index % input.count));
+                    let value = actors.get(index);
+                    let field = index / input.count;
+                    let capacity = field == comptime!(A::CAPACITY as u32)
+                        || (field == comptime!(A::GEOGRAPHIC_CAPACITY as u32) && value > 0);
+                    let expanding = capacity && request.is(RequestKind::Expand);
+                    CellMut::of(output.at(&unit))
+                        .set(value + select(expanding, request.payload(), 0u32));
+                }
             }
-            input.output[index] = value;
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct ActorGrowthInput {
-    pub actors: Box<[u32]>,
-    pub additions: Box<[u32]>,
-    pub output: Box<[u32]>,
+    pub actors: TileTensor<'static>,
+    pub additions: TileTensor<'static>,
+    pub output: TileTensor<'static>,
+    pub words: u32,
+    pub before: u32,
+    pub added: u32,
 }
 
 pub(super) struct ActorGrowth;
@@ -74,19 +160,28 @@ pub(super) struct ActorGrowth;
 impl Kernel for ActorGrowth {
     type Input = ActorGrowthInput;
 
-    fn execute(mut input: ActorGrowthInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.output.len() {
-            let before = input.actors.len() / A::WORDS;
-            let added = input.additions.len() / A::WORDS;
-            let count = before + added;
-            let actor = index % count;
-            let field = index / count;
-            input.output[index] = if actor < before {
-                input.actors[field * before + actor]
-            } else {
-                input.additions[field * added + actor - before]
-            };
+    fn execute(mut input: ActorGrowthInput, space: &Partitioning) {
+        let actors = Words::of(&input.actors.tile(space), WORD);
+        let additions = Words::of(&input.additions.tile(space), WORD);
+        let output = input.output.tile_mut(space);
+        let before = input.before;
+        let added = input.added;
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.words {
+                    let count = before + added;
+                    let actor = index % count;
+                    let field = index / count;
+                    let existing = actor < before;
+                    let value = select(
+                        existing,
+                        actors.get(field * before + actor),
+                        additions.get(field * added + actor - before),
+                    );
+                    CellMut::of(output.at(&unit)).set(value);
+                }
+            }
         }
     }
 }

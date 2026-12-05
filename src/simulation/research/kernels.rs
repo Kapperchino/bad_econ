@@ -1,7 +1,11 @@
 use super::{access::ResearchView, layout::KernelResearchConfig};
 use crate::domain::{codes::word_codes, research::AdoptionPolicy};
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 use cubecl::prelude::*;
+use cubecl::tile::{Dimension, TileTensor};
+
+pub(super) const WORK: Dimension = Dimension(2);
+pub(super) const WORD: Dimension = Dimension(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResearchStage {
@@ -88,13 +92,14 @@ impl StrikeScore {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct ResearchInput {
-    pub main: Box<[u32]>,
-    pub state: Box<[u32]>,
+    pub main: TileTensor<'static>,
+    pub state: TileTensor<'static>,
     pub config: KernelResearchConfig,
-    pub table: Box<[u32]>,
-    pub samples: Box<[f32]>,
-    pub output: Box<[u32]>,
+    pub table: TileTensor<'static>,
+    pub samples: TileTensor<'static>,
+    pub output: TileTensor<'static>,
     pub control: Box<[Atomic<u32>]>,
+    pub shards: u32,
     #[cube(comptime)]
     pub stage: ResearchStage,
 }
@@ -105,27 +110,31 @@ pub(super) struct ResearchSystem;
 impl Kernel for ResearchSystem {
     type Input = ResearchInput;
 
-    fn execute(mut input: ResearchInput) {
+    fn execute(mut input: ResearchInput, space: &Partitioning) {
         let stage = comptime!(input.stage);
-        let mut research = ResearchView::new(&mut input);
-        let id = ABSOLUTE_POS;
-        match stage {
-            ResearchStage::Opening => {
-                research.select_method(id);
-                research.open_machine(id);
-                research.open_stock(id);
-                research.open_project(id);
+        let mut research = ResearchView::new(&mut input, space);
+        for group in space {
+            for unit in &group {
+                let id = unit.origin(WORK);
+                match stage {
+                    ResearchStage::Opening => {
+                        research.select_method(id);
+                        research.open_machine(id);
+                        research.open_stock(id);
+                        research.open_project(id);
+                    }
+                    ResearchStage::ProductionReadiness => research.production_readiness(id),
+                    ResearchStage::MachineCapacity => research.machine_capacity(id),
+                    ResearchStage::StockCapacity => research.stock_capacity(id),
+                    ResearchStage::Strike => research.strike(id),
+                    ResearchStage::Maintenance => research.maintain(id),
+                    ResearchStage::Attempt => research.research(id),
+                    ResearchStage::MachineClose => research.close_machine(id),
+                    ResearchStage::StockClose => research.close_stock(id),
+                    ResearchStage::Summary => research.summarize(id),
+                    ResearchStage::Audit => research.audit(id),
+                }
             }
-            ResearchStage::ProductionReadiness => research.production_readiness(id),
-            ResearchStage::MachineCapacity => research.machine_capacity(id),
-            ResearchStage::StockCapacity => research.stock_capacity(id),
-            ResearchStage::Strike => research.strike(id),
-            ResearchStage::Maintenance => research.maintain(id),
-            ResearchStage::Attempt => research.research(id),
-            ResearchStage::MachineClose => research.close_machine(id),
-            ResearchStage::StockClose => research.close_stock(id),
-            ResearchStage::Summary => research.summarize(id),
-            ResearchStage::Audit => research.audit(id),
         }
     }
 }

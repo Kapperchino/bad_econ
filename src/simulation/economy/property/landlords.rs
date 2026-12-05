@@ -5,7 +5,7 @@ use crate::domain::{
 use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::storage::rows::{RecordView, word_layout};
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 use burn_wgpu::CubeTensor;
 
 word_layout!(RentalAccountRecord {
@@ -26,6 +26,18 @@ enum RentalStage {
 struct RentalInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
+    config: EconomySettings,
+    control: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    stage: RentalStage,
+    #[cube(comptime)]
+    scan: parallel::ScanMode,
+}
+
+#[derive(CubeType)]
+struct RentalTiles {
+    state: Words,
+    actors: ActorTable,
     config: EconomyConfig,
     control: Box<[Atomic<u32>]>,
     #[cube(comptime)]
@@ -34,38 +46,62 @@ struct RentalInput {
     scan: parallel::ScanMode,
 }
 
+#[cube]
+impl RentalTiles {
+    fn of(input: RentalInput) -> RentalTiles {
+        RentalTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            stage: comptime!(input.stage),
+            scan: comptime!(input.scan),
+        }
+    }
+}
+
 struct RentalBusinesses;
 
 #[cube]
 impl Kernel for RentalBusinesses {
     type Input = RentalInput;
 
-    fn execute(mut input: RentalInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let group = match comptime!(input.stage) {
-            RentalStage::Allocate | RentalStage::Accounts => CUBE_POS as u32,
-            _ => ABSOLUTE_POS as u32,
-        };
-        let count = match comptime!(input.stage) {
-            RentalStage::Reset => input.config.actors,
-            _ => input.config.rental_businesses,
-        };
-        if group < count {
-            match comptime!(input.stage) {
-                RentalStage::Reset => {
-                    economy.ledger.set_number(Field::HousingAvailable, group, 0);
-                    economy.ledger.set_number(Field::Landlord, group, 0);
-                }
-                RentalStage::Supply => {
-                    RentalGroup::new(&input.config, &input.control, group)
-                        .open(&mut economy.ledger);
-                }
-                RentalStage::Allocate => {
-                    RentalGroup::new(&input.config, &input.control, group)
-                        .allocate(&mut economy, input.scan);
-                }
-                RentalStage::Accounts => {
-                    RentalGroup::new(&input.config, &input.control, group).settle(&mut economy);
+    fn execute(input: RentalInput, space: &Partitioning) {
+        let input = RentalTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let group = match comptime!(input.stage) {
+                    RentalStage::Allocate | RentalStage::Accounts => members.group,
+                    _ => members.item,
+                };
+                let count = match comptime!(input.stage) {
+                    RentalStage::Reset => input.config.actors,
+                    _ => input.config.rental_businesses,
+                };
+                if group < count {
+                    match comptime!(input.stage) {
+                        RentalStage::Reset => {
+                            economy.ledger.set_number(Field::HousingAvailable, group, 0);
+                            economy.ledger.set_number(Field::Landlord, group, 0);
+                        }
+                        RentalStage::Supply => {
+                            RentalGroup::new(&input.config, &input.control, group)
+                                .open(&mut economy.ledger);
+                        }
+                        RentalStage::Allocate => {
+                            RentalGroup::new(&input.config, &input.control, group).allocate(
+                                &mut economy,
+                                input.scan,
+                                &members,
+                            );
+                        }
+                        RentalStage::Accounts => {
+                            RentalGroup::new(&input.config, &input.control, group)
+                                .settle(&mut economy, &members);
+                        }
+                    }
                 }
             }
         }
@@ -100,10 +136,10 @@ pub(in crate::simulation) fn launch(
             }
             _ => config.rental_businesses as usize,
         };
-        RentalBusinesses::launch_elements(
+        RentalBusinesses::launch_tiled(
             device,
-            count,
-            RentalInputLaunch {
+            Tiling::whole(ITEMS, count, device.workgroup),
+            |_| RentalInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
@@ -243,7 +279,12 @@ impl<'a> RentalGroup<'a> {
         ledger.increase(control, Field::UnscaledProduced, firm, supply);
     }
 
-    fn allocate(&self, economy: &mut EconomyView<'_>, #[comptime] scan: parallel::ScanMode) {
+    fn allocate(
+        &self,
+        economy: &mut EconomyView<'_>,
+        #[comptime] scan: parallel::ScanMode,
+        members: &Members,
+    ) {
         let control = self.control;
         let firm = self.firm;
         let config = economy.ledger.config;
@@ -253,14 +294,14 @@ impl<'a> RentalGroup<'a> {
         let mut households = 0u32;
         let mut offset = start;
         while offset < end {
-            let entry = offset + UNIT_POS;
+            let entry = offset + members.unit;
             let mut tenant = 0u32;
             let mut units = 0u32;
             if entry < end {
-                tenant = config.rental_accounts[entry as usize];
+                tenant = config.rental_accounts.get(entry);
                 units = rental_units(&*economy, tenant);
             }
-            let prefix = parallel::scan_prefix(units, scan);
+            let prefix = parallel::scan_prefix(units, scan, members);
             let preceding = households + prefix.inclusive - units;
             let housed =
                 minimum(ticks(units, 0), positive(supply, ticks(preceding, 0))).extract(LOW_WORD);
@@ -271,11 +312,11 @@ impl<'a> RentalGroup<'a> {
                 economy.ledger.set_number(Field::Landlord, tenant, firm + 1);
             }
             households += prefix.total;
-            offset += CUBE_DIM;
+            offset += members.width;
             sync_cube();
         }
         sync_cube();
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             let occupied = minimum(supply, ticks(households, 0));
             economy.ledger.set(Field::Sales, firm, occupied);
             self.post_rent(&mut economy.ledger, occupied.extract(LOW_WORD));
@@ -309,7 +350,7 @@ impl<'a> RentalGroup<'a> {
         );
     }
 
-    fn receipts(&self, economy: &mut EconomyView<'_>) -> RentalReceipts {
+    fn receipts(&self, economy: &mut EconomyView<'_>, members: &Members) -> RentalReceipts {
         let control = self.control;
         let config = economy.ledger.config;
         let start = self.start;
@@ -317,9 +358,9 @@ impl<'a> RentalGroup<'a> {
         let mut receipts = zero();
         let mut households = 0u32;
         let mut served = 0u32;
-        let mut entry = start + UNIT_POS;
+        let mut entry = start + members.unit;
         while entry < end {
-            let tenant = config.rental_accounts[entry as usize];
+            let tenant = config.rental_accounts.get(entry);
             receipts =
                 plus(receipts, economy.ledger.value(Field::RentPending, tenant)).record(control);
             economy.ledger.set_number(Field::RentPending, tenant, 0);
@@ -330,21 +371,21 @@ impl<'a> RentalGroup<'a> {
             economy
                 .ledger
                 .set_number(Field::HousingAvailable, tenant, min(occupants, allocated));
-            entry += CUBE_DIM;
+            entry += members.width;
         }
-        let mut cash = TickTree::new(receipts);
-        WorkgroupTree::reduce::<TickTree>(&mut cash);
+        let mut cash = TickTree::new(receipts, members);
+        WorkgroupTree::reduce::<TickTree>(&mut cash, members);
         cash.faults.record(control);
         RentalReceipts {
             cash: cash.values[0],
-            households: parallel::reduce::<u32>(households, comptime!(Reduction::Sum)),
-            served: parallel::reduce::<u32>(served, comptime!(Reduction::Sum)),
+            households: parallel::reduce::<u32>(households, comptime!(Reduction::Sum), members),
+            served: parallel::reduce::<u32>(served, comptime!(Reduction::Sum), members),
         }
     }
 
-    fn settle(&self, economy: &mut EconomyView<'_>) {
-        let collected = self.receipts(economy);
-        if UNIT_POS == 0 {
+    fn settle(&self, economy: &mut EconomyView<'_>, members: &Members) {
+        let collected = self.receipts(economy, members);
+        if members.unit == 0 {
             self.close(economy, collected);
         }
     }

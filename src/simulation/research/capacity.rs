@@ -4,10 +4,7 @@ use super::{
 };
 use crate::{
     domain::{Field, GoodAccount, research::RESEARCH_SCALE},
-    simulation::storage::{
-        state::{ReadLedger, ReadLedgerExpand},
-        words::*,
-    },
+    simulation::storage::words::*,
 };
 use cubecl::prelude::*;
 

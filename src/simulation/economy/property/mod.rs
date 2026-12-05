@@ -1,3 +1,4 @@
+use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod landlords;
 pub(in crate::simulation) mod rent;
 
@@ -15,7 +16,6 @@ use crate::simulation::parallel::search::{
     Midpoint, SortedProbe, SortedProbeExpand, partition_point,
 };
 use crate::simulation::storage::rows::{RecordView, word_layout};
-use crate::simulation::system::{Kernel, LaunchShape};
 use burn_wgpu::CubeTensor;
 
 #[cfg(test)]
@@ -56,10 +56,35 @@ struct PropertyInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     spatial: Box<[u32]>,
+    config: EconomySettings,
+    control: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    stage: PropertyStage,
+}
+
+#[derive(CubeType)]
+struct PropertyTiles {
+    state: Words,
+    actors: ActorTable,
+    spatial: Words,
     config: EconomyConfig,
     control: Box<[Atomic<u32>]>,
     #[cube(comptime)]
     stage: PropertyStage,
+}
+
+#[cube]
+impl PropertyTiles {
+    fn of(input: PropertyInput) -> PropertyTiles {
+        PropertyTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            spatial: Words::buffer(&input.spatial),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            stage: comptime!(input.stage),
+        }
+    }
 }
 
 struct PropertySystem;
@@ -68,17 +93,25 @@ struct PropertySystem;
 impl Kernel for PropertySystem {
     type Input = PropertyInput;
 
-    fn execute(mut input: PropertyInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        match comptime!(input.stage) {
-            PropertyStage::Initialize => {
-                PropertySite::new(ABSOLUTE_POS as u32).initialize(&mut economy)
+    fn execute(input: PropertyInput, space: &Partitioning) {
+        let input = PropertyTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                match comptime!(input.stage) {
+                    PropertyStage::Initialize => {
+                        PropertySite::new(members.item).initialize(&mut economy)
+                    }
+                    PropertyStage::Allocate => allocate(&mut economy, &input.control, members.item),
+                    PropertyStage::Construct => {
+                        PropertySite::new(members.item).construct(&mut economy, &input.control)
+                    }
+                    PropertyStage::Consolidate => {
+                        consolidate(&mut economy, &input.spatial, &input.control, &members)
+                    }
+                }
             }
-            PropertyStage::Allocate => allocate(&mut economy, &input.control, ABSOLUTE_POS as u32),
-            PropertyStage::Construct => {
-                PropertySite::new(ABSOLUTE_POS as u32).construct(&mut economy, &input.control)
-            }
-            PropertyStage::Consolidate => consolidate(&mut economy, &input.spatial, &input.control),
         }
     }
 }
@@ -122,9 +155,7 @@ pub(in crate::simulation) fn launch(
             PropertyStage::Consolidate => CONSOLIDATION_WORKGROUP as u32,
             _ => device.workgroup,
         };
-        PropertySystem::launch(
-            device,
-            LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
+        PropertySystem::launch_tiled(device, Tiling::whole(ITEMS, count, workgroup), |_| {
             PropertyInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
@@ -132,8 +163,8 @@ pub(in crate::simulation) fn launch(
                 config: config.launch(),
                 control: control.buffer_arg(),
                 stage,
-            },
-        );
+            }
+        });
     }
 }
 
@@ -174,21 +205,26 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
 }
 
 #[cube]
-fn consolidate(economy: &mut EconomyView<'_>, spatial: &[u32], control: &[Atomic<u32>]) {
+fn consolidate(
+    economy: &mut EconomyView<'_>,
+    spatial: &Words,
+    control: &[Atomic<u32>],
+    members: &Members,
+) {
     let config = economy.ledger.config;
     let farms = config.grain_farms.len() as u32 - 1;
     let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
     let mut start = 0u32;
     while start < farms {
-        let farm = config.grain_farms[min(start + UNIT_POS, farms - 1) as usize];
-        statuses[UNIT_POS as usize] = Code::<ConsolidationState>::select(
-            start + UNIT_POS < farms,
+        let farm = config.grain_farms.get(min(start + members.unit, farms - 1));
+        statuses[members.unit as usize] = Code::<ConsolidationState>::select(
+            start + members.unit < farms,
             consolidation_status(&*economy, farm),
             Code::<ConsolidationState>::of(ConsolidationState::Ineligible),
         )
         .bits();
         sync_cube();
-        for offset in 0..min(CUBE_DIM, farms - start) {
+        for offset in 0..min(members.width, farms - start) {
             if Code::<ConsolidationState>::load(statuses[offset as usize])
                 .is(ConsolidationState::Ready)
             {
@@ -206,11 +242,12 @@ fn consolidate(economy: &mut EconomyView<'_>, spatial: &[u32], control: &[Atomic
                     control,
                     farm,
                     replacement.extract(LOW_WORD),
+                    members,
                 );
             }
         }
         sync_cube();
-        start += CUBE_DIM;
+        start += members.width;
     }
 }
 
@@ -237,7 +274,7 @@ struct LandNeighborhood {
 
 #[cube]
 impl LandNeighborhood {
-    fn new(actors: &ActorTable<'_>, config: &EconomyConfig, farm: u32, radius: u32) -> Self {
+    fn new(actors: &ActorTable, config: &EconomyConfig, farm: u32, radius: u32) -> Self {
         let x = actors.x(farm);
         let y = actors.y(farm);
         let size = ceildiv(config.map_size, QUERY_GRID);
@@ -263,46 +300,52 @@ impl LandNeighborhood {
         self.borders + (self.y + index / self.width) * self.side + self.x + index % self.width
     }
 
-    fn actor(&self, spatial: &[u32], index: u32) -> u32 {
+    fn actor(&self, spatial: &Words, index: u32) -> u32 {
         WordWindow::at(spatial, self.members).get(index)
     }
 
-    fn lower_bound<'a>(&self, spatial: &'a [u32], cell: u32, actor: u32) -> u32 {
-        let probe = MemberBefore::<'a> {
+    fn lower_bound(&self, spatial: &Words, cell: u32, actor: u32) -> u32 {
+        let probe = MemberBefore {
             members: WordWindow::at(spatial, self.members),
             actor,
         };
-        partition_point::<MemberBefore<'a>>(
+        partition_point::<MemberBefore>(
             &probe,
-            spatial[cell as usize],
-            spatial[cell as usize + 1],
+            spatial.get(cell),
+            spatial.get(cell + 1),
             comptime!(Midpoint::Offset),
         )
     }
 }
 
 #[derive(CubeType)]
-struct MemberBefore<'a> {
-    members: WordWindow<'a>,
+struct MemberBefore {
+    members: WordWindow,
     actor: u32,
 }
 
 #[cube]
-impl<'a> SortedProbe for MemberBefore<'a> {
+impl SortedProbe for MemberBefore {
     fn precedes(&self, index: u32) -> bool {
         self.members.get(index) < self.actor
     }
 }
 
 #[cube]
-fn nearby_plots(economy: &EconomyView<'_>, spatial: &[u32], farm: u32, radius: u32) -> u64 {
+fn nearby_plots(
+    economy: &EconomyView<'_>,
+    spatial: &Words,
+    farm: u32,
+    radius: u32,
+    members: &Members,
+) -> u64 {
     let config = economy.ledger.config;
     let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
     let mut plots = u64::new(0);
     for index in 0..neighborhood.width * neighborhood.height {
         let cell = neighborhood.cell(index);
-        let mut member = spatial[cell as usize] + UNIT_POS;
-        let end = spatial[cell as usize + 1];
+        let mut member = spatial.get(cell) + members.unit;
+        let end = spatial.get(cell + 1);
         while member < end {
             let household = neighborhood.actor(spatial, member);
             let grant = local_plots(economy, household);
@@ -311,41 +354,42 @@ fn nearby_plots(economy: &EconomyView<'_>, spatial: &[u32], farm: u32, radius: u
                 grant,
                 u64::new(0),
             );
-            member += CUBE_DIM;
+            member += members.width;
         }
     }
-    parallel::reduce::<u64>(plots, comptime!(Reduction::Sum))
+    parallel::reduce::<u64>(plots, comptime!(Reduction::Sum), members)
 }
 
 #[cube]
 fn consolidate_farm(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
+    spatial: &Words,
     control: &[Atomic<u32>],
     farm: u32,
     required: u32,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
     if required > 0 {
         let mut low = 0;
         let mut high = min(1u32, config.search_radius);
-        let mut available = nearby_plots(&*economy, spatial, farm, high);
+        let mut available = nearby_plots(&*economy, spatial, farm, high, members);
         while high < config.search_radius && available < u64::cast_from(required) {
             low = high + 1;
             high = min(high * 2, config.search_radius);
-            available = nearby_plots(&*economy, spatial, farm, high);
+            available = nearby_plots(&*economy, spatial, farm, high, members);
         }
         while low < high {
             let radius = low + (high - low) / 2;
-            let plots = nearby_plots(&*economy, spatial, farm, radius);
+            let plots = nearby_plots(&*economy, spatial, farm, radius, members);
             let short = plots < u64::cast_from(required);
             low = select(short, radius + 1, low);
             high = select(short, high, radius);
         }
         let radius = low;
         let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
-        let block = ceildiv(config.actors, CUBE_DIM);
-        let start = UNIT_POS * block;
+        let block = ceildiv(config.actors, members.width);
+        let start = members.unit * block;
         let end = min(start + block, config.actors);
         let mut closer = u64::new(0);
         let mut boundary = u64::new(0);
@@ -361,11 +405,11 @@ fn consolidate_farm(
                 boundary += select(trip == radius, plots, u64::new(0));
             }
         }
-        let preceding = parallel::reduce::<u64>(closer, comptime!(Reduction::Sum))
-            + parallel::prefix_sum::<u64>(boundary).inclusive
+        let preceding = parallel::reduce::<u64>(closer, comptime!(Reduction::Sum), members)
+            + parallel::prefix_sum::<u64>(boundary, members).inclusive
             - boundary;
         let mut cutoff = Shared::<[u32]>::new_slice(1usize);
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             cutoff[0] = config.actors;
         }
         sync_cube();
@@ -399,8 +443,8 @@ fn consolidate_farm(
         let mut acquired = u64::new(0);
         for index in 0..neighborhood.width * neighborhood.height {
             let cell = neighborhood.cell(index);
-            let mut member = spatial[cell as usize] + UNIT_POS;
-            let end = spatial[cell as usize + 1];
+            let mut member = spatial.get(cell) + members.unit;
+            let end = spatial.get(cell + 1);
             while member < end {
                 let household = neighborhood.actor(spatial, member);
                 let plots = local_plots(&*economy, household);
@@ -419,12 +463,12 @@ fn consolidate_farm(
                     PropertySite::new(household).discard_grain(&mut economy.ledger, control);
                     acquired += plots;
                 }
-                member += CUBE_DIM;
+                member += members.width;
             }
         }
-        let total = parallel::reduce::<u64>(acquired, comptime!(Reduction::Sum));
+        let total = parallel::reduce::<u64>(acquired, comptime!(Reduction::Sum), members);
         sync_storage();
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             economy.ledger.increase(
                 control,
                 Field::OccupiedPlots,
@@ -437,7 +481,7 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView<'a> {
+fn property_region<'a>(config: &'a EconomyConfig, region: usize) -> RecordView {
     RecordView::at(
         &config.property_regions,
         region * PropertyRegionRecord::WORDS,
@@ -450,7 +494,7 @@ fn region_count(config: &EconomyConfig) -> u32 {
 }
 
 #[cube]
-fn contains(actors: &ActorTable<'_>, config: &EconomyConfig, region: u32, actor: u32) -> bool {
+fn contains(actors: &ActorTable, config: &EconomyConfig, region: u32, actor: u32) -> bool {
     let bounds = property_region(config, region as usize);
     let x = actors.x(actor);
     let y = actors.y(actor);
@@ -565,7 +609,7 @@ impl PropertySite {
         if actor < config.actors {
             let current = economy.ledger.number(Field::PropertyRegion, actor);
             let mut selected = current;
-            for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS {
+            for region in 0..config.property_regions.len() / PropertyRegionRecord::WORDS as u32 {
                 selected = select(
                     current == 0 && contains(&economy.actors, config, region as u32, actor),
                     region as u32 + 1,

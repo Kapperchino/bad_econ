@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::codes::word_codes;
 use crate::simulation::storage::codes::code_word;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning, active_walk};
 use workgroup::{TreeStorage, TreeStorageExpand};
 
 #[cfg(test)]
@@ -39,16 +39,16 @@ impl TreeStorage for QuantityTree {
 }
 
 #[cube]
-fn summarize(quantity: Ticks, prior: &KernelEventStatus) -> QuantitySummary {
+fn summarize(quantity: Ticks, prior: &KernelEventStatus, members: &Members) -> QuantitySummary {
     let amount = native(quantity);
     let accepted = prior.contains(comptime!(EventStatus::Accepted));
     let flags = u32::cast_from(!accepted || prior.contains(comptime!(EventStatus::Faulted)));
     let minimum = select(accepted && amount > 0, amount, u64::MAX);
     let mut tree = QuantityTree {
-        sums: workgroup::WideSumTree::new(amount, flags),
-        minima: WorkgroupTree::lanes::<u64>(minimum),
+        sums: workgroup::WideSumTree::new(amount, flags, members),
+        minima: WorkgroupTree::lanes::<u64>(minimum, members),
     };
-    WorkgroupTree::reduce::<QuantityTree>(&mut tree);
+    WorkgroupTree::reduce::<QuantityTree>(&mut tree, members);
     let total = tree.sums.values[0usize];
     let minimum = tree.minima[0usize];
     let result = QuantitySummary {
@@ -150,111 +150,134 @@ pub(in crate::simulation) struct QuantitySettlement;
 impl Kernel for QuantitySettlement {
     type Input = SettlementInput;
 
-    fn execute(mut input: SettlementInput) {
+    fn execute(input: SettlementInput, space: &Partitioning) {
+        let mut input = SettlementTiles::of(input);
         input.parameters.refresh(&mut input.config);
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);
-        let mut job = CUBE_POS as u32;
-        while job < jobs {
-            let count = input.parameters.count;
-            let source = input.parameters.sort_source;
-            let range = JobRange::load(&input.scratch, count, source, job);
-            let start = range.start;
-            let end = range.end();
-            let peer = range.peer;
-            let good = input.parameters.traded_good();
-            let mut balances = QuantityBalances::new(&mut economy, peer, good);
-            let mut shared = Shared::<[Ticks]>::new_slice(3usize);
-            let mut cursor = start;
-            let deferred = comptime!(input.parameters.discovery == Discovery::Indexed);
-            while cursor < end && (!deferred || lt(balances.reserve, balances.stock)) {
-                let index = cursor + UNIT_POS;
-                let mut actor = 0u32;
-                let mut quantity = zero();
-                let mut prior = KernelEventStatus::new(comptime!(EventStatus::Accepted));
-                if index < end {
-                    actor = input.scratch[SortedOrders::new(source, count).buyer(index)];
-                    let base = (actor + input.parameters.offset) as usize * ProposalLayout::WORDS;
-                    quantity = ticks(
-                        input.proposals[base + ProposalLayout::QUANTITY_LOW],
-                        input.proposals[base + ProposalLayout::QUANTITY_HIGH],
-                    );
-
-                    prior.replace(KernelEventStatus::load(
-                        &mut input.scratch,
-                        scratch_slot(ScratchRegion::Statuses, count, actor),
-                    ));
-                }
-                let mut total = zero();
-                let mut mode = code_word::<QuantityMode>(QuantityMode::Unavailable);
-                if !equal(positive(balances.stock, balances.reserve), zero()) {
-                    let summary = summarize(quantity, &prior);
-                    total = summary.total;
-                    mode = balances.mode(&summary);
-                }
-                match mode {
-                    QuantityMode::AGGREGATE => {
-                        balances.aggregate(total);
+        let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
+        for group in active_walk(space, active) {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);
+                let job = members.group;
+                if job < jobs {
+                    let count = input.parameters.count;
+                    let source = input.parameters.sort_source;
+                    let range = JobRange::load(&input.scratch, count, source, job);
+                    let start = range.start;
+                    let end = range.end();
+                    let peer = range.peer;
+                    let good = input.parameters.traded_good();
+                    let mut balances = QuantityBalances::new(&mut economy, peer, good);
+                    let mut shared = Shared::<[Ticks]>::new_slice(3usize);
+                    let mut cursor = start;
+                    let deferred = comptime!(input.parameters.discovery == Discovery::Indexed);
+                    while cursor < end && (!deferred || lt(balances.reserve, balances.stock)) {
+                        let index = cursor + members.unit;
+                        let mut actor = 0u32;
+                        let mut quantity = zero();
+                        let mut prior = KernelEventStatus::new(comptime!(EventStatus::Accepted));
                         if index < end {
-                            KernelEventStatus::new(comptime!(EventStatus::Accepted)).store(
+                            actor = input
+                                .scratch
+                                .get(SortedOrders::new(source, count).buyer(index));
+                            let base = proposal_word(actor + input.parameters.offset, 0usize);
+                            quantity = ticks(
+                                input
+                                    .proposals
+                                    .get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
+                                input
+                                    .proposals
+                                    .get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
+                            );
+
+                            prior.replace(KernelEventStatus::load(
                                 &mut input.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
-                            );
+                            ));
                         }
-                    }
-                    QuantityMode::UNAVAILABLE => {
-                        if index < end {
-                            balances.offer(quantity, prior, &input.control).store(
-                                &mut input.scratch,
-                                scratch_slot(ScratchRegion::Statuses, count, actor),
-                            );
+                        let mut total = zero();
+                        let mut mode = code_word::<QuantityMode>(QuantityMode::Unavailable);
+                        if !equal(positive(balances.stock, balances.reserve), zero()) {
+                            let summary = summarize(quantity, &prior, &members);
+                            total = summary.total;
+                            mode = balances.mode(&summary);
                         }
-                    }
-                    _ => {
-                        if UNIT_POS == 0 {
-                            for offset in 0..min(CUBE_DIM, end - cursor) {
-                                let actor = input.scratch
-                                    [SortedOrders::new(source, count).buyer(cursor + offset)];
-                                let base = (actor + input.parameters.offset) as usize
-                                    * ProposalLayout::WORDS;
-                                let quantity = ticks(
-                                    input.proposals[base + ProposalLayout::QUANTITY_LOW],
-                                    input.proposals[base + ProposalLayout::QUANTITY_HIGH],
-                                );
-
-                                let prior = KernelEventStatus::load(
-                                    &mut input.scratch,
-                                    scratch_slot(ScratchRegion::Statuses, count, actor),
-                                );
-                                balances.offer(quantity, prior, &input.control).store(
-                                    &mut input.scratch,
-                                    scratch_slot(ScratchRegion::Statuses, count, actor),
-                                );
+                        match mode {
+                            QuantityMode::AGGREGATE => {
+                                balances.aggregate(total);
+                                if index < end {
+                                    KernelEventStatus::new(comptime!(EventStatus::Accepted)).store(
+                                        &mut input.scratch,
+                                        scratch_slot(ScratchRegion::Statuses, count, actor),
+                                    );
+                                }
                             }
-                            shared[0usize] = balances.cash;
-                            shared[1usize] = balances.stock;
-                            shared[2usize] = balances.sales;
+                            QuantityMode::UNAVAILABLE => {
+                                if index < end {
+                                    balances.offer(quantity, prior, &input.control).store(
+                                        &mut input.scratch,
+                                        scratch_slot(ScratchRegion::Statuses, count, actor),
+                                    );
+                                }
+                            }
+                            _ => {
+                                if members.unit == 0 {
+                                    for offset in 0..min(members.width, end - cursor) {
+                                        let actor = input.scratch.get(
+                                            SortedOrders::new(source, count).buyer(cursor + offset),
+                                        );
+                                        let base =
+                                            proposal_word(actor + input.parameters.offset, 0usize);
+                                        let quantity = ticks(
+                                            input.proposals.get(
+                                                base + comptime!(
+                                                    ProposalLayout::QUANTITY_LOW as u32
+                                                ),
+                                            ),
+                                            input.proposals.get(
+                                                base + comptime!(
+                                                    ProposalLayout::QUANTITY_HIGH as u32
+                                                ),
+                                            ),
+                                        );
+
+                                        let prior = KernelEventStatus::load(
+                                            &mut input.scratch,
+                                            scratch_slot(ScratchRegion::Statuses, count, actor),
+                                        );
+                                        balances.offer(quantity, prior, &input.control).store(
+                                            &mut input.scratch,
+                                            scratch_slot(ScratchRegion::Statuses, count, actor),
+                                        );
+                                    }
+                                    shared[0usize] = balances.cash;
+                                    shared[1usize] = balances.stock;
+                                    shared[2usize] = balances.sales;
+                                }
+                                sync_cube();
+                                balances.cash = shared[0usize];
+                                balances.stock = shared[1usize];
+                                balances.sales = shared[2usize];
+                            }
                         }
                         sync_cube();
-                        balances.cash = shared[0usize];
-                        balances.stock = shared[1usize];
-                        balances.sales = shared[2usize];
+                        cursor += members.width;
                     }
+                    if members.unit == 0 {
+                        if deferred {
+                            input.scratch.set(
+                                scratch_slot(ScratchRegion::FILL_CURSORS, count, peer),
+                                min(cursor, end),
+                            );
+                        }
+                        balances.store(&mut economy.ledger, peer, good);
+                        range.complete(&input.control);
+                    }
+                    sync_cube();
                 }
-                sync_cube();
-                cursor += CUBE_DIM;
-            }
-            if UNIT_POS == 0 {
-                if deferred {
-                    input.scratch
-                        [scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize] =
-                        min(cursor, end);
-                }
-                balances.store(&mut economy.ledger, peer, good);
-                range.complete(&input.control);
             }
             sync_cube();
-            job += CUBE_COUNT as u32;
         }
     }
 }

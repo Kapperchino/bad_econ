@@ -1,11 +1,13 @@
 use super::request::RequestWord;
+use super::views::{ITEM, ITEM_WORD};
 use super::*;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{AsBufferArg, Kernel, Members, Partitioning};
 use crate::simulation::{
     parallel,
-    storage::rows::{RecordView, RecordViewMut, word_layout},
+    storage::{rows::word_layout, tiles::Row},
 };
+use cubecl::tile::TileTensor;
 
 word_layout!(
     #[derive(Debug, PartialEq, Eq)]
@@ -62,14 +64,16 @@ impl PendingRecords {
             actors,
             actors.div_ceil(device.workgroup as usize),
         );
-        RecordCompaction::launch_elements(
+        let birth_words = births.meta.num_elements();
+        RecordCompaction::launch_tiled(
             device,
-            actors,
-            RecordCompactionInputLaunch {
-                requests: requests.buffer_arg(),
-                births: births.buffer_arg(),
+            Tiling::over(ITEM, actors, device.workgroup),
+            |binder| RecordCompactionInputLaunch {
+                requests: binder.bind(requests, &[ITEM], &[actors]),
+                births: binder.bind(births, &[ITEM], &[birth_words]),
                 scratch: scratch.buffer_arg(),
                 output: output.buffer_arg(),
+                count: actors as u32,
             },
         );
         let prefix = match (device.capabilities.backend, actors) {
@@ -101,36 +105,28 @@ pub(in crate::simulation) fn upload_requests(
 ) -> CubeTensor {
     let input = device.tensor(bytemuck::cast_slice(records));
     let requests = device.empty(actors);
-    for stage in [RequestStage::Clear, RequestStage::Scatter] {
-        let count = match stage {
-            RequestStage::Clear => actors,
-            RequestStage::Scatter => records.len(),
-        };
-        RequestExpansion::launch_elements(
-            device,
-            count,
-            RequestInputLaunch {
-                records: input.buffer_arg(),
-                requests: requests.buffer_arg(),
-                stage,
-            },
-        );
-    }
+    device.clear(&requests);
+    RequestExpansion::launch_tiled(
+        device,
+        Tiling::over(ITEM, records.len(), device.workgroup).axis(ITEM_WORD, PendingRecord::WORDS),
+        |binder| RequestInputLaunch {
+            records: binder.bind(
+                &input,
+                &[ITEM, ITEM_WORD],
+                &[records.len(), PendingRecord::WORDS],
+            ),
+            requests: requests.buffer_arg(),
+            count: records.len() as u32,
+        },
+    );
     requests
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RequestStage {
-    Clear,
-    Scatter,
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct RequestInput {
-    records: Box<[u32]>,
+    records: TileTensor<'static>,
     requests: Box<[u32]>,
-    #[cube(comptime)]
-    stage: RequestStage,
+    count: u32,
 }
 
 struct RequestExpansion;
@@ -139,19 +135,17 @@ struct RequestExpansion;
 impl Kernel for RequestExpansion {
     type Input = RequestInput;
 
-    fn execute(mut input: RequestInput) {
-        let id = ABSOLUTE_POS;
-        match comptime!(input.stage) {
-            RequestStage::Clear => {
-                if id < input.requests.len() {
-                    input.requests[id] = 0;
-                }
-            }
-            RequestStage::Scatter => {
-                if id < input.records.len() / PendingRecord::WORDS {
-                    let record = RecordView::at(&input.records, id * PendingRecord::WORDS);
-                    let actor = record.number(PendingRecord::ACTOR) as usize;
-                    input.requests[actor] = record.number(PendingRecord::REQUEST);
+    fn execute(input: RequestInput, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let mut requests = Words::buffer(&input.requests);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ITEM) as u32) < input.count {
+                    let record = Row::of(&records.at(&unit), ITEM_WORD);
+                    requests.set(
+                        record.number(PendingRecord::ACTOR),
+                        record.number(PendingRecord::REQUEST),
+                    );
                 }
             }
         }
@@ -162,22 +156,45 @@ impl Kernel for RequestExpansion {
 pub(in crate::simulation) struct RecordCountBuffers {
     pub births: Box<[u32]>,
     pub scratch: Box<[u32]>,
+    pub actors: u32,
     #[cube(comptime)]
     pub scan: parallel::ScanMode,
 }
 
 #[derive(CubeType)]
+pub(in crate::simulation) struct RecordCountTiles {
+    pub births: Words,
+    pub scratch: Words,
+    pub actors: u32,
+    #[cube(comptime)]
+    pub scan: parallel::ScanMode,
+}
+
+#[cube]
+impl RecordCountTiles {
+    pub(in crate::simulation) fn of(input: RecordCountBuffers) -> RecordCountTiles {
+        RecordCountTiles {
+            births: Words::buffer(&input.births),
+            scratch: Words::buffer(&input.scratch),
+            actors: input.actors,
+            scan: comptime!(input.scan),
+        }
+    }
+}
+
+#[derive(CubeType)]
 pub(in crate::simulation) struct ProposedRecord {
-    pub buffers: RecordCountBuffers,
+    pub buffers: RecordCountTiles,
     pub request: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct RecordCompactionInput {
-    requests: Box<[u32]>,
-    births: Box<[u32]>,
+    requests: TileTensor<'static>,
+    births: TileTensor<'static>,
     scratch: Box<[u32]>,
     output: Box<[u32]>,
+    count: u32,
 }
 
 struct RecordCompaction;
@@ -187,19 +204,29 @@ pub(in crate::simulation) struct CountRecords;
 impl GpuPass<ProposedRecord> for CountRecords {
     type Output = ();
 
-    fn execute(mut input: ProposedRecord) {
-        let actor = ABSOLUTE_POS;
-        let count = input.buffers.births.len();
-        let mut present = 0u32;
-        if actor < count {
-            present = u32::cast_from(input.request > 0 || input.buffers.births[actor] > 0);
-        }
-        let prefix = parallel::scan_prefix(present, comptime!(input.buffers.scan));
-        if actor < count {
-            input.buffers.scratch[actor] = prefix.inclusive;
-        }
-        if UNIT_POS == 0 {
-            input.buffers.scratch[count + CUBE_POS] = prefix.total;
+    fn execute(mut input: ProposedRecord, space: &Partitioning) {
+        let count = input.buffers.actors;
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let actor = members.item;
+                let mut present = 0u32;
+                if actor < count {
+                    present =
+                        u32::cast_from(input.request > 0 || input.buffers.births.get(actor) > 0);
+                }
+                let prefix =
+                    parallel::scan_prefix(present, comptime!(input.buffers.scan), &members);
+                if actor < count {
+                    input.buffers.scratch.set(actor, prefix.inclusive);
+                }
+                if members.unit == 0 {
+                    input
+                        .buffers
+                        .scratch
+                        .set(count + members.group, prefix.total);
+                }
+            }
         }
     }
 }
@@ -208,33 +235,34 @@ impl GpuPass<ProposedRecord> for CountRecords {
 impl Kernel for RecordCompaction {
     type Input = RecordCompactionInput;
 
-    fn execute(mut input: RecordCompactionInput) {
-        write_records(
-            &input.requests,
-            &input.births,
-            &mut input.scratch,
-            &mut input.output,
-        );
-    }
-}
-
-#[cube]
-fn write_records(requests: &[u32], births: &[u32], scratch: &mut [u32], output: &mut [u32]) {
-    let actor = ABSOLUTE_POS;
-    let count = requests.len();
-    if actor == 0 {
-        output[0usize] = scratch[count + ceildiv(count as u32, CUBE_DIM) as usize - 1];
-    }
-    if actor < count && (requests[actor] > 0 || births[actor] > 0) {
-        let mut slot = scratch[actor] - 1;
-        if CUBE_POS > 0 {
-            slot += scratch[count + CUBE_POS - 1];
+    fn execute(input: RecordCompactionInput, space: &Partitioning) {
+        let requests = Words::of(&input.requests.tile(space), ITEM);
+        let births = Words::of(&input.births.tile(space), ITEM);
+        let scratch = Words::buffer(&input.scratch);
+        let mut output = Words::buffer(&input.output);
+        let count = input.count;
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let actor = unit.origin(ITEM) as u32;
+                let block = group.coord(ITEM) as u32;
+                if actor == 0 {
+                    output.set(0, scratch.get(count + ceildiv(count, members.width) - 1));
+                }
+                let request = requests.get(actor);
+                let birth = births.get(actor);
+                let present = actor < count && (request > 0 || birth > 0);
+                if present {
+                    let slot = scratch.get(actor) - 1
+                        + select(block > 0, scratch.get(count + block - 1), 0u32);
+                    let base = slot * comptime!(PendingRecord::WORDS as u32)
+                        + comptime!(COUNT_WORDS as u32);
+                    output.set(base + comptime!(PendingRecord::ACTOR as u32), actor);
+                    output.set(base + comptime!(PendingRecord::REQUEST as u32), request);
+                    output.set(base + comptime!(PendingRecord::BIRTH as u32), birth);
+                }
+            }
         }
-        let mut record =
-            RecordViewMut::at(output, slot as usize * PendingRecord::WORDS + COUNT_WORDS);
-        record.set_number(PendingRecord::ACTOR, actor as u32);
-        record.set_number(PendingRecord::REQUEST, requests[actor]);
-        record.set_number(PendingRecord::BIRTH, births[actor]);
     }
 }
 
@@ -245,7 +273,7 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct RequestsInput {
-        requests: Box<[u32]>,
+        requests: TileTensor<'static>,
         records: RecordCountBuffers,
     }
 
@@ -257,13 +285,16 @@ mod tests {
     impl GpuPass<RequestsInput> for LoadRequest {
         type Output = ProposedRecord;
 
-        fn execute(input: RequestsInput) -> ProposedRecord {
+        fn execute(input: RequestsInput, space: &Partitioning) -> ProposedRecord {
+            let requests = Words::of(&input.requests.tile(space), ITEM);
             let mut request = 0u32;
-            if ABSOLUTE_POS < input.requests.len() {
-                request = input.requests[ABSOLUTE_POS];
+            for group in space {
+                for unit in &group {
+                    request = requests.get(unit.origin(ITEM) as u32);
+                }
             }
             ProposedRecord {
-                buffers: input.records,
+                buffers: RecordCountTiles::of(input.records),
                 request,
             }
         }
@@ -310,14 +341,15 @@ mod tests {
                 let births = device.tensor(&births);
                 let scratch = device.tensor(&vec![u32::MAX; count * 2 + 256]);
                 let output = device.tensor(&vec![u32::MAX; count * 3 + 1]);
-                PendingCounting::launch(
+                PendingCounting::launch_tiled(
                     &device,
-                    LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
-                    RequestsInputLaunch {
-                        requests: requests.buffer_arg(),
+                    Tiling::over(ITEM, count, workgroup),
+                    |binder| RequestsInputLaunch {
+                        requests: binder.bind(&requests, &[ITEM], &[count]),
                         records: RecordCountBuffersLaunch {
                             births: births.buffer_arg(),
                             scratch: scratch.buffer_arg(),
+                            actors: crate::simulation::system::word_count(&births) as u32,
                             scan,
                         },
                     },

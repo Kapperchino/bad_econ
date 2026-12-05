@@ -18,6 +18,7 @@ gpu-fast = [
     "tests::industry::steel_requires_both_inputs_and_conserves_each_good_on_gpu",
     "tests::population::actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths",
 ]
+gpu-tests = ["run", "--quiet", "--example", "gpu_tests", "--"]
 gpu-full = [
     "test", "--locked", "--features", "viewer", "--lib", "--tests", "--jobs", "2",
     "--", "--test-threads=1",

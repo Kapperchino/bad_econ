@@ -31,8 +31,8 @@ struct RotatedLanes {
 
 #[cube]
 impl BitonicStep for RotatedLanes {
-    fn exchange(&mut self, width: u32, stride: u32) {
-        let other = (UNIT_POS ^ stride) as usize;
+    fn exchange(&mut self, width: u32, stride: u32, members: &Members) {
+        let other = (members.unit ^ stride) as usize;
         let other_key = self.keys[other];
         let other_item = self.items[other];
         let precedes = rotated_precedes(
@@ -43,7 +43,7 @@ impl BitonicStep for RotatedLanes {
             self.count,
             self.rotation,
         );
-        let lower = (UNIT_POS & width == 0) == (UNIT_POS & stride == 0);
+        let lower = (members.unit & width == 0) == (members.unit & stride == 0);
         if precedes == lower {
             self.key = other_key;
             self.item = other_item;
@@ -56,7 +56,7 @@ impl BitonicStep for RotatedLanes {
 
 #[derive(CubeType)]
 struct RotatedOrder<'a> {
-    scratch: &'a [u32],
+    scratch: &'a Words,
     source: u32,
     count: u32,
     rotation: u32,
@@ -68,8 +68,8 @@ struct RotatedOrder<'a> {
 impl<'a> SortedProbe for RotatedOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
         let sorted = SortedOrders::new(self.source, self.count);
-        let other_key = self.scratch[sorted.peer(index)];
-        let other_item = self.scratch[sorted.buyer(index)];
+        let other_key = self.scratch.get(sorted.peer(index));
+        let other_item = self.scratch.get(sorted.buyer(index));
         let rotation = self.rotation % max(self.count, 1);
         rotated_precedes(
             other_key, other_item, self.key, self.item, self.count, rotation,
@@ -79,7 +79,7 @@ impl<'a> SortedProbe for RotatedOrder<'a> {
 
 #[cube]
 fn rotated_rank<'a>(
-    scratch: &'a [u32],
+    scratch: &'a Words,
     source: u32,
     count: u32,
     rotation: u32,
@@ -100,8 +100,8 @@ fn rotated_rank<'a>(
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {
-    proposals: &'a mut [u32],
-    scratch: &'a mut [u32],
+    proposals: &'a mut Words,
+    scratch: &'a mut Words,
     control: &'a [Atomic<u32>],
     parameters: &'a EconomyParameters,
 }
@@ -109,8 +109,8 @@ pub(in crate::simulation::economy) struct GroupedOrders<'a> {
 #[cube]
 impl<'a> GroupedOrders<'a> {
     pub(in crate::simulation::economy) fn new(
-        proposals: &'a mut [u32],
-        scratch: &'a mut [u32],
+        proposals: &'a mut Words,
+        scratch: &'a mut Words,
         control: &'a [Atomic<u32>],
         parameters: &'a EconomyParameters,
     ) -> Self {
@@ -127,57 +127,65 @@ impl<'a> GroupedOrders<'a> {
         economy: &mut EconomyView<'_>,
         #[comptime] stage: EconomyStage,
         id: u32,
+        members: &Members,
     ) {
         match comptime!(stage) {
-            EconomyStage::GroupInitialize => self.initialize(id),
-            EconomyStage::GroupSort => self.sort(id),
+            EconomyStage::GroupInitialize => self.initialize(id, members),
+            EconomyStage::GroupSort => self.sort(id, members),
             EconomyStage::GroupMerge => self.merge(id),
-            EconomyStage::SettleInputTile => self.settle_input_tile(economy),
+            EconomyStage::SettleInputTile => self.settle_input_tile(economy, members),
             EconomyStage::GroupExecute => self.execute(economy, id, comptime!(stage)),
             EconomyStage::GroupRemainder => self.fill_remainder(economy, id),
             _ => (),
         }
     }
 
-    fn initialize(&mut self, id: u32) {
+    fn initialize(&mut self, id: u32, members: &Members) {
         let control = self.control;
         let parameters = self.parameters;
         let count = parameters.count;
         let mut peer = no_actor();
         if id < count {
-            peer = self.proposals
-                [(parameters.offset + id) as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+            peer = self
+                .proposals
+                .get(proposal_word(parameters.offset + id, ProposalLayout::ACTOR));
             KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
                 &mut self.scratch,
                 scratch_slot(ScratchRegion::Statuses, count, id),
             );
         }
-        let prefix = parallel::prefix_sum::<u32>(u32::cast_from(peer != NO_ACTOR));
+        let prefix = parallel::prefix_sum::<u32>(u32::cast_from(peer != NO_ACTOR), members);
         let mut first = Shared::<u32>::new();
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             *first = control[CONSTRUCTED_EVENTS_WORD].fetch_add(prefix.total);
         }
         sync_cube();
         if peer != NO_ACTOR {
             let slot = *first + prefix.inclusive - 1;
-            self.scratch[scratch_slot(ScratchRegion::Peers, count, slot) as usize] = peer;
-            self.scratch[scratch_slot(ScratchRegion::Buyers, count, slot) as usize] = id;
+            self.scratch
+                .set(scratch_slot(ScratchRegion::Peers, count, slot), peer);
+            self.scratch
+                .set(scratch_slot(ScratchRegion::Buyers, count, slot), id);
         }
     }
 
-    fn sort(&mut self, id: u32) {
+    fn sort(&mut self, id: u32, members: &Members) {
         let control = self.control;
         let parameters = self.parameters;
         let count = parameters.count;
         let active = orders::active(control, parameters);
-        let lane = UNIT_POS as usize;
+        let lane = members.unit as usize;
         let mut keys = Shared::<[u32]>::new_slice(256usize);
         let mut items = Shared::<[u32]>::new_slice(256usize);
         let mut key = no_actor();
         let mut item = 0u32;
         if id < active {
-            key = self.scratch[scratch_slot(ScratchRegion::Peers, count, id) as usize];
-            item = self.scratch[scratch_slot(ScratchRegion::Buyers, count, id) as usize];
+            key = self
+                .scratch
+                .get(scratch_slot(ScratchRegion::Peers, count, id));
+            item = self
+                .scratch
+                .get(scratch_slot(ScratchRegion::Buyers, count, id));
         }
         keys[lane] = key;
         items[lane] = item;
@@ -191,10 +199,12 @@ impl<'a> GroupedOrders<'a> {
             rotation: parameters.settlement_rotation % max(count, 1),
             lane,
         };
-        bitonic_network::<RotatedLanes>(&mut lanes, CUBE_DIM);
+        bitonic_network::<RotatedLanes>(&mut lanes, members.width, members);
         if id < active {
-            self.scratch[scratch_slot(ScratchRegion::Peers, count, id) as usize] = lanes.key;
-            self.scratch[scratch_slot(ScratchRegion::Buyers, count, id) as usize] = lanes.item;
+            self.scratch
+                .set(scratch_slot(ScratchRegion::Peers, count, id), lanes.key);
+            self.scratch
+                .set(scratch_slot(ScratchRegion::Buyers, count, id), lanes.item);
         }
     }
 
@@ -208,8 +218,8 @@ impl<'a> GroupedOrders<'a> {
             let destination = alternate_source(source, count);
             let run = MergeRun::new(id, parameters.sort_width, active);
             let sorted = SortedOrders::new(source, count);
-            let key = self.scratch[sorted.peer(id)];
-            let item = self.scratch[sorted.buyer(id)];
+            let key = self.scratch.get(sorted.peer(id));
+            let item = self.scratch.get(sorted.buyer(id));
             let low = rotated_rank(
                 &*self.scratch,
                 source,
@@ -221,8 +231,8 @@ impl<'a> GroupedOrders<'a> {
             );
             let merged = SortedOrders::new(destination, count);
             let target = run.target(low);
-            self.scratch[merged.peer(target)] = key;
-            self.scratch[merged.buyer(target)] = item;
+            self.scratch.set(merged.peer(target), key);
+            self.scratch.set(merged.buyer(target), item);
         }
     }
 
@@ -236,23 +246,24 @@ impl<'a> GroupedOrders<'a> {
         if comptime!(parameters.discovery == Discovery::Indexed) {
             invocation = active_count;
             if id < control[RANGE_SLOTS_WORD].load() {
-                invocation =
-                    self.scratch[scratch_slot(ScratchRegion::RangeStarts, count, id) as usize];
+                invocation = self
+                    .scratch
+                    .get(scratch_slot(ScratchRegion::RangeStarts, count, id));
             }
         }
         let id = invocation;
         if id < active_count {
             let sorted = SortedOrders::of(parameters);
-            let key = self.scratch[sorted.peer(id)];
+            let key = self.scratch.get(sorted.peer(id));
             let mut first = id == 0;
             if id > 0 {
-                first = self.scratch[sorted.peer(id - 1)] != key;
+                first = self.scratch.get(sorted.peer(id - 1)) != key;
             }
             if first {
                 let low = id;
                 let mut cursor = low;
                 let mut active = true;
-                let mut event = Array::<u32>::new(EVENT_WORDS);
+                let mut event = LocalWords::new(EVENT_WORDS);
                 let mut peer =
                     PeerBalances::new(economy, parameters, key, &*self.proposals, control);
                 let opening_stock = peer.available_stock();
@@ -271,9 +282,9 @@ impl<'a> GroupedOrders<'a> {
                     active = !equal(opening_stock, zero());
                 }
                 while cursor < active_count && active {
-                    active = self.scratch[sorted.peer(cursor)] == key;
+                    active = self.scratch.get(sorted.peer(cursor)) == key;
                     if active {
-                        let actor = self.scratch[sorted.buyer(cursor)];
+                        let actor = self.scratch.get(sorted.buyer(cursor));
                         if comptime!(
                             parameters.market == MarketFlag::Payroll
                                 || parameters.market == MarketFlag::Distribution
@@ -281,16 +292,17 @@ impl<'a> GroupedOrders<'a> {
                             construct(
                                 economy,
                                 &mut self.proposals,
-                                &mut event[..],
+                                &mut event,
                                 control,
                                 parameters,
                                 actor,
                                 comptime!(EventStorage::Local),
                             );
-                            apply(&mut economy.ledger.words, &event[..], control, 0).store(
-                                &mut self.scratch,
-                                scratch_slot(ScratchRegion::Statuses, count, actor),
-                            );
+                            apply::<LocalWords>(&mut economy.ledger.words, &event, control, 0)
+                                .store(
+                                    &mut self.scratch,
+                                    scratch_slot(ScratchRegion::Statuses, count, actor),
+                                );
                         } else {
                             let prior = KernelEventStatus::load(
                                 &mut self.scratch,
@@ -319,11 +331,14 @@ impl<'a> GroupedOrders<'a> {
                     }
                 }
                 if remainder {
-                    self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, key) as usize] =
-                        cursor;
+                    self.scratch.set(
+                        scratch_slot(ScratchRegion::FILL_CURSORS, count, key),
+                        cursor,
+                    );
                     cursor = low
-                        + self.scratch
-                            [scratch_slot(ScratchRegion::RangeLengths, count, range) as usize];
+                        + self
+                            .scratch
+                            .get(scratch_slot(ScratchRegion::RangeLengths, count, range));
                 }
                 if comptime!(parameters.market == MarketFlag::Household)
                     && lt(peer.available_stock(), opening_stock)
@@ -343,9 +358,13 @@ impl<'a> GroupedOrders<'a> {
         let count = parameters.count;
         if id < orders::active(control, parameters) {
             let sorted = SortedOrders::of(parameters);
-            let key = self.scratch[sorted.peer(id)];
-            if id >= self.scratch[scratch_slot(ScratchRegion::FILL_CURSORS, count, key) as usize] {
-                let actor = self.scratch[sorted.buyer(id)];
+            let key = self.scratch.get(sorted.peer(id));
+            if id
+                >= self
+                    .scratch
+                    .get(scratch_slot(ScratchRegion::FILL_CURSORS, count, key))
+            {
+                let actor = self.scratch.get(sorted.buyer(id));
                 let prior = KernelEventStatus::load(
                     &mut self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
@@ -371,10 +390,10 @@ impl<'a> GroupedOrders<'a> {
         }
     }
 
-    fn settle_input_tile(&mut self, economy: &mut EconomyView<'_>) {
+    fn settle_input_tile(&mut self, economy: &mut EconomyView<'_>, members: &Members) {
         let orders = orders::active(self.control, self.parameters);
         if self.control[LATCH_WORD].load() == 0 {
-            let mut slot = UNIT_POS;
+            let mut slot = members.unit;
             while slot < orders {
                 actor_settlement(
                     economy,
@@ -385,22 +404,22 @@ impl<'a> GroupedOrders<'a> {
                     slot,
                     comptime!(Posting::CheckActor),
                 );
-                slot += CUBE_DIM;
+                slot += members.width;
             }
             sync_storage();
-            let mut slot = UNIT_POS;
+            let mut slot = members.unit;
             while slot < orders {
                 self.execute(economy, slot, comptime!(EconomyStage::SettleInputTile));
-                slot += CUBE_DIM;
+                slot += members.width;
             }
             sync_storage();
-            if UNIT_POS == 0 {
+            if members.unit == 0 {
                 self.control[LATCH_WORD]
                     .store(self.control[crate::simulation::storage::flags::FAULT_WORD].load());
             }
             sync_storage();
             if self.control[LATCH_WORD].load() == 0 {
-                let mut slot = UNIT_POS;
+                let mut slot = members.unit;
                 while slot < orders {
                     actor_settlement(
                         economy,
@@ -411,7 +430,7 @@ impl<'a> GroupedOrders<'a> {
                         slot,
                         comptime!(Posting::ApplyActor),
                     );
-                    slot += CUBE_DIM;
+                    slot += members.width;
                 }
             }
         }

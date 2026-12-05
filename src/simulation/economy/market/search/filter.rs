@@ -44,12 +44,13 @@ pub(super) fn sample_order(
 #[cube]
 pub(super) fn stock_limits(
     ledger: &Ledger<'_>,
-    spatial: &[u32],
-    scratch: &[u32],
+    spatial: &Words,
+    scratch: &Words,
     successes: &[Atomic<u32>],
+    members: &Members,
 ) {
     let config = ledger.config;
-    let member = grid_position() as u32;
+    let member = members.item;
     let sellers = SpatialView::new(spatial, config);
     if member < sellers.seller_count() {
         let peer = sellers.seller(member);
@@ -75,15 +76,15 @@ pub(super) fn stock_limits(
 #[cube]
 fn empty_order(
     economy: &EconomyView<'_>,
-    proposals: &[u32],
+    proposals: &Words,
     parameters: &EconomyParameters,
     actor: u32,
     peer: u32,
 ) -> bool {
-    let base = actor as usize * ProposalLayout::WORDS;
+    let base = actor * comptime!(ProposalLayout::WORDS as u32);
     let quantity = ticks(
-        proposals[base + ProposalLayout::QUANTITY_LOW],
-        proposals[base + ProposalLayout::QUANTITY_HIGH],
+        proposals.get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
+        proposals.get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
     );
     peer != NO_ACTOR
         && !equal(quantity, zero())
@@ -98,14 +99,15 @@ fn empty_order(
 #[cube]
 pub(super) fn buyers(
     economy: &EconomyView<'_>,
-    proposals: &[u32],
-    searches: &[u32],
+    proposals: &Words,
+    searches: &Words,
     successes: &[Atomic<u32>],
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
-    let position = grid_position() as u32;
+    let position = members.item;
     let count = config.actors;
     let mut kept = false;
     if position < count {
@@ -116,13 +118,13 @@ pub(super) fn buyers(
             | demand.get(SearchColumn::WantedHigh, actor))
             != 0;
         if searching {
-            let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+            let base = actor * comptime!(ProposalLayout::WORDS as u32);
+            let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
             kept = peer != NO_ACTOR;
             if kept && control[WIDE_ORDERS_WORD].load() == 0 {
                 let slot = prefix_slot(successes, count, peer);
                 let limit = successes[slot].load();
-                let units = proposals
-                    [actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW];
+                let units = proposals.get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32));
                 let exhausted = position >= comptime!(PREFIX_BUYERS) && units > limit;
                 kept = !exhausted && !empty_order(economy, proposals, parameters, actor, peer);
                 if !kept {
@@ -137,13 +139,13 @@ pub(super) fn buyers(
     let bitmap = SuccessBitmap::new(successes, count);
     let mut counts = Shared::<[u32]>::new_slice(8usize);
     if UNIT_POS_PLANE == 0 {
-        counts[PLANE_POS as usize] = mask.count_ones();
+        counts[(members.unit / PLANE_DIM) as usize] = mask.count_ones();
         if position < count {
             bitmap.store_word(position / 32, mask);
         }
     }
     sync_cube();
-    if UNIT_POS == 0 && position < count {
+    if members.unit == 0 && position < count {
         let mut total = 0u32;
         #[unroll]
         for plane in 0..8usize {
@@ -156,10 +158,11 @@ pub(super) fn buyers(
 #[cube]
 pub(super) fn orders(
     economy: &EconomyView<'_>,
-    proposals: &[u32],
+    proposals: &Words,
     successes: &[Atomic<u32>],
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
@@ -169,7 +172,7 @@ pub(super) fn orders(
         let bitmap = SuccessBitmap::new(successes, parameters.count);
         let rotation = SettlementRotation::new(parameters.settlement_rotation, parameters.count);
         let masks = bitmap.mask_words();
-        let word = grid_position() as u32;
+        let word = members.item;
         let mut count = 0u32;
         if word < masks {
             let original = bitmap.word(word);
@@ -179,8 +182,8 @@ pub(super) fn orders(
                 let bit = remaining.trailing_zeros();
                 let position = word * 32 + bit;
                 let actor = rotation.actor(position);
-                let base = actor as usize * ProposalLayout::WORDS;
-                let peer = proposals[base + ProposalLayout::ACTOR];
+                let base = actor * comptime!(ProposalLayout::WORDS as u32);
+                let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
                 let filtered = empty_order(economy, proposals, parameters, actor, peer);
                 if filtered {
                     kept &= !(1u32 << bit);
@@ -192,12 +195,12 @@ pub(super) fn orders(
             count = kept.count_ones();
         }
         let mut counts = Shared::<[u32]>::new_slice(256usize);
-        counts[UNIT_POS as usize] = count;
+        counts[members.unit as usize] = count;
         sync_cube();
-        if UNIT_POS % 8 == 0 && word < masks {
+        if members.unit % 8 == 0 && word < masks {
             let mut total = 0u32;
             for offset in 0..8u32 {
-                total += counts[(UNIT_POS + offset) as usize];
+                total += counts[(members.unit + offset) as usize];
             }
             bitmap.store_block_total(word / 8, total);
         }
@@ -207,18 +210,19 @@ pub(super) fn orders(
 #[cube]
 pub(super) fn finish(
     config: &EconomyConfig,
-    spatial: &[u32],
+    spatial: &Words,
     successes: &[Atomic<u32>],
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     #[comptime] collection: OrderCollection,
+    members: &Members,
 ) {
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && control[WIDE_ORDERS_WORD].load() == 0
         && control[FAULT_WORD].load() == 0
     {
         let sellers = SpatialView::new(spatial, config);
-        let member = grid_position() as u32;
+        let member = members.item;
         let mut count = 0u32;
         let mut kept = 0u32;
         if member < sellers.seller_count() {
@@ -229,9 +233,9 @@ pub(super) fn finish(
                 kept = successes[slot + 1].load();
             }
         }
-        let total = parallel::reduce::<u32>(count, comptime!(Reduction::Sum));
-        let maximum = parallel::reduce::<u32>(count + kept, comptime!(Reduction::Maximum));
-        if UNIT_POS == 0 {
+        let total = parallel::reduce::<u32>(count, comptime!(Reduction::Sum), members);
+        let maximum = parallel::reduce::<u32>(count + kept, comptime!(Reduction::Maximum), members);
+        if members.unit == 0 {
             control[COMPLETED_WORD].fetch_add(total);
             control[PROGRESS_WORD].fetch_max(maximum);
         }

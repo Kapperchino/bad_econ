@@ -1,6 +1,6 @@
 use super::*;
 use crate::simulation::scheduler::settle;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
 pub(in crate::simulation) struct PayrollSettlement;
 
@@ -8,109 +8,124 @@ pub(in crate::simulation) struct PayrollSettlement;
 impl Kernel for PayrollSettlement {
     type Input = SettlementInput;
 
-    fn execute(mut input: SettlementInput) {
+    fn execute(input: SettlementInput, space: &Partitioning) {
+        let mut input = SettlementTiles::of(input);
         input.parameters.refresh(&mut input.config);
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);
-        let mut job = CUBE_POS as u32;
-        while job < jobs {
-            let count = input.parameters.count;
-            let source = input.parameters.sort_source;
-            let range = JobRange::load(&input.scratch, count, source, job);
-            let start = range.start;
-            let length = range.length;
-            let peer = range.peer;
-            let balance = economy.ledger.value(Field::Escrow, peer);
-            let mut escrow = Shared::<[u64]>::new_slice(1usize);
-            if UNIT_POS == 0 {
-                escrow[0usize] = native(balance);
-            }
-            sync_cube();
-            let mut cursor = start;
-            while cursor < start + length {
-                let index = cursor + UNIT_POS;
-                let mut actor = 0u32;
-                let mut quantity = 0u64;
-                let mut event = Array::<u32>::new(EVENT_WORDS);
-                let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
-                if index < start + length {
-                    actor = input.scratch[SortedOrders::new(source, count).buyer(index)];
-                    construct(
-                        &mut economy,
-                        &mut input.proposals,
-                        &mut event[..],
-                        &input.control,
-                        &input.parameters,
-                        actor,
-                        comptime!(EventStorage::Local),
-                    );
-                    status.replace(settle(
-                        &mut economy.ledger.words,
-                        &event[..],
-                        &input.control,
-                        0,
-                        actor + input.parameters.offset,
-                        input.config.state_stride,
-                        comptime!(Posting::CheckActor),
-                    ));
-                    let base = (actor + input.parameters.offset) as usize * ProposalLayout::WORDS;
-                    quantity = u64::cast_from(input.proposals[base + ProposalLayout::QUANTITY_LOW])
-                        | (u64::cast_from(input.proposals[base + ProposalLayout::QUANTITY_HIGH])
-                            << 32);
-                }
-                let eligible = status.contains(comptime!(EventStatus::Accepted));
-                let total = parallel::sum_wide(select(eligible, quantity, 0u64));
-                let funded = total.overflow == 0 && total.value <= escrow[0usize];
-                sync_cube();
-                if funded {
-                    if UNIT_POS == 0 {
-                        escrow[0usize] -= total.value;
+        let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
+        for group in active_walk(space, active) {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let jobs = orders::job_count(&input.control, RANGE_SLOTS_WORD);
+                let job = members.group;
+                if job < jobs {
+                    let count = input.parameters.count;
+                    let source = input.parameters.sort_source;
+                    let range = JobRange::load(&input.scratch, count, source, job);
+                    let start = range.start;
+                    let length = range.length;
+                    let peer = range.peer;
+                    let balance = economy.ledger.value(Field::Escrow, peer);
+                    let mut escrow = Shared::<[u64]>::new_slice(1usize);
+                    if members.unit == 0 {
+                        escrow[0usize] = native(balance);
                     }
-                } else {
-                    for lane in 0..CUBE_DIM {
-                        if UNIT_POS == lane && eligible {
-                            let affordable = quantity <= escrow[0usize];
-                            escrow[0usize] -= select(affordable, quantity, 0u64);
-                            if !affordable {
-                                status.set(comptime!(EventStatus::Rejected));
+                    sync_cube();
+                    let mut cursor = start;
+                    while cursor < start + length {
+                        let index = cursor + members.unit;
+                        let mut actor = 0u32;
+                        let mut quantity = 0u64;
+                        let mut event = LocalWords::new(EVENT_WORDS);
+                        let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
+                        if index < start + length {
+                            actor = input
+                                .scratch
+                                .get(SortedOrders::new(source, count).buyer(index));
+                            construct(
+                                &mut economy,
+                                &mut input.proposals,
+                                &mut event,
+                                &input.control,
+                                &input.parameters,
+                                actor,
+                                comptime!(EventStorage::Local),
+                            );
+                            status.replace(settle::<LocalWords>(
+                                &mut economy.ledger.words,
+                                &event,
+                                &input.control,
+                                0,
+                                actor + input.parameters.offset,
+                                input.config.state_stride,
+                                comptime!(Posting::CheckActor),
+                            ));
+                            let base = proposal_word(actor + input.parameters.offset, 0usize);
+                            quantity = u64::cast_from(
+                                input
+                                    .proposals
+                                    .get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
+                            ) | (u64::cast_from(
+                                input
+                                    .proposals
+                                    .get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
+                            ) << 32);
+                        }
+                        let eligible = status.contains(comptime!(EventStatus::Accepted));
+                        let total = parallel::sum_wide(select(eligible, quantity, 0u64), &members);
+                        let funded = total.overflow == 0 && total.value <= escrow[0usize];
+                        sync_cube();
+                        if funded {
+                            if members.unit == 0 {
+                                escrow[0usize] -= total.value;
+                            }
+                        } else {
+                            for lane in 0..members.width {
+                                if members.unit == lane && eligible {
+                                    let affordable = quantity <= escrow[0usize];
+                                    escrow[0usize] -= select(affordable, quantity, 0u64);
+                                    if !affordable {
+                                        status.set(comptime!(EventStatus::Rejected));
+                                    }
+                                }
+                                sync_cube();
                             }
                         }
-                        sync_cube();
+                        if status.contains(comptime!(EventStatus::Accepted)) {
+                            status.replace(settle::<LocalWords>(
+                                &mut economy.ledger.words,
+                                &event,
+                                &input.control,
+                                0,
+                                actor + input.parameters.offset,
+                                input.config.state_stride,
+                                comptime!(Posting::ApplyActor),
+                            ));
+                        }
+                        if index < start + length {
+                            status.store(
+                                &mut input.scratch,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
+                        }
+                        sync_storage();
+                        cursor += members.width;
                     }
+                    if members.unit == 0 {
+                        economy.ledger.set(
+                            Field::Escrow,
+                            peer,
+                            ticks(
+                                u32::cast_from(escrow[0usize]),
+                                u32::cast_from(escrow[0usize] >> 32),
+                            ),
+                        );
+                        range.complete(&input.control);
+                    }
+                    sync_cube();
                 }
-                if status.contains(comptime!(EventStatus::Accepted)) {
-                    status.replace(settle(
-                        &mut economy.ledger.words,
-                        &event[..],
-                        &input.control,
-                        0,
-                        actor + input.parameters.offset,
-                        input.config.state_stride,
-                        comptime!(Posting::ApplyActor),
-                    ));
-                }
-                if index < start + length {
-                    status.store(
-                        &mut input.scratch,
-                        scratch_slot(ScratchRegion::Statuses, count, actor),
-                    );
-                }
-                sync_storage();
-                cursor += CUBE_DIM;
-            }
-            if UNIT_POS == 0 {
-                economy.ledger.set(
-                    Field::Escrow,
-                    peer,
-                    ticks(
-                        u32::cast_from(escrow[0usize]),
-                        u32::cast_from(escrow[0usize] >> 32),
-                    ),
-                );
-                range.complete(&input.control);
             }
             sync_cube();
-            job += CUBE_COUNT as u32;
         }
     }
 }
@@ -119,7 +134,7 @@ impl Kernel for PayrollSettlement {
 mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
-    use crate::simulation::system::LaunchShape;
+    use crate::simulation::system::Tiling;
     use crate::simulation::{Simulation, encode};
     use anyhow::Result;
 
@@ -212,9 +227,7 @@ mod tests {
                 }
                 let parameters =
                     actual.parameters(Phase::WorkPayment, Market::Payroll, 0, count)?;
-                EconomySystem::launch(
-                    &device,
-                    LaunchShape::new(device.count(1), CubeDim::new_1d(workgroup)),
+                EconomySystem::launch_tiled(&device, Tiling::whole(ITEMS, 1, workgroup), |_| {
                     EconomyInputLaunch {
                         state: expected.economy.state.buffer_arg(),
                         actors: expected.economy.actors.buffer_arg(),
@@ -225,12 +238,12 @@ mod tests {
                         control: expected.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         stage: EconomyStage::GroupExecute,
-                    },
-                );
-                PayrollSettlement::launch(
+                    }
+                });
+                PayrollSettlement::launch_tiled(
                     &device,
-                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                    SettlementInputLaunch::for_market(&actual, &parameters),
+                    Tiling::whole(ITEMS, workgroup as usize, workgroup),
+                    |_| SettlementInputLaunch::for_market(&actual, &parameters),
                 );
                 for (name, actual, expected) in [
                     ("state", &actual.economy.state, &expected.economy.state),

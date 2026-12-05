@@ -198,6 +198,7 @@ pub(in crate::simulation::economy) fn collect(
 mod tests {
     use super::*;
     use crate::domain::{Experiment, RentPolicy, Scenario, State};
+    use crate::simulation::system::Partitioning;
     use crate::simulation::{
         decode,
         economy::configuration::Configuration,
@@ -212,8 +213,28 @@ mod tests {
     struct RentInput {
         state: Box<[u32]>,
         actors: Box<[u32]>,
+        config: EconomySettings,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    #[derive(CubeType)]
+    struct RentTiles {
+        state: Words,
+        actors: ActorTable,
         config: EconomyConfig,
         control: Box<[Atomic<u32>]>,
+    }
+
+    #[cube]
+    impl RentTiles {
+        fn of(input: RentInput) -> RentTiles {
+            RentTiles {
+                state: Words::buffer(&input.state),
+                actors: ActorTable::buffer(&input.actors),
+                config: EconomyConfig::of(input.config),
+                control: input.control,
+            }
+        }
     }
 
     struct RentCollection;
@@ -222,16 +243,17 @@ mod tests {
     impl Kernel for RentCollection {
         type Input = RentInput;
 
-        fn execute(mut input: RentInput) {
-            let control: &[Atomic<u32>] = &input.control;
-            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-            collect(&mut economy, control, ABSOLUTE_POS as u32, Tenants::Firms);
-            collect(
-                &mut economy,
-                control,
-                ABSOLUTE_POS as u32,
-                Tenants::Households,
-            );
+        fn execute(input: RentInput, space: &Partitioning) {
+            let input = RentTiles::of(input);
+            for group in space {
+                for unit in &group {
+                    let members = Members::of(space, &unit);
+                    let control: &[Atomic<u32>] = &input.control;
+                    let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                    collect(&mut economy, control, members.item, Tenants::Firms);
+                    collect(&mut economy, control, members.item, Tenants::Households);
+                }
+            }
         }
     }
 
@@ -242,12 +264,12 @@ mod tests {
         let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         let control = ControlBuffer::new(&device);
-        RentCollection::launch_elements(
+        RentCollection::launch_tiled(
             &device,
-            initial.actors.len(),
-            RentInputLaunch {
+            Tiling::whole(ITEMS, initial.actors.len(), device.workgroup),
+            |_| RentInputLaunch {
                 state: state.buffer_arg(),
-                actors: actors.into_buffer_arg(),
+                actors: actors.buffer_arg(),
                 config: config.launch(),
                 control: control.tensor().buffer_arg(),
             },

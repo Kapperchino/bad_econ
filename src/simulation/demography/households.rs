@@ -1,6 +1,10 @@
+use super::tiles::*;
 use super::*;
 use crate::simulation::enterprise::HouseholdFormation;
-use crate::simulation::system::{AsBufferArg, Kernel};
+use crate::simulation::storage::tiles::{CellMut, Row, Words};
+use crate::simulation::storage::words::*;
+use crate::simulation::system::{AsBufferArg, Kernel, Partitioning};
+use cubecl::tile::TileTensor;
 
 word_layout!(
     struct FormationRecord {
@@ -66,7 +70,8 @@ impl DemographyRuntime {
             .collect::<Vec<_>>();
         records.sort_by_key(|record| record.parent);
         let records = device.tensor(bytemuck::cast_slice(&records));
-        let faults = device.tensor(&[0]);
+        let households = self.range_counts.len();
+        let faults = device.tensor(&vec![0; households.max(1)]);
         let next = self.successor(
             device,
             self.count,
@@ -75,19 +80,28 @@ impl DemographyRuntime {
             device.tensor(&vec![0; actors]),
             PersonSnapshot::Dirty,
         );
-        HouseholdFormationSystem::launch_elements(
+        let people = self.people.meta.num_elements();
+        HouseholdFormationSystem::launch_tiled(
             device,
-            self.range_counts.len(),
-            FormationInputLaunch {
-                source: self.people.buffer_arg(),
-                target: next.people.buffer_arg(),
-                previous: self.ranges.buffer_arg(),
-                ranges: next.ranges.buffer_arg(),
-                formations: records.into_buffer_arg(),
-                faults: faults.buffer_arg(),
+            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS)
+                .axis(PEOPLE, people),
+            |binder| FormationInputLaunch {
+                source: binder.bind(&self.people, &[PEOPLE], &[people]),
+                target: binder.bind(&next.people, &[PEOPLE], &[people]),
+                previous: self.bind_ranges(binder),
+                ranges: next.bind_ranges(binder),
+                formations: records.buffer_arg(),
+                faults: binder.bind(&faults, &[HOUSEHOLD], &[households]),
+                count: households as u32,
+                formations_count: formations.len() as u32,
             },
         );
-        match device.read(&faults)?[0] {
+        match device
+            .read_range(&faults, 0, households)?
+            .into_iter()
+            .fold(0, |bits, word| bits | word)
+        {
             0 => Ok(next),
             _ => Err(anyhow::anyhow!(
                 "household formation requires a living household member"
@@ -98,80 +112,96 @@ impl DemographyRuntime {
 
 #[derive(CubeType, CubeLaunch)]
 struct FormationInput {
-    source: Box<[u32]>,
-    target: Box<[u32]>,
-    previous: Box<[u32]>,
-    ranges: Box<[u32]>,
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
+    previous: TileTensor<'static>,
+    ranges: TileTensor<'static>,
     formations: Box<[u32]>,
-    faults: Box<[Atomic<u32>]>,
+    faults: TileTensor<'static>,
+    count: u32,
+    formations_count: u32,
 }
 
 struct HouseholdFormationSystem;
+
+#[derive(CubeType)]
+struct Formation {
+    parent: u32,
+    household: u32,
+    person: Ticks,
+}
+
+#[cube]
+impl Formation {
+    fn of(records: &Words, count: u32, household: u32) -> Formation {
+        let mut low = 0u32;
+        let mut high = count;
+        while low < high {
+            let middle = (low + high) / 2;
+            let preceding = records.get(
+                middle * comptime!(FormationRecord::WORDS as u32)
+                    + comptime!(FormationRecord::PARENT as u32),
+            ) < household;
+            low = select(preceding, middle + 1, low);
+            high = select(preceding, high, middle);
+        }
+        let record = min(low, count - 1) * comptime!(FormationRecord::WORDS as u32);
+        Formation {
+            parent: records.get(record + comptime!(FormationRecord::PARENT as u32)),
+            household: records.get(record + comptime!(FormationRecord::HOUSEHOLD as u32)),
+            person: records.amount(record + comptime!(FormationRecord::PERSON as u32)),
+        }
+    }
+}
 
 #[cube]
 impl Kernel for HouseholdFormationSystem {
     type Input = FormationInput;
 
-    fn execute(mut input: FormationInput) {
-        let household = ABSOLUTE_POS;
-        if household < input.previous.len() / HouseholdRange::WORDS {
-            let mut low = 0usize;
-            let mut high = input.formations.len() / FormationRecord::WORDS;
-            while low < high {
-                let middle = (low + high) / 2;
-                let preceding = (input.formations
-                    [middle * FormationRecord::WORDS + FormationRecord::PARENT]
-                    as usize)
-                    < household;
-                low = select(preceding, middle + 1, low);
-                high = select(preceding, high, middle);
-            }
-            let record = min(low, input.formations.len() / FormationRecord::WORDS - 1)
-                * FormationRecord::WORDS;
-            let destination = select(
-                input.formations[record + FormationRecord::PARENT] as usize == household,
-                input.formations[record + FormationRecord::HOUSEHOLD] as usize,
-                household,
-            );
-            let person_low = input.formations[record + FormationRecord::PERSON + TickLayout::LOW];
-            let person_high = input.formations[record + FormationRecord::PERSON + TickLayout::HIGH];
-            let start =
-                input.previous[household * HouseholdRange::WORDS + HouseholdRange::START] as usize;
-            let count =
-                input.previous[household * HouseholdRange::WORDS + HouseholdRange::COUNT] as usize;
-            let mut retained = 0usize;
-            let mut moved = 0usize;
-            for member in 0..count {
-                let source = (start + member) * PersonLayout::WORDS;
-                let selected = destination != household
-                    && input.source[source + PersonLayout::IDENTITY + TickLayout::LOW]
-                        == person_low
-                    && input.source[source + PersonLayout::IDENTITY + TickLayout::HIGH]
-                        == person_high;
-                let owner = select(selected, destination, household);
-                let offset = select(selected, 0, retained);
-                let target = (input.ranges[owner * HouseholdRange::WORDS + HouseholdRange::START]
-                    as usize
-                    + offset)
-                    * PersonLayout::WORDS;
-                let valid = input.ranges[owner * HouseholdRange::WORDS + HouseholdRange::COUNT]
-                    as usize
-                    > offset;
-                if valid {
-                    #[unroll]
-                    for word in 0..PersonLayout::WORDS {
-                        input.target[target + word] = input.source[source + word];
+    fn execute(mut input: FormationInput, space: &Partitioning) {
+        let previous = input.previous.tile(space);
+        let ranges = RangeTable::of(&input.ranges.tile(space));
+        let records = Words::buffer(&input.formations);
+        let source = People::of(&input.source.tile(space));
+        let target = People::of(&input.target.tile_mut(space));
+        let faults = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let household = unit.origin(HOUSEHOLD) as u32;
+                if household < input.count {
+                    let formation = Formation::of(&records, input.formations_count, household);
+                    let destination = select(
+                        formation.parent == household,
+                        formation.household,
+                        household,
+                    );
+                    let leaving = destination != household;
+                    let span = Row::of(&previous.at(&unit), RANGE_WORD);
+                    let start = span.number(HouseholdRange::START);
+                    let mut retained = 0u32;
+                    let mut moved = 0u32;
+                    let mut fault = 0u32;
+                    for member in 0..span.number(HouseholdRange::COUNT) {
+                        let person = source.at(start + member);
+                        let selected = leaving
+                            && equal(person.amount(PersonLayout::IDENTITY), formation.person);
+                        let owner = select(selected, destination, household);
+                        let offset = select(selected, 0, retained);
+                        let valid = ranges.count(owner) > offset;
+                        if valid {
+                            let mut copy = target.at(ranges.start(owner) + offset);
+                            copy.copy_from(&person);
+                            copy.set_number(PersonLayout::HOUSEHOLD, owner);
+                        }
+                        fault |= u32::cast_from(
+                            !valid || (selected && person.number(PersonLayout::CAUSE) != LIVING),
+                        );
+                        retained += u32::cast_from(!selected);
+                        moved += u32::cast_from(selected);
                     }
-                    input.target[target + PersonLayout::HOUSEHOLD] = owner as u32;
+                    fault |= u32::cast_from(moved != u32::cast_from(leaving));
+                    CellMut::of(faults.at(&unit)).set(fault);
                 }
-                if !valid || (selected && input.source[source + PersonLayout::CAUSE] != LIVING) {
-                    input.faults[0].fetch_or(1);
-                }
-                retained += usize::cast_from(!selected);
-                moved += usize::cast_from(selected);
-            }
-            if moved != usize::cast_from(destination != household) {
-                input.faults[0].fetch_or(1);
             }
         }
     }

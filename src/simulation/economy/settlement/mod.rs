@@ -2,6 +2,7 @@ use super::{ScratchRegion, SortedOrders, scratch_slot};
 use crate::domain::Field;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
+use crate::simulation::storage::tiles::Words;
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -50,17 +51,17 @@ pub(in crate::simulation::economy) struct JobRange {
 #[cube]
 impl JobRange {
     pub(in crate::simulation::economy) fn load(
-        scratch: &[u32],
+        scratch: &Words,
         count: u32,
         source: u32,
         job: u32,
     ) -> JobRange {
-        let start = scratch[scratch_slot(ScratchRegion::RangeStarts, count, job) as usize];
-        let length = scratch[scratch_slot(ScratchRegion::RangeLengths, count, job) as usize];
+        let start = scratch.get(scratch_slot(ScratchRegion::RangeStarts, count, job));
+        let length = scratch.get(scratch_slot(ScratchRegion::RangeLengths, count, job));
         JobRange {
             start,
             length,
-            peer: scratch[SortedOrders::new(source, count).peer(start)],
+            peer: scratch.get(SortedOrders::new(source, count).peer(start) as u32),
         }
     }
 

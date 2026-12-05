@@ -215,12 +215,14 @@ pub fn evaluate(
     requests: &[HouseholdObservation],
 ) -> Result<Vec<HouseholdPolicyResult>> {
     let encoded = EncodedObservations::new(requests)?;
-    Ok(batch::segmented::<kernels::HouseholdPolicy, ResultLayout>(
-        device,
-        &encoded.requests,
-        &encoded.services,
-    )?
-    .into_iter()
-    .map(HouseholdPolicyResult::from)
-    .collect())
+    Ok(
+        batch::segmented::<kernels::HouseholdPolicy, ResultLayout, _, _>(
+            device,
+            &encoded.requests,
+            &encoded.services,
+        )?
+        .into_iter()
+        .map(HouseholdPolicyResult::from)
+        .collect(),
+    )
 }

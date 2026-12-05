@@ -39,7 +39,7 @@ fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
 
 #[cube]
 impl LocalNeeds {
-    fn cached(quotes: &[u32], config: &EconomyConfig, destination: u32) -> Self {
+    fn cached(quotes: &Words, config: &EconomyConfig, destination: u32) -> Self {
         let record = RecordView::at(quotes, local_needs_base(config, destination));
         LocalNeeds {
             bread: record.number(LocalNeedsRecord::BREAD),
@@ -48,14 +48,14 @@ impl LocalNeeds {
         }
     }
 
-    fn store(&self, quotes: &mut [u32], config: &EconomyConfig, destination: u32) {
+    fn store(&self, quotes: &mut Words, config: &EconomyConfig, destination: u32) {
         let mut record = RecordViewMut::at(quotes, local_needs_base(config, destination));
         record.set_number(LocalNeedsRecord::BREAD, self.bread);
         record.set_number(LocalNeedsRecord::COAL, self.coal);
         record.set_number(LocalNeedsRecord::WOOD, self.wood);
     }
 
-    fn new(economy: &mut EconomyView<'_>, spatial: &[u32], destination: u32, day: u32) -> Self {
+    fn new(economy: &mut EconomyView<'_>, spatial: &Words, destination: u32, day: u32) -> Self {
         let config = economy.ledger.config;
         let sites = SpatialView::new(spatial, config);
         let length = sites.firm_count();
@@ -115,12 +115,13 @@ impl LocalNeeds {
 #[cube]
 pub(in crate::simulation) fn prepare_quotes(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &mut [u32],
+    spatial: &Words,
+    quotes: &mut Words,
     day: u32,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
-    let member = ABSOLUTE_POS as u32;
+    let member = members.item;
     let sites = SpatialView::new(spatial, config);
     if comptime!(config.home_mode == Feature::Enabled) && member < sites.firm_count() {
         let destination = sites.firm(member);
@@ -182,8 +183,8 @@ impl Mover {
 #[cube]
 pub(in crate::simulation::economy) fn work_target(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &[u32],
+    spatial: &Words,
+    quotes: &Words,
     household: u32,
     day: u32,
     #[comptime] quote_mode: EntryQuoteMode,

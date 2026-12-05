@@ -2,6 +2,7 @@ use super::MarketRound;
 use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::gpu::lanes::LaneMode;
+use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
     simulation::{
@@ -27,11 +28,10 @@ use crate::{
             flags,
             layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
         },
-        system::{AsBufferArg, Dispatch, LaunchShape, System},
+        system::{AsBufferArg, System, Tiling},
     },
 };
 use anyhow::Result;
-use cubecl::{CubeCount, CubeDim};
 use std::time::Instant;
 
 mod frozen;
@@ -329,10 +329,14 @@ impl<'a> OrderSearch<'a> {
                         self.round.count,
                         self.members.div_ceil(simulation.device.workgroup as usize),
                     );
-                    indexing::MarketIndex::launch_elements(
+                    indexing::MarketIndex::launch_tiled(
                         &simulation.device,
-                        self.members.max(cells + 1),
-                        indexing::IndexInputLaunch {
+                        Tiling::whole(
+                            ITEMS,
+                            self.members.max(cells + 1),
+                            simulation.device.workgroup,
+                        ),
+                        |_| indexing::IndexInputLaunch {
                             config: simulation.economy.config.launch(),
                             spatial: simulation.economy.spatial.buffer_arg(),
                             scratch: simulation.market.work.scratch.buffer_arg(),
@@ -672,17 +676,14 @@ impl<'a> OrderSearch<'a> {
         };
         let program =
             stage.configured(&simulation.economy.config, self.program_options(simulation));
-        MarketSearch::launch(
+        MarketSearch::launch_tiled(
             &simulation.device,
-            LaunchShape::new(
-                simulation.economy.config.lanes.spread(self.grid(
-                    simulation,
-                    launch.grid,
-                    workgroup,
-                )),
-                CubeDim::new_1d(workgroup),
-            ),
-            SearchInputLaunch {
+            simulation
+                .economy
+                .config
+                .lanes
+                .spread(self.grid(simulation, launch.grid, workgroup)),
+            |_| SearchInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.commercial_launch(),
@@ -745,50 +746,64 @@ impl<'a> OrderSearch<'a> {
         }
     }
 
-    fn grid(&self, simulation: &Simulation, grid: Grid, workgroup: u32) -> Dispatch {
+    fn grid(&self, simulation: &Simulation, grid: Grid, workgroup: u32) -> Tiling {
         let device = &simulation.device;
         let dispatches = &simulation.market.searches.dispatches;
         let count = self.round.count;
-        let groups = |population: usize, limit: usize| -> Dispatch {
-            CubeCount::Static(population.clamp(1, limit) as u32, 1, 1).into()
-        };
+        let groups = |groups: usize| Tiling::whole(ITEMS, groups * workgroup as usize, workgroup);
         match grid {
-            Grid::Fixed(groups) => CubeCount::Static(groups, 1, 1).into(),
-            Grid::Elements(population) => {
-                device.count(self.population(simulation, population)).into()
-            }
-            Grid::Elementwise => cubecl::calculate_cube_count_elemwise(
-                &device.client,
-                count.max(1),
-                CubeDim::new_1d(workgroup),
-            )
-            .into(),
-            Grid::Groups { population, limit } => groups(
-                self.population(simulation, population)
-                    .div_ceil(workgroup as usize),
-                limit,
+            Grid::Fixed(count) => groups(count as usize),
+            Grid::Elements(population) => Tiling::whole(
+                ITEMS,
+                self.population(simulation, population),
+                device.workgroup,
             ),
-            Grid::Capped { population, limit } => {
-                groups(self.population(simulation, population), limit)
+            Grid::Elementwise => Tiling::whole(ITEMS, count, workgroup),
+            Grid::Units(population) => {
+                Tiling::whole(ITEMS, self.population(simulation, population), workgroup)
             }
-            Grid::CheckoutTiles => CubeCount::Static(
+            Grid::Groups(population) => groups(self.population(simulation, population)),
+            Grid::PersistentUnits(population) => self.persistent(
+                simulation,
+                Tiling::whole(ITEMS, self.population(simulation, population), workgroup),
+            ),
+            Grid::PersistentGroups(population) => {
+                self.persistent(simulation, groups(self.population(simulation, population)))
+            }
+            Grid::CheckoutTiles => groups(
                 self.round
                     .parameters
                     .sort_count
-                    .div_ceil(CHECKOUT_TILE as u32),
-                1,
-                1,
-            )
-            .into(),
-            Grid::Jobs => orders::job_dispatch(dispatches, orders::SEARCH_DISPATCH, count),
-            Grid::Queued(slot) => {
-                orders::dispatch(dispatches, slot, count.div_ceil(workgroup as usize))
+                    .div_ceil(CHECKOUT_TILE as u32) as usize,
+            ),
+            Grid::Jobs => {
+                let tiling = Tiling::whole(ITEMS, count * workgroup as usize, workgroup);
+                match device.capabilities.backend {
+                    Backend::Metal => self.persistent(simulation, tiling),
+                    _ => orders::dispatch(dispatches, orders::SEARCH_DISPATCH, tiling),
+                }
             }
+            Grid::Queued(slot) => orders::dispatch(
+                dispatches,
+                slot,
+                Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(workgroup as usize) * workgroup as usize,
+                    workgroup,
+                ),
+            ),
             Grid::Discovery(stage) => simulation
                 .economy
                 .config
                 .commercial_orders
-                .discovery_dispatch(device, &simulation.economy.config, stage),
+                .discovery_dispatch(device, &simulation.economy.config, stage, workgroup),
+        }
+    }
+
+    fn persistent(&self, simulation: &Simulation, tiling: Tiling) -> Tiling {
+        match simulation.economy.config.lanes.mode {
+            LaneMode::Batched => tiling,
+            LaneMode::Single => tiling.persistent(&simulation.device),
         }
     }
 

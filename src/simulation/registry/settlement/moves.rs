@@ -1,21 +1,22 @@
 use super::super::{
-    MOVING_COST, PendingRecord, move_actor,
+    MOVING_COST, PendingRecord, Relocation, move_actor,
     request::{KernelRequest, RequestKind},
+    views::{ActorColumns, ITEM, ITEM_WORD, StateWords, WORD},
 };
 use crate::domain::Field;
 use crate::simulation::{
     Device, DeviceEconomy,
-    economy::configuration::EconomyConfig,
     storage::{
         flags::{FaultFlags, KernelFaults},
-        rows::{RecordView, word_layout},
-        state::{EconomyView, ReadLedger, ReadLedgerExpand},
+        rows::word_layout,
+        tiles::{Row, Words},
         words::*,
     },
-    system::{AsBufferArg, Kernel, System},
+    system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::TileTensor;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -89,17 +90,27 @@ impl IndependentMoves {
         day: u32,
     ) {
         if let Some(accounts) = &self.accounts {
-            MovePosting::launch_elements(
+            let count = accounts.meta.num_elements() / MoveAccount::WORDS;
+            let state_words = gpu.state.meta.num_elements();
+            let actor_words = gpu.actors.meta.num_elements();
+            let request_words = requests.meta.num_elements();
+            MovePosting::launch_tiled(
                 gpu.device,
-                accounts.meta.num_elements() / MoveAccount::WORDS,
-                MoveInputLaunch {
-                    state: gpu.state.buffer_arg(),
-                    actors: gpu.actors.buffer_arg(),
-                    config: gpu.config.launch(),
-                    requests: requests.buffer_arg(),
-                    accounts: accounts.buffer_arg(),
+                Tiling::over(ITEM, count, gpu.device.workgroup)
+                    .axis(ITEM_WORD, MoveAccount::WORDS)
+                    .axis(WORD, state_words.max(actor_words).max(request_words)),
+                |binder| MoveInputLaunch {
+                    state: binder.bind(gpu.state, &[WORD], &[state_words]),
+                    actors: binder.bind(gpu.actors, &[WORD], &[actor_words]),
+                    requests: binder.bind(requests, &[WORD], &[request_words]),
+                    accounts: binder.bind(
+                        accounts,
+                        &[ITEM, ITEM_WORD],
+                        &[count, MoveAccount::WORDS],
+                    ),
                     control: control.buffer_arg(),
-                    day,
+                    relocation: Relocation::of(&gpu, day),
+                    count: count as u32,
                 },
             );
         }
@@ -108,13 +119,13 @@ impl IndependentMoves {
 
 #[derive(CubeType, CubeLaunch)]
 struct MoveInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomyConfig,
-    requests: Box<[u32]>,
-    accounts: Box<[u32]>,
+    state: TileTensor<'static>,
+    actors: TileTensor<'static>,
+    requests: TileTensor<'static>,
+    accounts: TileTensor<'static>,
     control: Box<[Atomic<u32>]>,
-    day: u32,
+    relocation: Relocation,
+    count: u32,
 }
 
 struct MovePosting;
@@ -123,33 +134,51 @@ struct MovePosting;
 impl Kernel for MovePosting {
     type Input = MoveInput;
 
-    fn execute(mut input: MoveInput) {
-        let base = ABSOLUTE_POS * comptime!(MoveAccount::WORDS);
-        if base < input.accounts.len() {
-            let control: &[Atomic<u32>] = &input.control;
-            let requests: &[u32] = &input.requests;
-            let account = RecordView::at(&input.accounts, base);
-            let actor = account.number(MoveAccount::ACTOR);
-            let earlier = account.number(MoveAccount::EARLIER);
-            let later = account.number(MoveAccount::LATER);
-            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-            let cash = economy.ledger.value(Field::Cash, actor);
-            let available = plus(cash, times32(earlier, MOVING_COST)).record(control);
-            let cost = ticks(
-                select(
-                    KernelRequest::load(requests[actor as usize]).is(RequestKind::Move),
-                    MOVING_COST,
-                    0u32,
-                ),
-                0,
-            );
-            if lt(available, cost) {
-                KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+    fn execute(mut input: MoveInput, space: &Partitioning) {
+        let mut state = StateWords::new(
+            Words::of(&input.state.tile_mut(space), WORD),
+            input.relocation.state_stride,
+        );
+        let actors = ActorColumns::new(
+            Words::of(&input.actors.tile(space), WORD),
+            input.relocation.actor_stride,
+        );
+        let requests = Words::of(&input.requests.tile(space), WORD);
+        let accounts = input.accounts.tile(space);
+        let control: &[Atomic<u32>] = &input.control;
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ITEM) as u32) < input.count {
+                    let account = Row::of(&accounts.at(&unit), ITEM_WORD);
+                    let actor = account.number(MoveAccount::ACTOR);
+                    let mut faults = KernelFaults::none();
+                    let available = plus(
+                        state.value(Field::Cash, actor),
+                        times32(account.number(MoveAccount::EARLIER), MOVING_COST),
+                    )
+                    .accumulate(&mut faults);
+                    let cost = ticks(
+                        select(
+                            KernelRequest::load(requests.get(actor)).is(RequestKind::Move),
+                            MOVING_COST,
+                            0u32,
+                        ),
+                        0,
+                    );
+                    faults.insert(KernelFaults::when(
+                        lt(available, cost),
+                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                    ));
+                    let total = plus(
+                        minus(available, cost),
+                        times32(account.number(MoveAccount::LATER), MOVING_COST),
+                    )
+                    .accumulate(&mut faults);
+                    state.set(Field::Cash, actor, total);
+                    move_actor(&mut state, &actors, &requests, actor, &input.relocation);
+                    faults.record(control);
+                }
             }
-            let remaining = minus(available, cost);
-            let total = plus(remaining, times32(later, MOVING_COST)).record(control);
-            economy.ledger.set(Field::Cash, actor, total);
-            move_actor(&mut economy, requests, actor, input.day);
         }
     }
 }

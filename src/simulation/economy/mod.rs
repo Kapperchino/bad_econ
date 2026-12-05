@@ -19,9 +19,7 @@ use property::{landlords, rent};
 use settlement::{batch, clearing, events, groups, scheduler};
 use transport::{cartage, railway};
 
-use super::gpu::lanes::{
-    LaneMode, LaneSlot, grid_cube, grid_cubes, grid_position, rebase_lane_buffer,
-};
+use super::gpu::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
 use super::{
     households::{KernelFatigue, KernelObservation, ObservationKind},
     negotiation::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
@@ -46,9 +44,10 @@ use super::{
         scratch::{ScratchRegion, SortedOrders, alternate_source, scratch_slot},
         spatial::{QueryTiles, SegmentCells, SpatialView},
         state::*,
+        tiles::{LocalWords, Words},
         words::*,
     },
-    system::{AsBufferArg, System, gpu_passes},
+    system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling, gpu_passes},
 };
 #[cfg(test)]
 use crate::domain::USED_FIELDS;
@@ -60,7 +59,7 @@ use crate::{
     ledger::{AuthorizationFlags, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS},
 };
 use clearing::{PeerBalances, PeerOffer, actor_settlement};
-use configuration::{EconomyConfig, Feature};
+use configuration::{EconomyConfig, EconomySettings, Feature};
 use cubecl::prelude::*;
 use events::{EventStorage, construct};
 use market::demand::{PurchaseRequest, trial_packet};
@@ -70,9 +69,7 @@ use policy::*;
 use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
 use settlement::scheduler::{Posting, apply};
-pub(super) use systems::{
-    BlockInputLaunch, EconomyInputLaunch, EconomySystem, FeedbackBlocks, SettleBlocks,
-};
+pub(super) use systems::{EconomyInputLaunch, EconomySystem};
 
 #[enumflags2::bitflags]
 #[repr(u64)]
@@ -147,7 +144,7 @@ impl EconomyStage {
 
 #[cube]
 fn market_is_purchase_for_household(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     buyer: u32,
     #[comptime] market: MarketFlag,
 ) -> bool {

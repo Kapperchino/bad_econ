@@ -10,9 +10,9 @@ use crate::simulation::storage::{codes::code_word, rows::Columns};
 #[cube]
 pub(in crate::simulation::economy) fn record_feedback(
     economy: &mut EconomyView<'_>,
-    requests: &[u32],
-    proposals: &mut [u32],
-    outcomes: &mut [u32],
+    requests: &Words,
+    proposals: &mut Words,
+    outcomes: &mut Words,
     feedback: &[Atomic<u32>],
     parameters: &EconomyParameters,
     id: u32,
@@ -27,16 +27,16 @@ pub(in crate::simulation::economy) fn record_feedback(
         let index = match comptime!(parameters.discovery) {
             Discovery::Indexed => {
                 if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
-                    requests[id as usize]
+                    requests.get(id)
                 } else {
-                    outcomes[SortedOrders::of(parameters).buyer(id)]
+                    outcomes.get(SortedOrders::of(parameters).buyer(id) as u32)
                 }
             }
             #[cfg(test)]
             _ => id,
         };
         let actor = parameters.offset + index;
-        let firm = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+        let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(outcomes, parameters.status_start + index);
         let tracked = comptime!(
             parameters.discovery == Discovery::Indexed
@@ -76,8 +76,8 @@ pub(in crate::simulation::economy) fn record_feedback(
         if terminal && firm != NO_ACTOR && status.contains(comptime!(EventStatus::Rejected)) {
             let at = actor as usize * ProposalLayout::WORDS;
             unfilled = ticks(
-                proposals[at + ProposalLayout::QUANTITY_LOW],
-                proposals[at + ProposalLayout::QUANTITY_HIGH],
+                proposals.get((at + ProposalLayout::QUANTITY_LOW) as u32),
+                proposals.get((at + ProposalLayout::QUANTITY_HIGH) as u32),
             );
 
             if comptime!(parameters.market == MarketFlag::Household)
@@ -99,8 +99,8 @@ pub(in crate::simulation::economy) fn record_feedback(
 #[cube]
 fn observe_staple(
     economy: &EconomyView<'_>,
-    requests: &[u32],
-    proposals: &[u32],
+    requests: &Words,
+    proposals: &Words,
     feedback: &[Atomic<u32>],
     parameters: &EconomyParameters,
     actor: u32,
@@ -125,8 +125,8 @@ fn observe_staple(
         let filled = select(
             status.contains(comptime!(EventStatus::Accepted)),
             ticks(
-                proposals[at + ProposalLayout::QUANTITY_LOW],
-                proposals[at + ProposalLayout::QUANTITY_HIGH],
+                proposals.get((at + ProposalLayout::QUANTITY_LOW) as u32),
+                proposals.get((at + ProposalLayout::QUANTITY_HIGH) as u32),
             ),
             zero(),
         );

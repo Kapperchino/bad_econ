@@ -1,10 +1,12 @@
+use super::control::{AnalyticControl, intervals, items};
+use super::kernels::{BOUNDS, Bounds, ITEM, IntervalCell, IntervalCellMut, RangeCheck, sum};
 use super::*;
 use crate::simulation::{
     pass::GpuPass,
-    system::{Pipeline, gpu_passes},
+    system::{Partitioning, Pipeline, gpu_passes},
 };
 use cubecl::prelude::*;
-use systems::{WidthLaunch, launch_widest};
+use cubecl::tile::TileTensor;
 
 pub(super) struct IterationBuffers {
     pub current: CubeTensor,
@@ -32,19 +34,21 @@ impl IterationBuffers {
         device: &Device,
         operator: &DeviceOperator,
         rhs: &DeviceVector,
-        control: &CubeTensor,
+        control: &AnalyticControl,
     ) -> Result<()> {
         tensor::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
-        launch_widest(
-            device,
-            self.next.meta.num_elements(),
-            &Update {
-                values: &self.next,
-                rhs: &rhs.data,
-                control,
-                scale: operator.matrix.scale.units(),
-            },
-        );
+        let count = self.next.meta.num_elements() / BOUNDS;
+        if count > 0 {
+            IterationUpdate::launch_tiled(device, items(device, count), |binder| {
+                IterationTilesLaunch {
+                    values: intervals(binder, &self.next, ITEM, count),
+                    rhs: intervals(binder, &rhs.data, ITEM, count),
+                    overflow: control.overflow(binder, count),
+                    scale: operator.matrix.scale.units(),
+                    count: count as u32,
+                }
+            });
+        }
         Ok(())
     }
 
@@ -53,78 +57,62 @@ impl IterationBuffers {
     }
 }
 
-struct Update<'a> {
-    values: &'a CubeTensor,
-    rhs: &'a CubeTensor,
-    control: &'a CubeTensor,
-    scale: f32,
-}
-
-impl WidthLaunch for Update<'_> {
-    fn launch_width<N: Size>(&self, device: &Device) {
-        let length = self.values.meta.num_elements();
-        if length > 0 {
-            IterationUpdate::<N>::launch_elements(
-                device,
-                length / N::value(),
-                IterationInputLaunch {
-                    values: self.values.buffer_arg(),
-                    rhs: self.rhs.buffer_arg(),
-                    control: self.control.buffer_arg(),
-                    scale: self.scale,
-                },
-            );
-        }
-    }
-}
-
 #[derive(CubeType, CubeLaunch)]
-struct IterationInput<N: Size> {
-    values: Box<[Vector<f32, N>]>,
-    rhs: Box<[Vector<f32, N>]>,
-    control: Box<[Atomic<u32>]>,
+struct IterationTiles {
+    values: TileTensor<'static>,
+    rhs: TileTensor<'static>,
+    overflow: TileTensor<'static>,
     scale: f32,
+    count: u32,
 }
 
-#[derive(CubeType)]
-struct RescaledIterate<N: Size> {
-    buffers: IterationInput<N>,
-    value: Vector<f32, N>,
-}
-
-type IterationUpdate<N> = Pipeline<IterationInput<N>, gpu_passes![RescaleIterate, AddForcing]>;
+type IterationUpdate = Pipeline<IterationTiles, gpu_passes![RescaleIterate, AddForcing]>;
 struct RescaleIterate;
 struct AddForcing;
 
 #[cube]
-impl<N: Size> GpuPass<IterationInput<N>> for RescaleIterate {
-    type Output = RescaledIterate<N>;
+impl GpuPass<IterationTiles> for RescaleIterate {
+    type Output = IterationTiles;
 
-    fn execute(input: IterationInput<N>) -> RescaledIterate<N> {
-        let mut value = Vector::<f32, N>::new(0.0);
-        if ABSOLUTE_POS < input.values.len() {
-            value = kernels::checked_vector(
-                input.values[ABSOLUTE_POS] / Vector::new(input.scale),
-                &input.control,
-            );
+    fn execute(mut input: IterationTiles, space: &Partitioning) -> IterationTiles {
+        let values = input.values.tile_mut(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ITEM) as u32) < input.count {
+                    let range = RangeCheck::of(overflow.at(&unit));
+                    let value = IntervalCell::of(&values.at(&unit)).read();
+                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
+                        lower: range.checked(value.lower / input.scale),
+                        upper: range.checked(value.upper / input.scale),
+                    });
+                }
+            }
         }
-        RescaledIterate::<N> {
-            buffers: input,
-            value,
-        }
+        input
     }
 }
 
 #[cube]
-impl<N: Size> GpuPass<RescaledIterate<N>> for AddForcing {
+impl GpuPass<IterationTiles> for AddForcing {
     type Output = ();
 
-    fn execute(mut input: RescaledIterate<N>) {
-        if ABSOLUTE_POS < input.buffers.values.len() {
-            input.buffers.values[ABSOLUTE_POS] = kernels::checked_vector(
-                input.value + input.buffers.rhs[ABSOLUTE_POS],
-                &input.buffers.control,
-            );
+    fn execute(mut input: IterationTiles, space: &Partitioning) {
+        let values = input.values.tile_mut(space);
+        let rhs = input.rhs.tile(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ITEM) as u32) < input.count {
+                    let range = RangeCheck::of(overflow.at(&unit));
+                    let value = IntervalCell::of(&values.at(&unit)).read();
+                    let forcing = IntervalCell::of(&rhs.at(&unit)).read();
+                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
+                        lower: sum(value.lower, forcing.lower, &range),
+                        upper: sum(value.upper, forcing.upper, &range),
+                    });
+                }
+            }
         }
     }
 }

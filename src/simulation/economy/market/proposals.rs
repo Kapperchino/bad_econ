@@ -76,12 +76,18 @@ impl MarketProposal {
         }
     }
 
-    pub fn store(&self, proposals: &mut [u32], actor: u32) {
+    pub fn store(&self, proposals: &mut Words, actor: u32) {
         let base = actor as usize * ProposalLayout::WORDS;
-        proposals[base + ProposalLayout::ACTOR] = self.peer;
-        proposals[base + ProposalLayout::QUANTITY_LOW] = self.quantity.extract(LOW_WORD);
-        proposals[base + ProposalLayout::QUANTITY_HIGH] = self.quantity.extract(HIGH_WORD);
-        proposals[base + ProposalLayout::DISTANCE] = self.trip;
+        proposals.set((base + ProposalLayout::ACTOR) as u32, self.peer);
+        proposals.set(
+            (base + ProposalLayout::QUANTITY_LOW) as u32,
+            self.quantity.extract(LOW_WORD),
+        );
+        proposals.set(
+            (base + ProposalLayout::QUANTITY_HIGH) as u32,
+            self.quantity.extract(HIGH_WORD),
+        );
+        proposals.set((base + ProposalLayout::DISTANCE) as u32, self.trip);
     }
 }
 
@@ -118,12 +124,13 @@ impl Candidate {
 #[cube]
 pub(in crate::simulation::economy) fn propose(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    proposals: &mut [u32],
+    spatial: &Words,
+    proposals: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     invocation: u32,
     #[comptime] labor_round: employment::LaborRound,
+    members: &Members,
 ) -> u32 {
     let config = economy.ledger.config;
     let mut chosen = Candidate::none();
@@ -224,6 +231,7 @@ pub(in crate::simulation::economy) fn propose(
                     &mut local,
                     &mut chosen.score,
                     comptime!(search::wholesale::RegionSearch::Buyer),
+                    members,
                 );
                 if complete {
                     y = side;

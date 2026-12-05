@@ -9,9 +9,8 @@ use super::{
         flags::{CONTROL_WORDS, FaultFlags},
         layout::*,
     },
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, ITEMS, System, Tiling},
 };
-use crate::simulation::system::LaunchShape;
 pub(super) use crate::tests::support::device;
 use crate::{domain::*, ledger::Decision};
 use anyhow::{Context, Result};
@@ -1500,13 +1499,10 @@ fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Re
         let expected = simulation.device.tensor(bytemuck::cast_slice(&words));
         let actual_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
         let expected_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
-        economy::phases::reference::OpeningReference::launch(
+        economy::phases::reference::OpeningReference::launch_tiled(
             &simulation.device,
-            LaunchShape::new(
-                simulation.device.count(count),
-                cubecl::CubeDim::new_1d(workgroup),
-            ),
-            economy::phases::reference::OpeningReferenceInputLaunch {
+            Tiling::whole(ITEMS, count, workgroup),
+            |_| economy::phases::reference::OpeningReferenceInputLaunch {
                 state: expected.buffer_arg(),
                 config: simulation.economy.config.launch(),
                 control: expected_control.buffer_arg(),

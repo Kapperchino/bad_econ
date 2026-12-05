@@ -1,13 +1,16 @@
 use super::{
     credit::{CreditCapacity, CreditTerms},
+    systems::*,
     *,
 };
 use crate::simulation::storage::{
     codes::Code,
-    flags::{CONSTRUCTED_EVENTS_WORD, FaultFlags, KernelFaults},
+    flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
-    state::BalanceBuffer,
+    tiles::{Row, RowMut, Words},
 };
+use crate::simulation::system::Partitioning;
+use cubecl::tile::Level;
 
 const DORMANT: u32 = LoanStatus::Dormant as u32;
 const ACTIVE: u32 = LoanStatus::Active as u32;
@@ -26,16 +29,15 @@ struct BankAccountRow {
 
 #[cube]
 impl BankAccountRow {
-    fn new(banks: &[u32], count: u32, id: u32) -> Self {
-        let row = RowIndex::new(0, count as usize, id as usize);
-        let first_loan = row.number(banks, BankMeta::FIRST_LOAN);
+    fn new(row: &Row, count: u32) -> Self {
+        let first_loan = row.number(BankMeta::FIRST_LOAN);
         BankAccountRow {
-            base: row.number(banks, BankMeta::STATE),
+            base: row.number(BankMeta::STATE),
             stride: count,
             first_loan,
-            end_loan: first_loan + row.number(banks, BankMeta::LOAN_COUNT),
-            minimum_capital: row.number(banks, BankMeta::MINIMUM_CAPITAL),
-            risk_weight: row.number(banks, BankMeta::RISK_WEIGHT),
+            end_loan: first_loan + row.number(BankMeta::LOAN_COUNT),
+            minimum_capital: row.number(BankMeta::MINIMUM_CAPITAL),
+            risk_weight: row.number(BankMeta::RISK_WEIGHT),
         }
     }
 
@@ -45,20 +47,17 @@ impl BankAccountRow {
 }
 
 #[derive(CubeType)]
-struct LoanAccount<'a> {
-    records: &'a [u32],
-    row: RowIndex,
+struct LoanAccount {
+    row: Row,
     base: u32,
     stride: u32,
 }
 
 #[cube]
-impl<'a> LoanAccount<'a> {
-    fn new(records: &'a [u32], count: u32, id: u32) -> Self {
-        let row = RowIndex::new(0, count as usize, id as usize);
-        let base = row.number(records, LoanMeta::STATE);
-        LoanAccount::<'a> {
-            records,
+impl LoanAccount {
+    fn new(row: Row, count: u32) -> Self {
+        let base = row.number(LoanMeta::STATE);
+        LoanAccount {
             row,
             base,
             stride: count,
@@ -70,11 +69,11 @@ impl<'a> LoanAccount<'a> {
     }
 
     fn number(&self, #[comptime] field: usize) -> u32 {
-        self.row.number(self.records, field)
+        self.row.number(field)
     }
 
     fn amount(&self, #[comptime] field: usize) -> Ticks {
-        self.row.amount(self.records, field)
+        self.row.amount(field)
     }
 
     fn consent(&self) -> Code<ConsentCode> {
@@ -97,15 +96,15 @@ impl<'a> LoanAccount<'a> {
 }
 
 #[derive(CubeType)]
-struct BankLedger<'a> {
-    balances: BalanceBuffer<'a>,
+struct BankLedger {
+    balances: Balances,
     bank: BankAccountRow,
-    control: &'a [Atomic<u32>],
     day: u32,
+    faults: KernelFaults,
 }
 
 #[cube]
-impl<'a> BankLedger<'a> {
+impl BankLedger {
     fn value(&self, #[comptime] field: BankField) -> Ticks {
         self.balances.value(self.bank.coordinate(field))
     }
@@ -183,7 +182,7 @@ impl<'a> BankLedger<'a> {
                 self.set_loan(loan, LoanField::RiskAssets, risk_debit);
                 self.set_loan(loan, LoanField::LastAccrual, ticks(self.day, 0));
             }
-            faults.record(self.control);
+            self.faults.insert(faults);
         }
         decision
     }
@@ -259,7 +258,7 @@ impl<'a> BankLedger<'a> {
                     self.set_status(loan, LoanStatus::Repaid);
                 }
             }
-            faults.record(self.control);
+            self.faults.insert(faults);
         }
         decision
     }
@@ -351,7 +350,7 @@ impl BankAudit {
         }
     }
 
-    fn report(&mut self, book: &BankLedger, output: &mut BalanceBuffer, id: u32) {
+    fn report(&mut self, book: &mut BankLedger, output: &mut Balances, id: u32) {
         let count = book.bank.stride;
         let reserve = book.value(BankField::Reserve);
         let assets = plus(reserve, self.principal).accumulate(&mut self.faults);
@@ -366,47 +365,67 @@ impl BankAudit {
         output.set(2 * count + id, self.interest);
         output.set(3 * count + id, ticks(self.active, 0));
         output.set(4 * count + id, ticks(self.overdue, 0));
-        self.faults.record(book.control);
+        book.faults.insert(self.faults);
     }
 }
 
 #[cube]
-pub(super) fn account<'a>(input: &'a mut BankInput, #[comptime] stage: FinanceStage) {
-    let id = ABSOLUTE_POS as u32;
-    if id < input.count {
-        let bank = BankAccountRow::new(&input.banks, input.count, id);
-        let mut book = BankLedger::<'a> {
-            balances: BalanceBuffer::new(&mut input.state),
-            bank,
-            control: &input.control,
-            day: input.day,
-        };
-        let loan_count = ((input.loans.len() - 1) / LoanMeta::WORDS) as u32;
-        let mut audit = BankAudit::new();
-        for index in book.bank.first_loan..book.bank.end_loan {
-            let loan = LoanAccount::new(&input.loans, loan_count, index);
-            match stage {
-                FinanceStage::Opening => {
-                    let decision = book.accrue_and_collect(&loan);
-                    post_decision(&mut input.decisions, &input.control, index, decision);
+pub(super) fn account(mut input: BankTiles, space: &Partitioning) {
+    let stage = comptime!(input.stage);
+    let banks = input.banks.tile(space);
+    let loans = input.loans.tile(space);
+    let state = input.state.tile_mut(space);
+    let totals = input.totals.tile_mut(space);
+    let decisions = input.decisions.tile_mut(space);
+    let outcomes = input.outcomes.tile_mut(space);
+    for group in space {
+        for unit in &group {
+            let id = unit.origin(ITEM) as u32;
+            if id < input.count {
+                let mut book = BankLedger {
+                    balances: Balances::of(&state),
+                    bank: BankAccountRow::new(&Row::of(&banks.at(&unit), ITEM_WORD), input.count),
+                    day: input.day,
+                    faults: KernelFaults::none(),
+                };
+                let mut verdicts = Words::of(&decisions, LOAN);
+                let mut audit = BankAudit::new();
+                let mut events = 0u32;
+                let first = book.bank.first_loan;
+                let end = book.bank.end_loan;
+                let run = loans.within(LOAN, first as usize, end as usize);
+                for step in run
+                    .over(&comptime!(Level::every(&[(LOAN, 1)])))
+                    .range(0usize, (end - first) as usize)
+                {
+                    let index = first + step.coord(LOAN) as u32;
+                    let loan =
+                        LoanAccount::new(Row::of(&run.at(&step), LOAN_WORD), input.loan_count);
+                    match stage {
+                        FinanceStage::Opening => {
+                            let decision = book.accrue_and_collect(&loan);
+                            events += post_decision(&mut verdicts, index, decision);
+                        }
+                        FinanceStage::Lending => {
+                            let decision = book.issue(&loan);
+                            events += post_decision(&mut verdicts, index, decision);
+                        }
+                        FinanceStage::Audit => audit.include(&book, &loan),
+                    }
                 }
-                FinanceStage::Lending => {
-                    let decision = book.issue(&loan);
-                    post_decision(&mut input.decisions, &input.control, index, decision);
+                if comptime!(matches!(stage, FinanceStage::Audit)) {
+                    audit.report(&mut book, &mut Balances::of(&totals), id);
                 }
-                FinanceStage::Audit => audit.include(&book, &loan),
+                let mut outcome = RowMut::of(outcomes.at(&unit));
+                outcome.set_number(PhaseOutcome::FAULTS, book.faults.bits());
+                outcome.set_number(PhaseOutcome::EVENTS, events);
             }
         }
-        if comptime!(matches!(stage, FinanceStage::Audit)) {
-            audit.report(&book, &mut BalanceBuffer::new(&mut input.output), id);
-        }
     }
 }
 
 #[cube]
-fn post_decision(decisions: &mut [u32], control: &[Atomic<u32>], index: u32, decision: u32) {
-    decisions[index as usize] = decision;
-    if decision != code_word::<LoanDecision>(LoanDecision::NoEvent) {
-        control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
-    }
+fn post_decision(decisions: &mut Words, index: u32, decision: u32) -> u32 {
+    decisions.set(index, decision);
+    u32::cast_from(decision != code_word::<LoanDecision>(LoanDecision::NoEvent))
 }

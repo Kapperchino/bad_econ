@@ -45,36 +45,52 @@ impl SetBits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{
-        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
-    };
+    use crate::simulation::storage::tiles::{Row, RowMut};
+    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
+    use cubecl::tile::{Dimension, TileTensor};
+
+    const VALUE: Dimension = Dimension(2);
+    const VALUE_WORD: Dimension = Dimension(3);
+    const RESULT_WORD: Dimension = Dimension(4);
+    const RESULT_WORDS: usize = 5;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct BitsTiles {
+        values: TileTensor<'static>,
+        output: TileTensor<'static>,
+        count: u32,
+    }
 
     struct BitsProbe;
 
     #[cube]
     impl Kernel for BitsProbe {
-        type Input = ProbeBuffers;
+        type Input = BitsTiles;
 
-        fn execute(mut probe: ProbeBuffers) {
-            let input: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let index = ABSOLUTE_POS;
-            if index < input.len() {
-                let value = input[index];
-                let base = index * 5;
-                output[base] = next_power_of_two(value);
-                let key = pack_pair(value, index as u32);
-                output[base + 1] = pair_high(key);
-                output[base + 2] = pair_low(key);
-                let mut bits = SetBits::new(value);
-                let mut sum = 0u32;
-                let mut count = 0u32;
-                while bits.any() {
-                    sum += bits.next();
-                    count += 1;
+        fn execute(mut probe: BitsTiles, space: &Partitioning) {
+            let values = probe.values.tile(space);
+            let output = probe.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    let index = unit.origin(VALUE) as u32;
+                    if index < probe.count {
+                        let value = Row::of(&values.at(&unit), VALUE_WORD).number(0usize);
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(0usize, next_power_of_two(value));
+                        let key = pack_pair(value, index);
+                        result.set_number(1usize, pair_high(key));
+                        result.set_number(2usize, pair_low(key));
+                        let mut bits = SetBits::new(value);
+                        let mut sum = 0u32;
+                        let mut count = 0u32;
+                        while bits.any() {
+                            sum += bits.next();
+                            count += 1;
+                        }
+                        result.set_number(3usize, sum);
+                        result.set_number(4usize, count);
+                    }
                 }
-                output[base + 3] = sum;
-                output[base + 4] = count;
             }
         }
     }
@@ -84,15 +100,20 @@ mod tests {
         let device = crate::simulation::tests::device(64)?;
         let values = [0u32, 1, 2, 3, 5, 64, 65, 0x8000_0000, 0x0f0f_0f0f];
         let output = device.empty(values.len() * 5);
-        BitsProbe::launch(
+        let input = device.tensor(&values);
+        BitsProbe::launch_tiled(
             &device,
-            LaunchShape::new(
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(values.len() as u32),
-            ),
-            ProbeBuffersLaunch {
-                input: device.tensor(&values).into_buffer_arg(),
-                output: output.buffer_arg(),
+            Tiling::over(VALUE, values.len(), device.workgroup)
+                .axis(VALUE_WORD, 1)
+                .axis(RESULT_WORD, RESULT_WORDS),
+            |binder| BitsTilesLaunch {
+                values: binder.bind(&input, &[VALUE, VALUE_WORD], &[values.len(), 1]),
+                output: binder.bind(
+                    &output,
+                    &[VALUE, RESULT_WORD],
+                    &[values.len(), RESULT_WORDS],
+                ),
+                count: values.len() as u32,
             },
         );
         let expected = values

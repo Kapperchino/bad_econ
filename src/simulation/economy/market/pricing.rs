@@ -200,8 +200,9 @@ impl MerchantCoverage {
             let date = day % comptime!(DAYS_PER_YEAR);
             min(
                 reserve,
-                config.market_table
-                    [comptime!(configuration::HARVEST_CALENDAR_START) + date as usize],
+                config
+                    .market_table
+                    .get(comptime!(configuration::HARVEST_CALENDAR_START as u32) + date),
             )
         } else {
             0u32
@@ -700,41 +701,47 @@ fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
 #[cube]
 pub(in crate::simulation::economy) fn index_offer_prices(
     economy: &EconomyView<'_>,
-    spatial: &mut [u32],
+    spatial: &mut Words,
     parameters: &EconomyParameters,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
     let cells = indexing::market_grid(config).cell_count();
     let segment = firm_cells(config, cells);
-    let firms = spatial[segment.total()];
-    let first = grid_cube() as u32 * DISCOVERY_BLOCK;
-    let mut member = first + UNIT_POS;
+    let firms = spatial.get(segment.total() as u32);
+    let first = members.group * DISCOVERY_BLOCK;
+    let mut member = first + members.unit;
     while member < min(first + DISCOVERY_BLOCK, firms) {
-        let seller = spatial[segment.member(member)];
+        let seller = spatial.get(segment.member(member) as u32);
         let quote = FirmQuotes::new(cells, firms).offer(member);
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-                spatial[offset_word(quote, QuotePair::PRIMARY)] =
-                    offer_price(economy, seller, good_word(Good::Coal));
-                spatial[offset_word(quote, QuotePair::SECONDARY)] =
-                    offer_price(economy, seller, good_word(Good::Wood));
+                spatial.set(
+                    offset_word(quote, QuotePair::PRIMARY),
+                    offer_price(economy, seller, good_word(Good::Coal)),
+                );
+                spatial.set(
+                    offset_word(quote, QuotePair::SECONDARY),
+                    offer_price(economy, seller, good_word(Good::Wood)),
+                );
             }
-            _ => {
-                spatial[offset_word(quote, QuotePair::PRIMARY)] =
-                    offer_price(economy, seller, parameters.traded_good())
-            }
+            _ => spatial.set(
+                offset_word(quote, QuotePair::PRIMARY),
+                offer_price(economy, seller, parameters.traded_good()),
+            ),
         }
-        member += CUBE_DIM;
+        member += members.width;
     }
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn index_quote_masks(
-    spatial: &mut [u32],
+    spatial: &mut Words,
     firms: u32,
     #[comptime] market: MarketFlag,
+    members: &Members,
 ) {
-    let rotation = grid_position() as u32;
+    let rotation = members.item;
     let quotes = FirmQuotes::new(1, firms);
     if rotation < firms {
         let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);
@@ -745,13 +752,13 @@ pub(in crate::simulation::economy) fn index_quote_masks(
                 let shifted = rotation + offset;
                 let member = select(shifted < firms, shifted, shifted - firms);
                 let quote = quotes.offer(member);
-                let mut available = spatial[offset_word(quote, QuotePair::PRIMARY)];
+                let mut available = spatial.get(offset_word(quote, QuotePair::PRIMARY));
                 if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
-                    available |= spatial[offset_word(quote, QuotePair::SECONDARY)];
+                    available |= spatial.get(offset_word(quote, QuotePair::SECONDARY));
                 }
                 mask |= u32::cast_from(available > 0) << (sample % 32);
             }
-            spatial[quotes.mask(rotation, word) as usize] = mask;
+            spatial.set(quotes.mask(rotation, word), mask);
         }
     }
 }
@@ -797,7 +804,7 @@ impl QuoteSamples {
         }
     }
 
-    pub fn next(&self, spatial: &[u32], start: u32, #[comptime] source: QuoteSource) -> u32 {
+    pub fn next(&self, spatial: &Words, start: u32, #[comptime] source: QuoteSource) -> u32 {
         let mut next = start;
         if comptime!(source == QuoteSource::Masked) && self.offset_fits {
             let quotes = FirmQuotes::new(1, self.length);
@@ -805,7 +812,7 @@ impl QuoteSamples {
             let mut word = start / 32;
             let mut bits = 0u32;
             while bits == 0 && word * 32 < samples {
-                bits = spatial[quotes.mask(self.rotation, word) as usize];
+                bits = spatial.get(quotes.mask(self.rotation, word));
                 if word == start / 32 {
                     bits &= u32::MAX << (start % 32);
                 }
@@ -829,7 +836,7 @@ pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
-    spatial: &'a [u32],
+    spatial: &'a Words,
     control: &'a [Atomic<u32>],
     day: u32,
 }
@@ -837,7 +844,7 @@ pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
 #[cube]
 impl<'a> ReplacementMarket<'a> {
     pub(in crate::simulation::economy) fn new(
-        spatial: &'a [u32],
+        spatial: &'a Words,
         control: &'a [Atomic<u32>],
         day: u32,
     ) -> Self {
@@ -909,7 +916,7 @@ impl<'a> ReplacementMarket<'a> {
         let segment = firm_cells(config, cells);
         let mut buyer_access = 0u32;
         if config.railway.has_routes() {
-            buyer_access = config.railway.access[buyer as usize * 2 + 1];
+            buyer_access = config.railway.access.get(buyer * 2 + 1);
         }
         let mut lane = 0u32;
         if comptime!(lanes == SearchLanes::Plane) {
@@ -931,17 +938,17 @@ impl<'a> ReplacementMarket<'a> {
             while column <= columns.last {
                 let cell = row * grid.side + column;
                 let first = segment.cell(cell);
-                let begin = spatial[first];
-                let length = spatial[first + 1] - begin;
+                let begin = spatial.get(first);
+                let length = spatial.get(first + 1) - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer);
                 let mut sample = samples.next(spatial, lane, comptime!(quotes));
                 while sample < samples.count() {
                     let rotated = samples.member(sample);
-                    let seller = spatial[segment.member(begin + rotated)];
+                    let seller = spatial.get(segment.member(begin + rotated));
                     let price = match comptime!(quotes) {
                         QuoteSource::Indexed | QuoteSource::Masked => {
-                            let firms = spatial[segment.total()];
-                            spatial[FirmQuotes::new(cells, firms).offer(begin + rotated) as usize]
+                            let firms = spatial.get(segment.total());
+                            spatial.get(FirmQuotes::new(cells, firms).offer(begin + rotated))
                         }
                         QuoteSource::FromLedger => offer_price(economy, seller, good),
                     };

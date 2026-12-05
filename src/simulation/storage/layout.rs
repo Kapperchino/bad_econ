@@ -137,6 +137,7 @@ impl SpatialIndexLayout {
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone))]
 pub struct SpatialSegments {
     cells: u32,
     actors: u32,
@@ -347,6 +348,11 @@ word_layout!(
 impl ProposalLayout {
     pub const QUANTITY_LOW: usize = Self::QUANTITY + TickLayout::LOW;
     pub const QUANTITY_HIGH: usize = Self::QUANTITY + TickLayout::HIGH;
+}
+
+#[cube]
+pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
+    actor * comptime!(ProposalLayout::WORDS as u32) + comptime!(field as u32)
 }
 
 #[repr(C)]

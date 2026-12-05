@@ -1,15 +1,12 @@
+use super::{ITEM, StateWords};
 use crate::domain::{Field, State, enterprise::EnterpriseState};
-use crate::simulation::economy::configuration::{Configuration, EconomyConfig, Feature};
+use crate::simulation::economy::configuration::{
+    Configuration, EconomyConfig, EconomySettings, Feature,
+};
 use crate::simulation::{
     Device,
-    storage::{
-        codes::code_word,
-        rows::{WordWindow, word_layout},
-        segments::Segmented,
-        state::{Ledger, ReadLedger, ReadLedgerExpand},
-        words::*,
-    },
-    system::{AsBufferArg, Kernel, System},
+    storage::{codes::code_word, rows::word_layout, segments::Segmented, tiles::Words, words::*},
+    system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -65,9 +62,21 @@ impl OwnerGroups {
     }
 }
 
+#[derive(CubeType, Clone)]
+struct OwnerTable {
+    words: Words,
+}
+
 #[cube]
-fn group_word(firms: &[u32], group: u32, #[comptime] field: usize) -> u32 {
-    firms[(group * comptime!(OwnerGroup::WORDS as u32) + comptime!(field as u32)) as usize]
+impl OwnerTable {
+    fn field(&self, group: u32, #[comptime] field: usize) -> u32 {
+        self.words
+            .get(group * comptime!(OwnerGroup::WORDS as u32) + comptime!(field as u32))
+    }
+
+    fn firm(&self, start: u32, index: u32) -> u32 {
+        self.words.get(start + index)
+    }
 }
 
 pub(in crate::simulation) struct EnterpriseManagement {
@@ -78,7 +87,7 @@ pub(in crate::simulation) struct EnterpriseManagement {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct AssignmentInput {
     state: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     firms: Box<[u32]>,
     groups: u32,
     day: u32,
@@ -88,13 +97,23 @@ pub(in crate::simulation) struct AssignmentInput {
 impl Kernel for EnterpriseManagement {
     type Input = AssignmentInput;
 
-    fn execute(mut input: AssignmentInput) {
-        assign(
-            &mut Ledger::new(&mut input.state, &input.config),
-            &input.firms,
-            input.groups,
-            input.day,
-        );
+    fn execute(input: AssignmentInput, space: &Partitioning) {
+        let config = EconomyConfig::of(input.config);
+        let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let firms = OwnerTable {
+            words: Words::buffer(&input.firms),
+        };
+        for group in space {
+            for unit in &group {
+                assign(
+                    &mut ledger,
+                    &firms,
+                    input.groups,
+                    input.day,
+                    unit.origin(ITEM) as u32,
+                );
+            }
+        }
     }
 }
 
@@ -109,10 +128,10 @@ impl EnterpriseManagement {
 
     pub fn assign(&self, device: &Device, state: &CubeTensor, config: &Configuration, day: u32) {
         if self.groups > 0 {
-            Self::launch_elements(
+            Self::launch_tiled(
                 device,
-                self.groups as usize,
-                AssignmentInputLaunch {
+                Tiling::over(ITEM, self.groups as usize, device.workgroup),
+                |_| AssignmentInputLaunch {
                     state: state.buffer_arg(),
                     config: config.launch(),
                     firms: self.firms.buffer_arg(),
@@ -125,16 +144,15 @@ impl EnterpriseManagement {
 }
 
 #[cube]
-fn assign(ledger: &mut Ledger<'_>, firms: &[u32], groups: u32, day: u32) {
+fn assign(ledger: &mut StateWords<'_>, firms: &OwnerTable, groups: u32, day: u32, group: u32) {
     let config = ledger.config;
-    let group = ABSOLUTE_POS as u32;
     if group < groups && comptime!(config.home_mode == Feature::Enabled) {
-        let owner = group_word(firms, group, OwnerGroup::OWNER);
-        let start = group_word(firms, group, OwnerGroup::START);
-        let end = group_word(firms, group, OwnerGroup::END);
+        let owner = firms.field(group, OwnerGroup::OWNER);
+        let start = firms.field(group, OwnerGroup::START);
+        let end = firms.field(group, OwnerGroup::END);
         let mut active = 0;
         for offset in 0..end - start {
-            let firm = WordWindow::at(firms, start).get((offset + day) % (end - start));
+            let firm = firms.firm(start, (offset + day) % (end - start));
             let status = ledger.code::<EnterpriseState>(firm);
             if status.bits() != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0
             {

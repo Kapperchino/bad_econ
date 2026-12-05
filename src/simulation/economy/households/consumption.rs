@@ -27,7 +27,7 @@ pub(in crate::simulation::economy) fn durable_use(
     day: u32,
 ) -> Ticks {
     if scaled_luxury(config, good) {
-        let interval = max(config.market_table[good as usize - 1], 1);
+        let interval = max(config.market_table.get(good - 1), 1);
         let whole = divide(stock, interval);
         let remainder = minus(stock, times(whole, interval).value).extract(LOW_WORD);
         plus(whole, ticks(u32::cast_from(day % interval < remainder), 0)).value
@@ -48,7 +48,7 @@ pub(in crate::simulation::economy) fn input_coverage(config: &EconomyConfig, out
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct HouseholdPurchase<'a, 'b> {
     economy: &'a EconomyView<'b>,
-    spatial: &'a [u32],
+    spatial: &'a Words,
     control: &'a [Atomic<u32>],
     parameters: &'a EconomyParameters,
     household: u32,
@@ -58,7 +58,7 @@ pub(in crate::simulation::economy) struct HouseholdPurchase<'a, 'b> {
 impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     pub fn new(
         economy: &'a EconomyView<'b>,
-        spatial: &'a [u32],
+        spatial: &'a Words,
         control: &'a [Atomic<u32>],
         parameters: &'a EconomyParameters,
         household: u32,
@@ -103,7 +103,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 market,
                 MarketFlag::Consumer(ConsumerMarket::Luxury)
             ));
-            let interval = config.market_table[good as usize - 1];
+            let interval = config.market_table.get(good - 1);
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
             order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
@@ -163,7 +163,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 comptime!(pricing::SearchLanes::Single),
             );
             let price = select(quote > 0, quote, config.maximum_price);
-            let interval = config.market_table[good as usize - 1];
+            let interval = config.market_table.get(good - 1);
             let allowance = times(
                 divide_fixed(budget, 180u32),
                 interval + food::HouseholdRation::shopping_days(config) + 1,
@@ -272,7 +272,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
 }
 
 #[cube]
-fn living_household(ledger: &Ledger<'_>, actors: &ActorTable<'_>, actor: u32) -> bool {
+fn living_household(ledger: &Ledger<'_>, actors: &ActorTable, actor: u32) -> bool {
     actors.kind(actor).is_household() && ledger.number(Field::LivingMembers, actor) > 0
 }
 
@@ -321,7 +321,7 @@ impl ConsumerFoodReserve {
 
     pub(in crate::simulation::economy) fn capture(
         ledger: &Ledger<'_>,
-        actors: &ActorTable<'_>,
+        actors: &ActorTable,
         control: &[Atomic<u32>],
         actor: u32,
         day: u32,
@@ -335,28 +335,28 @@ impl ConsumerFoodReserve {
     }
 
     pub(in crate::simulation::economy) fn store(
-        table: &mut [u32],
+        table: &mut Words,
         actors: u32,
         actor: u32,
         reserve: Ticks,
     ) {
         let slot = mailbox_slot(actor);
-        table[slot] = reserve.extract(LOW_WORD);
-        table[slot + actors as usize] = reserve.extract(HIGH_WORD);
+        table.set(slot, reserve.extract(LOW_WORD));
+        table.set(slot + actors, reserve.extract(HIGH_WORD));
     }
 
     fn load(config: &EconomyConfig, actor: u32) -> Ticks {
         let slot = mailbox_slot(actor);
         ticks(
-            config.market_table[slot],
-            config.market_table[slot + config.actors as usize],
+            config.market_table.get(slot),
+            config.market_table.get(slot + config.actors),
         )
     }
 }
 
 #[cube]
-fn mailbox_slot(actor: u32) -> usize {
-    comptime!(market::farm_offers::MAILBOX_START) + actor as usize
+fn mailbox_slot(actor: u32) -> u32 {
+    comptime!(market::farm_offers::MAILBOX_START as u32) + actor
 }
 
 #[derive(CubeType)]
@@ -494,16 +494,18 @@ impl HeatingDemand {
 #[cube]
 pub(in crate::simulation::economy) fn cap_fuel_order(
     ledger: &Ledger<'_>,
-    proposals: &mut [u32],
+    proposals: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     household: u32,
 ) {
     let base = household as usize * ProposalLayout::WORDS;
-    if household < ledger.config.first_firm && proposals[base + ProposalLayout::ACTOR] != NO_ACTOR {
+    if household < ledger.config.first_firm
+        && proposals.get((base + ProposalLayout::ACTOR) as u32) != NO_ACTOR
+    {
         let ordered = ticks(
-            proposals[base + ProposalLayout::QUANTITY_LOW],
-            proposals[base + ProposalLayout::QUANTITY_HIGH],
+            proposals.get((base + ProposalLayout::QUANTITY_LOW) as u32),
+            proposals.get((base + ProposalLayout::QUANTITY_HIGH) as u32),
         );
         let target = HeatingDemand::new(ledger, household).purchase_target(
             ledger,
@@ -512,7 +514,13 @@ pub(in crate::simulation::economy) fn cap_fuel_order(
             parameters.traded_good(),
         );
         let quantity = minimum(ordered, target);
-        proposals[base + ProposalLayout::QUANTITY_LOW] = quantity.extract(LOW_WORD);
-        proposals[base + ProposalLayout::QUANTITY_HIGH] = quantity.extract(HIGH_WORD);
+        proposals.set(
+            (base + ProposalLayout::QUANTITY_LOW) as u32,
+            quantity.extract(LOW_WORD),
+        );
+        proposals.set(
+            (base + ProposalLayout::QUANTITY_HIGH) as u32,
+            quantity.extract(HIGH_WORD),
+        );
     }
 }

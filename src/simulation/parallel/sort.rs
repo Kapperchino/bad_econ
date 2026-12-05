@@ -1,4 +1,5 @@
 use super::search::{SortedProbe, SortedProbeExpand};
+use crate::simulation::system::Members;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,16 +103,20 @@ pub(in crate::simulation) fn branching_partition_point<P: SortedProbe>(
 
 #[cube]
 pub(in crate::simulation) trait BitonicStep: CubeType {
-    fn exchange(&mut self, width: u32, stride: u32);
+    fn exchange(&mut self, width: u32, stride: u32, members: &Members);
 }
 
 #[cube]
-pub(in crate::simulation) fn bitonic_network<S: BitonicStep>(step: &mut S, extent: u32) {
+pub(in crate::simulation) fn bitonic_network<S: BitonicStep>(
+    step: &mut S,
+    extent: u32,
+    members: &Members,
+) {
     let mut width = 2u32;
     while width <= extent {
         let mut stride = width / 2;
         while stride > 0 {
-            step.exchange(width, stride);
+            step.exchange(width, stride, members);
             sync_cube();
             stride /= 2;
         }

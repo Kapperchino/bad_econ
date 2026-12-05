@@ -12,6 +12,7 @@ macro_rules! word_layout {
             $(pub $field: $ty),+
         }
         impl $record {
+            #[allow(dead_code)]
             pub const WORDS: usize = size_of::<Self>() / size_of::<u32>();
             $(pub const $constant: usize = std::mem::offset_of!(Self, $field) / size_of::<u32>();)+
         }
@@ -86,7 +87,7 @@ macro_rules! row_layout {
 }
 pub(crate) use row_layout;
 
-use super::layout::TICK_WORDS;
+use super::tiles::Words;
 use super::words::{Ticks, read_tick_words, write_tick_words};
 use core::marker::PhantomData;
 use cubecl::prelude::*;
@@ -112,25 +113,6 @@ impl RowIndex {
     }
 }
 
-#[cube]
-impl RowIndex {
-    pub fn number(&self, words: &[u32], #[comptime] field: usize) -> u32 {
-        words[self.field(field, 1usize)]
-    }
-
-    pub fn amount(&self, words: &[u32], #[comptime] field: usize) -> Ticks {
-        read_tick_words(words, self.field(field, TICK_WORDS))
-    }
-
-    pub fn set_number(&self, words: &mut [u32], #[comptime] field: usize, value: u32) {
-        words[self.field(field, 1usize)] = value;
-    }
-
-    pub fn set_amount(&self, words: &mut [u32], #[comptime] field: usize, value: Ticks) {
-        write_tick_words(words, self.field(field, TICK_WORDS), value);
-    }
-}
-
 pub trait ColumnIndex: Copy + Send + Sync + 'static {
     fn column(self) -> u32;
 }
@@ -141,122 +123,99 @@ impl ColumnIndex for u32 {
     }
 }
 
-#[derive(CubeType)]
-pub struct Columns<'a, C: ColumnIndex> {
-    words: &'a [u32],
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct Columns<C: ColumnIndex> {
+    words: Words,
     stride: u32,
     #[cube(comptime)]
     index: PhantomData<C>,
 }
 
 #[cube]
-impl<'a, C: ColumnIndex> Columns<'a, C> {
-    pub fn new(words: &'a [u32], stride: u32) -> Columns<'a, C> {
-        Columns::<'a, C> {
-            words,
+impl<C: ColumnIndex> Columns<C> {
+    pub fn new(words: &Words, stride: u32) -> Columns<C> {
+        Columns::<C> {
+            words: words.clone(),
             stride,
             index: PhantomData,
         }
     }
 
     pub fn get(&self, #[comptime] column: C, row: u32) -> u32 {
-        self.words[(comptime!(column.column()) * self.stride + row) as usize]
+        self.words
+            .get(comptime!(column.column()) * self.stride + row)
     }
 }
 
-#[derive(CubeType)]
-pub struct ColumnsMut<'a, C: ColumnIndex> {
-    words: &'a mut [u32],
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct ColumnsMut<C: ColumnIndex> {
+    words: Words,
     stride: u32,
     #[cube(comptime)]
     index: PhantomData<C>,
 }
 
 #[cube]
-impl<'a, C: ColumnIndex> ColumnsMut<'a, C> {
-    pub fn new(words: &'a mut [u32], stride: u32) -> ColumnsMut<'a, C> {
-        ColumnsMut::<'a, C> {
-            words,
+impl<C: ColumnIndex> ColumnsMut<C> {
+    pub fn new(words: &Words, stride: u32) -> ColumnsMut<C> {
+        ColumnsMut::<C> {
+            words: words.clone(),
             stride,
             index: PhantomData,
         }
     }
 
     pub fn set(&mut self, #[comptime] column: C, row: u32, value: u32) {
-        self.words[(comptime!(column.column()) * self.stride + row) as usize] = value;
+        self.words
+            .set(comptime!(column.column()) * self.stride + row, value);
     }
 }
 
-#[derive(CubeType)]
-pub struct SelectedRows<'a> {
-    indices: &'a [u32],
-    rows: u32,
-    stride: u32,
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct RecordView {
+    words: Words,
+    base: usize,
 }
 
 #[cube]
-impl<'a> SelectedRows<'a> {
-    pub fn new(indices: &'a [u32], stride: u32) -> SelectedRows<'a> {
-        let rows = indices.len() as u32;
-        SelectedRows::<'a> {
-            indices,
-            rows,
-            stride,
+impl RecordView {
+    pub fn at(words: &Words, base: usize) -> RecordView {
+        RecordView {
+            words: words.clone(),
+            base,
         }
     }
 
-    pub fn coordinate(&self, id: u32) -> u32 {
-        id / self.rows * self.stride + self.indices[(id % self.rows) as usize]
+    pub fn number(&self, #[comptime] offset: usize) -> u32 {
+        self.words.get((self.base + offset) as u32)
+    }
+
+    pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
+        read_tick_words(&self.words, self.base + offset)
     }
 }
 
-#[derive(CubeType)]
-pub struct RecordView<'a> {
-    words: &'a [u32],
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct RecordViewMut {
+    words: Words,
     base: usize,
 }
 
 #[cube]
-impl<'a> RecordView<'a> {
-    pub fn at(words: &'a [u32], base: usize) -> RecordView<'a> {
-        RecordView::<'a> { words, base }
-    }
-
-    pub fn number(&self, #[comptime] offset: usize) -> u32 {
-        self.words[self.base + offset]
-    }
-
-    pub fn word(&self, offset: usize) -> u32 {
-        self.words[self.base + offset]
-    }
-
-    pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
-        read_tick_words(self.words, self.base + offset)
-    }
-}
-
-#[derive(CubeType)]
-pub struct RecordViewMut<'a> {
-    words: &'a mut [u32],
-    base: usize,
-}
-
-#[cube]
-impl<'a> RecordViewMut<'a> {
-    pub fn at(words: &'a mut [u32], base: usize) -> RecordViewMut<'a> {
-        RecordViewMut::<'a> { words, base }
-    }
-
-    pub fn number(&self, #[comptime] offset: usize) -> u32 {
-        self.words[self.base + offset]
-    }
-
-    pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
-        read_tick_words(&*self.words, self.base + offset)
+impl RecordViewMut {
+    pub fn at(words: &Words, base: usize) -> RecordViewMut {
+        RecordViewMut {
+            words: words.clone(),
+            base,
+        }
     }
 
     pub fn set_number(&mut self, #[comptime] offset: usize, value: u32) {
-        self.words[self.base + offset] = value;
+        self.words.set((self.base + offset) as u32, value);
     }
 
     pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
@@ -281,30 +240,29 @@ impl WordOffset {
 }
 
 #[cube]
-pub fn offset_word(base: u32, #[comptime] offset: usize) -> usize {
+pub fn offset_word(base: u32, #[comptime] offset: usize) -> u32 {
     match offset {
-        0 => base as usize,
-        _ => (base + comptime!(offset as u32)) as usize,
+        0 => base,
+        _ => base + comptime!(offset as u32),
     }
 }
 
-#[derive(CubeType)]
-pub struct WordWindow<'a> {
-    words: &'a [u32],
-    offset: WordOffset,
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct WordWindow {
+    words: Words,
 }
 
 #[cube]
-impl<'a> WordWindow<'a> {
-    pub fn at(words: &'a [u32], start: u32) -> WordWindow<'a> {
-        WordWindow::<'a> {
-            words,
-            offset: WordOffset::new(start),
+impl WordWindow {
+    pub fn at(words: &Words, start: u32) -> WordWindow {
+        WordWindow {
+            words: words.window(start),
         }
     }
 
     pub fn get(&self, index: u32) -> u32 {
-        self.words[self.offset.word(index)]
+        self.words.get(index)
     }
 }
 
@@ -312,9 +270,19 @@ impl<'a> WordWindow<'a> {
 mod tests {
     use super::*;
     use crate::simulation::{
-        storage::words::ticks,
-        system::{AsBufferArg, Kernel, LaunchShape, System},
+        storage::{
+            tiles::{Row, RowMut, Words, coordinates},
+            words::ticks,
+        },
+        system::{Kernel, Partitioning, System, Tiling},
     };
+    use cubecl::tile::{Dimension, TileTensor};
+
+    const ROW: Dimension = Dimension(2);
+    const COLUMN: Dimension = Dimension(3);
+    const RECORD_WORD: Dimension = Dimension(4);
+    const INDEX: Dimension = Dimension(5);
+    const COLUMNS: usize = 3;
 
     #[repr(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -354,44 +322,66 @@ mod tests {
     };
 
     #[derive(CubeType, CubeLaunch)]
-    struct ViewInput {
-        columns: Box<[u32]>,
-        indices: Box<[u32]>,
-        records: Box<[u32]>,
-        output: Box<[u32]>,
+    struct ViewTiles {
+        columns: TileTensor<'static>,
+        indices: TileTensor<'static>,
+        records: TileTensor<'static>,
+        output: TileTensor<'static>,
         stride: u32,
+        selected: u32,
+    }
+
+    #[cube]
+    fn column_value(
+        columns: &cubecl::tile::Tile,
+        #[comptime] column: ProbeColumn,
+        row: u32,
+    ) -> u32 {
+        columns.values().read::<u32>(
+            comptime!(vec![COLUMN, ROW]),
+            &coordinates(comptime!(column.column()), row),
+        )
     }
 
     struct ViewProbe;
 
     #[cube]
     impl Kernel for ViewProbe {
-        type Input = ViewInput;
+        type Input = ViewTiles;
 
-        fn execute(mut input: ViewInput) {
-            let columns: &mut [u32] = &mut input.columns;
-            let indices: &[u32] = &input.indices;
-            let records: &[u32] = &input.records;
-            let output: &mut [u32] = &mut input.output;
-            let stride = input.stride;
-            let row = ABSOLUTE_POS as u32;
-            if row < stride {
-                let read = Columns::<ProbeColumn>::new(&*columns, stride);
-                let second = read.get(ProbeColumn::Second, row);
-                let third = Columns::<u32>::new(&*columns, stride).get(2u32, row);
-                let first = Columns::<u32>::new(&*columns, stride).get(0u32, row);
-                let mut write = ColumnsMut::<ProbeColumn>::new(columns, stride);
-                write.set(ProbeColumn::Third, row, second + third + first);
-                let selected = SelectedRows::new(indices, stride);
-                let record = RecordView::at(records, row as usize * ProbeRecord::WORDS);
-                let amount = record.amount(ProbeRecord::AMOUNT);
-                let mut result = RecordViewMut::at(output, row as usize * ProbeRecord::WORDS);
-                result.set_number(ProbeRecord::FIRST, selected.coordinate(row));
-                result.set_amount(
-                    ProbeRecord::AMOUNT,
-                    ticks(amount.extract(1usize), record.word(ProbeRecord::FIRST)),
-                );
-                result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
+        fn execute(mut input: ViewTiles, space: &Partitioning) {
+            let columns = input.columns.tile_mut(space);
+            let indices = Words::of(&input.indices.tile(space), INDEX);
+            let records = input.records.tile(space);
+            let output = input.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    let row = unit.origin(ROW) as u32;
+                    if row < input.stride {
+                        let second = column_value(&columns, ProbeColumn::Second, row);
+                        let third = column_value(&columns, ProbeColumn::Third, row);
+                        let first = columns
+                            .values()
+                            .read::<u32>(comptime!(vec![COLUMN, ROW]), &coordinates(0u32, row));
+                        let mut cell = columns.at(&unit);
+                        let mut write = cell.view_mut::<u32, Const<1>>();
+                        write.write(
+                            coordinates(comptime!(ProbeColumn::Third.column()), 0u32),
+                            Vector::<u32, Const<1>>::cast_from(second + third + first),
+                        );
+                        let selected =
+                            row / input.selected * input.stride + indices.get(row % input.selected);
+                        let record = Row::of(&records.at(&unit), RECORD_WORD);
+                        let amount = record.amount(ProbeRecord::AMOUNT);
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(ProbeRecord::FIRST, selected);
+                        result.set_amount(
+                            ProbeRecord::AMOUNT,
+                            ticks(amount.extract(1usize), record.number(ProbeRecord::FIRST)),
+                        );
+                        result.set_number(ProbeRecord::LAST, record.number(ProbeRecord::LAST));
+                    }
+                }
             }
         }
     }
@@ -410,15 +400,25 @@ mod tests {
             .collect::<Vec<_>>();
         let column_buffer = device.tensor(&columns);
         let output = device.empty(stride * ProbeRecord::WORDS);
-        ViewProbe::launch(
+        let index_buffer = device.tensor(&indices);
+        let record_buffer = device.tensor(&records);
+        ViewProbe::launch_tiled(
             &device,
-            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
-            ViewInputLaunch {
-                columns: column_buffer.buffer_arg(),
-                indices: device.tensor(&indices).into_buffer_arg(),
-                records: device.tensor(&records).into_buffer_arg(),
-                output: output.buffer_arg(),
+            Tiling::over(ROW, stride, 64)
+                .axis(COLUMN, COLUMNS)
+                .axis(RECORD_WORD, ProbeRecord::WORDS)
+                .axis(INDEX, indices.len()),
+            |binder| ViewTilesLaunch {
+                columns: binder.bind(&column_buffer, &[COLUMN, ROW], &[COLUMNS, stride]),
+                indices: binder.bind(&index_buffer, &[INDEX], &[indices.len()]),
+                records: binder.bind(
+                    &record_buffer,
+                    &[ROW, RECORD_WORD],
+                    &[stride, ProbeRecord::WORDS],
+                ),
+                output: binder.bind(&output, &[ROW, RECORD_WORD], &[stride, ProbeRecord::WORDS]),
                 stride: stride as u32,
+                selected: indices.len() as u32,
             },
         );
         let expected_columns = (0..3 * stride)

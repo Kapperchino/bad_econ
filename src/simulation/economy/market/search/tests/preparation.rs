@@ -1,7 +1,7 @@
 use super::market::MarketStart;
 use super::*;
 use crate::domain::StateColumn;
-use crate::simulation::system::LaunchShape;
+use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -174,15 +174,14 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         orders::dispatch(
                             &simulation.market.searches.dispatches,
                             orders::PREPARATION_DISPATCH,
-                            count.div_ceil(workgroup as usize),
+                            Tiling::whole(
+                                ITEMS,
+                                count.div_ceil(workgroup as usize) * workgroup as usize,
+                                workgroup,
+                            ),
                         )
                     }
-                    _ => cubecl::calculate_cube_count_elemwise(
-                        &device.client,
-                        count,
-                        CubeDim::new_1d(workgroup),
-                    )
-                    .into(),
+                    _ => Tiling::whole(ITEMS, count, workgroup),
                 };
                 let resets = orders::search_counts_offset(count) + orders::search_blocks(count);
                 device.write(&simulation.market.searches.successes, &vec![37; resets]);
@@ -193,16 +192,14 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     }
                     _ => reserves,
                 };
-                MarketSearch::launch(
-                    &device,
-                    LaunchShape::new(dispatch, CubeDim::new_1d(workgroup)),
+                MarketSearch::launch_tiled(&device, dispatch, |_| {
                     simulation.search_input(
                         simulation.economy.config.launch(),
                         parameters,
                         StatusReset::Full,
                         program,
-                    ),
-                );
+                    )
+                });
                 assert_eq!(
                     device.read_range(&simulation.market.searches.successes, 0, resets)?,
                     vec![0; resets],

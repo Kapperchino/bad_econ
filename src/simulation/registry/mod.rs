@@ -1,5 +1,5 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::economy::configuration::EconomyConfig;
+use crate::simulation::economy::configuration::{Configuration, Feature};
 mod commit;
 pub(super) mod entries;
 mod growth;
@@ -11,27 +11,25 @@ pub(super) mod spatial;
 mod staging;
 mod systems;
 mod transitions;
+mod views;
 use super::{
     Device,
     pass::GpuPass,
-    storage::{
-        layout::ActorLayout as A,
-        state::{EconomyView, ReadLedger, ReadLedgerExpand},
-        words::*,
-    },
-    system::{AsBufferArg, LaunchShape, System},
+    storage::{layout::ActorLayout as A, tiles::Words, words::*},
+    system::{System, Tiling},
 };
-use crate::domain::{ActorRows, Field, Position, Scenario, State};
+use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 pub(super) use commit::RegistryAudit;
 #[cfg(test)]
 pub(super) use commit::RegistryExecution;
-use cubecl::{CubeDim, prelude::*};
+use cubecl::prelude::*;
 use records::PendingRecord;
 use request::{KernelRequest, RequestKind};
 use std::collections::BTreeMap;
 use systems::*;
+use views::{ActorColumns, ITEM, StateWords, WORD};
 
 pub(super) const MOVING_COST: u32 = 100;
 
@@ -266,10 +264,40 @@ impl PlannedRegistry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Stage {
-    Clear,
-    Count,
-    Apply,
+enum LandReset {
+    Cleared,
+    Kept,
+}
+
+impl LandReset {
+    fn new(config: &Configuration) -> Self {
+        match (config.property_mode, config.economy) {
+            (Feature::Enabled, _) | (_, Economy::Industrial) => Self::Cleared,
+            _ => Self::Kept,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Relocation {
+    state_stride: u32,
+    actor_stride: u32,
+    shipment_speed: u32,
+    day: u32,
+    #[cube(comptime)]
+    land: LandReset,
+}
+
+impl Relocation {
+    fn of(gpu: &DeviceEconomy<'_>, day: u32) -> RelocationLaunch {
+        RelocationLaunch {
+            state_stride: gpu.config.state_stride,
+            actor_stride: (gpu.actors.meta.num_elements() / A::WORDS) as u32,
+            shipment_speed: gpu.config.shipment_speed,
+            day,
+            land: LandReset::new(gpu.config),
+        }
+    }
 }
 
 #[allow(
@@ -277,119 +305,102 @@ enum Stage {
     reason = "CubeCL lowers explicit integer division"
 )]
 #[cube]
-fn transition(
-    economy: &mut EconomyView<'_>,
-    requests: &[u32],
-    incoming: &[Atomic<u32>],
-    day: u32,
-    #[comptime] stage: Stage,
+fn move_actor(
+    state: &mut StateWords,
+    actors: &ActorColumns,
+    requests: &Words,
+    actor: u32,
+    relocation: &Relocation,
 ) {
-    let config = economy.ledger.config;
-    let actor = ABSOLUTE_POS as u32;
-    let count = config.actors;
-    if actor < count {
-        let request = KernelRequest::load(requests[actor as usize]);
-        let moving = request.is(RequestKind::Move);
-        if comptime!(stage == Stage::Clear) {
-            incoming[actor as usize].store(0);
-        }
-        if comptime!(stage == Stage::Count) && moving {
-            incoming[request.target() as usize].fetch_add(1);
-        }
-        if comptime!(stage == Stage::Apply) {
-            let received = times32(incoming[actor as usize].load(), MOVING_COST);
-            let cash = economy.ledger.value(Field::Cash, actor);
-            let available = plus(cash, received).value;
-            let moving_cost = select(moving, ticks(MOVING_COST, 0), zero());
-            economy
-                .ledger
-                .set(Field::Cash, actor, minus(available, moving_cost));
-            move_actor(economy, requests, actor, day);
-            if request.is(RequestKind::Expand) {
-                economy.ledger.set(Field::PendingCapacity, actor, zero());
-            }
-        }
-    }
-}
-
-#[cube]
-fn move_actor(economy: &mut EconomyView<'_>, requests: &[u32], actor: u32, day: u32) {
-    let request = KernelRequest::load(requests[actor as usize]);
-    let config = economy.ledger.config;
+    let request = KernelRequest::load(requests.get(actor));
     if request.is(RequestKind::Move) {
         let destination = request.target();
-        let x = economy.actors.x(actor);
-        let y = economy.actors.y(actor);
-        let arrived = KernelRequest::load(requests[destination as usize]).is(RequestKind::Arrive)
+        let x = actors.x(actor);
+        let y = actors.y(actor);
+        let arrived = KernelRequest::load(requests.get(destination)).is(RequestKind::Arrive)
             && destination < actor;
         let dx = select(
             arrived,
-            economy.ledger.number(Field::MoveX, destination),
-            economy.actors.x(destination),
+            state.number(Field::MoveX, destination),
+            actors.x(destination),
         );
         let dy = select(
             arrived,
-            economy.ledger.number(Field::MoveY, destination),
-            economy.actors.y(destination),
+            state.number(Field::MoveY, destination),
+            actors.y(destination),
         );
         let distance = max(x, dx) - min(x, dx) + max(y, dy) - min(y, dy);
-        let speed = config.shipment_speed;
+        let speed = relocation.shipment_speed;
         let duration = max((distance + speed - 1) / speed, 1);
-        economy.ledger.set_number(Field::PreviousX, actor, x);
-        economy.ledger.set_number(Field::PreviousY, actor, y);
-        economy.ledger.set_number(Field::MoveX, actor, dx);
-        economy.ledger.set_number(Field::MoveY, actor, dy);
-        economy.ledger.set(
+        state.set_number(Field::PreviousX, actor, x);
+        state.set_number(Field::PreviousY, actor, y);
+        state.set_number(Field::MoveX, actor, dx);
+        state.set_number(Field::MoveY, actor, dy);
+        state.set(
             Field::MoveDue,
             actor,
-            plus(ticks(day, 0), ticks(duration, 0)).value,
+            plus(ticks(relocation.day, 0), ticks(duration, 0)).value,
         );
     }
-    let arriving = request.is(RequestKind::Arrive);
-    let dependent = request.is(RequestKind::WageDependency);
-    let settled = arriving || dependent;
+    let settled = request.is(RequestKind::Arrive) || request.is(RequestKind::WageDependency);
     if settled {
-        economy.ledger.set(Field::MoveDue, actor, zero());
-        economy.ledger.set(Field::MoveTarget, actor, zero());
-    }
-    if settled
-        && comptime!(
-            config.property_mode == crate::simulation::economy::configuration::Feature::Enabled
-                || config.economy == crate::domain::Economy::Industrial
-        )
-    {
-        economy.ledger.set(Field::LandPlots, actor, zero());
-        economy.ledger.set(Field::CropWork, actor, zero());
+        state.set(Field::MoveDue, actor, zero());
+        state.set(Field::MoveTarget, actor, zero());
+        match comptime!(relocation.land) {
+            LandReset::Cleared => {
+                state.set(Field::LandPlots, actor, zero());
+                state.set(Field::CropWork, actor, zero());
+            }
+            LandReset::Kept => {}
+        }
     }
 }
 
-pub(super) fn apply(
-    DeviceEconomy {
+pub(super) fn apply(gpu: DeviceEconomy<'_>, requests: &CubeTensor, scratch: &CubeTensor, day: u32) {
+    let DeviceEconomy {
         device,
         state,
         actors,
         config,
-    }: DeviceEconomy<'_>,
-    requests: &CubeTensor,
-    scratch: &CubeTensor,
-    day: u32,
-) {
-    let cube_count = device.count(requests.meta.num_elements());
-    for stage in [Stage::Clear, Stage::Count, Stage::Apply] {
-        RegistryTransitions::launch(
-            device,
-            LaunchShape::dispatched(device, cube_count.clone()),
-            TransitionInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
-                config: config.launch(),
-                requests: requests.buffer_arg(),
-                incoming: scratch.buffer_arg(),
-                day,
-                stage,
-            },
-        );
-    }
+    } = gpu;
+    let elements = requests.meta.num_elements();
+    let scratch_words = scratch.meta.num_elements();
+    let tiling = || Tiling::over(ITEM, elements, device.workgroup);
+    IncomingClearing::launch_tiled(device, tiling().axis(WORD, scratch_words), |binder| {
+        IncomingClearInputLaunch {
+            incoming: binder.bind(scratch, &[WORD], &[scratch_words]),
+            actors: config.actors,
+        }
+    });
+    IncomingCounting::launch_tiled(
+        device,
+        tiling().axis(WORD, scratch_words.max(elements)),
+        |binder| IncomingCountInputLaunch {
+            requests: binder.bind(requests, &[WORD], &[elements]),
+            incoming: binder.accumulate(scratch, &[WORD], &[scratch_words]),
+            actors: config.actors,
+        },
+    );
+    let state_words = state.meta.num_elements();
+    let actor_words = actors.meta.num_elements();
+    RegistryTransitions::launch_tiled(
+        device,
+        tiling().axis(
+            WORD,
+            state_words
+                .max(actor_words)
+                .max(elements)
+                .max(scratch_words),
+        ),
+        |binder| TransitionInputLaunch {
+            state: binder.bind(state, &[WORD], &[state_words]),
+            actors: binder.bind(actors, &[WORD], &[actor_words]),
+            requests: binder.bind(requests, &[WORD], &[elements]),
+            incoming: binder.bind(scratch, &[WORD], &[scratch_words]),
+            relocation: Relocation::of(&gpu, day),
+            count: config.actors,
+        },
+    );
 }
 
 pub(super) fn patch_capacity(
@@ -397,14 +408,18 @@ pub(super) fn patch_capacity(
     actors: &CubeTensor,
     requests: &CubeTensor,
 ) -> CubeTensor {
-    let output = device.empty(actors.meta.num_elements());
-    CapacityPatching::launch_elements(
+    let words = actors.meta.num_elements();
+    let count = requests.meta.num_elements();
+    let output = device.empty(words);
+    CapacityPatching::launch_tiled(
         device,
-        actors.meta.num_elements(),
-        CapacityInputLaunch {
-            actors: actors.buffer_arg(),
-            requests: requests.buffer_arg(),
-            output: output.buffer_arg(),
+        Tiling::over(ITEM, words, device.workgroup).axis(WORD, count),
+        |binder| CapacityInputLaunch {
+            actors: binder.bind(actors, &[ITEM], &[words]),
+            requests: binder.bind(requests, &[WORD], &[count]),
+            output: binder.bind(&output, &[ITEM], &[words]),
+            words: words as u32,
+            count: count as u32,
         },
     );
     output
@@ -416,14 +431,20 @@ pub(super) fn extend_actors(
     additions: &super::storage::layout::ActorMetadataRows,
 ) -> CubeTensor {
     let additions = device.tensor(&additions.words());
-    let output = device.empty(actors.meta.num_elements() + additions.meta.num_elements());
-    ActorGrowth::launch_elements(
+    let before = actors.meta.num_elements();
+    let added = additions.meta.num_elements();
+    let words = before + added;
+    let output = device.empty(words);
+    ActorGrowth::launch_tiled(
         device,
-        output.meta.num_elements(),
-        ActorGrowthInputLaunch {
-            actors: actors.buffer_arg(),
-            additions: additions.into_buffer_arg(),
-            output: output.buffer_arg(),
+        Tiling::over(ITEM, words, device.workgroup).axis(WORD, before.max(added)),
+        |binder| ActorGrowthInputLaunch {
+            actors: binder.bind(actors, &[WORD], &[before]),
+            additions: binder.bind(&additions, &[WORD], &[added]),
+            output: binder.bind(&output, &[ITEM], &[words]),
+            words: words as u32,
+            before: (before / A::WORDS) as u32,
+            added: (added / A::WORDS) as u32,
         },
     );
     output

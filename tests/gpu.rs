@@ -4,15 +4,56 @@ mod support;
 use anyhow::{Context, Result};
 use bad_econ::{
     domain::*,
-    simulation::{MemoryBudget, Simulation},
+    simulation::{
+        MemoryBudget, Simulation,
+        system::{Kernel, Partitioning, System, Tiling},
+    },
 };
 use cubecl::prelude::*;
+use cubecl::tile::{Dimension, TileTensor};
 
-#[cube(launch)]
-fn write_buffer_probes(buffer: &mut [u32], positions: &[u32], seed: u32) {
-    if ABSOLUTE_POS < positions.len() {
-        let position = positions[ABSOLUTE_POS];
-        buffer[position as usize] = position ^ seed;
+const PROBE: Dimension = Dimension(0);
+const WORD: Dimension = Dimension(1);
+
+#[derive(CubeType, CubeLaunch)]
+struct ProbeInput {
+    buffer: TileTensor<'static>,
+    positions: TileTensor<'static>,
+    count: u32,
+    seed: u32,
+}
+
+struct BufferProbes;
+
+#[cube]
+fn coordinate(first: u32) -> Sequence<u32> {
+    let mut coordinates = Sequence::<u32>::new();
+    coordinates.push(first);
+    coordinates
+}
+
+#[cube]
+impl Kernel for BufferProbes {
+    type Input = ProbeInput;
+
+    fn execute(mut input: ProbeInput, space: &Partitioning) {
+        let positions = input.positions.tile(space);
+        let mut buffer = input.buffer.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let item = unit.origin(PROBE) as u32;
+                if item < input.count {
+                    let position = positions
+                        .values()
+                        .read::<u32>(comptime!(vec![PROBE]), &coordinate(item));
+                    let mut view = buffer.view_mut::<u32, Const<1>>();
+                    view.write(
+                        coordinate(position),
+                        Vector::<u32, Const<1>>::cast_from(position ^ input.seed),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -29,13 +70,15 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
     let buffer = device.empty(words);
     let probes = device.tensor(&positions);
     for seed in [0x923a5ce1, 0x6dc5a31e] {
-        write_buffer_probes::launch(
-            &device.client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(device.workgroup),
-            buffer.clone().into_buffer_arg(),
-            probes.clone().into_buffer_arg(),
-            seed,
+        BufferProbes::launch_tiled(
+            &device,
+            Tiling::over(PROBE, positions.len(), device.workgroup).axis(WORD, words),
+            |binder| ProbeInputLaunch {
+                buffer: binder.bind(&buffer, &[WORD], &[words]),
+                positions: binder.bind(&probes, &[PROBE], &[positions.len()]),
+                count: positions.len() as u32,
+                seed,
+            },
         );
         for position in positions {
             assert_eq!(

@@ -3,7 +3,7 @@ use crate::simulation::DeviceEconomy;
 use crate::simulation::economy::parameters::{
     Discovery, MarketClock, MarketClockLayout, clock_word,
 };
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 
 use crate::domain::codes::word_codes;
 use crate::domain::railway::{
@@ -293,7 +293,7 @@ struct FreightSettlementInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     spatial: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     proposals: Box<[u32]>,
     scratch: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
@@ -314,21 +314,79 @@ struct FreightSettlementInput {
     execution: Execution,
 }
 
+#[derive(CubeType)]
+struct FreightSettlementTiles {
+    state: Words,
+    actors: ActorTable,
+    spatial: Words,
+    config: EconomyConfig,
+    proposals: Words,
+    scratch: Words,
+    control: Box<[Atomic<u32>]>,
+    resources: Box<[Atomic<u32>]>,
+    accounts: Box<[Atomic<u32>]>,
+    bookings: Words,
+    queue: Words,
+    claims: Words,
+    claim_source: u32,
+    claim_offsets: u32,
+    progress: Box<[Atomic<u32>]>,
+    parameters: FreightParameters,
+    #[cube(comptime)]
+    stage: KernelStage,
+    #[cube(comptime)]
+    resource_selection: ResourceSelection,
+    #[cube(comptime)]
+    execution: Execution,
+}
+
 #[cube]
-impl Kernel for SettleFreight {
-    type Input = FreightSettlementInput;
-
-    fn execute(mut input: FreightSettlementInput) {
-        input.parameters.refresh(&input.config);
-
-        if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-            input.settle_freight(ABSOLUTE_POS as u32);
+impl FreightSettlementTiles {
+    fn of(input: FreightSettlementInput) -> FreightSettlementTiles {
+        FreightSettlementTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            spatial: Words::buffer(&input.spatial),
+            config: EconomyConfig::of(input.config),
+            proposals: Words::buffer(&input.proposals),
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            resources: input.resources,
+            accounts: input.accounts,
+            bookings: Words::buffer(&input.bookings),
+            queue: Words::buffer(&input.queue),
+            claims: Words::buffer(&input.claims),
+            claim_source: input.claim_source,
+            claim_offsets: input.claim_offsets,
+            progress: input.progress,
+            parameters: input.parameters,
+            stage: comptime!(input.stage),
+            resource_selection: comptime!(input.resource_selection),
+            execution: comptime!(input.execution),
         }
     }
 }
 
 #[cube]
-impl FreightSettlementInput {
+impl Kernel for SettleFreight {
+    type Input = FreightSettlementInput;
+
+    fn execute(input: FreightSettlementInput, space: &Partitioning) {
+        let mut input = FreightSettlementTiles::of(input);
+        input.parameters.refresh(&input.config);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
+                    input.settle_freight(members.item);
+                }
+            }
+        }
+    }
+}
+
+#[cube]
+impl FreightSettlementTiles {
     fn settle_freight(&mut self, invocation: u32) {
         match comptime!(self.stage) {
             KernelStage::Snapshot => {
@@ -341,7 +399,7 @@ impl FreightSettlementInput {
                 }
                 if id < actors {
                     AtomicBalance::at(&self.resources, base)
-                        .store(Ledger::new(&mut self.state, &self.config).value(Field::Cash, id));
+                        .store(Ledger::new(&self.state, &self.config).value(Field::Cash, id));
                 }
             }
             KernelStage::Initialize => {
@@ -351,7 +409,7 @@ impl FreightSettlementInput {
                 let base = id as usize * RESOURCE_WORDS + ResourceWords::BALANCE;
                 self.reset_resource(id);
                 if id < actors {
-                    let cash = Ledger::new(&mut self.state, &self.config).value(Field::Cash, id);
+                    let cash = Ledger::new(&self.state, &self.config).value(Field::Cash, id);
                     let available = minimum(cash, self.budget(id));
                     AtomicBalance::at(&self.resources, base).store(available);
                     for field in 0..ACCOUNT_WORDS {
@@ -362,7 +420,7 @@ impl FreightSettlementInput {
                 if id >= actors && id < resources {
                     let capacity = RegionalCapacity::new(&self.config.railway, id - actors);
                     let stock = capacity.value(
-                        &Ledger::new(&mut self.state, &self.config),
+                        &Ledger::new(&self.state, &self.config),
                         comptime!(RailCapacityField::Available),
                     );
                     AtomicBalance::at(&self.resources, base).store(stock);

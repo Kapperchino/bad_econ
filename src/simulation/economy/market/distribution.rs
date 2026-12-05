@@ -280,7 +280,7 @@ impl RetailTerms {
 #[cube]
 pub(in crate::simulation::economy) fn index_stores(
     ledger: &Ledger<'_>,
-    stores: &mut [u32],
+    stores: &mut Words,
     block: u32,
 ) {
     let config = ledger.config;
@@ -295,19 +295,19 @@ pub(in crate::simulation::economy) fn index_stores(
                     .is(EnterpriseState::Operating);
             mask |= u32::cast_from(open) << offset;
         }
-        stores[block as usize] = mask;
+        stores.set(block, mask);
     }
 }
 
 #[cube]
-fn delivery_to_store(economy: &EconomyView<'_>, stores: &[u32], warehouse: u32) -> Ticks {
+fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) -> Ticks {
     let config = economy.ledger.config;
     let blocks = ceildiv(config.actors - config.first_firm, WORD_BITS);
     let mut nearest = config.search_radius + 1;
     let mut store = warehouse;
     let mut block = 0u32;
     while block < blocks && nearest > 0 {
-        let mut mask = stores[block as usize];
+        let mut mask = stores.get(block);
         while mask != 0 && nearest > 0 {
             let firm = config.first_firm + block * WORD_BITS + mask.trailing_zeros();
             let trip = economy.actors.distance(warehouse, firm);
@@ -336,7 +336,7 @@ fn delivery_to_store(economy: &EconomyView<'_>, stores: &[u32], warehouse: u32) 
 #[cube]
 pub(in crate::simulation::economy) fn open(
     economy: &mut EconomyView<'_>,
-    stores: &[u32],
+    stores: &Words,
     control: &[Atomic<u32>],
     firm: u32,
 ) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::system::Partitioning;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum DeliveryScoreCase {
@@ -11,11 +12,32 @@ enum DeliveryScoreCase {
 
 #[derive(CubeType, CubeLaunch)]
 struct DeliveryScoreFixtureInput {
+    config: EconomySettings,
+    buyer: u32,
+    seller: u32,
+    #[cube(comptime)]
+    case: DeliveryScoreCase,
+}
+
+#[derive(CubeType)]
+struct DeliveryScoreFixtureTiles {
     config: EconomyConfig,
     buyer: u32,
     seller: u32,
     #[cube(comptime)]
     case: DeliveryScoreCase,
+}
+
+#[cube]
+impl DeliveryScoreFixtureTiles {
+    fn of(input: DeliveryScoreFixtureInput) -> DeliveryScoreFixtureTiles {
+        DeliveryScoreFixtureTiles {
+            config: EconomyConfig::of(input.config),
+            buyer: input.buyer,
+            seller: input.seller,
+            case: comptime!(input.case),
+        }
+    }
 }
 
 struct DeliveryScoreFixture;
@@ -24,30 +46,45 @@ struct DeliveryScoreFixture;
 impl Kernel for DeliveryScoreFixture {
     type Input = DeliveryScoreFixtureInput;
 
-    fn execute(mut input: DeliveryScoreFixtureInput) {
-        if ABSOLUTE_POS == 0 {
-            match comptime!(input.case) {
-                DeliveryScoreCase::QuoteWrap | DeliveryScoreCase::AccessWrap => {
-                    for index in 0..input.config.railway.quotes.len() {
-                        input.config.railway.quotes[index] = u32::MAX;
+    fn execute(input: DeliveryScoreFixtureInput, space: &Partitioning) {
+        let mut input = DeliveryScoreFixtureTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if members.item == 0 {
+                    match comptime!(input.case) {
+                        DeliveryScoreCase::QuoteWrap | DeliveryScoreCase::AccessWrap => {
+                            for index in 0..input.config.railway.quotes.len() {
+                                input.config.railway.quotes.set(index, u32::MAX);
+                            }
+                        }
+                        _ => (),
+                    }
+                    if comptime!(input.case == DeliveryScoreCase::AccessWrap) {
+                        for actor in 0..input.config.actors {
+                            input.config.railway.access.set(actor * 2, 2);
+                            input.config.railway.access.set(actor * 2 + 1, 0);
+                        }
+                        input.config.railway.access.set(input.buyer * 2, 0);
+                        input.config.railway.access.set(input.seller * 2, 1);
+                        input
+                            .config
+                            .railway
+                            .access
+                            .set(input.seller * 2 + 1, u32::MAX - 3);
+                        let nodes = input.config.railway.nodes;
+                        let base =
+                            nodes * comptime!(crate::domain::railway::RAIL_ROUTE_WORDS as u32);
+                        input.config.railway.routes.set(base, 50);
+                        input.config.railway.routes.set(base + 2, 0);
+                        input.config.railway.routes.set(base + 3, 0);
+                        input
+                            .config
+                            .railway
+                            .quotes
+                            .set(nodes * input.config.ring, 0);
                     }
                 }
-                _ => (),
-            }
-            if comptime!(input.case == DeliveryScoreCase::AccessWrap) {
-                for actor in 0..input.config.actors {
-                    input.config.railway.access[actor as usize * 2] = 2;
-                    input.config.railway.access[actor as usize * 2 + 1] = 0;
-                }
-                input.config.railway.access[input.buyer as usize * 2] = 0;
-                input.config.railway.access[input.seller as usize * 2] = 1;
-                input.config.railway.access[input.seller as usize * 2 + 1] = u32::MAX - 3;
-                let nodes = input.config.railway.nodes;
-                let base = nodes as usize * crate::domain::railway::RAIL_ROUTE_WORDS;
-                input.config.railway.routes[base] = 50;
-                input.config.railway.routes[base + 2] = 0;
-                input.config.railway.routes[base + 3] = 0;
-                input.config.railway.quotes[(nodes * input.config.ring) as usize] = 0;
             }
         }
     }
@@ -118,15 +155,14 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         DeliveryScoreCase::ScaledSpeedWrap => simulation.economy.config.shipment_speed = u32::MAX,
         _ => (),
     }
-    DeliveryScoreFixture::launch_single(
-        &simulation.device,
+    DeliveryScoreFixture::launch_tiled(&simulation.device, Tiling::whole(ITEMS, 1, 1), |_| {
         DeliveryScoreFixtureInputLaunch {
             config: simulation.economy.config.launch(),
             buyer: 0,
             seller: first as u32 + 1,
             case,
-        },
-    );
+        }
+    });
     let count = state.actors.len();
     let layout = SpatialIndexLayout::new(simulation.scenario.config(), count);
     let sellers = layout.cells() + 1;
@@ -219,8 +255,26 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
 #[derive(CubeType, CubeLaunch)]
 struct DeliveryFloorInput {
     actors: Box<[u32]>,
+    config: EconomySettings,
+    findings: Box<[Atomic<u32>]>,
+}
+
+#[derive(CubeType)]
+struct DeliveryFloorTiles {
+    actors: ActorTable,
     config: EconomyConfig,
     findings: Box<[Atomic<u32>]>,
+}
+
+#[cube]
+impl DeliveryFloorTiles {
+    fn of(input: DeliveryFloorInput) -> DeliveryFloorTiles {
+        DeliveryFloorTiles {
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            findings: input.findings,
+        }
+    }
 }
 
 struct DeliveryFloorCheck;
@@ -229,47 +283,53 @@ struct DeliveryFloorCheck;
 impl Kernel for DeliveryFloorCheck {
     type Input = DeliveryFloorInput;
 
-    fn execute(input: DeliveryFloorInput) {
-        let actors = ActorTable::new(&input.actors);
-        let index = ABSOLUTE_POS as u32;
-        let count = input.config.actors;
-        if index < count * count {
-            let buyer = index / count;
-            let seller = index % count;
-            let trip = actors.distance(buyer, seller);
-            let mut access = 0u32;
-            if input.config.railway.has_routes() {
-                access = input.config.railway.access[buyer as usize * 2 + 1];
-            }
-            let floor = minimum_delivery_days(&input.config, access, seller, trip);
-            let route = railway::FreightRequest::new(&actors, &input.config, buyer, seller)
-                .preferred(&input.config);
-            let days = railway::DeliveryRequest {
-                buyer,
-                seller,
-                trip,
-                buyer_access: access,
-            }
-            .quote(&input.config)
-            .days;
-            if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
-                input.findings[3usize].fetch_add(1);
-            }
-            if days != route.days {
-                input.findings[2usize].fetch_add(1);
-            }
-            if floor > route.days {
-                input.findings[0usize].fetch_add(1);
-            }
-            let previous = max(
-                ceildiv(
-                    trip,
-                    input.config.shipment_speed * input.config.railway.speed_multiplier,
-                ),
-                1,
-            );
-            if floor > previous {
-                input.findings[1usize].fetch_add(1);
+    fn execute(input: DeliveryFloorInput, space: &Partitioning) {
+        let input = DeliveryFloorTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let actors = input.actors.clone();
+                let index = members.item;
+                let count = input.config.actors;
+                if index < count * count {
+                    let buyer = index / count;
+                    let seller = index % count;
+                    let trip = actors.distance(buyer, seller);
+                    let mut access = 0u32;
+                    if input.config.railway.has_routes() {
+                        access = input.config.railway.access.get(buyer * 2 + 1);
+                    }
+                    let floor = minimum_delivery_days(&input.config, access, seller, trip);
+                    let route = railway::FreightRequest::new(&actors, &input.config, buyer, seller)
+                        .preferred(&input.config);
+                    let days = railway::DeliveryRequest {
+                        buyer,
+                        seller,
+                        trip,
+                        buyer_access: access,
+                    }
+                    .quote(&input.config)
+                    .days;
+                    if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
+                        input.findings[3usize].fetch_add(1);
+                    }
+                    if days != route.days {
+                        input.findings[2usize].fetch_add(1);
+                    }
+                    if floor > route.days {
+                        input.findings[0usize].fetch_add(1);
+                    }
+                    let previous = max(
+                        ceildiv(
+                            trip,
+                            input.config.shipment_speed * input.config.railway.speed_multiplier,
+                        ),
+                        1,
+                    );
+                    if floor > previous {
+                        input.findings[1usize].fetch_add(1);
+                    }
+                }
             }
         }
     }
@@ -309,10 +369,10 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
         simulation.refresh_freight_quotes();
         let findings = device.tensor(&[0; 4]);
         let count = simulation.metadata.actors.len();
-        DeliveryFloorCheck::launch_elements(
+        DeliveryFloorCheck::launch_tiled(
             &device,
-            count * count,
-            DeliveryFloorInputLaunch {
+            Tiling::whole(ITEMS, count * count, device.workgroup),
+            |_| DeliveryFloorInputLaunch {
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),
                 findings: findings.buffer_arg(),

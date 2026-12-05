@@ -1,6 +1,5 @@
 use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::*;
-use crate::simulation::system::LaunchShape;
 
 pub struct AccountModel {
     goods: SparseMatrix,
@@ -280,20 +279,21 @@ pub fn comparator(
         .context("comparator requires complete context and a scalar requirement")?;
     let living = TickEstimate::admit(living)?;
     let output = device.empty(ComparisonWords::WORDS);
-    let control = ControlBuffer::new(device);
-    ValueComparison::launch(
+    let control = AnalyticControl::new(device, 1);
+    ValueComparison::launch_tiled(
         device,
-        LaunchShape::groups(device, 1),
-        ValueComparisonInputLaunch {
-            requirement: requirement.data.buffer_arg(),
-            output: output.buffer_arg(),
-            control: control.tensor().buffer_arg(),
+        single().axis(FIELD, ComparisonWords::WORDS).axis(WORD, 1),
+        |binder| ComparisonTilesLaunch {
+            requirement: intervals(binder, &requirement.data, ITEM, 1),
+            output: binder.bind(&output, &[ITEM, FIELD], &[1, ComparisonWords::WORDS]),
+            status: control.status(binder),
+            overflow: control.overflow(binder, 1),
             living_low: living as u32,
             living_high: (living >> 32) as u32,
             scale: scale.get(),
         },
     );
-    let status = AnalyticStatus::reported(status(device, &control)?);
+    let status = AnalyticStatus::reported(control.reported(device)?);
     let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
         &device.read(&output)?,
     ));

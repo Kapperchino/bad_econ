@@ -4,7 +4,7 @@ use crate::simulation::DeviceEconomy;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 use crate::simulation::{Device, economy::configuration::Configuration};
 use burn_wgpu::CubeTensor;
 
@@ -33,7 +33,7 @@ use operations::{close, dormant_demand, infrastructure, record_use};
 use regional::RegionalCapacity;
 
 pub(in crate::simulation) use network::RouteAvailability;
-pub use network::{Network, RailNetwork};
+pub use network::{Network, RailNetwork, RailSettings};
 pub(in crate::simulation::economy) use operations::{demand, offer_crew_jobs};
 pub(in crate::simulation::economy) use routing::{DeliveryRequest, FreightRequest, FreightRoute};
 
@@ -66,10 +66,33 @@ enum RailPass {
 struct RailInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
+    config: EconomySettings,
+    control: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    stage: RailPass,
+}
+
+#[derive(CubeType)]
+struct RailTiles {
+    state: Words,
+    actors: ActorTable,
     config: EconomyConfig,
     control: Box<[Atomic<u32>]>,
     #[cube(comptime)]
     stage: RailPass,
+}
+
+#[cube]
+impl RailTiles {
+    fn of(input: RailInput) -> RailTiles {
+        RailTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            stage: comptime!(input.stage),
+        }
+    }
 }
 
 struct RailSystem;
@@ -77,34 +100,53 @@ struct RailSystem;
 impl Kernel for RailSystem {
     type Input = RailInput;
 
-    fn execute(mut input: RailInput) {
-        let levels = LedgerColumn::new(&input.state, &input.config, Field::RailOperating);
-        match comptime!(input.stage) {
-            RailPass::Infrastructure => infrastructure(
-                &mut EconomyView::new(&mut input.state, &input.actors, &input.config),
-                &input.control,
-            ),
-            RailPass::DormantDemand => {
-                dormant_demand(&mut Ledger::new(&mut input.state, &input.config))
+    fn execute(input: RailInput, space: &Partitioning) {
+        let mut input = RailTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let levels = LedgerColumn::new(&input.state, &input.config, Field::RailOperating);
+                match comptime!(input.stage) {
+                    RailPass::Infrastructure => infrastructure(
+                        &mut EconomyView::new(&input.state, &input.actors, &input.config),
+                        &input.control,
+                        &members,
+                    ),
+                    RailPass::DormantDemand => {
+                        dormant_demand(&mut Ledger::new(&input.state, &input.config), &members)
+                    }
+                    RailPass::Access => input.config.railway.refresh_access(
+                        &input.actors,
+                        input.config.actors,
+                        &members,
+                    ),
+                    RailPass::DirtyCarriers => {
+                        input.config.railway.mark_dirty_carriers(&levels, &members)
+                    }
+                    RailPass::PrepareRoutes => {
+                        input.config.railway.prepare_routes(&levels, &members)
+                    }
+                    RailPass::Routes => input.config.railway.rebuild_routes(&levels, &members),
+                    RailPass::RoutesPlane => {
+                        input.config.railway.rebuild_routes_plane(&levels, &members)
+                    }
+                    RailPass::Quotes => input.config.railway.refresh_quotes(
+                        input.config.ring,
+                        input.config.shipment_speed,
+                        &members,
+                    ),
+                    RailPass::Inbound => input
+                        .config
+                        .railway
+                        .refresh_inbound(input.config.ring, &members),
+                    RailPass::CompleteQuotes => input.config.railway.complete_quotes(&members),
+                    RailPass::Close => close(
+                        &mut Ledger::new(&input.state, &input.config),
+                        &input.control,
+                        &members,
+                    ),
+                }
             }
-            RailPass::Access => input
-                .config
-                .railway
-                .refresh_access(&ActorTable::new(&input.actors), input.config.actors),
-            RailPass::DirtyCarriers => input.config.railway.mark_dirty_carriers(&levels),
-            RailPass::PrepareRoutes => input.config.railway.prepare_routes(&levels),
-            RailPass::Routes => input.config.railway.rebuild_routes(&levels),
-            RailPass::RoutesPlane => input.config.railway.rebuild_routes_plane(&levels),
-            RailPass::Quotes => input
-                .config
-                .railway
-                .refresh_quotes(input.config.ring, input.config.shipment_speed),
-            RailPass::Inbound => input.config.railway.refresh_inbound(input.config.ring),
-            RailPass::CompleteQuotes => input.config.railway.complete_quotes(),
-            RailPass::Close => close(
-                &mut Ledger::new(&mut input.state, &input.config),
-                &input.control,
-            ),
         }
     }
 }
@@ -158,10 +200,10 @@ pub fn launch(
                 RailPass::Quotes => topology.nodes * topology.nodes * config.ring,
                 RailPass::PrepareRoutes | RailPass::CompleteQuotes => 1,
             };
-            RailSystem::launch_elements(
+            RailSystem::launch_tiled(
                 device,
-                count as usize,
-                RailInputLaunch {
+                Tiling::whole(ITEMS, count as usize, device.workgroup),
+                |_| RailInputLaunch {
                     state: state.buffer_arg(),
                     actors: actors.buffer_arg(),
                     config: config.launch(),

@@ -1,3 +1,4 @@
+use super::kernels::CELL;
 use super::*;
 
 #[derive(Clone)]
@@ -154,16 +155,11 @@ impl DeviceMatrix {
             .then_some(())
             .context("matrix product dimensions or scales disagree")?;
         let output = Self::empty(device, self.rows, right.columns, self.scale)?;
-        let control = ControlBuffer::new(device);
+        let control = AnalyticControl::new(device, self.rows * right.columns);
         let left = tensor::reshape(&self.data, [2, self.rows, self.columns]);
         let right = tensor::reshape(&right.data, [2, right.rows, right.columns]);
         tensor::matmul(device, &left, &right, &output.data)?;
-        VectorRescaling::launch_vectorized(
-            device,
-            &output.data,
-            control.tensor(),
-            self.scale.units(),
-        );
+        VectorRescaling::rescale(device, &output.data, &control, self.scale.units());
         control.check(device)?;
         Ok(output)
     }
@@ -221,16 +217,17 @@ impl DeviceMatrix {
         let row_factors = device.tensor(&encode(rows));
         let column_factors = device.tensor(&encode(columns));
         let output = Self::empty(device, self.rows, self.columns, self.scale)?;
-        let control = ControlBuffer::new(device);
-        MatrixUnits::launch_elements(
+        let cells = self.rows * self.columns;
+        let control = AnalyticControl::new(device, cells);
+        MatrixUnits::launch_tiled(
             device,
-            self.rows * self.columns,
-            MatrixUnitsInputLaunch {
-                input: self.data.buffer_arg(),
-                row_factors: row_factors.buffer_arg(),
-                column_factors: column_factors.buffer_arg(),
-                output: output.data.buffer_arg(),
-                control: control.tensor().buffer_arg(),
+            items(device, cells).axis(WORD, 2 * self.rows.max(self.columns)),
+            |binder| MatrixUnitTilesLaunch {
+                values: intervals(binder, &self.data, ITEM, cells),
+                row_factors: binder.bind(&row_factors, &[WORD], &[2 * self.rows]),
+                column_factors: binder.bind(&column_factors, &[WORD], &[2 * self.columns]),
+                output: intervals(binder, &output.data, ITEM, cells),
+                overflow: control.overflow(binder, cells),
                 rows: self.rows as u32,
                 columns: self.columns as u32,
             },
@@ -261,12 +258,12 @@ impl DeviceOperator {
             )?;
             Ok::<_, anyhow::Error>(match solution.values(device)? {
                 Diagnostic::Available(values) => {
-                    MatrixColumn::launch_elements(
+                    MatrixColumn::launch_tiled(
                         device,
-                        self.rows,
-                        MatrixColumnInputLaunch {
-                            input: values.data.buffer_arg(),
-                            output: output.data.buffer_arg(),
+                        items(device, self.rows).axis(CELL, self.rows * self.columns),
+                        |binder| MatrixColumnTilesLaunch {
+                            values: intervals(binder, &values.data, ITEM, self.rows),
+                            matrix: intervals(binder, &output.data, CELL, self.rows * self.columns),
                             rows: self.rows as u32,
                             columns: self.columns as u32,
                             column: column as u32,

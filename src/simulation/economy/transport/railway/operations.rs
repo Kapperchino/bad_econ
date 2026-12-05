@@ -31,7 +31,7 @@ impl MaterialPlan {
 #[cube]
 impl RailNetwork {
     fn material_units(&self, #[comptime] plan: MaterialPlan, index: u32) -> u32 {
-        self.materials[(comptime!(plan.offset()) + index) as usize]
+        self.materials.get(comptime!(plan.offset()) + index)
     }
 }
 
@@ -102,38 +102,42 @@ pub(in crate::simulation::economy) fn offer_crew_jobs(
 }
 
 #[cube]
-pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u32>]) {
+pub(super) fn infrastructure(
+    economy: &mut EconomyView<'_>,
+    control: &[Atomic<u32>],
+    members: &Members,
+) {
     let config = economy.ledger.config;
-    let company = CUBE_POS as u32;
+    let company = members.group;
     if company < config.railway.company_count {
         let firm = config.railway.company(company, CompanyRecord::FIRM);
         let built = economy.ledger.number(Field::RailBuilt, firm);
         let mut units = 0u32;
         let mut next = 0u32;
-        let mut edge = UNIT_POS;
+        let mut edge = members.unit;
         while edge < config.railway.segment_count {
             let own = config.railway.segment(edge, SegmentRecord::OWNER) == company;
             let ordinal = config.railway.segment(edge, SegmentRecord::ORDINAL);
             let length = config.railway.track_length(edge);
             units += select(own && ordinal < built, length, 0);
             next += select(own && ordinal == built, length, 0);
-            edge += CUBE_DIM;
+            edge += members.width;
         }
-        let mut region = UNIT_POS;
+        let mut region = members.unit;
         while region < config.railway.region_count {
             if config.railway.region(region, RegionRecord::COMPANY) == company {
                 let capacity = RegionalCapacity::new(&config.railway, region);
                 let level = capacity.level(&economy.ledger);
                 units += max(level, 1) - 1;
             }
-            region += CUBE_DIM;
+            region += members.width;
         }
-        units = parallel::reduce::<u32>(units, comptime!(Reduction::Sum));
-        next = parallel::reduce::<u32>(next, comptime!(Reduction::Sum));
+        units = parallel::reduce::<u32>(units, comptime!(Reduction::Sum), members);
+        next = parallel::reduce::<u32>(next, comptime!(Reduction::Sum), members);
         let mut built_count = Shared::<u32>::new();
         let mut service = Shared::<u32>::new();
         let mut budget = Shared::<u32>::new();
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             let active = economy
                 .ledger
                 .code::<EnterpriseState>(firm)
@@ -205,7 +209,7 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
         let mut capacity = 0u64;
         let mut cursor = 0u32;
         while cursor < config.railway.region_count {
-            let region = cursor + UNIT_POS;
+            let region = cursor + members.unit;
             let mut own = false;
             let mut level = 0u32;
             let mut requested = 0u32;
@@ -231,7 +235,7 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
                     );
                 }
             }
-            let prefix = parallel::prefix_sum::<u32>(requested);
+            let prefix = parallel::prefix_sum::<u32>(requested, members);
             level += u32::cast_from(requested > 0 && prefix.inclusive <= remaining);
             let applied = min(remaining, prefix.total);
             remaining -= applied;
@@ -251,10 +255,10 @@ pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[Atomic<u3
                 );
                 capacity += u64::cast_from(units);
             }
-            cursor += CUBE_DIM;
+            cursor += members.width;
         }
-        let total = parallel::sum_wide(capacity);
-        if UNIT_POS == 0 {
+        let total = parallel::sum_wide(capacity, members);
+        if members.unit == 0 {
             consume(
                 &mut economy.ledger,
                 control,
@@ -302,7 +306,7 @@ pub(in crate::simulation::economy) fn demand(
                 let mut next = 0;
                 let tracks = config.railway.owned_segments(company);
                 for slot in tracks.start..tracks.end {
-                    let edge = config.railway.segments[slot as usize];
+                    let edge = config.railway.segments.get(slot);
                     let ordinal = config.railway.segment(edge, SegmentRecord::ORDINAL);
                     let length = config.railway.track_length(edge);
                     units += select(ordinal < built, length, 0);
@@ -311,7 +315,7 @@ pub(in crate::simulation::economy) fn demand(
                 let expanding = enterprises::expands(&*economy, firm);
                 let owned = config.railway.owned_regions(company);
                 for slot in owned.start..owned.end {
-                    let region = config.railway.regions[slot as usize];
+                    let region = config.railway.regions.get(slot);
                     let capacity = RegionalCapacity::new(&config.railway, region);
                     let level = capacity.level(&economy.ledger);
                     let demand =
@@ -351,9 +355,9 @@ pub(in crate::simulation::economy) fn demand(
 }
 
 #[cube]
-pub(super) fn dormant_demand(ledger: &mut Ledger<'_>) {
+pub(super) fn dormant_demand(ledger: &mut Ledger<'_>, members: &Members) {
     let config = ledger.config;
-    let region = ABSOLUTE_POS as u32;
+    let region = members.item;
     if region < config.railway.region_count {
         let capacity = RegionalCapacity::new(&config.railway, region);
         let units = times32(capacity.level(&*ledger), config.railway.units_per_level);
@@ -385,9 +389,9 @@ pub(super) fn record_use(
 }
 
 #[cube]
-pub(super) fn close(ledger: &mut Ledger<'_>, control: &[Atomic<u32>]) {
+pub(super) fn close(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], members: &Members) {
     let config = ledger.config;
-    let company = ABSOLUTE_POS as u32;
+    let company = members.item;
     if company < config.railway.company_count {
         let firm = config.railway.company(company, CompanyRecord::FIRM);
         if ledger

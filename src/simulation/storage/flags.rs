@@ -1,5 +1,6 @@
 use super::layout::SummaryLayout;
 use super::rows::word_layout;
+use super::tiles::Words;
 use super::words::{Ticks, equal, lt};
 use crate::domain::{Good, Market};
 use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
@@ -243,13 +244,13 @@ impl KernelEventStatus {
             bits: comptime!(BitFlags::from_flag(status).bits()),
         }
     }
-    pub fn load(statuses: &mut [u32], index: u32) -> KernelEventStatus {
+    pub fn load(statuses: &Words, index: u32) -> KernelEventStatus {
         KernelEventStatus {
-            bits: statuses[index as usize],
+            bits: statuses.get(index),
         }
     }
-    pub fn store(&self, statuses: &mut [u32], index: u32) {
-        statuses[index as usize] = self.bits;
+    pub fn store(&self, statuses: &mut Words, index: u32) {
+        statuses.set(index, self.bits);
     }
     pub fn contains(&self, #[comptime] status: EventStatus) -> bool {
         self.bits & comptime!(BitFlags::from_flag(status).bits()) != 0
@@ -286,6 +287,11 @@ impl KernelFaults {
     }
     pub fn insert(&mut self, other: KernelFaults) {
         self.bits |= other.bits;
+    }
+    pub fn when(condition: bool, faults: KernelFaults) -> KernelFaults {
+        KernelFaults {
+            bits: select(condition, faults.bits, 0u32),
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.bits == 0
@@ -366,11 +372,15 @@ impl KernelEventStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::system::Partitioning;
     use crate::simulation::{
         Device,
         gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
-        system::{AsBufferArg, Kernel, LaunchShape, System},
+        system::{AsBufferArg, Kernel, System, Tiling},
     };
+    use cubecl::tile::Dimension;
+
+    const FLAG: Dimension = Dimension(2);
 
     #[derive(CubeType, CubeLaunch)]
     struct FlagInput {
@@ -383,20 +393,30 @@ mod tests {
     impl Kernel for ConcurrentFlags {
         type Input = FlagInput;
 
-        fn execute(input: FlagInput) {
+        fn execute(input: FlagInput, space: &Partitioning) {
             let control: &[Atomic<u32>] = &input.control;
-            let id = ABSOLUTE_POS as u32;
-            let bit = 1u32 << (id % comptime!(u32::BITS));
-            let faults = KernelFaults {
-                bits: bit & comptime!(FaultFlags::all().bits()),
-            };
-            faults.record(control);
-            match id % 2 {
-                0 => {
-                    record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
-                }
-                _ => {
-                    record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
+            for group in space {
+                for unit in &group {
+                    let id = unit.origin(FLAG) as u32;
+                    let bit = 1u32 << (id % comptime!(u32::BITS));
+                    let faults = KernelFaults {
+                        bits: bit & comptime!(FaultFlags::all().bits()),
+                    };
+                    faults.record(control);
+                    match id % 2 {
+                        0 => {
+                            record_dependency(
+                                control,
+                                comptime!(DependencyFlag::MultiplePredecessors),
+                            );
+                        }
+                        _ => {
+                            record_dependency(
+                                control,
+                                comptime!(DependencyFlag::MultipleSuccessors),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -404,10 +424,10 @@ mod tests {
 
     fn check_atomic_flags(device: Device) -> Result<()> {
         let control = ControlBuffer::new(&device);
-        ConcurrentFlags::launch(
+        ConcurrentFlags::launch_tiled(
             &device,
-            LaunchShape::new(CubeCount::Static(8, 1, 1), CubeDim::new_1d(TEST_WORKGROUP)),
-            FlagInputLaunch {
+            Tiling::over(FLAG, 8 * TEST_WORKGROUP as usize, TEST_WORKGROUP),
+            |_| FlagInputLaunch {
                 control: control.tensor().buffer_arg(),
             },
         );

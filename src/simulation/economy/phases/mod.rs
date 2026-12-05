@@ -60,8 +60,8 @@ impl<'a> ActorDay<'a> {
     pub(super) fn advance(
         &self,
         economy: &mut EconomyView<'_>,
-        stores: &[u32],
-        proposals: &mut [u32],
+        stores: &Words,
+        proposals: &mut Words,
         #[comptime] phase: Phase,
         #[comptime] metrics: Feature,
     ) {
@@ -79,7 +79,7 @@ impl<'a> ActorDay<'a> {
     fn plan_production(
         &self,
         economy: &mut EconomyView<'_>,
-        proposals: &mut [u32],
+        proposals: &mut Words,
         #[comptime] metrics: Feature,
     ) {
         let id = self.actor;
@@ -92,7 +92,7 @@ impl<'a> ActorDay<'a> {
         if comptime!(metrics == Feature::Enabled) && id >= config.first_firm {
             let at = (id - config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
             for word in 0..comptime!(ProducerPlanRecord::WORDS) {
-                proposals[at + word] = 0;
+                proposals.set((at + word) as u32, 0);
             }
         }
         if !kind.is_household() {
@@ -217,7 +217,7 @@ impl<'a> ActorDay<'a> {
     fn record_producer_plan(
         &self,
         economy: &EconomyView<'_>,
-        proposals: &mut [u32],
+        proposals: &mut Words,
         plan: &ProducerShifts,
     ) {
         let id = self.actor;
@@ -278,7 +278,7 @@ impl<'a> ActorDay<'a> {
         }
     }
 
-    fn finish_work(&self, economy: &mut EconomyView<'_>, stores: &[u32]) {
+    fn finish_work(&self, economy: &mut EconomyView<'_>, stores: &Words) {
         let id = self.actor;
         let control = self.control;
         let day = self.day;
@@ -395,7 +395,7 @@ impl<'a> ActorDay<'a> {
                 );
                 if comptime!(config.economy == Economy::Industrial) {
                     for offset in 0..Good::COUNT {
-                        let interval = config.market_table[offset];
+                        let interval = config.market_table.get(offset as u32);
                         if interval > 1
                             && ((day + id) % max(interval, 1) == 0
                                 || consumption::scaled_luxury(config, offset as u32 + 1))

@@ -1,13 +1,12 @@
+use super::views::{ITEM, SelectedWords, WORD};
 use super::*;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Members, Partitioning};
 use crate::simulation::{
-    decode,
-    storage::{
-        layout::TICK_WORDS,
-        rows::{RecordViewMut, SelectedRows, WordOffset, word_layout},
-    },
+    decode, parallel,
+    storage::{layout::TICK_WORDS, rows::word_layout, tiles::CellMut},
 };
+use cubecl::tile::{Tile, TileTensor};
 
 #[derive(Default)]
 pub(super) struct LivingRows {
@@ -24,14 +23,16 @@ impl LivingRows {
         let stride = state.meta.num_elements() / (fields * TICK_WORDS);
         let words = actors.div_ceil(u32::BITS as usize);
         let packed = device.empty(words);
-        LivingRowPacking::launch_elements(
+        let state_words = state.meta.num_elements();
+        LivingRowPacking::launch_tiled(
             device,
-            words,
-            LivingRowsInputLaunch {
-                state: state.buffer_arg(),
-                packed: packed.buffer_arg(),
+            Tiling::over(ITEM, words, device.workgroup).axis(WORD, state_words),
+            |binder| LivingRowsInputLaunch {
+                state: binder.bind(state, &[WORD], &[state_words]),
+                packed: binder.bind(&packed, &[ITEM], &[words]),
                 offset: (Field::LivingMembers as usize * stride) as u32,
                 actors: actors as u32,
+                words: words as u32,
             },
         );
         Ok(Self {
@@ -46,10 +47,11 @@ impl LivingRows {
 
 #[derive(CubeType, CubeLaunch)]
 struct LivingRowsInput {
-    state: Box<[Ticks]>,
-    packed: Box<[u32]>,
+    state: TileTensor<'static>,
+    packed: TileTensor<'static>,
     offset: u32,
     actors: u32,
+    words: u32,
 }
 
 struct LivingRowPacking;
@@ -58,17 +60,23 @@ struct LivingRowPacking;
 impl Kernel for LivingRowPacking {
     type Input = LivingRowsInput;
 
-    fn execute(mut input: LivingRowsInput) {
-        let word = ABSOLUTE_POS;
-        if word < input.packed.len() {
-            let first = word as u32 * comptime!(u32::BITS);
-            let rows = WordOffset::new(input.offset + first);
-            let mut mask = 0u32;
-            for bit in 0..min(input.actors - first, comptime!(u32::BITS)) {
-                let living = input.state[rows.word(bit)];
-                mask |= u32::cast_from(!equal(living, zero())) << bit;
+    fn execute(mut input: LivingRowsInput, space: &Partitioning) {
+        let state = Words::of(&input.state.tile(space), WORD);
+        let packed = input.packed.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let word = unit.origin(ITEM) as u32;
+                if word < input.words {
+                    let first = word * comptime!(u32::BITS);
+                    let start = input.offset + first;
+                    let mut mask = 0u32;
+                    for bit in 0..min(input.actors - first, comptime!(u32::BITS)) {
+                        let living = state.amount((start + bit) * comptime!(TICK_WORDS as u32));
+                        mask |= u32::cast_from(!equal(living, zero())) << bit;
+                    }
+                    CellMut::of(packed.at(&unit)).set(mask);
+                }
             }
-            input.packed[word] = mask;
         }
     }
 }
@@ -128,20 +136,42 @@ impl StagedRows {
         let wide_capacity = self.elements.div_ceil(32);
         let packed = device.empty(pairs + wide_capacity * WideEntry::WORDS);
         let written = device.empty(1);
-        device.clear(&written);
         device.clear(&packed);
-        EntryPairGather::launch_elements(
-            device,
-            pairs,
-            EntryPairInputLaunch {
-                state: state.buffer_arg(),
-                indices: self.indices.buffer_arg(),
-                packed: packed.buffer_arg(),
-                written: written.buffer_arg(),
-                stride: self.stride as u32,
-                elements: self.elements as u32,
-            },
-        );
+        let blocks = pairs.div_ceil(device.workgroup as usize);
+        let slots =
+            device.empty(parallel::ScanHierarchy::new(pairs, blocks, device.workgroup, 1).end);
+        let state_words = state.meta.num_elements();
+        let rows = self.indices.meta.num_elements();
+        let packed_words = packed.meta.num_elements();
+        let slot_words = slots.meta.num_elements();
+        let tiling = || {
+            Tiling::over(ITEM, pairs, device.workgroup).axis(
+                WORD,
+                state_words.max(rows).max(packed_words).max(slot_words),
+            )
+        };
+        let pair_rows = || EntryPairRowsLaunch {
+            rows: rows as u32,
+            stride: self.stride as u32,
+            elements: self.elements as u32,
+            pairs: pairs as u32,
+        };
+        EntryPairCounting::launch_tiled(device, tiling(), |binder| EntryPairCountInputLaunch {
+            state: binder.bind(state, &[WORD], &[state_words]),
+            indices: binder.bind(&self.indices, &[WORD], &[rows]),
+            slots: binder.bind(&slots, &[WORD], &[slot_words]),
+            pairs: pair_rows(),
+            scan: parallel::ScanMode::new(device),
+        });
+        parallel::scan(device, &slots, pairs, blocks);
+        EntryPairGather::launch_tiled(device, tiling(), |binder| EntryPairInputLaunch {
+            state: binder.bind(state, &[WORD], &[state_words]),
+            indices: binder.bind(&self.indices, &[WORD], &[rows]),
+            slots: binder.bind(&slots, &[WORD], &[slot_words]),
+            packed: binder.bind(&packed, &[WORD], &[packed_words]),
+            written: binder.bind(&written, &[WORD], &[1]),
+            pairs: pair_rows(),
+        });
         let [count, words] =
             device.read_prefixes([(&written, 1), (&packed, packed.meta.num_elements())])?;
         match count[0] as usize {
@@ -179,13 +209,97 @@ impl StagedRows {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct EntryPairInput {
-    state: Box<[Ticks]>,
-    indices: Box<[u32]>,
-    packed: Box<[u32]>,
-    written: Box<[Atomic<u32>]>,
+struct EntryPairRows {
+    rows: u32,
     stride: u32,
     elements: u32,
+    pairs: u32,
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct EntryPart {
+    low: u32,
+    high: u32,
+    wide: bool,
+}
+
+#[cube]
+impl EntryPairRows {
+    fn part(&self, state: &Words, selected: &SelectedWords, id: u32) -> EntryPart {
+        let present = id < self.elements;
+        let value = state.amount(selected.coordinate(id) * comptime!(TICK_WORDS as u32));
+        let low = select(present, value.extract(0usize), 0u32);
+        let high = select(present, value.extract(1usize), 0u32);
+        EntryPart {
+            low,
+            high,
+            wide: low > 0xffff || high != 0,
+        }
+    }
+
+    fn selected(&self, indices: &Tile) -> SelectedWords {
+        SelectedWords::new(Words::of(indices, WORD), self.rows, self.stride)
+    }
+
+    fn store(&self, packed: &mut Words, entry: &EntryPart, id: u32, slot: u32) {
+        let stored = entry.wide && slot < ceildiv(self.elements, 32);
+        if stored {
+            let offset = self.pairs + slot * comptime!(WideEntry::WORDS as u32);
+            packed.set(offset + comptime!(WideEntry::ID as u32), id);
+            packed.set(offset + comptime!(WideEntry::LOW as u32), entry.low);
+            packed.set(offset + comptime!(WideEntry::HIGH as u32), entry.high);
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct EntryPairCountInput {
+    state: TileTensor<'static>,
+    indices: TileTensor<'static>,
+    slots: TileTensor<'static>,
+    pairs: EntryPairRows,
+    #[cube(comptime)]
+    scan: parallel::ScanMode,
+}
+
+struct EntryPairCounting;
+
+#[cube]
+impl Kernel for EntryPairCounting {
+    type Input = EntryPairCountInput;
+
+    fn execute(mut input: EntryPairCountInput, space: &Partitioning) {
+        let state = Words::of(&input.state.tile(space), WORD);
+        let selected = input.pairs.selected(&input.indices.tile(space));
+        let mut slots = Words::of(&input.slots.tile_mut(space), WORD);
+        let pairs = input.pairs.pairs;
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let pair = unit.origin(ITEM) as u32;
+                let first = input.pairs.part(&state, &selected, 2 * pair);
+                let second = input.pairs.part(&state, &selected, 2 * pair + 1);
+                let wide = u32::cast_from(first.wide) + u32::cast_from(second.wide);
+                let prefix = parallel::scan_prefix(wide, comptime!(input.scan), &members);
+                if pair < pairs {
+                    slots.set(pair, prefix.inclusive);
+                }
+                if members.unit == 0 {
+                    slots.set(pairs + group.coord(ITEM) as u32, prefix.total);
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct EntryPairInput {
+    state: TileTensor<'static>,
+    indices: TileTensor<'static>,
+    slots: TileTensor<'static>,
+    packed: TileTensor<'static>,
+    written: TileTensor<'static>,
+    pairs: EntryPairRows,
 }
 
 struct EntryPairGather;
@@ -194,34 +308,37 @@ struct EntryPairGather;
 impl Kernel for EntryPairGather {
     type Input = EntryPairInput;
 
-    fn execute(mut input: EntryPairInput) {
-        let pair = ABSOLUTE_POS as u32;
-        let elements = input.elements;
-        let pairs = ceildiv(elements, 2);
-        if pair < pairs {
-            let selected = SelectedRows::new(&input.indices, input.stride);
-            let mut narrow = 0u32;
-            #[unroll]
-            for part in 0..2u32 {
-                let id = 2 * pair + part;
-                if id < elements {
-                    let value = input.state[selected.coordinate(id) as usize];
-                    let low = value.extract(0usize);
-                    let high = value.extract(1usize);
-                    narrow |= (low & 0xffff) << (part * 16);
-                    if low > 0xffff || high != 0 {
-                        let slot = input.written[0usize].fetch_add(1);
-                        let offset = pairs + slot * comptime!(WideEntry::WORDS as u32);
-                        if slot < ceildiv(elements, 32) {
-                            let mut entry = RecordViewMut::at(&mut input.packed, offset as usize);
-                            entry.set_number(WideEntry::ID, id);
-                            entry.set_number(WideEntry::LOW, low);
-                            entry.set_number(WideEntry::HIGH, high);
-                        }
-                    }
+    fn execute(mut input: EntryPairInput, space: &Partitioning) {
+        let state = Words::of(&input.state.tile(space), WORD);
+        let selected = input.pairs.selected(&input.indices.tile(space));
+        let slots = Words::of(&input.slots.tile(space), WORD);
+        let mut packed = Words::of(&input.packed.tile_mut(space), WORD);
+        let mut written = Words::of(&input.written.tile_mut(space), WORD);
+        let pairs = input.pairs.pairs;
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let pair = unit.origin(ITEM) as u32;
+                let block = group.coord(ITEM) as u32;
+                if pair == 0 {
+                    written.set(0, slots.get(pairs + ceildiv(pairs, members.width) - 1));
+                }
+                if pair < pairs {
+                    let first = input.pairs.part(&state, &selected, 2 * pair);
+                    let second = input.pairs.part(&state, &selected, 2 * pair + 1);
+                    let wide = u32::cast_from(first.wide) + u32::cast_from(second.wide);
+                    let slot = slots.get(pair) - wide
+                        + select(block > 0, slots.get(pairs + block - 1), 0u32);
+                    input.pairs.store(&mut packed, &first, 2 * pair, slot);
+                    input.pairs.store(
+                        &mut packed,
+                        &second,
+                        2 * pair + 1,
+                        slot + u32::cast_from(first.wide),
+                    );
+                    packed.set(pair, (first.low & 0xffff) | ((second.low & 0xffff) << 16));
                 }
             }
-            input.packed[pair as usize] = narrow;
         }
     }
 }
@@ -242,10 +359,12 @@ pub(super) enum Transfer {
 
 #[derive(CubeType, CubeLaunch)]
 struct TransferInput {
-    source: Box<[Ticks]>,
-    target: Box<[Ticks]>,
-    indices: Box<[u32]>,
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
+    indices: TileTensor<'static>,
+    rows: u32,
     actors: u32,
+    count: u32,
     #[cube(comptime)]
     stage: Transfer,
 }
@@ -256,39 +375,29 @@ struct RegistryTransfers;
 impl Kernel for RegistryTransfers {
     type Input = TransferInput;
 
-    fn execute(mut input: TransferInput) {
-        transfer_rows(
-            &input.source,
-            &mut input.target,
-            &input.indices,
+    fn execute(mut input: TransferInput, space: &Partitioning) {
+        let source = Words::of(&input.source.tile(space), WORD);
+        let mut target = Words::of(&input.target.tile_mut(space), WORD);
+        let selected = SelectedWords::new(
+            Words::of(&input.indices.tile(space), WORD),
+            input.rows,
             input.actors,
-            comptime!(input.stage),
         );
-    }
-}
-
-#[cube]
-fn transfer_rows(
-    source: &[Ticks],
-    target: &mut [Ticks],
-    indices: &[u32],
-    actors: u32,
-    #[comptime] stage: Transfer,
-) {
-    let id = ABSOLUTE_POS;
-    match stage {
-        Transfer::Gather => {
-            if id < target.len() {
-                let field = id / indices.len();
-                let actor = indices[id % indices.len()] as usize;
-                target[id] = source[field * actors as usize + actor];
-            }
-        }
-        Transfer::Scatter => {
-            if id < source.len() {
-                let field = id / indices.len();
-                let actor = indices[id % indices.len()] as usize;
-                target[field * actors as usize + actor] = source[id];
+        let tick = comptime!(TICK_WORDS as u32);
+        for group in space {
+            for unit in &group {
+                let id = unit.origin(ITEM) as u32;
+                if id < input.count {
+                    let coordinate = selected.coordinate(id);
+                    match comptime!(input.stage) {
+                        Transfer::Gather => {
+                            target.set_amount(id * tick, source.amount(coordinate * tick));
+                        }
+                        Transfer::Scatter => {
+                            target.set_amount(coordinate * tick, source.amount(id * tick));
+                        }
+                    }
+                }
             }
         }
     }
@@ -305,15 +414,21 @@ pub(super) fn transfer(
     let count = match stage {
         Transfer::Scatter => source.meta.shape()[0],
         _ => target.meta.shape()[0],
-    };
-    RegistryTransfers::launch_elements(
+    } / TICK_WORDS;
+    let source_words = source.meta.num_elements();
+    let target_words = target.meta.num_elements();
+    let rows = indices.meta.num_elements();
+    RegistryTransfers::launch_tiled(
         device,
-        count / TICK_WORDS,
-        TransferInputLaunch {
-            source: source.buffer_arg(),
-            target: target.buffer_arg(),
-            indices: indices.buffer_arg(),
+        Tiling::over(ITEM, count, device.workgroup)
+            .axis(WORD, source_words.max(target_words).max(rows)),
+        |binder| TransferInputLaunch {
+            source: binder.bind(source, &[WORD], &[source_words]),
+            target: binder.bind(target, &[WORD], &[target_words]),
+            indices: binder.bind(indices, &[WORD], &[rows]),
+            rows: rows as u32,
             actors: actors as u32,
+            count: count as u32,
             stage,
         },
     );

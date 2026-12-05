@@ -10,8 +10,8 @@ use crate::simulation::enterprise::EntryQuoteMode;
 #[cube]
 pub(crate) fn mobility(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &[u32],
+    spatial: &Words,
+    quotes: &Words,
     household: u32,
     day: u32,
     #[comptime] quote_mode: EntryQuoteMode,

@@ -1,3 +1,4 @@
+use crate::simulation::system::Members;
 pub(super) mod bits;
 pub(super) mod reduction;
 pub(super) mod search;
@@ -7,7 +8,7 @@ pub(super) mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{AsBufferArg, LaunchShape, System},
+    system::{System, Tiling},
 };
 use crate::simulation::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
@@ -54,12 +55,13 @@ impl ScanHierarchy {
 pub(super) fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup, 1);
+    let words = buffer.meta.num_elements();
     for level in &hierarchy.levels {
-        BlockScan::launch_elements(
+        BlockScan::launch_tiled(
             device,
-            level.count,
-            BlockScanInputLaunch {
-                buffer: buffer.buffer_arg(),
+            Tiling::over(SLOT, level.count, device.workgroup).axis(WORD, words),
+            |binder| BlockScanInputLaunch {
+                buffer: binder.bind(buffer, &[WORD], &[words]),
                 offset: level.offset as u32,
                 count: level.count as u32,
                 mode,
@@ -67,11 +69,11 @@ pub(super) fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: u
         );
     }
     for level in hierarchy.offset_levels().iter().rev() {
-        BlockOffsets::launch_elements(
+        BlockOffsets::launch_tiled(
             device,
-            level.count,
-            BlockOffsetInputLaunch {
-                buffer: buffer.buffer_arg(),
+            Tiling::over(SLOT, level.count, device.workgroup).axis(WORD, words),
+            |binder| BlockOffsetInputLaunch {
+                buffer: binder.bind(buffer, &[WORD], &[words]),
                 offset: level.offset as u32,
                 count: level.count as u32,
             },
@@ -91,44 +93,16 @@ impl LevelSlots {
         LevelSlots { offset, bound }
     }
 
-    fn value(&self, id: u32) -> usize {
-        (self.offset + id) as usize
+    fn value(&self, id: u32) -> u32 {
+        self.offset + id
     }
 
-    fn block_total(&self, block: u32) -> usize {
-        (self.offset + self.bound + block) as usize
+    fn block_total(&self, block: u32) -> u32 {
+        self.offset + self.bound + block
     }
 
-    fn preceding_total(&self, block: u32) -> usize {
-        (self.offset + self.bound + block - 1) as usize
-    }
-}
-
-#[cube]
-fn scan_blocks(buffer: &mut [u32], offset: u32, count: u32, #[comptime] mode: ScanMode) {
-    let id = ABSOLUTE_POS as u32;
-    let block = CUBE_POS as u32;
-    let level = LevelSlots::new(offset, count);
-    let mut value = 0u32;
-    if id < count {
-        value = buffer[level.value(id)];
-    }
-    let prefix = scan_prefix(value, mode);
-    if id < count {
-        buffer[level.value(id)] = prefix.inclusive;
-    }
-    if UNIT_POS == 0 && block < ceildiv(count, CUBE_DIM) {
-        buffer[level.block_total(block)] = prefix.total;
-    }
-}
-
-#[cube]
-fn add_block_offsets(buffer: &mut [u32], offset: u32, count: u32) {
-    let id = ABSOLUTE_POS as u32;
-    let block = CUBE_POS as u32;
-    if id < count && block > 0 {
-        let level = LevelSlots::new(offset, count);
-        buffer[level.value(id)] += buffer[level.preceding_total(block)];
+    fn preceding_total(&self, block: u32) -> u32 {
+        self.offset + self.bound + block - 1
     }
 }
 
@@ -164,11 +138,11 @@ mod tests {
                     let mut words = vec![u32::MAX; offset + count + blocks + 16];
                     words[offset..offset + count].copy_from_slice(&input);
                     let buffer = device.tensor(&words);
-                    BlockScan::launch(
+                    BlockScan::launch_tiled(
                         &device,
-                        LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
-                        BlockScanInputLaunch {
-                            buffer: buffer.buffer_arg(),
+                        Tiling::over(SLOT, count, workgroup).axis(WORD, words.len()),
+                        |binder| BlockScanInputLaunch {
+                            buffer: binder.bind(&buffer, &[WORD], &[words.len()]),
                             offset: offset as u32,
                             count: count as u32,
                             mode,
@@ -385,20 +359,25 @@ pub(super) fn scan_histogram(
     let mode = ScanMode::new(device);
     let span = device.workgroup * items;
     let hierarchy = ScanHierarchy::new(offset, count, span, 1);
+    let words = buffer.meta.num_elements();
+    let control_words = control.meta.num_elements();
     let launch = |index: usize, level: &ScanLevel, pass| {
-        HistogramKernel::launch(
+        HistogramKernel::launch_tiled(
             device,
-            LaunchShape::dispatched(
-                device,
-                crate::simulation::orders::dispatch(
-                    dispatches,
-                    crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                    level.blocks,
-                ),
+            crate::simulation::orders::dispatch(
+                dispatches,
+                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
+                Tiling::over(
+                    SLOT,
+                    level.blocks * device.workgroup as usize,
+                    device.workgroup,
+                )
+                .axis(WORD, words)
+                .axis(CONTROL, control_words),
             ),
-            HistogramInputLaunch {
-                buffer: buffer.buffer_arg(),
-                control: control.buffer_arg(),
+            |binder| HistogramInputLaunch {
+                buffer: binder.bind(buffer, &[WORD], &[words]),
+                control: binder.bind(control, &[CONTROL], &[control_words]),
                 offset: level.offset as u32,
                 bound: level.count as u32,
                 divisor: span.pow(index as u32),
@@ -453,9 +432,13 @@ fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
 }
 
 #[cube]
-pub(super) fn scan_prefix(value: u32, #[comptime] mode: ScanMode) -> PrefixSum<u32> {
+pub(super) fn scan_prefix(
+    value: u32,
+    #[comptime] mode: ScanMode,
+    members: &Members,
+) -> PrefixSum<u32> {
     match mode {
-        ScanMode::Shared => prefix_sum::<u32>(value),
+        ScanMode::Shared => prefix_sum::<u32>(value, members),
         ScanMode::Plane => {
             let hardware = comptime::hardware_properties().comptime();
             let width = match comptime!(scan_planes(PlaneSizes {
@@ -468,16 +451,16 @@ pub(super) fn scan_prefix(value: u32, #[comptime] mode: ScanMode) -> PrefixSum<u
             let inclusive = plane_inclusive_sum(value);
             let mut preceding = 0u32;
             let mut total = 0u32;
-            if CUBE_DIM <= width {
+            if members.width <= width {
                 total = plane_sum(value);
             } else {
                 let mut planes = workgroup::WorkgroupTree::planes::<u32>();
                 let plane = PLANE_POS;
-                if UNIT_POS_PLANE == min(width, CUBE_DIM - plane * width) - 1 {
+                if UNIT_POS_PLANE == min(width, members.width - plane * width) - 1 {
                     planes[plane as usize] = inclusive;
                 }
                 sync_cube();
-                for index in 0..ceildiv(CUBE_DIM, width) {
+                for index in 0..ceildiv(members.width, width) {
                     let count = planes[index as usize];
                     total += count;
                     if index < plane {

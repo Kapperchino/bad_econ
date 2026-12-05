@@ -1,20 +1,23 @@
 use super::{demand::PurchaseRequest, pricing::QuoteSource};
 use crate::runtime::ProfileChannel;
-use crate::simulation::gpu::lanes::grid_position;
 use crate::{
     domain::{Field, Market, Phase},
     simulation::{
         Simulation,
-        economy::{configuration::EconomyConfig, parameters::EconomyParameters},
+        economy::{
+            configuration::{EconomyConfig, EconomySettings},
+            parameters::EconomyParameters,
+        },
         gpu::control::{ControlBuffer, ControlWords},
         market::Provisioning,
         storage::{
             flags::CONTROL_WORDS,
             layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
             rows::{RecordViewMut, word_layout},
-            state::{EconomyView, ReadLedger, ReadLedgerExpand},
+            state::{ActorTable, EconomyView, ReadLedger, ReadLedgerExpand},
+            tiles::Words,
         },
-        system::{AsBufferArg, Kernel, LaunchShape, System},
+        system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
     },
 };
 use anyhow::{Context, Result};
@@ -60,10 +63,10 @@ impl HouseholdMarketOpen {
         let parameters = sim.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
         let orders = sim.device.tensor(&vec![0; OpeningOrder::WORDS * count]);
         let faults = ControlBuffer::new(&sim.device);
-        CaptureOrders::launch(
+        CaptureOrders::launch_tiled(
             &sim.device,
-            LaunchShape::elements(&sim.device, count),
-            CaptureInputLaunch {
+            Tiling::whole(ITEMS, count, sim.device.workgroup),
+            |_| CaptureInputLaunch {
                 state: sim.economy.state.buffer_arg(),
                 actors: sim.economy.actors.buffer_arg(),
                 spatial: sim.economy.spatial.buffer_arg(),
@@ -224,8 +227,34 @@ struct CaptureInput {
     spatial: Box<[u32]>,
     faults: Box<[Atomic<u32>]>,
     output: Box<[u32]>,
+    config: EconomySettings,
+    parameters: EconomyParameters,
+}
+
+#[derive(CubeType)]
+struct CaptureTiles {
+    state: Words,
+    actors: ActorTable,
+    spatial: Words,
+    faults: Box<[Atomic<u32>]>,
+    output: Words,
     config: EconomyConfig,
     parameters: EconomyParameters,
+}
+
+#[cube]
+impl CaptureTiles {
+    fn of(input: CaptureInput) -> CaptureTiles {
+        CaptureTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            spatial: Words::buffer(&input.spatial),
+            faults: input.faults,
+            output: Words::buffer(&input.output),
+            config: EconomyConfig::of(input.config),
+            parameters: input.parameters,
+        }
+    }
 }
 
 struct CaptureOrders;
@@ -234,42 +263,48 @@ struct CaptureOrders;
 impl Kernel for CaptureOrders {
     type Input = CaptureInput;
 
-    fn execute(mut input: CaptureInput) {
-        let actor = grid_position() as u32;
-        if actor < input.parameters.count {
-            let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-            if economy.actors.kind(actor).is_household() {
-                let order = PurchaseRequest::new(
-                    &mut economy,
-                    &input.spatial,
-                    &input.faults,
-                    &input.parameters,
-                    actor,
-                    comptime!(QuoteSource::FromLedger),
-                );
-                let mut record = RecordViewMut::at(
-                    &mut input.output,
-                    actor as usize * comptime!(OpeningOrder::WORDS),
-                );
-                record.set_number(
-                    OpeningOrder::LIVING,
-                    economy.ledger.number(Field::LivingMembers, actor),
-                );
-                record.set_number(
-                    OpeningOrder::MINIMUM,
-                    economy.ledger.number(Field::NutritionNeed, actor),
-                );
-                record.set_number(OpeningOrder::SEARCHING, u32::cast_from(order.search));
-                record.set_amount(
-                    OpeningOrder::BREAD,
-                    economy.ledger.value(Field::Bread, actor),
-                );
-                record.set_amount(OpeningOrder::WANTED, order.wanted);
-                record.set_amount(OpeningOrder::BUDGET, order.purchasing_power);
-                record.set_amount(
-                    OpeningOrder::PURCHASED,
-                    economy.ledger.value(Field::Purchased, actor),
-                );
+    fn execute(input: CaptureInput, space: &Partitioning) {
+        let mut input = CaptureTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let actor = members.item;
+                if actor < input.parameters.count {
+                    let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                    if economy.actors.kind(actor).is_household() {
+                        let order = PurchaseRequest::new(
+                            &mut economy,
+                            &input.spatial,
+                            &input.faults,
+                            &input.parameters,
+                            actor,
+                            comptime!(QuoteSource::FromLedger),
+                        );
+                        let mut record = RecordViewMut::at(
+                            &mut input.output,
+                            actor as usize * comptime!(OpeningOrder::WORDS),
+                        );
+                        record.set_number(
+                            OpeningOrder::LIVING,
+                            economy.ledger.number(Field::LivingMembers, actor),
+                        );
+                        record.set_number(
+                            OpeningOrder::MINIMUM,
+                            economy.ledger.number(Field::NutritionNeed, actor),
+                        );
+                        record.set_number(OpeningOrder::SEARCHING, u32::cast_from(order.search));
+                        record.set_amount(
+                            OpeningOrder::BREAD,
+                            economy.ledger.value(Field::Bread, actor),
+                        );
+                        record.set_amount(OpeningOrder::WANTED, order.wanted);
+                        record.set_amount(OpeningOrder::BUDGET, order.purchasing_power);
+                        record.set_amount(
+                            OpeningOrder::PURCHASED,
+                            economy.ledger.value(Field::Purchased, actor),
+                        );
+                    }
+                }
             }
         }
     }

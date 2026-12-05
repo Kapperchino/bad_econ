@@ -1,3 +1,4 @@
+use crate::simulation::storage::tiles::Words;
 use cubecl::{intrinsic, prelude::*};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -34,29 +35,33 @@ impl LaneSlot {
 }
 
 #[cube]
-pub fn grid_cube() -> usize {
-    CUBE_POS_X as usize + CUBE_POS_Y as usize * CUBE_COUNT_X as usize
-}
-
-#[cube]
-pub fn grid_cubes() -> usize {
-    CUBE_COUNT_X as usize * CUBE_COUNT_Y as usize
-}
-
-#[cube]
-pub fn grid_position() -> usize {
-    grid_cube() * CUBE_DIM as usize + UNIT_POS as usize
+fn lane_start(lanes: &Words, lane: u32, #[comptime] slot: LaneSlot) -> u32 {
+    let lane = lanes.get(comptime!(2 * LaneSlot::COUNT as u32) + lane);
+    lane * lanes.get(comptime!(2 * slot as u32))
 }
 
 #[cube]
 pub(in crate::simulation) fn rebase_lane_buffer<E: CubePrimitive>(
     buffer: &mut Box<[E]>,
-    lanes: &[u32],
+    lanes: &Words,
+    lane: u32,
     #[comptime] slot: LaneSlot,
 ) {
-    let lane = lanes[comptime!(2 * LaneSlot::COUNT) + CUBE_POS_Z as usize] as usize;
-    let start = lane * lanes[comptime!(2 * slot as usize)] as usize;
-    let words = lanes[comptime!(2 * slot as usize + 1)] as usize;
+    let start = lane_start(lanes, lane, slot) as usize;
+    let words = lanes.get(comptime!(2 * slot as u32 + 1)) as usize;
     let window = unsafe { buffer.slice(start, start + words).as_boxed_unchecked() };
     intrinsic!(|_| { *buffer = window });
+}
+
+#[cube]
+pub(in crate::simulation) fn rebase_lane_words(
+    words: &mut Words,
+    lanes: &Words,
+    lane: u32,
+    #[comptime] slot: LaneSlot,
+) {
+    words.rebase(
+        lane_start(lanes, lane, slot),
+        lanes.get(comptime!(2 * slot as u32 + 1)),
+    );
 }

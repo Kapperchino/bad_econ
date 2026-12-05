@@ -113,9 +113,10 @@ impl CandidateTile {
         firm: u32,
         supply: &index::Supply,
         #[comptime] source: index::SupplySource,
+        members: &Members,
     ) -> Candidate {
         let config = economy.ledger.config;
-        let fault_start = UNIT_POS as usize
+        let fault_start = members.unit as usize
             * comptime!(match parameters.market {
                 MarketFlag::Labor => CONTROL_WORDS,
                 _ => 0usize,
@@ -232,7 +233,7 @@ pub(super) fn rail_days(config: &EconomyConfig, minutes: u32) -> u32 {
 
 #[cube]
 pub(super) fn rail_access(config: &EconomyConfig, actor: u32) -> u32 {
-    config.railway.access[actor as usize * 2 + 1]
+    config.railway.access.get(actor * 2 + 1)
 }
 
 #[cube]
@@ -254,7 +255,7 @@ pub(super) fn partial_input_price_floor(
 
 #[cube]
 pub(in crate::simulation::economy) fn supplier_stride(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     parameters: &EconomyParameters,
     buyer: u32,
     length: u32,
@@ -297,7 +298,7 @@ pub(in crate::simulation::economy) fn coprime_stride(length: u32, offset: u32) -
 #[cube]
 pub(in crate::simulation::economy) fn supplier_start(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
+    spatial: &Words,
     parameters: &EconomyParameters,
     cell: u32,
 ) -> u32 {
@@ -894,7 +895,7 @@ pub(super) struct BuyerLocation {
 
 #[cube]
 impl BuyerLocation {
-    pub(super) fn new(actors: &ActorTable<'_>, config: &EconomyConfig, buyer: u32) -> Self {
+    pub(super) fn new(actors: &ActorTable, config: &EconomyConfig, buyer: u32) -> Self {
         let mut access = 0u32;
         if config.railway.has_routes() {
             access = rail_access(config, buyer);
@@ -946,8 +947,8 @@ pub(super) struct CandidateWindow {
 
 #[cube]
 impl CandidateWindow {
-    pub(super) fn includes_lane(&self) -> bool {
-        UNIT_POS < self.width && self.start + UNIT_POS < self.limit
+    pub(super) fn includes_lane(&self, members: &Members) -> bool {
+        members.unit < self.width && self.start + members.unit < self.limit
     }
 
     pub(super) fn slots(&self) -> usize {

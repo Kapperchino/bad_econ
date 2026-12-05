@@ -71,11 +71,11 @@ impl SortedOrders {
         SortedOrders::new(parameters.sort_source, parameters.count)
     }
 
-    pub(in crate::simulation) fn peer(&self, position: u32) -> usize {
-        (self.source + position) as usize
+    pub(in crate::simulation) fn peer(&self, position: u32) -> u32 {
+        self.source + position
     }
 
-    pub(in crate::simulation) fn buyer(&self, position: u32) -> usize {
-        (self.source + self.count + position) as usize
+    pub(in crate::simulation) fn buyer(&self, position: u32) -> u32 {
+        self.source + self.count + position
     }
 }

@@ -1,23 +1,25 @@
-use super::{DemographyPolicy, kernels::*, read_record};
+use super::{kernels::*, read_record, tiles::*};
 use crate::domain::{
     Economy, Field,
     demography::{DAYS_PER_YEAR, Occupation, PROBABILITY_SCALE, PopulationObservation},
     enterprise::EnterpriseState,
 };
 use crate::ledger::TickLayout;
-use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{
     Device,
-    economy::configuration::{Configuration, EconomyConfig},
+    economy::configuration::{Configuration, EconomySettings},
     storage::{
         codes::{assigned_row, code_word, field_word},
+        layout::TICK_WORDS,
         rows::tick_layout,
         state::*,
+        tiles::Words,
         words::*,
     },
-    system::{AsBufferArg, Kernel, System},
+    system::{AsBufferArg, Kernel, Members, Partitioning, System, Tiling},
 };
 use anyhow::{Context, Result};
+use cubecl::tile::TileTensor;
 
 tick_layout!(
     struct CohortTotals {
@@ -80,69 +82,65 @@ fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) ->
 
 #[cube]
 pub(super) fn advance(
-    economy: &mut EconomyView<'_>,
-    policy: &DemographyPolicy,
-    samples: &[f32],
+    ledger: &mut Ledger<'_>,
+    actors: &ActorKinds,
+    policy: &PolicyTables,
+    samples: &Samples,
     row: u32,
 ) {
-    let config = economy.ledger.config;
-    let living = economy.ledger.number(Field::LivingMembers, row);
+    let config = ledger.config;
+    let living = ledger.number(Field::LivingMembers, row);
     if living > 0 {
-        let seed = u32::cast_from(samples[row as usize] * DRAW_SCALE);
-        let food = economy.ledger.number(Field::NutritionNeed, row);
-        let eaten = economy.ledger.number(Field::FoodNeed, row)
-            - economy.ledger.number(Field::Shortage, row);
+        let seed = u32::cast_from(samples.value(row) * DRAW_SCALE);
+        let food = ledger.number(Field::NutritionNeed, row);
+        let eaten = ledger.number(Field::FoodNeed, row) - ledger.number(Field::Shortage, row);
         let deficit = deficit_per_mille(food, eaten);
         let heat = freezing_need(config, living);
-        let supplied = economy.ledger.number(Field::HeatingServed, row);
+        let supplied = ledger.number(Field::HeatingServed, row);
         let freezing = deficit_per_mille(heat, supplied);
         let hunger = famine_exposure(
-            economy.ledger.number(Field::CohortFamineExposure, row),
+            ledger.number(Field::CohortFamineExposure, row),
             deficit,
             policy.parameters.recovery,
         );
         let cold = cold_exposure(
-            economy.ledger.number(Field::CohortColdExposure, row),
+            ledger.number(Field::CohortColdExposure, row),
             freezing,
             policy.parameters.recovery,
         );
-        economy
-            .ledger
-            .set_number(Field::CohortFamineExposure, row, hunger);
-        economy
-            .ledger
-            .set_number(Field::CohortColdExposure, row, cold);
+        ledger.set_number(Field::CohortFamineExposure, row, hunger);
+        ledger.set_number(Field::CohortColdExposure, row, cold);
 
-        let paid = economy.ledger.number(Field::Employed, row);
-        let employer = economy.ledger.number(Field::Employer, row);
-        let adults = economy.ledger.number(Field::YoungAdults, row)
-            + economy.ledger.number(Field::OlderAdults, row);
-        let fatigue = economy.ledger.number(Field::Fatigue, row);
+        let paid = ledger.number(Field::Employed, row);
+        let employer = ledger.number(Field::Employer, row);
+        let adults =
+            ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
+        let fatigue = ledger.number(Field::Fatigue, row);
         let mut occupational = 0u64;
         if employer > 0 && paid > 0 {
             let firm = employer - 1;
-            let good = economy.actors.kind(firm).bits();
-            let shift = economy.ledger.number(Field::Hours, row) / paid;
+            let good = actors.kind(firm).bits();
+            let shift = ledger.number(Field::Hours, row) / paid;
             occupational = wide(
                 OccupationalExposure {
                     minutes: shift,
-                    condition: economy.ledger.number(Field::EquipmentCondition, firm),
-                    safety: economy.ledger.number(Field::SafetyProvision, firm),
+                    condition: ledger.number(Field::EquipmentCondition, firm),
+                    safety: ledger.number(Field::SafetyProvision, firm),
                     fatigue,
-                    method: economy.ledger.number(Field::ActiveMethod, firm),
+                    method: ledger.number(Field::ActiveMethod, firm),
                 }
                 .risk(
-                    policy.occupational[good as usize - 1],
+                    policy.occupational(good - 1),
                     policy.parameters.reference_minutes,
                 ),
             ) * u64::cast_from(paid)
                 / u64::cast_from(max(adults, 1));
         }
-        let home = economy.ledger.number(Field::HomeMinutes, row) / max(adults, 1);
-        let cartage = economy.ledger.number(Field::CartageMinutes, row) / max(adults, 1);
+        let home = ledger.number(Field::HomeMinutes, row) / max(adults, 1);
+        let cartage = ledger.number(Field::CartageMinutes, row) / max(adults, 1);
         occupational += wide(policy.cartage_risk(cartage, fatigue));
         occupational += wide(policy.household_risk(home, fatigue));
-        let supported = family_support(&economy.ledger, row, food + config.household_need)
+        let supported = family_support(&*ledger, row, food + config.household_need)
             .is(FamilySupport::Secure)
             && (comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0);
         let mut survivors = 0u32;
@@ -157,13 +155,13 @@ pub(super) fn advance(
         let elders = code_word::<AgeBand>(AgeBand::Elder);
         for band in 0..AGE_BANDS {
             let field = field_word(Field::Infants) + band;
-            let count = economy.ledger.number_at(field, row);
+            let count = ledger.number_at(field, row);
             let mut remaining = count;
             let mut cumulative = 0u64;
             let mut allocated = 0u32;
             for cause in 0..4u32 {
                 let probability = match cause {
-                    0 => wide(rate(policy.background[band as usize])),
+                    0 => wide(rate(policy.background(band))),
                     1 => select(
                         band == young_adults || band == older_adults,
                         occupational,
@@ -172,12 +170,12 @@ pub(super) fn advance(
                     2 => wide(famine_risk(
                         hunger,
                         policy.parameters.famine,
-                        policy.vulnerability[band as usize],
+                        policy.vulnerability(band),
                     )),
                     _ => wide(cold_risk(
                         cold,
                         policy.parameters.cold,
-                        policy.cold_vulnerability[band as usize],
+                        policy.cold_vulnerability(band),
                     )),
                 };
                 cumulative += probability;
@@ -185,12 +183,12 @@ pub(super) fn advance(
                 let died = total - allocated;
                 allocated = total;
                 let field = field_word(Field::BackgroundDeaths) + cause;
-                let deaths = plus(economy.ledger.value_at(field, row), ticks(died, 0)).value;
-                economy.ledger.set_at(field, row, deaths);
+                let deaths = plus(ledger.value_at(field, row), ticks(died, 0)).value;
+                ledger.set_at(field, row, deaths);
                 remaining -= died;
             }
             let female_field = field_word(Field::FemaleInfants) + band;
-            let female = economy.ledger.number_at(female_field, row);
+            let female = ledger.number_at(female_field, row);
             let surviving_female = share(remaining, female, count, seed, band + 12);
             let duration = match band {
                 0 => DAYS_PER_YEAR,
@@ -212,7 +210,7 @@ pub(super) fn advance(
             let retained_female = surviving_female - aging_female;
             let female_occupants = retained_female + incoming_female;
             if band == young_adults {
-                let recovering = economy.ledger.number(Field::RecoveringMothers, row);
+                let recovering = ledger.number(Field::RecoveringMothers, row);
                 let retained = share(retained_female, recovering, female, seed, 22);
                 let recovered = events(
                     retained,
@@ -229,82 +227,37 @@ pub(super) fn advance(
                     events(retained_female - waiting, fertility, seed, 11),
                     0,
                 );
-                economy
-                    .ledger
-                    .set_number(Field::RecoveringMothers, row, waiting + births);
+                ledger.set_number(Field::RecoveringMothers, row, waiting + births);
             }
             let occupants = remaining - aging + incoming;
             let bypass = band == older_adults && retirement == middle;
-            economy
-                .ledger
-                .set_number_at(field, row, select(bypass, 0, occupants));
-            economy
-                .ledger
-                .set_number_at(female_field, row, select(bypass, 0, female_occupants));
+            ledger.set_number_at(field, row, select(bypass, 0, occupants));
+            ledger.set_number_at(female_field, row, select(bypass, 0, female_occupants));
             incoming_female = select(bypass, aging_female + female_occupants, aging_female);
             incoming = select(bypass, aging + occupants, aging);
             survivors += remaining;
         }
-        let infants = economy.ledger.number(Field::Infants, row) + births;
-        economy.ledger.set_number(Field::Infants, row, infants);
-        let female_infants = economy.ledger.number(Field::FemaleInfants, row)
+        let infants = ledger.number(Field::Infants, row) + births;
+        ledger.set_number(Field::Infants, row, infants);
+        let female_infants = ledger.number(Field::FemaleInfants, row)
             + events(births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
-        economy
-            .ledger
-            .set_number(Field::FemaleInfants, row, female_infants);
-        let born = plus(
-            economy.ledger.value(Field::CohortBirths, row),
-            ticks(births, 0),
-        )
-        .value;
-        economy.ledger.set(Field::CohortBirths, row, born);
-        economy
-            .ledger
-            .set_number(Field::LivingMembers, row, survivors + births);
-        let workers = economy.ledger.number(Field::YoungAdults, row)
-            + economy.ledger.number(Field::OlderAdults, row);
-        economy
-            .ledger
-            .set_number(Field::CohortDelegate, row, u32::cast_from(workers > 0));
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum CohortLanes {
-    Plane,
-    Thread,
-}
-
-impl CohortLanes {
-    fn new(device: &Device) -> Self {
-        match (
-            crate::simulation::parallel::ScanMode::new(device),
-            device.capabilities.plane_width(),
-        ) {
-            (crate::simulation::parallel::ScanMode::Plane, PlaneWidth::Fixed(32))
-                if device.workgroup.is_multiple_of(32) =>
-            {
-                Self::Plane
-            }
-            _ => Self::Thread,
-        }
-    }
-
-    const fn width(self) -> u32 {
-        match self {
-            Self::Plane => 32,
-            Self::Thread => 1,
-        }
+        ledger.set_number(Field::FemaleInfants, row, female_infants);
+        let born = plus(ledger.value(Field::CohortBirths, row), ticks(births, 0)).value;
+        ledger.set(Field::CohortBirths, row, born);
+        ledger.set_number(Field::LivingMembers, row, survivors + births);
+        let workers =
+            ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
+        ledger.set_number(Field::CohortDelegate, row, u32::cast_from(workers > 0));
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct CohortObservationInput {
-    state: Box<[u32]>,
-    config: EconomyConfig,
-    output: Box<[u64]>,
+    state: TileTensor<'static>,
+    config: EconomySettings,
+    partials: Box<[u32]>,
     #[cube(comptime)]
-    lanes: CohortLanes,
+    lanes: PartialLanes,
 }
 
 struct CohortObservation;
@@ -313,31 +266,38 @@ struct CohortObservation;
 impl Kernel for CohortObservation {
     type Input = CohortObservationInput;
 
-    fn execute(mut input: CohortObservationInput) {
-        observe(
-            &mut input.state,
-            &input.config,
-            &mut input.output,
-            input.lanes,
-        );
+    fn execute(input: CohortObservationInput, space: &Partitioning) {
+        let state = StateTiles::of(&input.state.tile(space), input.config.state_stride);
+        let mut partials = Words::buffer(&input.partials);
+        for group in space {
+            for unit in &group {
+                let row = unit.origin(HOUSEHOLD) as u32;
+                let members = Members::of(space, &unit);
+                let totals = cohort_totals(&state, row, input.config.actors);
+                let partial = PartialRow::of(row, &members, input.lanes);
+                for metric in 0..CohortTotals::TICKS {
+                    let total = lane_sum_wide(totals[metric], &members, input.lanes);
+                    if partial.leader && row < input.config.actors {
+                        partials.set_amount(
+                            (partial.index * comptime!(CohortTotals::TICKS as u32) + metric as u32)
+                                * comptime!(TICK_WORDS as u32),
+                            ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
 #[cube]
-fn observe(
-    state: &mut [u32],
-    config: &EconomyConfig,
-    output: &mut [u64],
-    #[comptime] lanes: CohortLanes,
-) {
-    let ledger = Ledger::new(state, config);
-    let row = ABSOLUTE_POS as u32;
+fn cohort_totals(ledger: &StateTiles, row: u32, actors: u32) -> Array<u64> {
     let mut totals = Array::<u64>::new(CohortTotals::TICKS);
     #[unroll]
     for metric in 0..CohortTotals::TICKS {
         totals[metric] = 0;
     }
-    if row < config.actors {
+    if row < actors {
         let living = ledger.number(Field::LivingMembers, row);
         let adults =
             ledger.number(Field::YoungAdults, row) + ledger.number(Field::OlderAdults, row);
@@ -378,28 +338,7 @@ fn observe(
         totals[DEPENDENT_OCCUPATION] = u64::cast_from(living - adults);
         totals[OTHER_ADULTS] = 0u64;
     }
-    #[unroll]
-    for metric in 0..CohortTotals::TICKS {
-        let value = totals[metric];
-        match comptime!(lanes) {
-            CohortLanes::Plane => {
-                let low = plane_sum(u32::cast_from(value) & 0xffff);
-                let middle = plane_sum(u32::cast_from(value) >> 16);
-                let high = plane_sum(u32::cast_from(value >> 32));
-                if UNIT_POS_PLANE == 0 && row < config.actors {
-                    output[(row / comptime!(lanes.width())) as usize * CohortTotals::TICKS
-                        + metric] = u64::cast_from(low)
-                        + (u64::cast_from(middle) << 16)
-                        + (u64::cast_from(high) << 32);
-                }
-            }
-            CohortLanes::Thread => {
-                if row < config.actors {
-                    output[row as usize * CohortTotals::TICKS + metric] = value;
-                }
-            }
-        }
-    }
+    totals
 }
 
 pub(super) fn totals(
@@ -408,16 +347,23 @@ pub(super) fn totals(
     config: &Configuration,
 ) -> Result<CubeTensor> {
     let rows = config.actors as usize;
-    let lanes = CohortLanes::new(device);
-    let partials = rows.div_ceil(lanes.width() as usize);
-    let totals = device.empty(partials * CohortTotals::WORDS);
-    CohortObservation::launch_elements(
+    let lanes = PartialLanes::new(device);
+    let partials = lanes.partials(device, rows);
+    let words = partials * CohortTotals::WORDS;
+    let state_words = state.meta.num_elements();
+    let totals = device.empty(words);
+    CohortObservation::launch_tiled(
         device,
-        rows,
-        CohortObservationInputLaunch {
-            state: state.buffer_arg(),
+        Tiling::over(
+            HOUSEHOLD,
+            rows.max(1).next_multiple_of(device.workgroup as usize),
+            device.workgroup,
+        )
+        .axis(WORD, state_words.max(words)),
+        |binder| CohortObservationInputLaunch {
+            state: binder.bind(state, &[WORD], &[state_words]),
             config: config.launch(),
-            output: totals.buffer_arg(),
+            partials: totals.buffer_arg(),
             lanes,
         },
     );

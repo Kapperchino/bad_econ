@@ -37,7 +37,7 @@ pub(in crate::simulation::economy) struct TradeFields {
 
 #[cube]
 impl TradeFields {
-    pub fn new(actors: &ActorTable<'_>, config: &EconomyConfig, seller: u32, good: u32) -> Self {
+    pub fn new(actors: &ActorTable, config: &EconomyConfig, seller: u32, good: u32) -> Self {
         let grain = good == good_word(Good::Grain) && actors.kind(seller).is_household();
         TradeFields {
             stock: trade_stock_field(good),
@@ -269,7 +269,7 @@ impl<'a> HouseholdFarm<'a> {
     ) -> Self {
         let date = farming::CropCalendar::new(ledger.config).on(day);
         HouseholdFarm::<'a> {
-            ledger: Ledger::new(&mut ledger.words, ledger.config),
+            ledger: Ledger::new(&ledger.words, ledger.config),
             control,
             actor,
             day,

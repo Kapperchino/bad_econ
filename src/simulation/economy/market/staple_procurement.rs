@@ -1,5 +1,6 @@
 use super::demand::{ProducerReplenishment, ReplenishmentMargin};
 use super::staple_households::amount;
+use crate::simulation::system::Partitioning;
 use crate::{
     domain::{
         Market,
@@ -9,7 +10,7 @@ use crate::{
         Simulation,
         economy::*,
         gpu::control::{ControlBuffer, ControlWords},
-        system::{Kernel, LaunchShape},
+        system::{Kernel, Tiling},
     },
 };
 use anyhow::Result;
@@ -43,10 +44,10 @@ impl Simulation {
             )?;
             let output = self.device.empty(2 * METRICS * firms);
             let faults = ControlBuffer::new(&self.device);
-            BakeryFlourDemand::launch(
+            BakeryFlourDemand::launch_tiled(
                 &self.device,
-                LaunchShape::elements(&self.device, firms),
-                FlourDemandInputLaunch {
+                Tiling::whole(ITEMS, firms, self.device.workgroup),
+                |_| FlourDemandInputLaunch {
                     state: self.economy.state.buffer_arg(),
                     actors: self.economy.actors.buffer_arg(),
                     config: self.economy.config.launch(),
@@ -94,11 +95,37 @@ impl Simulation {
 struct FlourDemandInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     spatial: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
     parameters: EconomyParameters,
-    output: Box<[u64]>,
+    output: Box<[u32]>,
+}
+
+#[derive(CubeType)]
+struct FlourDemandTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    spatial: Words,
+    control: Box<[Atomic<u32>]>,
+    parameters: EconomyParameters,
+    output: Words,
+}
+
+#[cube]
+impl FlourDemandTiles {
+    fn of(input: FlourDemandInput) -> FlourDemandTiles {
+        FlourDemandTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            control: input.control,
+            parameters: input.parameters,
+            output: Words::buffer(&input.output),
+        }
+    }
 }
 
 struct BakeryFlourDemand;
@@ -107,74 +134,101 @@ struct BakeryFlourDemand;
 impl Kernel for BakeryFlourDemand {
     type Input = FlourDemandInput;
 
-    fn execute(mut input: FlourDemandInput) {
-        let config = &input.config;
-        let spatial = &input.spatial;
-        let control = &input.control;
-        let parameters = &input.parameters;
-        let output = &mut input.output;
-        let index = grid_position();
-        let baker = config.first_firm + index as u32;
-        if baker < config.actors {
-            let mut economy = EconomyView::new(&mut input.state, &input.actors, config);
-            let bread = good_word(Good::Bread);
-            let flour = good_word(Good::Flour);
-            let start = index * comptime!(METRICS);
-            for field in 0..comptime!(METRICS) {
-                output[start + field] = 0;
-            }
-            if economy.actors.kind(baker).output() == bread
-                && economy
-                    .ledger
-                    .code::<EnterpriseModel>(baker)
-                    .is(EnterpriseModel::Producer)
-                && economy
-                    .ledger
-                    .code::<EnterpriseState>(baker)
-                    .is(EnterpriseState::Operating)
-                && economy.ledger.number(Field::FirstInput, baker) == flour
-            {
-                let order = PurchaseRequest::new(
-                    &mut economy,
-                    spatial,
-                    control,
-                    parameters,
-                    baker,
-                    comptime!(pricing::QuoteSource::FromLedger),
-                );
-                let ledger = &economy.ledger;
-                let held = ledger.stock_with_transit(flour, baker).record(control);
-                let policy = ProducerReplenishment::new(&economy, control, baker, bread);
-                let unrestrained = policy.units(comptime!(ReplenishmentMargin::Ignore));
-                let without_margin = positive(unrestrained, held);
-                let budget = positive(
-                    enterprises::FirmPolicy::new(baker, control).purchasing_power(&economy),
-                    ledger.value(Field::CartagePayable, baker),
-                );
-                let batch_price = times32(
-                    ledger.number(Field::InputTicks, baker),
-                    max(ledger.number(Field::FirstInputCost, baker), 1),
-                );
-                output[start + comptime!(FlourDemand::Bakeries as usize)] = 1;
-                output[start + comptime!(FlourDemand::Cash as usize)] =
-                    native(ledger.value(Field::Cash, baker));
-                output[start + comptime!(FlourDemand::PurchasingPower as usize)] = native(budget);
-                output[start + comptime!(FlourDemand::Flour as usize)] =
-                    native(ledger.value(Field::Flour, baker));
-                output[start + comptime!(FlourDemand::FlourInTransit as usize)] =
-                    native(ledger.good_value(GoodAccount::Transit, flour, baker));
-                output[start + comptime!(FlourDemand::GapBeforeMargin as usize)] =
-                    native(without_margin);
-                output[start + comptime!(FlourDemand::GapAfterMargin as usize)] =
-                    native(order.wanted);
-                output[start + comptime!(FlourDemand::BakeriesBlockedByMargin as usize)] =
-                    u64::cast_from(lt(order.wanted, without_margin));
-                output[start + comptime!(FlourDemand::GapWithNoBudget as usize)] =
-                    select(equal(budget, zero()), native(order.wanted), 0);
-                output[start + comptime!(FlourDemand::RequestedWithBudget as usize)] =
-                    select(order.search, native(order.wanted), 0);
-                output[start + comptime!(FlourDemand::BakeriesBelowBatchBudget as usize)] =
-                    u64::cast_from(!equal(order.wanted, zero()) && lt(budget, batch_price));
+    fn execute(input: FlourDemandInput, space: &Partitioning) {
+        let mut input = FlourDemandTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let config = &input.config;
+                let spatial = &input.spatial;
+                let control = &input.control;
+                let parameters = &input.parameters;
+                let output = &mut input.output;
+                let index = members.item;
+                let baker = config.first_firm + index;
+                if baker < config.actors {
+                    let mut economy = EconomyView::new(&input.state, &input.actors, config);
+                    let bread = good_word(Good::Bread);
+                    let flour = good_word(Good::Flour);
+                    let start = index * comptime!(METRICS as u32);
+                    for field in 0..comptime!(METRICS as u32) {
+                        output.set_wide(2 * (start + field), 0);
+                    }
+                    if economy.actors.kind(baker).output() == bread
+                        && economy
+                            .ledger
+                            .code::<EnterpriseModel>(baker)
+                            .is(EnterpriseModel::Producer)
+                        && economy
+                            .ledger
+                            .code::<EnterpriseState>(baker)
+                            .is(EnterpriseState::Operating)
+                        && economy.ledger.number(Field::FirstInput, baker) == flour
+                    {
+                        let order = PurchaseRequest::new(
+                            &mut economy,
+                            spatial,
+                            control,
+                            parameters,
+                            baker,
+                            comptime!(pricing::QuoteSource::FromLedger),
+                        );
+                        let ledger = &economy.ledger;
+                        let held = ledger.stock_with_transit(flour, baker).record(control);
+                        let policy = ProducerReplenishment::new(&economy, control, baker, bread);
+                        let unrestrained = policy.units(comptime!(ReplenishmentMargin::Ignore));
+                        let without_margin = positive(unrestrained, held);
+                        let budget = positive(
+                            enterprises::FirmPolicy::new(baker, control).purchasing_power(&economy),
+                            ledger.value(Field::CartagePayable, baker),
+                        );
+                        let batch_price = times32(
+                            ledger.number(Field::InputTicks, baker),
+                            max(ledger.number(Field::FirstInputCost, baker), 1),
+                        );
+                        output.set_wide(2 * (start + comptime!(FlourDemand::Bakeries as u32)), 1);
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::Cash as u32)),
+                            native(ledger.value(Field::Cash, baker)),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::PurchasingPower as u32)),
+                            native(budget),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::Flour as u32)),
+                            native(ledger.value(Field::Flour, baker)),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::FlourInTransit as u32)),
+                            native(ledger.good_value(GoodAccount::Transit, flour, baker)),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::GapBeforeMargin as u32)),
+                            native(without_margin),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::GapAfterMargin as u32)),
+                            native(order.wanted),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::BakeriesBlockedByMargin as u32)),
+                            u64::cast_from(lt(order.wanted, without_margin)),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::GapWithNoBudget as u32)),
+                            select(equal(budget, zero()), native(order.wanted), 0),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::RequestedWithBudget as u32)),
+                            select(order.search, native(order.wanted), 0),
+                        );
+                        output.set_wide(
+                            2 * (start + comptime!(FlourDemand::BakeriesBelowBatchBudget as u32)),
+                            u64::cast_from(!equal(order.wanted, zero()) && lt(budget, batch_price)),
+                        );
+                    }
+                }
             }
         }
     }

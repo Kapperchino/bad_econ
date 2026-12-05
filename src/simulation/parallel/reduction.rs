@@ -1,13 +1,25 @@
 use crate::simulation::capabilities::PlaneOps;
+#[cfg(test)]
+use crate::simulation::storage::tiles::Words;
 use crate::simulation::{
     Device,
     parallel::workgroup::{self, WorkgroupTree},
     storage::{
         flags::{FaultFlags, KernelFaults},
-        words::{Ticks, ticks},
+        tiles::{Row, RowMut, coordinate, coordinates, coordinates3, put},
+        words::ceildiv,
     },
-    system::{AsBufferArg, Kernel, System},
+    system::{AsBufferArg, Kernel, Members, Partitioning, System, Tiling},
 };
+use cubecl::tile::{Dimension, Level, TileTensor};
+
+const LANE: Dimension = Dimension(2);
+const ROW: Dimension = Dimension(3);
+const METRIC: Dimension = Dimension(4);
+const TICK_WORD: Dimension = Dimension(5);
+const ELEMENT: Dimension = Dimension(2);
+const SUM_WORD: Dimension = Dimension(3);
+const OUT_WORD: Dimension = Dimension(4);
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::{
@@ -162,13 +174,16 @@ pub(in crate::simulation) fn sum_ticks(
         u64::elem_type_native(),
     );
     if elements > 0 {
-        WideSum::launch_elements(
+        WideSum::launch_tiled(
             device,
-            elements,
-            SumInputLaunch {
-                sums: sums.into_arg().into_buffer_arg(),
-                output: output.clone().into_arg().into_buffer_arg(),
+            Tiling::over(ELEMENT, elements, device.workgroup)
+                .axis(SUM_WORD, 4)
+                .axis(OUT_WORD, 2),
+            |binder| SumInputLaunch {
+                sums: binder.bind_handle(&sums.handle, &[ELEMENT, SUM_WORD], &[elements, 4]),
+                output: binder.bind_handle(&output.handle, &[ELEMENT, OUT_WORD], &[elements, 2]),
                 control: control.buffer_arg(),
+                count: elements as u32,
             },
         );
     }
@@ -183,14 +198,22 @@ pub(in crate::simulation) fn summary(
     groups: &CubeTensor,
 ) -> Result<()> {
     use crate::simulation::storage::layout::SummaryLayout as S;
-    SummaryReduction::launch_elements(
+    let rows = input.meta.num_elements() / (S::METRICS * 2);
+    SummaryReduction::launch_tiled(
         device,
-        S::METRICS * device.workgroup as usize,
-        SummaryInputLaunch {
-            values: input.buffer_arg(),
-            output: output.buffer_arg(),
+        Tiling::over(
+            LANE,
+            S::METRICS * device.workgroup as usize,
+            device.workgroup,
+        )
+        .axis(ROW, rows)
+        .axis(METRIC, S::METRICS)
+        .axis(TICK_WORD, 2),
+        |binder| SummaryInputLaunch {
+            values: binder.bind(input, &[ROW, METRIC, TICK_WORD], &[rows, S::METRICS, 2]),
+            output: binder.bind(output, &[METRIC, TICK_WORD], &[S::METRICS, 2]),
             control: control.buffer_arg(),
-            groups: groups.buffer_arg(),
+            groups: binder.bind(groups, &[METRIC], &[S::METRICS]),
         },
     );
     Ok(())
@@ -198,10 +221,10 @@ pub(in crate::simulation) fn summary(
 
 #[derive(CubeType, CubeLaunch)]
 struct SummaryInput {
-    values: Box<[Ticks]>,
-    output: Box<[Ticks]>,
+    values: TileTensor<'static>,
+    output: TileTensor<'static>,
     control: Box<[Atomic<u32>]>,
-    groups: Box<[u32]>,
+    groups: TileTensor<'static>,
 }
 
 struct SummaryReduction;
@@ -210,13 +233,101 @@ struct SummaryReduction;
 impl Kernel for SummaryReduction {
     type Input = SummaryInput;
 
-    fn execute(mut input: SummaryInput) {
-        summary_tiles(
-            &input.values,
-            &mut input.output,
-            &input.control,
-            &input.groups,
-        );
+    fn execute(mut input: SummaryInput, space: &Partitioning) {
+        use crate::simulation::storage::layout::SummaryLayout as S;
+        let values = input.values.tile(space);
+        let counts = input.groups.tile(space);
+        let mut output = input.output.tile_mut(space);
+        let chunk = comptime!({
+            let level = &space.levels()[0];
+            Level::every(&[(ROW, level.tile(level.dimensions()[0]).unwrap_or(1))])
+        });
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let metric = group.coord(LANE) as u32;
+                if metric < S::METRICS as u32 {
+                    let summary = MetricSummary::of(metric);
+                    let rows = counts
+                        .values()
+                        .read::<u32>(comptime!(vec![METRIC]), &coordinate(metric));
+                    let mut total = summary.identity();
+                    for block in values
+                        .over(&chunk)
+                        .range(0usize, ceildiv(rows, members.width) as usize)
+                    {
+                        let row = block.origin(ROW) as u32 + members.unit;
+                        if row < rows {
+                            let low = values.values().read::<u32>(
+                                comptime!(vec![ROW, METRIC, TICK_WORD]),
+                                &coordinates3(row, metric, 0u32),
+                            );
+                            let high = values.values().read::<u32>(
+                                comptime!(vec![ROW, METRIC, TICK_WORD]),
+                                &coordinates3(row, metric, 1u32),
+                            );
+                            total = combine_metrics(
+                                total,
+                                u64::cast_from(low) | (u64::cast_from(high) << 32),
+                                summary.operation,
+                                &input.control,
+                            );
+                        }
+                    }
+                    let total = reduce_metric(total, summary.operation, &input.control, &members);
+                    if members.unit == 0 {
+                        let value = summary.settled(total);
+                        put(
+                            &mut output,
+                            coordinates(metric, 0u32),
+                            u32::cast_from(value),
+                        );
+                        put(
+                            &mut output,
+                            coordinates(metric, 1u32),
+                            u32::cast_from(value >> 32),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct MetricSummary {
+    operation: u32,
+    minimum: bool,
+}
+
+#[cube]
+impl MetricSummary {
+    fn of(metric: u32) -> MetricSummary {
+        use crate::simulation::storage::layout::SummaryLayout as S;
+        let minimum = metric == S::MINIMUM_WAGE
+            || metric == S::MINIMUM_PRICE
+            || (metric >= S::WAGE_MINIMA
+                && metric < S::WAGE_MINIMA + crate::domain::Good::COUNT as u32)
+            || (metric >= S::PRICE_MINIMA
+                && metric < S::PRICE_MINIMA + crate::domain::Good::COUNT as u32);
+        let maximum = metric == S::MAXIMUM_WAGE
+            || metric == S::MAXIMUM_PRICE
+            || (metric >= S::WAGE_MAXIMA
+                && metric < S::WAGE_MAXIMA + crate::domain::Good::COUNT as u32)
+            || (metric >= S::PRICE_MAXIMA
+                && metric < S::PRICE_MAXIMA + crate::domain::Good::COUNT as u32);
+        MetricSummary {
+            operation: select(minimum, 1u32, select(maximum, 2u32, 0u32)),
+            minimum,
+        }
+    }
+
+    fn identity(&self) -> u64 {
+        select(self.minimum, u64::MAX, 0u64)
+    }
+
+    fn settled(&self, total: u64) -> u64 {
+        select(self.minimum && total == u64::MAX, 0u64, total)
     }
 }
 
@@ -267,49 +378,15 @@ pub(in crate::simulation) fn reduce_metric<'a>(
     total: u64,
     operation: u32,
     control: &'a [Atomic<u32>],
+    members: &Members,
 ) -> u64 {
     let mut tree = MetricTree::<'a> {
-        values: WorkgroupTree::lanes::<u64>(total),
+        values: WorkgroupTree::lanes::<u64>(total, members),
         operation,
         control,
     };
-    WorkgroupTree::reduce::<MetricTree<'a>>(&mut tree);
+    WorkgroupTree::reduce::<MetricTree<'a>>(&mut tree, members);
     tree.values[0usize]
-}
-
-#[cube]
-fn summary_tiles(input: &[Ticks], output: &mut [Ticks], control: &[Atomic<u32>], groups: &[u32]) {
-    use crate::simulation::storage::layout::SummaryLayout as S;
-    let metric = CUBE_POS as u32;
-    if metric < S::METRICS as u32 {
-        let minimum = metric == S::MINIMUM_WAGE
-            || metric == S::MINIMUM_PRICE
-            || (metric >= S::WAGE_MINIMA
-                && metric < S::WAGE_MINIMA + crate::domain::Good::COUNT as u32)
-            || (metric >= S::PRICE_MINIMA
-                && metric < S::PRICE_MINIMA + crate::domain::Good::COUNT as u32);
-        let maximum = metric == S::MAXIMUM_WAGE
-            || metric == S::MAXIMUM_PRICE
-            || (metric >= S::WAGE_MAXIMA
-                && metric < S::WAGE_MAXIMA + crate::domain::Good::COUNT as u32)
-            || (metric >= S::PRICE_MAXIMA
-                && metric < S::PRICE_MAXIMA + crate::domain::Good::COUNT as u32);
-        let operation = select(minimum, 1u32, select(maximum, 2u32, 0u32));
-        let mut total = select(minimum, u64::MAX, 0u64);
-        let mut group = UNIT_POS;
-        while group < groups[metric as usize] {
-            let words = input[(group * S::METRICS as u32 + metric) as usize];
-            let value = u64::cast_from(words.extract(0usize))
-                | (u64::cast_from(words.extract(1usize)) << 32);
-            total = combine_metrics(total, value, operation, control);
-            group += CUBE_DIM;
-        }
-        let total = reduce_metric(total, operation, control);
-        if UNIT_POS == 0 {
-            let value = select(minimum && total == u64::MAX, 0u64, total);
-            output[metric as usize] = ticks(u32::cast_from(value), u32::cast_from(value >> 32));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -341,12 +418,15 @@ pub(in crate::simulation) fn original_summary(
                 .empty((groups * width).max(1) * size_of::<u64>()),
             u64::elem_type_native(),
         );
-        ColumnSelection::launch_elements(
+        ColumnSelection::launch_tiled(
             device,
-            groups * width,
-            ColumnInputLaunch {
-                input: input.clone().into_arg().into_buffer_arg(),
-                output: values.clone().into_arg().into_buffer_arg(),
+            Tiling::over(ELEMENT, groups * width, device.workgroup)
+                .axis(SUM_WORD, groups * S::METRICS * 2)
+                .axis(OUT_WORD, groups * width * 2),
+            |binder| ColumnInputLaunch {
+                input: binder.bind_handle(&input.handle, &[SUM_WORD], &[groups * S::METRICS * 2]),
+                output: binder.bind_handle(&values.handle, &[OUT_WORD], &[groups * width * 2]),
+                count: (groups * width) as u32,
                 start: start as u32,
                 input_columns: S::METRICS as u32,
                 columns: width as u32,
@@ -356,12 +436,15 @@ pub(in crate::simulation) fn original_summary(
             ReduceOperation::Sum => sum_ticks(device, &values, 0, control)?,
             _ => reduce(device, &values, 0, operation, u64::elem_type_native())?,
         };
-        ColumnStore::launch_elements(
+        ColumnStore::launch_tiled(
             device,
-            width,
-            StoreInputLaunch {
-                input: total.into_arg().into_buffer_arg(),
-                output: output.clone().into_arg().into_buffer_arg(),
+            Tiling::over(ELEMENT, width, device.workgroup)
+                .axis(SUM_WORD, width * 2)
+                .axis(OUT_WORD, S::METRICS * 2),
+            |binder| StoreInputLaunch {
+                input: binder.bind_handle(&total.handle, &[SUM_WORD], &[width * 2]),
+                output: binder.bind_handle(&output.handle, &[OUT_WORD], &[S::METRICS * 2]),
+                count: width as u32,
                 start: start as u32,
             },
         );
@@ -373,8 +456,9 @@ pub(in crate::simulation) fn original_summary(
 #[cfg(test)]
 #[derive(CubeType, CubeLaunch)]
 struct ColumnInput {
-    input: Box<[u64]>,
-    output: Box<[u64]>,
+    input: TileTensor<'static>,
+    output: TileTensor<'static>,
+    count: u32,
     start: u32,
     #[cube(comptime)]
     input_columns: u32,
@@ -390,17 +474,20 @@ struct ColumnSelection;
 impl Kernel for ColumnSelection {
     type Input = ColumnInput;
 
-    fn execute(mut input: ColumnInput) {
-        let source: &[u64] = &input.input;
-        let output: &mut [u64] = &mut input.output;
+    fn execute(mut input: ColumnInput, space: &Partitioning) {
+        let source = Words::of(&input.input.tile(space), SUM_WORD);
+        let mut output = Words::of(&input.output.tile_mut(space), OUT_WORD);
         let input_columns = comptime!(input.input_columns);
         let columns = comptime!(input.columns);
-        let start = input.start;
-        let index = ABSOLUTE_POS;
-        if index < output.len() {
-            output[index] = source[index / columns as usize * input_columns as usize
-                + start as usize
-                + index % columns as usize];
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ELEMENT) as u32;
+                if index < input.count {
+                    let selected = index / columns * input_columns + input.start + index % columns;
+                    output.set(2 * index, source.get(2 * selected));
+                    output.set(2 * index + 1, source.get(2 * selected + 1));
+                }
+            }
         }
     }
 }
@@ -408,8 +495,9 @@ impl Kernel for ColumnSelection {
 #[cfg(test)]
 #[derive(CubeType, CubeLaunch)]
 struct StoreInput {
-    input: Box<[u64]>,
-    output: Box<[u64]>,
+    input: TileTensor<'static>,
+    output: TileTensor<'static>,
+    count: u32,
     start: u32,
 }
 
@@ -421,13 +509,17 @@ struct ColumnStore;
 impl Kernel for ColumnStore {
     type Input = StoreInput;
 
-    fn execute(mut input: StoreInput) {
-        let source: &[u64] = &input.input;
-        let output: &mut [u64] = &mut input.output;
-        let start = input.start;
-        let index = ABSOLUTE_POS;
-        if index < source.len() {
-            output[start as usize + index] = source[index];
+    fn execute(mut input: StoreInput, space: &Partitioning) {
+        let source = Words::of(&input.input.tile(space), SUM_WORD);
+        let mut output = Words::of(&input.output.tile_mut(space), OUT_WORD);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ELEMENT) as u32;
+                if index < input.count {
+                    output.set(2 * (input.start + index), source.get(2 * index));
+                    output.set(2 * (input.start + index) + 1, source.get(2 * index + 1));
+                }
+            }
         }
     }
 }
@@ -457,9 +549,10 @@ fn summary_operation(metric: u32) -> ReduceOperation {
 
 #[derive(CubeType, CubeLaunch)]
 struct SumInput {
-    sums: Box<[u64]>,
-    output: Box<[u64]>,
+    sums: TileTensor<'static>,
+    output: TileTensor<'static>,
     control: Box<[Atomic<u32>]>,
+    count: u32,
 }
 
 struct WideSum;
@@ -468,20 +561,28 @@ struct WideSum;
 impl Kernel for WideSum {
     type Input = SumInput;
 
-    fn execute(mut input: SumInput) {
-        finish_sum(&input.sums, &mut input.output, &input.control);
-    }
-}
-
-#[cube]
-fn finish_sum(sums: &[u64], output: &mut [u64], control: &[Atomic<u32>]) {
-    let index = ABSOLUTE_POS;
-    if index < output.len() {
-        let low = sums[index * 2];
-        let high = sums[index * 2 + 1] + (low >> 32);
-        output[index] = (low & 0xffff_ffffu64) | (high << 32);
-        if high > 0xffff_ffffu64 {
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+    fn execute(mut input: SumInput, space: &Partitioning) {
+        let sums = input.sums.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(ELEMENT) as u32) < input.count {
+                    let halves = Row::of(&sums.at(&unit), SUM_WORD);
+                    let low = u64::cast_from(halves.number(0usize))
+                        | (u64::cast_from(halves.number(1usize)) << 32);
+                    let carried = u64::cast_from(halves.number(2usize))
+                        | (u64::cast_from(halves.number(3usize)) << 32);
+                    let high = carried + (low >> 32);
+                    let mut total = RowMut::of(output.at(&unit));
+                    total.set_number(0usize, u32::cast_from(low));
+                    total.set_number(1usize, u32::cast_from(high));
+                    KernelFaults::when(
+                        high > 0xffff_ffffu64,
+                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                    )
+                    .record(&input.control);
+                }
+            }
         }
     }
 }

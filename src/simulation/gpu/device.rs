@@ -6,7 +6,7 @@ use crate::simulation::storage::layout::WORD_BYTES;
 use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
-use cubecl::{CubeCount, CubeDim, client::Client};
+use cubecl::client::Client;
 
 pub(in crate::simulation) const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
@@ -493,13 +493,6 @@ impl Device {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
 
-    pub(in crate::simulation) fn count(&self, count: usize) -> CubeCount {
-        cubecl::calculate_cube_count_elemwise(
-            &self.client,
-            count.max(1),
-            CubeDim::new_1d(self.workgroup),
-        )
-    }
     pub fn cpu(workgroup: u32) -> Result<Self> {
         let workgroup = WorkgroupSize::new(workgroup)?;
         let cube = cubecl::Device::cpu()?;

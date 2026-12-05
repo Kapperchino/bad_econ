@@ -9,11 +9,37 @@ pub(in crate::simulation) mod quantity;
 pub(in crate::simulation) struct SettlementInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub proposals: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[Atomic<u32>]>,
     pub parameters: EconomyParameters,
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation) struct SettlementTiles {
+    pub state: Words,
+    pub actors: ActorTable,
+    pub config: EconomyConfig,
+    pub proposals: Words,
+    pub scratch: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+}
+
+#[cube]
+impl SettlementTiles {
+    pub(in crate::simulation) fn of(input: SettlementInput) -> SettlementTiles {
+        SettlementTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            proposals: Words::buffer(&input.proposals),
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            parameters: input.parameters,
+        }
+    }
 }
 
 impl SettlementInputLaunch {

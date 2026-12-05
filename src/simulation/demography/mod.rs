@@ -5,11 +5,16 @@ mod kernels;
 #[cfg(test)]
 mod remapping_tests;
 mod systems;
+mod tiles;
 use super::registry::records::PendingRecord;
 use super::{
     Device,
-    storage::{layout::WORD_BYTES, rows::word_layout, segments::Segment},
-    system::{AsBufferArg, LaunchShape, System},
+    storage::{
+        layout::{ActorLayout, TICK_WORDS, WORD_BYTES},
+        rows::word_layout,
+        segments::Segment,
+    },
+    system::{AsBufferArg, Binder, System, Tiling},
 };
 use crate::domain::{
     ActorKind, ActorRows, Field, Phase, Scenario, State, codes::WordCode, demography::*,
@@ -19,13 +24,14 @@ use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use bytemuck::Pod;
 use cubecl::prelude::*;
+use cubecl::tile::{TileTensor, TileTensorLaunch};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 use systems::*;
+use tiles::*;
 
-const OBSERVATION_SHARDS: usize = 1024;
 const LIVING: u32 = 0;
 const NO_WORKER: u32 = u32::MAX;
 const PERSON_DRAWS: usize = 5;
@@ -46,20 +52,7 @@ word_layout!(
     }
 );
 
-const _: () = assert!(PersonLayout::WORDS % PersonLayout::LANES == 0);
-
 impl PersonLayout {
-    const LANES: usize = 4;
-    const VECTORS: usize = Self::WORDS / Self::LANES;
-
-    const fn vector(word: usize) -> usize {
-        word / Self::LANES
-    }
-
-    const fn lane(word: usize) -> usize {
-        word % Self::LANES
-    }
-
     const fn pack_sex(sex: Sex, cold_exposure: u32) -> u32 {
         sex as u32 | (cold_exposure << 1)
     }
@@ -213,6 +206,7 @@ fn admit_people(device: &Device, people: usize, households: usize) -> Result<()>
 }
 
 #[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[expand(derive(Clone))]
 struct DemographyParameters {
     minimum_age: u32,
     retirement_age: u32,
@@ -261,11 +255,11 @@ impl DemographyParameters {
 #[derive(CubeType, CubeLaunch)]
 struct DemographyPolicy {
     parameters: DemographyParameters,
-    food: Box<[u32]>,
-    background: Box<[u32]>,
-    occupational: Box<[u32]>,
-    vulnerability: Box<[u32]>,
-    cold_vulnerability: Box<[u32]>,
+    food: TileTensor<'static>,
+    background: TileTensor<'static>,
+    occupational: TileTensor<'static>,
+    vulnerability: TileTensor<'static>,
+    cold_vulnerability: TileTensor<'static>,
 }
 #[derive(Clone)]
 struct Policy {
@@ -289,14 +283,41 @@ impl Policy {
         }
     }
 
-    fn launch(&self) -> DemographyPolicyLaunch {
+    fn tables(&self) -> [&CubeTensor; 5] {
+        [
+            &self.food,
+            &self.background,
+            &self.occupational,
+            &self.vulnerability,
+            &self.cold_vulnerability,
+        ]
+    }
+
+    fn table_extent(&self) -> usize {
+        self.tables()
+            .iter()
+            .map(|table| table.meta.num_elements())
+            .max()
+            .unwrap_or(1)
+    }
+
+    fn launch(&self, binder: &Binder<'_>) -> DemographyPolicyLaunch {
+        let [
+            food,
+            background,
+            occupational,
+            vulnerability,
+            cold_vulnerability,
+        ] = self
+            .tables()
+            .map(|table| binder.bind(table, &[TABLE], &[table.meta.num_elements()]));
         DemographyPolicyLaunch {
             parameters: self.parameters.launch(),
-            food: self.food.buffer_arg(),
-            background: self.background.buffer_arg(),
-            occupational: self.occupational.buffer_arg(),
-            vulnerability: self.vulnerability.buffer_arg(),
-            cold_vulnerability: self.cold_vulnerability.buffer_arg(),
+            food,
+            background,
+            occupational,
+            vulnerability,
+            cold_vulnerability,
         }
     }
 }
@@ -520,6 +541,14 @@ impl DemographyRuntime {
         })
     }
 
+    fn bind_ranges(&self, binder: &Binder<'_>) -> TileTensorLaunch {
+        binder.bind(
+            &self.ranges,
+            &[HOUSEHOLD, RANGE_WORD],
+            &[self.range_counts.len(), HouseholdRange::WORDS],
+        )
+    }
+
     fn model(&self) -> PopulationModel {
         match self.count {
             0 => PopulationModel::Cohorts,
@@ -574,19 +603,29 @@ impl DemographyRuntime {
             _ => super::gpu::tensor::empty(device, [0]),
         };
         *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
-        HouseholdDemography::launch_elements(
+        let day = u32::try_from(day)?;
+        let people = self.people.meta.num_elements();
+        let draws = samples.meta.num_elements();
+        let actor_words = actors.meta.num_elements();
+        HouseholdDemography::launch_tiled(
             device,
-            count,
-            DemographyInputLaunch {
+            Tiling::over(HOUSEHOLD, count, device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS)
+                .axis(PEOPLE, people)
+                .axis(DRAW, draws)
+                .axis(TABLE, self.policy.table_extent())
+                .axis(WORD, actor_words),
+            |binder| DemographyInputLaunch {
                 state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
+                actors: binder.bind(actors, &[WORD], &[actor_words]),
+                actor_stride: (actor_words / ActorLayout::WORDS) as u32,
                 config: config.launch(),
-                people: self.people.buffer_arg(),
-                ranges: self.ranges.buffer_arg(),
-                policy: self.policy.launch(),
-                births: self.births.buffer_arg(),
-                samples: samples.buffer_arg(),
-                day: u32::try_from(day)?,
+                people: binder.bind(&self.people, &[PEOPLE], &[people]),
+                ranges: self.bind_ranges(binder),
+                policy: self.policy.launch(binder),
+                births: binder.bind(&self.births, &[HOUSEHOLD], &[count]),
+                samples: binder.bind(&samples, &[DRAW], &[draws]),
+                day,
                 stage,
                 model,
             },
@@ -666,23 +705,40 @@ impl DemographyRuntime {
         state: &CubeTensor,
         config: &super::economy::configuration::Configuration,
     ) -> Result<CubeTensor> {
-        let shards = device.tensor(&[0; OBSERVATION_SHARDS * PersonTotals::WORDS]);
+        let lanes = PartialLanes::new(device);
+        let partials = lanes.partials(device, self.count);
+        let words = partials * PersonTotals::WORDS;
+        let state_words = state.meta.num_elements();
+        let buffer = device.empty(words);
         let output = device.empty(PersonTotals::WORDS);
-        PopulationCounting::launch_elements(
+        PopulationCounting::launch_tiled(
             device,
-            self.count,
-            PopulationInputLaunch {
-                state: state.buffer_arg(),
+            Tiling::over(
+                PERSON,
+                self.count
+                    .max(1)
+                    .next_multiple_of(device.workgroup as usize),
+                device.workgroup,
+            )
+            .axis(PERSON_WORD, PersonLayout::WORDS)
+            .axis(WORD, state_words.max(words)),
+            |binder| PopulationInputLaunch {
+                state: binder.bind(state, &[WORD], &[state_words]),
+                people: binder.bind(
+                    &self.people,
+                    &[PERSON, PERSON_WORD],
+                    &[self.count, PersonLayout::WORDS],
+                ),
+                partials: buffer.buffer_arg(),
                 config: config.launch(),
-                people: self.people.buffer_arg(),
-                policy: self.policy.launch(),
-                output: shards.buffer_arg(),
+                parameters: self.policy.parameters.launch(),
                 count: self.count as u32,
+                lanes,
             },
         );
         let input = cubecl::std::tensor::TensorHandle::new_contiguous(
-            [OBSERVATION_SHARDS, PersonTotals::WORDS],
-            shards.handle,
+            [partials, PersonTotals::WORDS],
+            buffer.handle,
             <u32 as cubecl::prelude::Scalar>::elem_type_native(),
         );
         let sums = super::reduction::reduce(
@@ -692,12 +748,19 @@ impl DemographyRuntime {
             cubek::reduce::ReduceOperation::Sum,
             <u64 as cubecl::prelude::Scalar>::elem_type_native(),
         )?;
-        PopulationTotals::launch(
+        let sums = CubeTensor::new_contiguous(
+            device.client.clone(),
+            device.cube.clone(),
+            burn::tensor::Shape::new([PersonTotals::WORDS * TICK_WORDS]),
+            sums.handle,
+            burn::tensor::DType::U32,
+        );
+        PopulationTotals::launch_tiled(
             device,
-            LaunchShape::groups(device, 1),
-            PopulationTotalsInputLaunch {
-                sums: sums.into_arg().into_buffer_arg(),
-                output: output.buffer_arg(),
+            Tiling::over(METRIC, PersonTotals::WORDS, device.workgroup),
+            |binder| PopulationTotalsInputLaunch {
+                sums: sums.buffer_arg(),
+                output: binder.bind(&output, &[METRIC], &[PersonTotals::WORDS]),
             },
         );
         Ok(output)
@@ -745,16 +808,24 @@ impl DemographyRuntime {
                 true => WorkerRemapping::Formations,
                 false => WorkerRemapping::Births,
             };
-            WorkerRemappingSystem::launch_elements(
+            let households = self.range_counts.len();
+            let state_words = state.meta.num_elements();
+            let people = self.people.meta.num_elements();
+            let previous_people = previous.people.meta.num_elements();
+            WorkerRemappingSystem::launch_tiled(
                 device,
-                self.range_counts.len(),
-                WorkerRemappingInputLaunch {
-                    state: state.buffer_arg(),
-                    previous_people: previous.people.buffer_arg(),
-                    people: self.people.buffer_arg(),
-                    previous_ranges: previous.ranges.buffer_arg(),
-                    ranges: self.ranges.buffer_arg(),
+                Tiling::over(HOUSEHOLD, households, device.workgroup)
+                    .axis(RANGE_WORD, HouseholdRange::WORDS)
+                    .axis(PEOPLE, people.max(previous_people))
+                    .axis(WORD, state_words),
+                |binder| WorkerRemappingInputLaunch {
+                    state: binder.bind(state, &[WORD], &[state_words]),
+                    previous_people: binder.bind(&previous.people, &[PEOPLE], &[previous_people]),
+                    people: binder.bind(&self.people, &[PEOPLE], &[people]),
+                    previous_ranges: previous.bind_ranges(binder),
+                    ranges: self.bind_ranges(binder),
                     stride,
+                    count: households as u32,
                     minimum_age: self.policy.parameters.minimum_age,
                     retirement_age: self.policy.parameters.retirement_age,
                     remapping,
@@ -785,54 +856,63 @@ impl DemographyRuntime {
             self.births.clone(),
             PersonSnapshot::Current,
         );
-        let cube_count = device.count(actors);
-        BirthCounting::launch(
+        let groups = actors.div_ceil(device.workgroup as usize);
+        let words = self.count * PersonLayout::WORDS;
+        let grown_words = grown.people.meta.num_elements();
+        BirthCounting::launch_tiled(
             device,
-            LaunchShape::dispatched(device, cube_count.clone()),
-            BirthCountInputLaunch {
-                births: self.births.buffer_arg(),
+            Tiling::over(
+                HOUSEHOLD,
+                groups.max(1) * device.workgroup as usize,
+                device.workgroup,
+            ),
+            |binder| BirthCountInputLaunch {
+                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
                 scratch: scratch.buffer_arg(),
+                count: actors as u32,
             },
         );
-        super::parallel::scan(
+        super::parallel::scan(device, scratch, actors, groups);
+        BirthRanges::launch_tiled(
             device,
-            scratch,
-            actors,
-            actors.div_ceil(device.workgroup as usize),
-        );
-        BirthRanges::launch(
-            device,
-            LaunchShape::dispatched(device, cube_count.clone()),
-            BirthRangeInputLaunch {
-                old: self.ranges.buffer_arg(),
-                births: self.births.buffer_arg(),
+            Tiling::over(HOUSEHOLD, actors, device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS),
+            |binder| BirthRangeInputLaunch {
+                old: self.bind_ranges(binder),
+                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
                 scratch: scratch.buffer_arg(),
-                ranges: grown.ranges.buffer_arg(),
+                ranges: grown.bind_ranges(binder),
+                count: actors as u32,
             },
         );
-        PopulationGrowth::launch_elements(
+        PopulationGrowth::launch_tiled(
             device,
-            self.count * PersonLayout::VECTORS,
-            PopulationGrowthInputLaunch {
-                source: self.people.buffer_arg(),
+            Tiling::over(PEOPLE, words, device.workgroup)
+                .axis(HOUSEHOLD, actors)
+                .axis(RANGE_WORD, HouseholdRange::WORDS),
+            |binder| PopulationGrowthInputLaunch {
+                source: binder.bind(&self.people, &[PEOPLE], &[words]),
                 target: grown.people.buffer_arg(),
                 audited: grown.audited.buffer_arg(),
-                old_ranges: self.ranges.buffer_arg(),
-                new_ranges: grown.ranges.buffer_arg(),
-                people: self.count as u32,
+                old_ranges: self.bind_ranges(binder),
+                new_ranges: grown.bind_ranges(binder),
+                words: words as u32,
             },
         );
-        NewbornInitialization::launch(
+        NewbornInitialization::launch_tiled(
             device,
-            LaunchShape::dispatched(device, cube_count),
-            NewbornInputLaunch {
-                target: grown.people.buffer_arg(),
-                audited: grown.audited.buffer_arg(),
-                old_ranges: self.ranges.buffer_arg(),
-                new_ranges: grown.ranges.buffer_arg(),
-                births: self.births.buffer_arg(),
+            Tiling::over(HOUSEHOLD, actors, device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS)
+                .axis(PEOPLE, grown_words),
+            |binder| NewbornInputLaunch {
+                target: binder.bind(&grown.people, &[PEOPLE], &[grown_words]),
+                audited: binder.bind(&grown.audited, &[PEOPLE], &[grown_words]),
+                old_ranges: self.bind_ranges(binder),
+                new_ranges: grown.bind_ranges(binder),
+                births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
                 next_low: next_identity as u32,
                 next_high: (next_identity >> 32) as u32,
+                count: actors as u32,
             },
         );
         device.admit("person registry allocation", 0)?;
@@ -862,36 +942,48 @@ impl DemographyRuntime {
             self.births.clone(),
             PersonSnapshot::Dirty,
         );
-        kernels::OriginalGrowth::launch_elements(
+        let words = self.people.meta.num_elements();
+        let grown_words = grown.people.meta.num_elements();
+        kernels::OriginalGrowth::launch_tiled(
             device,
-            births.len(),
-            kernels::OriginalGrowthInputLaunch {
-                source: self.people.buffer_arg(),
-                target: grown.people.buffer_arg(),
-                old_ranges: self.ranges.buffer_arg(),
-                new_ranges: grown.ranges.buffer_arg(),
-                births: self.births.buffer_arg(),
+            Tiling::over(HOUSEHOLD, births.len(), device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS)
+                .axis(PEOPLE, words.max(grown_words)),
+            |binder| kernels::OriginalGrowthInputLaunch {
+                source: binder.bind(&self.people, &[PEOPLE], &[words]),
+                target: binder.bind(&grown.people, &[PEOPLE], &[grown_words]),
+                old_ranges: self.bind_ranges(binder),
+                new_ranges: grown.bind_ranges(binder),
+                births: binder.bind(&self.births, &[HOUSEHOLD], &[births.len()]),
                 next_low: next_identity as u32,
                 next_high: (next_identity >> 32) as u32,
+                count: births.len() as u32,
             },
         );
         device.admit("person registry allocation", 0)?;
         Ok(grown)
     }
     pub fn extend_firms(&mut self, device: &Device, count: usize) {
-        self.range_counts.resize(count, 0);
         let ranges = device.empty(count * HouseholdRange::WORDS);
         let births = device.empty(count);
-        FirmRegistryExtension::launch_elements(
+        FirmRegistryExtension::launch_tiled(
             device,
-            count,
-            FirmExtensionInputLaunch {
-                previous: self.ranges.buffer_arg(),
-                ranges: ranges.buffer_arg(),
-                births: births.buffer_arg(),
+            Tiling::over(HOUSEHOLD, count, device.workgroup)
+                .axis(RANGE_WORD, HouseholdRange::WORDS),
+            |binder| FirmExtensionInputLaunch {
+                previous: self.bind_ranges(binder),
+                ranges: binder.bind(
+                    &ranges,
+                    &[HOUSEHOLD, RANGE_WORD],
+                    &[count, HouseholdRange::WORDS],
+                ),
+                births: binder.bind(&births, &[HOUSEHOLD], &[count]),
                 people: self.count as u32,
+                previous_count: self.range_counts.len() as u32,
+                count: count as u32,
             },
         );
+        self.range_counts.resize(count, 0);
         self.ranges = ranges;
         self.births = births;
     }

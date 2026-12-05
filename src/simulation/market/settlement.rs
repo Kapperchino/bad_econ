@@ -1,5 +1,6 @@
 use super::{InputOrders, MarketRound};
 use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Good, Market},
     simulation::{
@@ -21,7 +22,7 @@ use crate::{
             transport::railway::{RouteAvailability, settlement::Stage as FreightStage},
         },
         runtime::profiling::MarketProfile,
-        system::{AsBufferArg, LaunchShape, System},
+        system::{AsBufferArg, System, Tiling},
     },
 };
 use anyhow::Result;
@@ -220,24 +221,25 @@ impl MarketRound<'_> {
 
     fn settle_batch(&self, simulation: &Simulation, settlement: BatchSettlement) {
         let device = &simulation.device;
-        let shape = LaunchShape::dispatched(
-            device,
-            orders::job_dispatch(
+        let tiling = Tiling::whole(
+            ITEMS,
+            self.count * device.workgroup as usize,
+            device.workgroup,
+        );
+        let shape = match device.capabilities.backend {
+            Backend::Metal => tiling.persistent(device),
+            _ => orders::dispatch(
                 &simulation.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
-                self.count,
+                tiling,
             ),
-        );
+        };
         match settlement {
-            BatchSettlement::Payroll => PayrollSettlement::launch(
-                device,
-                shape,
-                SettlementInputLaunch::for_market(simulation, &self.parameters),
-            ),
-            BatchSettlement::Labor(execution) => LaborSettlement::launch(
-                device,
-                shape,
-                LaborInputLaunch {
+            BatchSettlement::Payroll => PayrollSettlement::launch_tiled(device, shape, |_| {
+                SettlementInputLaunch::for_market(simulation, &self.parameters)
+            }),
+            BatchSettlement::Labor(execution) => {
+                LaborSettlement::launch_tiled(device, shape, |_| LaborInputLaunch {
                     proposals: simulation.market.work.proposals.buffer_arg(),
                     state: simulation.economy.state.buffer_arg(),
                     config: simulation.economy.config.launch(),
@@ -245,14 +247,12 @@ impl MarketRound<'_> {
                     control: simulation.economy.control.buffer_arg(),
                     parameters: self.parameters.launch(),
                     execution,
-                },
-            ),
+                })
+            }
             BatchSettlement::Quantity => {
-                QuantitySettlement::launch(
-                    device,
-                    shape,
-                    SettlementInputLaunch::for_market(simulation, &self.parameters),
-                );
+                QuantitySettlement::launch_tiled(device, shape, |_| {
+                    SettlementInputLaunch::for_market(simulation, &self.parameters)
+                });
                 self.launch_stage(simulation, EconomyStage::GroupRemainder, self.count);
             }
         }

@@ -5,7 +5,7 @@ use crate::simulation::parallel::search::{
 };
 
 #[cube]
-fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
+fn buyer_at(input: &SearchTiles, priority: u32) -> u32 {
     let count = input.config.actors;
     match comptime!(input.parameters.market) {
         MarketFlag::Household => Columns::<BreadColumn>::new(&input.searches, count)
@@ -15,15 +15,15 @@ fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn sort(input: &mut SearchInput) {
+pub(super) fn sort(input: &mut SearchTiles, members: &Members) {
     let count = input.config.actors;
     let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
-    let base = grid_cube() as u32 * width;
+    let base = members.group * width;
     let items = min(max(orders, base) - base, width);
     let length = next_power_of_two(items);
     let mut keys = Shared::<[u64]>::new_slice(sorting::CHECKOUT_TILE);
-    let mut i = UNIT_POS;
+    let mut i = members.unit;
     while i < length {
         let mut key = u64::cast_from(-1i64);
         if i < items {
@@ -40,16 +40,18 @@ pub(super) fn sort(input: &mut SearchInput) {
                     scratch_slot(ScratchRegion::Statuses, count, buyer),
                 );
             }
-            let seller =
-                input.proposals[buyer as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+            let seller = input.proposals.get(
+                buyer * comptime!(ProposalLayout::WORDS as u32)
+                    + comptime!(ProposalLayout::ACTOR as u32),
+            );
             key = pack_pair(seller, priority);
         }
         keys[i as usize] = key;
-        i += CUBE_DIM;
+        i += members.width;
     }
     sync_cube();
-    sorting::sort_pairs(&mut keys, length);
-    let mut i = UNIT_POS;
+    sorting::sort_pairs(&mut keys, length, members);
+    let mut i = members.unit;
     while i < items {
         let key = keys[i as usize];
         let seller = pair_high(key);
@@ -74,13 +76,13 @@ pub(super) fn sort(input: &mut SearchInput) {
                 );
             }
         }
-        i += CUBE_DIM;
+        i += members.width;
     }
 }
 
 #[derive(CubeType)]
 struct TileOrder<'a> {
-    scratch: &'a [u32],
+    scratch: &'a Words,
     count: u32,
     key: u64,
 }
@@ -98,7 +100,7 @@ impl<'a> SortedProbe for TileOrder<'a> {
 }
 
 #[cube]
-fn lower_bound<'a>(scratch: &'a [u32], count: u32, start: u32, end: u32, key: u64) -> u32 {
+fn lower_bound<'a>(scratch: &'a Words, count: u32, start: u32, end: u32, key: u64) -> u32 {
     let probe = TileOrder::<'a> {
         scratch,
         count,
@@ -108,11 +110,11 @@ fn lower_bound<'a>(scratch: &'a [u32], count: u32, start: u32, end: u32, key: u6
 }
 
 #[cube]
-pub(super) fn merge(input: &mut SearchInput) {
-    let mut i = grid_position() as u32;
+pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
+    let i = members.item;
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
-    while i < orders && orders > width {
+    if i < orders && orders > width {
         let count = input.config.actors;
         let tiles = Columns::<ScratchRegion>::new(&input.scratch, count);
         let seller = tiles.get(ScratchRegion::Peers, i);
@@ -169,6 +171,5 @@ pub(super) fn merge(input: &mut SearchInput) {
             groups.set(ScratchRegion::RangeStarts, group, rank);
             groups.set(ScratchRegion::RangeLengths, group, past - rank);
         }
-        i += CUBE_DIM * grid_cubes() as u32;
     }
 }

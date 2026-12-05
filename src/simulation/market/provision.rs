@@ -163,15 +163,18 @@ impl Simulation {
     }
 
     fn publish_staple_observations(&self) {
-        use crate::simulation::system::{AsBufferArg, LaunchShape, System};
-        use economy::market::staple_feedback::{ObservationInputLaunch, PublishStapleObservations};
-        let groups = (self.economy.config.actors as usize)
-            .div_ceil(self.device.workgroup as usize)
-            .min(256);
-        PublishStapleObservations::launch(
+        use crate::simulation::system::{AsBufferArg, ITEMS, System, Tiling, word_count};
+        use economy::market::staple_feedback::{
+            ObservationInputLaunch, PublishStapleObservations, record_capacity,
+        };
+        let records = record_capacity(
+            word_count(&self.market.work.feedback),
+            self.economy.config.actors as usize,
+        );
+        PublishStapleObservations::launch_tiled(
             &self.device,
-            LaunchShape::groups(&self.device, groups as u32),
-            ObservationInputLaunch {
+            Tiling::whole(ITEMS, records, self.device.workgroup),
+            |_| ObservationInputLaunch {
                 feedback: self.market.work.feedback.buffer_arg(),
                 actors: self.economy.config.actors,
             },

@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::SupplierCacheLayout;
 use crate::simulation::parallel::bits::next_power_of_two;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
+use crate::simulation::storage::tiles::{LocalWords, WordStore, WordStoreExpand};
 use spatial::Bounds;
 
 pub(super) const BLOCK: u32 = 8;
@@ -108,8 +109,8 @@ impl Buyer {
 #[derive(CubeType)]
 pub(super) struct EmptySuppliers<'a> {
     config: &'a EconomyConfig,
-    spatial: &'a [u32],
-    scratch: &'a [u32],
+    spatial: &'a Words,
+    scratch: &'a Words,
     count: u32,
 }
 
@@ -128,9 +129,9 @@ fn cache_word(config: &EconomyConfig, buyer: u32, word: u32) -> u32 {
 }
 
 #[cube]
-fn clear_cache(config: &EconomyConfig, cache: &mut [u32], buyer: u32, count: u32) {
+fn clear_cache<S: WordStore>(config: &EconomyConfig, cache: &mut S, buyer: u32, count: u32) {
     for word in 0..ceildiv(max(count, 1), 32) {
-        cache[cache_word(config, buyer, word) as usize] = 0;
+        cache.put(cache_word(config, buyer, word), 0);
     }
 }
 
@@ -181,22 +182,23 @@ fn tree(config: &EconomyConfig, count: u32) -> bool {
 #[cube]
 pub(super) fn sort(
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &mut [u32],
-    searches: &mut [u32],
+    spatial: &Words,
+    scratch: &mut Words,
+    searches: &mut Words,
     #[comptime] mode: parallel::ScanMode,
     #[comptime] directory: ShopDirectory,
+    members: &Members,
 ) {
     let count = SpatialView::new(spatial, config).seller_count();
-    if grid_cube() == 0 && count > 0 && count <= LIMIT {
-        let chunk = LIMIT / CUBE_DIM;
-        let start = UNIT_POS * chunk;
+    if members.group == 0 && count > 0 && count <= LIMIT {
+        let chunk = LIMIT / members.width;
+        let start = members.unit * chunk;
         let end = min(start + chunk, count);
         let mut offered = 0u32;
         for member in start..end {
             offered += u32::cast_from(index::Supply::load(&*scratch, member).offered);
         }
-        let prefix = parallel::scan_prefix(offered, comptime!(mode));
+        let prefix = parallel::scan_prefix(offered, comptime!(mode), members);
         let mut target = prefix.inclusive - offered;
         for member in start..end {
             if index::Supply::load(&*scratch, member).offered {
@@ -208,7 +210,7 @@ pub(super) fn sort(
                 target += 1;
             }
         }
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
                 ScratchRegion::SORTED_MEMBERS,
                 count,
@@ -216,7 +218,7 @@ pub(super) fn sort(
             );
         }
         if comptime!(directory == ShopDirectory::Reuse) {
-            let mut position = UNIT_POS;
+            let mut position = members.unit;
             while position < count {
                 let saved = Columns::<ConsumerColumn>::new(&*searches, config.actors)
                     .get(ConsumerColumn::SAVED_DIRECTORY, position);
@@ -225,12 +227,12 @@ pub(super) fn sort(
                     position,
                     saved,
                 );
-                position += CUBE_DIM;
+                position += members.width;
             }
         } else {
-            let mut members = Shared::<[u32]>::new_slice(LIMIT as usize);
+            let mut sorted = Shared::<[u32]>::new_slice(LIMIT as usize);
             let length = 1u32 << (32 - (count - 1).leading_zeros());
-            let mut position = UNIT_POS;
+            let mut position = members.unit;
             while position < length {
                 let mut packed = max_word();
                 if position < count {
@@ -239,34 +241,34 @@ pub(super) fn sort(
                         << 11)
                         | position;
                 }
-                members[position as usize] = packed;
-                position += CUBE_DIM;
+                sorted[position as usize] = packed;
+                position += members.width;
             }
             sync_cube();
             let mut width = 2u32;
             while width <= length {
                 let mut stride = width / 2;
                 while stride > 0 {
-                    let mut position = UNIT_POS;
+                    let mut position = members.unit;
                     while position < length {
                         let other = position ^ stride;
                         if other > position {
-                            let low = min(members[position as usize], members[other as usize]);
-                            let high = max(members[position as usize], members[other as usize]);
+                            let low = min(sorted[position as usize], sorted[other as usize]);
+                            let high = max(sorted[position as usize], sorted[other as usize]);
                             let ascending = position & width == 0;
-                            members[position as usize] = select(ascending, low, high);
-                            members[other as usize] = select(ascending, high, low);
+                            sorted[position as usize] = select(ascending, low, high);
+                            sorted[other as usize] = select(ascending, high, low);
                         }
-                        position += CUBE_DIM;
+                        position += members.width;
                     }
                     sync_cube();
                     stride /= 2;
                 }
                 width *= 2;
             }
-            let mut position = UNIT_POS;
+            let mut position = members.unit;
             while position < count {
-                let member = members[position as usize] & (LIMIT - 1);
+                let member = sorted[position as usize] & (LIMIT - 1);
                 ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
                     ScratchRegion::SORTED_MEMBERS,
                     position,
@@ -279,7 +281,7 @@ pub(super) fn sort(
                         member,
                     );
                 }
-                position += CUBE_DIM;
+                position += members.width;
             }
         }
     }
@@ -289,12 +291,13 @@ pub(super) fn sort(
 #[cube]
 pub(super) fn sort_scalar(
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &mut [u32],
-    searches: &mut [u32],
+    spatial: &Words,
+    scratch: &mut Words,
+    searches: &mut Words,
+    members: &Members,
 ) {
     let count = SpatialView::new(spatial, config).seller_count();
-    let member = grid_position() as u32;
+    let member = members.item;
     if member < count && count <= LIMIT {
         let keys = Columns::<ScratchRegion>::new(&*scratch, config.actors);
         let key = keys.get(ScratchRegion::EMPTY_KEYS, member);
@@ -334,10 +337,10 @@ pub(super) fn sort_scalar(
 
 #[cube]
 fn write_bound(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &mut [u32],
+    spatial: &Words,
+    scratch: &mut Words,
     node: u32,
     start: u32,
     end: u32,
@@ -396,15 +399,16 @@ fn write_bound(
 
 #[cube]
 pub(super) fn bounds(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &mut [u32],
+    spatial: &Words,
+    scratch: &mut Words,
     #[comptime] mode: parallel::ScanMode,
+    members: &Members,
 ) {
     let count = SpatialView::new(spatial, config).seller_count();
     if count <= LIMIT {
-        let mut invocation = grid_position() as u32;
+        let mut invocation = members.item;
         if comptime!(mode == parallel::ScanMode::Plane) && PLANE_DIM == 32 {
             invocation /= 32;
         }
@@ -445,8 +449,8 @@ pub(super) fn bounds(
 impl<'a> EmptySuppliers<'a> {
     pub(super) fn new(
         config: &'a EconomyConfig,
-        spatial: &'a [u32],
-        scratch: &'a [u32],
+        spatial: &'a Words,
+        scratch: &'a Words,
         count: u32,
     ) -> Self {
         EmptySuppliers::<'a> {
@@ -457,18 +461,18 @@ impl<'a> EmptySuppliers<'a> {
         }
     }
 
-    pub(super) fn cache_fits(&self, searches: &[u32]) -> bool {
+    pub(super) fn cache_fits(&self, searches: &Words) -> bool {
         let config = self.config;
         let extra = max(ceildiv(self.count, 32), INLINE_WORDS) - INLINE_WORDS;
         let fields = comptime!(ConsumerColumn::CacheOverflow.column() as usize) + extra as usize;
-        fields * config.actors as usize <= searches.len()
+        fields * config.actors as usize <= searches.len() as usize
     }
 
     pub(super) fn compacted(&self) -> bool {
         self.config.spatial_side == 1 && self.count <= LIMIT
     }
 
-    pub(super) fn stock_cursor(&self, searches: &[u32], stocked: u32, target: u32) -> u32 {
+    pub(super) fn stock_cursor(&self, searches: &Words, stocked: u32, target: u32) -> u32 {
         let mut low = 0u32;
         let mut high = stocked;
         while low < high {
@@ -543,10 +547,10 @@ impl<'a> EmptySuppliers<'a> {
         possible
     }
 
-    fn visit(
+    fn visit<S: WordStore>(
         &self,
-        actors: &ActorTable<'_>,
-        cache: &mut [u32],
+        actors: &ActorTable,
+        cache: &mut S,
         buyer: &Buyer,
         winner: &mut Winner,
         block: u32,
@@ -593,12 +597,12 @@ impl<'a> EmptySuppliers<'a> {
                 if distance <= config.search_radius && improves {
                     if comptime!(cache_mode == CacheMode::Capture) {
                         if score < winner.score {
-                            clear_cache(config, cache, buyer.actor, count);
+                            clear_cache::<S>(config, cache, buyer.actor, count);
                             winner.summary &= !CACHE_SUMMARY_MASK;
                         }
                         if score <= winner.score {
                             let word = cache_word(config, buyer.actor, member / 32);
-                            cache[word as usize] |= 1 << (member % 32);
+                            cache.put(word, cache.word(word) | (1 << (member % 32)));
                             winner.summary = record_word(winner.summary, member / 32);
                         }
                     }
@@ -614,10 +618,10 @@ impl<'a> EmptySuppliers<'a> {
         }
     }
 
-    fn query_with_cache(
+    fn query_with_cache<S: WordStore>(
         &self,
-        actors: &ActorTable<'_>,
-        cache: &mut [u32],
+        actors: &ActorTable,
+        cache: &mut S,
         buyer: &Buyer,
         cache_header: u32,
         #[comptime] cache_mode: CacheMode,
@@ -635,7 +639,7 @@ impl<'a> EmptySuppliers<'a> {
             summary: cache_header,
         };
         if tree(config, count) {
-            self.visit(actors, cache, buyer, &mut winner, first, cache_mode);
+            self.visit::<S>(actors, cache, buyer, &mut winner, first, cache_mode);
             let leaves = leaves(count);
             let mut node = 1u32;
             while node < 2 * leaves {
@@ -653,7 +657,7 @@ impl<'a> EmptySuppliers<'a> {
                     NodeState::BRANCH_WORD => node *= 2,
                     _ => {
                         if state.is(NodeState::Leaf) && node != leaves + first {
-                            self.visit(
+                            self.visit::<S>(
                                 actors,
                                 cache,
                                 buyer,
@@ -675,14 +679,17 @@ impl<'a> EmptySuppliers<'a> {
                 let position = first + step;
                 let block = select(position < blocks, position, position - blocks);
                 if self.possible(block, buyer, &winner) {
-                    self.visit(actors, cache, buyer, &mut winner, block, cache_mode);
+                    self.visit::<S>(actors, cache, buyer, &mut winner, block, cache_mode);
                 }
             }
         }
         if comptime!(cache_mode == CacheMode::Capture) {
-            ColumnsMut::<ConsumerColumn>::new(cache, config.actors).set(
-                ConsumerColumn::CacheSummary,
-                buyer.actor,
+            cache.put(
+                column_word::<ConsumerColumn>(
+                    ConsumerColumn::CacheSummary,
+                    config.actors,
+                    buyer.actor,
+                ),
                 winner.summary,
             );
         }
@@ -692,11 +699,11 @@ impl<'a> EmptySuppliers<'a> {
         }
     }
 
-    pub(super) fn query(&self, actors: &ActorTable<'_>, buyer: &Buyer) -> Offer {
-        let mut cache = Array::<u32>::new(1usize);
-        self.query_with_cache(
+    pub(super) fn query(&self, actors: &ActorTable, buyer: &Buyer) -> Offer {
+        let mut cache = LocalWords::new(1usize);
+        self.query_with_cache::<LocalWords>(
             actors,
-            &mut cache[..],
+            &mut cache,
             buyer,
             0u32,
             comptime!(CacheMode::Discard),
@@ -705,8 +712,8 @@ impl<'a> EmptySuppliers<'a> {
 
     fn cached_offer(
         &self,
-        actors: &ActorTable<'_>,
-        cache: &[u32],
+        actors: &ActorTable,
+        cache: &Words,
         buyer: &Buyer,
         captured: u32,
     ) -> Offer {
@@ -720,7 +727,7 @@ impl<'a> EmptySuppliers<'a> {
             CacheEntries::SINGLE_WORD => {
                 let rotation = buyer.rotation % max(count, 1);
                 let word = (captured >> CACHE_SUMMARY_SHIFT) & CACHE_WORD_MASK;
-                let mask = cache[cache_word(config, buyer.actor, word) as usize];
+                let mask = cache.get(cache_word(config, buyer.actor, word));
                 let start = select(word == rotation / 32, rotation % 32, 0);
                 let after = mask & (u32::MAX << start);
                 if mask != 0 {
@@ -732,7 +739,7 @@ impl<'a> EmptySuppliers<'a> {
                 let rotation = buyer.rotation % max(count, 1);
                 let words = ceildiv(max(count, 1), 32);
                 let first = rotation / 32;
-                let mask = cache[cache_word(config, buyer.actor, first) as usize];
+                let mask = cache.get(cache_word(config, buyer.actor, first));
                 let after = mask & (u32::MAX << (rotation % 32));
                 if after != 0 {
                     chosen = first * 32 + after.trailing_zeros();
@@ -741,7 +748,7 @@ impl<'a> EmptySuppliers<'a> {
                 while chosen == NO_ACTOR && step < words {
                     let shifted = first + step;
                     let word = select(shifted < words, shifted, shifted - words);
-                    let current = cache[cache_word(config, buyer.actor, word) as usize];
+                    let current = cache.get(cache_word(config, buyer.actor, word));
                     if current != 0 {
                         chosen = word * 32 + current.trailing_zeros();
                     }
@@ -763,8 +770,8 @@ impl<'a> EmptySuppliers<'a> {
 
     pub(super) fn cached_query(
         &self,
-        actors: &ActorTable<'_>,
-        cache: &mut [u32],
+        actors: &ActorTable,
+        cache: &mut Words,
         buyer: &Buyer,
         good: u32,
     ) -> Offer {
@@ -777,7 +784,7 @@ impl<'a> EmptySuppliers<'a> {
             column_word::<ConsumerColumn>(ConsumerColumn::CashHigh, config.actors, buyer.actor);
         let count = SpatialView::single_cell(self.spatial, config).seller_count();
         let stocked = self.stocked_count();
-        let captured = cache[valid as usize];
+        let captured = cache.get(valid);
         let prior_stocked = (captured >> CACHE_STATE_BITS) & CACHE_STOCKED_MASK;
         let unchanged = select(
             good == good_word(Good::Bread),
@@ -786,8 +793,8 @@ impl<'a> EmptySuppliers<'a> {
         );
         let cached = captured & CACHE_STATE_MASK > 0
             && unchanged
-            && cache[cash_low as usize] == buyer.cash.extract(LOW_WORD)
-            && cache[cash_high as usize] == buyer.cash.extract(HIGH_WORD);
+            && cache.get(cash_low) == buyer.cash.extract(LOW_WORD)
+            && cache.get(cash_high) == buyer.cash.extract(HIGH_WORD);
         let mut offer = Offer {
             actor: no_actor(),
             trip: 0u32,
@@ -796,12 +803,14 @@ impl<'a> EmptySuppliers<'a> {
             let selected = self.cached_offer(actors, &*cache, buyer, captured);
             offer.actor = selected.actor;
             offer.trip = selected.trip;
-            cache[valid as usize] =
-                (captured & CACHE_SUMMARY_MASK) | 1 | (stocked << CACHE_STATE_BITS);
+            cache.set(
+                valid,
+                (captured & CACHE_SUMMARY_MASK) | 1 | (stocked << CACHE_STATE_BITS),
+            );
         } else {
-            clear_cache(config, cache, buyer.actor, count);
-            cache[valid as usize] = 0;
-            let selected = self.query_with_cache(
+            clear_cache::<Words>(config, cache, buyer.actor, count);
+            cache.set(valid, 0);
+            let selected = self.query_with_cache::<Words>(
                 actors,
                 cache,
                 buyer,
@@ -810,8 +819,8 @@ impl<'a> EmptySuppliers<'a> {
             );
             offer.actor = selected.actor;
             offer.trip = selected.trip;
-            cache[cash_low as usize] = buyer.cash.extract(LOW_WORD);
-            cache[cash_high as usize] = buyer.cash.extract(HIGH_WORD);
+            cache.set(cash_low, buyer.cash.extract(LOW_WORD));
+            cache.set(cash_high, buyer.cash.extract(HIGH_WORD));
         }
         offer
     }

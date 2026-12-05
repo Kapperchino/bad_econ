@@ -1,10 +1,10 @@
 use super::request::{RequestKind, RequestWord};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
-use crate::simulation::system::{GroupSpan, Kernel, MAX_GRID_GROUPS};
+use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{encode, enterprise, storage::layout::TICK_WORDS};
+use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
-use std::marker::PhantomData;
 
 pub(in crate::simulation) fn state_capacity(count: usize) -> usize {
     let growth = (count / 64).next_power_of_two().clamp(64, 16_384);
@@ -303,69 +303,55 @@ struct StateGrowth<'a> {
 
 impl StateGrowth<'_> {
     fn launch(&self, device: &Device) -> CubeTensor {
-        let grown = device.state_buffer(self.stride * self.fields * TICK_WORDS);
-        match (self.before | self.stride) % 2 {
-            0 => self.copy::<Const<4>>(device, &grown),
-            _ => self.copy::<Const<2>>(device, &grown),
-        }
-        grown
-    }
-
-    fn copy<N: Size>(&self, device: &Device, grown: &CubeTensor) {
-        let old_width = self.before * TICK_WORDS / N::value();
-        let new_width = self.stride * TICK_WORDS / N::value();
-        let span = GroupSpan::new(new_width.div_ceil(device.workgroup as usize * 4));
-        GrowFields::<N>::launch(
+        let words = self.stride * self.fields * TICK_WORDS;
+        let grown = device.state_buffer(words);
+        let previous = self.previous.meta.num_elements();
+        let new_width = self.stride * TICK_WORDS;
+        GrowFields::launch_tiled(
             device,
-            LaunchShape::new(
-                CubeCount::Static(
-                    span.columns as u32,
-                    self.fields.min(MAX_GRID_GROUPS) as u32,
-                    span.layers as u32,
-                ),
-                CubeDim::new_1d(device.workgroup),
-            ),
-            GrowFieldsInputLaunch {
-                source: self.previous.buffer_arg(),
-                target: grown.buffer_arg(),
-                old_width: old_width as u32,
+            Tiling::over(ITEM, new_width, device.workgroup).axis(WORD, previous.max(words)),
+            |binder| GrowFieldsInputLaunch {
+                source: binder.bind(self.previous, &[WORD], &[previous]),
+                target: binder.bind(&grown, &[WORD], &[words]),
+                old_width: (self.before * TICK_WORDS) as u32,
                 new_width: new_width as u32,
+                fields: self.fields as u32,
             },
         );
+        grown
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct GrowFieldsInput<N: Size> {
-    source: Box<[Vector<u32, N>]>,
-    target: Box<[Vector<u32, N>]>,
+struct GrowFieldsInput {
+    source: TileTensor<'static>,
+    target: TileTensor<'static>,
     old_width: u32,
     new_width: u32,
+    fields: u32,
 }
 
-struct GrowFields<N: Size>(PhantomData<N>);
+struct GrowFields;
 
 #[cube]
-impl<N: Size> Kernel for GrowFields<N> {
-    type Input = GrowFieldsInput<N>;
+impl Kernel for GrowFields {
+    type Input = GrowFieldsInput;
 
-    fn execute(mut input: GrowFieldsInput<N>) {
-        let mut field = CUBE_POS_Y;
-        let fields = input.target.len() / input.new_width as usize;
-        let block = CUBE_POS_X + CUBE_POS_Z * CUBE_COUNT_X;
-        while (field as usize) < fields {
-            #[unroll]
-            for part in 0..4u32 {
-                let column = (block * 4 + part) * CUBE_DIM + UNIT_POS;
+    fn execute(mut input: GrowFieldsInput, space: &Partitioning) {
+        let source = Words::of(&input.source.tile(space), WORD);
+        let mut target = Words::of(&input.target.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let column = unit.origin(ITEM) as u32;
                 if column < input.new_width {
-                    let mut value = Vector::<u32, N>::new(0);
-                    if column < input.old_width {
-                        value = input.source[(field * input.old_width + column) as usize];
+                    let retained = column < input.old_width;
+                    for field in 0..input.fields {
+                        let value =
+                            select(retained, source.get(field * input.old_width + column), 0u32);
+                        target.set(field * input.new_width + column, value);
                     }
-                    input.target[(field * input.new_width + column) as usize] = value;
                 }
             }
-            field += CUBE_COUNT_Y;
         }
     }
 }

@@ -21,14 +21,19 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
 }
 
 #[cube]
-impl SearchInput {
-    pub(super) fn prepare_buyer(&mut self, invocation: u32, #[comptime] plan: PreparationPlan) {
+impl SearchTiles {
+    pub(super) fn prepare_buyer(
+        &mut self,
+        invocation: u32,
+        #[comptime] plan: PreparationPlan,
+        members: &Members,
+    ) {
         let round = comptime!(plan.round);
         let reserves = comptime!(self.program.consumer_reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
             let reserve = consumption::ConsumerFoodReserve::capture(
-                &Ledger::new(&mut self.state, &self.config),
-                &ActorTable::new(&self.actors),
+                &Ledger::new(&self.state, &self.config),
+                &self.actors.clone(),
                 &self.control,
                 invocation,
                 self.parameters.day,
@@ -40,14 +45,14 @@ impl SearchInput {
                 reserve,
             );
         }
-        let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
+        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
-        let spatial: &[u32] = &self.spatial;
-        let proposals: &mut [u32] = &mut self.proposals;
-        let searches: &mut [u32] = &mut self.searches;
+        let spatial = &self.spatial;
+        let proposals = &mut self.proposals;
+        let searches = &mut self.searches;
         let successes: &[Atomic<u32>] = &self.successes;
-        let scratch: &mut [u32] = &mut self.scratch;
+        let scratch = &mut self.scratch;
         let control: &[Atomic<u32>] = &self.control;
         let status_reset = comptime!(self.status_reset);
         let config = economy.ledger.config;
@@ -161,21 +166,24 @@ impl SearchInput {
                                     BreadColumn::Priority,
                                     config.actors,
                                     id,
-                                ) as usize;
+                                );
                                 if comptime!(plan.priority == BreadPriority::Continue) {
-                                    searching = searches[slot] != 0
+                                    searching = searches.get(slot) != 0
                                         && !equal(order.wanted, zero())
                                         && !equal(order.purchasing_power, zero());
                                 } else {
-                                    searches[slot] = select(
-                                        searching,
-                                        bread_priority(
-                                            id,
-                                            config.actors,
-                                            config.checkout_seed,
-                                            parameters.day,
+                                    searches.set(
+                                        slot,
+                                        select(
+                                            searching,
+                                            bread_priority(
+                                                id,
+                                                config.actors,
+                                                config.checkout_seed,
+                                                parameters.day,
+                                            ),
+                                            0,
                                         ),
-                                        0,
                                     );
                                 }
                             }
@@ -304,7 +312,7 @@ impl SearchInput {
         if comptime!(round == PreparationRound::Capture) {
             packed |= u32::cast_from(eligible) << 16;
         }
-        let prefix = parallel::scan_prefix(packed, comptime!(parameters.scan));
+        let prefix = parallel::scan_prefix(packed, comptime!(parameters.scan), members);
         let mut searching_total = prefix.total;
         let mut searching_prefix = prefix.inclusive;
         if comptime!(round == PreparationRound::Capture) {
@@ -313,7 +321,7 @@ impl SearchInput {
         }
         let mut base = Shared::<u32>::new();
         let mut eligible_base = Shared::<u32>::new();
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             *base = match searching_total {
                 0 => 0u32,
                 _ => control[SEARCHES_WORD].fetch_add(searching_total),

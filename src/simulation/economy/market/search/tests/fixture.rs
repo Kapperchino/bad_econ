@@ -1,5 +1,5 @@
 use super::*;
-use crate::simulation::system::LaunchShape;
+use crate::simulation::system::Tiling;
 
 pub(super) const SUPPLIERS: u32 = 385;
 
@@ -334,15 +334,21 @@ impl SearchProbe {
             (parameters.market, execution),
             (MarketFlag::Consumer(_) | MarketFlag::Household, _) | (_, SearchExecution::Cached)
         ) {
-            MarketSearch::launch_elements(
+            MarketSearch::launch_tiled(
                 device,
-                count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup as usize,
-                simulation.search_input(
-                    config.launch(),
-                    parameters,
-                    StatusReset::Full,
-                    SearchStage::Index.program(config),
+                Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup as usize,
+                    device.workgroup,
                 ),
+                |_| {
+                    simulation.search_input(
+                        config.launch(),
+                        parameters,
+                        StatusReset::Full,
+                        SearchStage::Index.program(config),
+                    )
+                },
             );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
                 for stage in [SearchStage::EmptySort, SearchStage::EmptyBounds] {
@@ -352,29 +358,33 @@ impl SearchProbe {
                         }
                         _ => count,
                     };
-                    MarketSearch::launch_elements(
+                    MarketSearch::launch_tiled(
                         device,
-                        invocations,
-                        simulation.search_input(
-                            config.launch(),
-                            parameters,
-                            StatusReset::Full,
-                            stage.program(config),
-                        ),
+                        Tiling::whole(ITEMS, invocations, device.workgroup),
+                        |_| {
+                            simulation.search_input(
+                                config.launch(),
+                                parameters,
+                                StatusReset::Full,
+                                stage.program(config),
+                            )
+                        },
                     );
                 }
             }
         }
         if let SearchExecution::Grain = execution {
-            MarketSearch::launch(
+            MarketSearch::launch_tiled(
                 device,
-                LaunchShape::elements(device, count),
-                simulation.search_input(
-                    config.launch(),
-                    parameters,
-                    StatusReset::Full,
-                    SearchStage::GrainFirms.program(config),
-                ),
+                Tiling::whole(ITEMS, count, device.workgroup),
+                |_| {
+                    simulation.search_input(
+                        config.launch(),
+                        parameters,
+                        StatusReset::Full,
+                        SearchStage::GrainFirms.program(config),
+                    )
+                },
             );
         }
         let stage = match execution {
@@ -387,37 +397,39 @@ impl SearchProbe {
             _ => SearchStage::Search,
         };
         match execution {
-            SearchExecution::Serial => EconomySystem::launch_single(
+            SearchExecution::Serial => {
+                EconomySystem::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
+                    EconomyInputLaunch {
+                        state: simulation.economy.state.buffer_arg(),
+                        actors: simulation.economy.actors.buffer_arg(),
+                        config: config.launch(),
+                        spatial: simulation.economy.spatial.buffer_arg(),
+                        proposals: simulation.market.work.proposals.buffer_arg(),
+                        bundles: simulation.market.work.scratch.buffer_arg(),
+                        control: simulation.economy.control.buffer_arg(),
+                        parameters: parameters.launch(),
+                        stage: EconomyStage::Propose,
+                    }
+                })
+            }
+            _ => MarketSearch::launch_tiled(
                 device,
-                EconomyInputLaunch {
-                    state: simulation.economy.state.buffer_arg(),
-                    actors: simulation.economy.actors.buffer_arg(),
-                    config: config.launch(),
-                    spatial: simulation.economy.spatial.buffer_arg(),
-                    proposals: simulation.market.work.proposals.buffer_arg(),
-                    bundles: simulation.market.work.scratch.buffer_arg(),
-                    control: simulation.economy.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    stage: EconomyStage::Propose,
+                match execution {
+                    SearchExecution::SpatialFuel => Tiling::whole(
+                        ITEMS,
+                        count.div_ceil(workgroup as usize) * workgroup as usize,
+                        workgroup,
+                    ),
+                    _ => Tiling::whole(ITEMS, workgroup as usize, workgroup),
                 },
-            ),
-            _ => MarketSearch::launch(
-                device,
-                LaunchShape::new(
-                    match execution {
-                        SearchExecution::SpatialFuel => {
-                            CubeCount::Static(count.div_ceil(workgroup as usize) as u32, 1, 1)
-                        }
-                        _ => CubeCount::Static(1, 1, 1),
-                    },
-                    CubeDim::new_1d(workgroup),
-                ),
-                simulation.search_input(
-                    config.commercial_launch(),
-                    parameters,
-                    StatusReset::Full,
-                    stage.program(config),
-                ),
+                |_| {
+                    simulation.search_input(
+                        config.commercial_launch(),
+                        parameters,
+                        StatusReset::Full,
+                        stage.program(config),
+                    )
+                },
             ),
         }
         let proposals = device.read(&simulation.market.work.proposals)?;
@@ -478,20 +490,22 @@ impl SearchProbe {
             SearchStage::PrepareSelected => orders::dispatch(
                 &simulation.market.searches.dispatches,
                 orders::PREPARATION_DISPATCH,
-                count.div_ceil(device.workgroup as usize),
+                Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
+                    device.workgroup,
+                ),
             ),
-            _ => device.count(count).into(),
+            _ => Tiling::whole(ITEMS, count, device.workgroup),
         };
-        MarketSearch::launch(
-            device,
-            LaunchShape::dispatched(device, dispatch),
+        MarketSearch::launch_tiled(device, dispatch, |_| {
             simulation.search_input(
                 simulation.economy.config.launch(),
                 self.parameters,
                 StatusReset::Active,
                 stage.program(&simulation.economy.config),
-            ),
-        );
+            )
+        });
         orders::prepare_dispatch(
             device,
             &simulation.economy.control,
@@ -514,7 +528,7 @@ impl SearchProbe {
 impl Simulation {
     pub(in crate::simulation) fn search_input(
         &self,
-        config: crate::simulation::economy::configuration::EconomyConfigLaunch,
+        config: crate::simulation::economy::configuration::EconomySettingsLaunch,
         parameters: EconomyParameters,
         status_reset: StatusReset,
         program: SearchProgram,

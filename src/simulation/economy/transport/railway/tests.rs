@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::{Experiment, Scenario, company::Company};
 use crate::simulation::Simulation;
+use crate::simulation::system::Partitioning;
 use anyhow::Result;
 
 fn operators(scenario: &Scenario, state: &crate::domain::State) -> Vec<usize> {
@@ -548,8 +549,26 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
 #[derive(CubeType, CubeLaunch)]
 struct QuoteCheckInput {
     actors: Box<[u32]>,
+    config: EconomySettings,
+    mismatches: Box<[Atomic<u32>]>,
+}
+
+#[derive(CubeType)]
+struct QuoteCheckTiles {
+    actors: ActorTable,
     config: EconomyConfig,
     mismatches: Box<[Atomic<u32>]>,
+}
+
+#[cube]
+impl QuoteCheckTiles {
+    fn of(input: QuoteCheckInput) -> QuoteCheckTiles {
+        QuoteCheckTiles {
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            mismatches: input.mismatches,
+        }
+    }
 }
 
 struct QuoteCheck;
@@ -558,34 +577,41 @@ struct QuoteCheck;
 impl Kernel for QuoteCheck {
     type Input = QuoteCheckInput;
 
-    fn execute(input: QuoteCheckInput) {
-        let actors = ActorTable::new(&input.actors);
-        let index = ABSOLUTE_POS as u32;
-        let count = input.config.actors;
-        if index < count * count {
-            let buyer = index / count;
-            let seller = index % count;
-            if actors.distance(buyer, seller) <= input.config.search_radius {
-                let mut expected = FreightRoute::by_road(&actors, &input.config, buyer, seller);
-                for company in 0..input.config.railway.company_count {
-                    let path = FreightRequest::new(&actors, &input.config, buyer, seller)
-                        .candidate(&input.config, company);
-                    if path.preferred_to(&expected) {
-                        expected.replace(&path);
+    fn execute(input: QuoteCheckInput, space: &Partitioning) {
+        let input = QuoteCheckTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let actors = input.actors.clone();
+                let index = members.item;
+                let count = input.config.actors;
+                if index < count * count {
+                    let buyer = index / count;
+                    let seller = index % count;
+                    if actors.distance(buyer, seller) <= input.config.search_radius {
+                        let mut expected =
+                            FreightRoute::by_road(&actors, &input.config, buyer, seller);
+                        for company in 0..input.config.railway.company_count {
+                            let path = FreightRequest::new(&actors, &input.config, buyer, seller)
+                                .candidate(&input.config, company);
+                            if path.preferred_to(&expected) {
+                                expected.replace(&path);
+                            }
+                        }
+                        let actual = FreightRequest::new(&actors, &input.config, buyer, seller)
+                            .preferred(&input.config);
+                        let node = input.config.railway.nearest_station(&actors, buyer);
+                        let access = input.config.railway.station_distance(&actors, buyer, node);
+                        let equal = actual.days == expected.days
+                            && actual.fee == expected.fee
+                            && actual.carrier == expected.carrier
+                            && actual.foreign_distance == expected.foreign_distance
+                            && input.config.railway.access.get(buyer * 2) == node
+                            && input.config.railway.access.get(buyer * 2 + 1) == access;
+                        if !equal {
+                            input.mismatches[0usize].fetch_add(1);
+                        }
                     }
-                }
-                let actual = FreightRequest::new(&actors, &input.config, buyer, seller)
-                    .preferred(&input.config);
-                let node = input.config.railway.nearest_station(&actors, buyer);
-                let access = input.config.railway.station_distance(&actors, buyer, node);
-                let equal = actual.days == expected.days
-                    && actual.fee == expected.fee
-                    && actual.carrier == expected.carrier
-                    && actual.foreign_distance == expected.foreign_distance
-                    && input.config.railway.access[buyer as usize * 2] == node
-                    && input.config.railway.access[buyer as usize * 2 + 1] == access;
-                if !equal {
-                    input.mismatches[0usize].fetch_add(1);
                 }
             }
         }
@@ -620,10 +646,10 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
             simulation.fault_check()?;
             let mismatches = device.tensor(&[0]);
             let count = simulation.metadata.actors.len();
-            QuoteCheck::launch_elements(
+            QuoteCheck::launch_tiled(
                 &device,
-                count * count,
-                QuoteCheckInputLaunch {
+                Tiling::whole(ITEMS, count * count, device.workgroup),
+                |_| QuoteCheckInputLaunch {
                     actors: simulation.economy.actors.buffer_arg(),
                     config: simulation.economy.config.launch(),
                     mismatches: mismatches.buffer_arg(),

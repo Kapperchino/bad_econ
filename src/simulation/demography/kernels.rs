@@ -1,7 +1,7 @@
+use super::tiles::*;
 use super::{
-    DemographyParameters, DemographyParametersExpand, DemographyPolicy, DemographyPolicyExpand,
-    HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS, PersonLayout as P, PopulationModel, Stage,
-    systems::{DemographyInput, DemographyInputExpand},
+    DemographyParameters, DemographyParametersExpand, LIVING, NO_WORKER, PersonLayout as P,
+    PopulationModel, Stage,
 };
 use crate::simulation::economy::{
     configuration::{EconomyConfig, Feature},
@@ -9,6 +9,9 @@ use crate::simulation::economy::{
     property::rent,
 };
 use crate::simulation::households::{DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES};
+use crate::simulation::storage::tiles::Words;
+#[cfg(test)]
+use crate::simulation::system::Partitioning;
 use crate::{
     domain::{
         Economy, Field, Good, HousingState,
@@ -17,7 +20,6 @@ use crate::{
     },
     simulation::storage::{
         codes::{Code, code_word, field_word, good_word},
-        rows::RecordViewMut,
         state::*,
         words::*,
     },
@@ -25,7 +27,13 @@ use crate::{
 use cubecl::prelude::*;
 
 #[cfg(test)]
+use super::{HouseholdRange, systems::newborn};
+#[cfg(test)]
+use crate::simulation::storage::tiles::Row;
+#[cfg(test)]
 use crate::simulation::system::Kernel;
+#[cfg(test)]
+use cubecl::tile::TileTensor;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +81,10 @@ fn band(age: u32) -> u32 {
 impl DemographyParameters {
     pub(super) fn is_working_age(&self, age: u32) -> bool {
         age >= self.minimum_age && age < self.retirement_age
+    }
+
+    pub(super) fn is_dependent(&self, age: u32) -> bool {
+        age < self.minimum_age || age >= self.retirement_age
     }
 }
 
@@ -256,28 +268,30 @@ pub(super) fn cold_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ti
 }
 
 #[cube]
-impl DemographyPolicy {
+impl PolicyTables {
     pub(super) fn household_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
         OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational[comptime!(Good::Grain.index())],
+            self.occupational_good(Good::Grain),
             self.parameters.reference_minutes,
         )
     }
 
     pub(super) fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
         OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational[comptime!(Good::Railway.index())],
+            self.occupational_good(Good::Railway),
             self.parameters.reference_minutes,
         )
     }
 }
 
 #[cube]
-fn person_draw(samples: &[f32], index: u32, #[comptime] draw: usize) -> Ticks {
-    probability_draw(
-        samples[index as usize * PERSON_DRAWS + draw],
-        samples[index as usize * PERSON_DRAWS + comptime!(draw + 1)],
-    )
+impl Samples {
+    fn draw(&self, person: u32, #[comptime] draw: usize) -> Ticks {
+        probability_draw(
+            self.person(person, draw),
+            self.person(person, comptime!(draw + 1)),
+        )
+    }
 }
 
 #[derive(CubeType)]
@@ -329,13 +343,25 @@ struct HouseholdProfile {
     household_time: u32,
 }
 
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub(super) struct HouseholdTiles {
+    pub state: Words,
+    pub actors: ActorKinds,
+    pub people: People,
+    pub policy: PolicyTables,
+    pub births: Births,
+    pub samples: Samples,
+}
+
 #[derive(CubeType)]
 struct HouseholdDay<'a> {
-    economy: EconomyView<'a>,
-    people: &'a mut [u32],
-    policy: &'a DemographyPolicy,
-    births: &'a mut [u32],
-    samples: &'a [f32],
+    ledger: Ledger<'a>,
+    actors: ActorKinds,
+    people: People,
+    policy: PolicyTables,
+    births: Births,
+    samples: Samples,
     day: u32,
     household: u32,
     first: u32,
@@ -350,34 +376,42 @@ struct HouseholdIncome {
 
 #[cube]
 impl<'a> HouseholdDay<'a> {
-    fn new(input: &'a mut DemographyInput, household: u32) -> Self {
+    fn new(
+        config: &'a EconomyConfig,
+        tiles: &HouseholdTiles,
+        day: u32,
+        household: u32,
+        first: u32,
+        count: u32,
+    ) -> Self {
         HouseholdDay::<'a> {
-            economy: EconomyView::new(&mut input.state, &input.actors, &input.config),
-            people: &mut input.people,
-            policy: &input.policy,
-            births: &mut input.births,
-            samples: &input.samples,
-            day: input.day,
+            ledger: Ledger::new(&tiles.state, config),
+            actors: tiles.actors.clone(),
+            people: tiles.people.clone(),
+            policy: tiles.policy.clone(),
+            births: tiles.births.clone(),
+            samples: tiles.samples.clone(),
+            day,
             household,
-            first: input.ranges[household as usize * HouseholdRange::WORDS + HouseholdRange::START],
-            count: input.ranges[household as usize * HouseholdRange::WORDS + HouseholdRange::COUNT],
+            first,
+            count,
         }
     }
 
     fn number(&self, #[comptime] field: Field) -> u32 {
-        self.economy.ledger.number(field, self.household)
+        self.ledger.number(field, self.household)
     }
 
     fn value(&self, #[comptime] field: Field) -> Ticks {
-        self.economy.ledger.value(field, self.household)
+        self.ledger.value(field, self.household)
     }
 
     fn set_number(&mut self, #[comptime] field: Field, value: u32) {
-        self.economy.ledger.set_number(field, self.household, value);
+        self.ledger.set_number(field, self.household, value);
     }
 
     fn set(&mut self, #[comptime] field: Field, value: Ticks) {
-        self.economy.ledger.set(field, self.household, value);
+        self.ledger.set(field, self.household, value);
     }
 
     fn income(&self) -> HouseholdIncome {
@@ -394,7 +428,7 @@ impl<'a> HouseholdDay<'a> {
         #[comptime] stage: Stage,
         #[comptime] model: PopulationModel,
     ) -> HouseholdProfile {
-        let config = self.economy.ledger.config;
+        let config = self.ledger.config;
         let mut profile = HouseholdProfile {
             living: 0,
             demand: 0,
@@ -405,17 +439,16 @@ impl<'a> HouseholdDay<'a> {
             household_time: 0,
         };
         if comptime!(stage == Stage::Observation) {
-            self.births[self.household as usize] = 0;
+            self.births.set(self.household, 0);
             self.set_number(Field::SplitPerson, 0);
         }
         if comptime!(model == PopulationModel::Cohorts) {
             profile.living = self.number(Field::LivingMembers);
             for band in 0..AGE_BANDS {
                 profile.demand += u64::cast_from(
-                    self.economy
-                        .ledger
+                    self.ledger
                         .number_at(field_word(Field::Infants) + band, self.household),
-                ) * u64::cast_from(self.policy.food[band as usize]);
+                ) * u64::cast_from(self.policy.food(band));
             }
             profile.demand *= u64::cast_from(config.household_need);
             profile.workers = self.number(Field::YoungAdults) + self.number(Field::OlderAdults);
@@ -426,7 +459,7 @@ impl<'a> HouseholdDay<'a> {
         }
         for offset in 0..self.count {
             let index = self.first + (offset + self.day % max(self.count, 1)) % max(self.count, 1);
-            let mut person = RecordViewMut::at(&mut self.people, index as usize * P::WORDS);
+            let mut person = self.people.at(index);
             if comptime!(stage == Stage::Observation) {
                 person.set_number(P::EMPLOYER, 0);
                 person.set_number(P::WORK, 0);
@@ -435,7 +468,7 @@ impl<'a> HouseholdDay<'a> {
                 let age = person.number(P::AGE);
                 profile.living += 1;
                 profile.demand +=
-                    u64::cast_from(self.policy.food[band(age) as usize] * config.household_need);
+                    u64::cast_from(self.policy.food(band(age)) * config.household_need);
                 let eligible = self.policy.parameters.is_working_age(age);
                 let capacity = daily_capacity(config, person.number(P::FATIGUE));
                 profile.household_time += select(eligible, capacity, 0);
@@ -457,7 +490,7 @@ impl<'a> HouseholdDay<'a> {
         reason = "CubeCL lowers explicit integer division"
     )]
     fn observe(&mut self, profile: &HouseholdProfile) {
-        let config = self.economy.ledger.config;
+        let config = self.ledger.config;
         self.set_number(Field::LivingMembers, profile.living);
         self.set_number(
             Field::HeatingNeed,
@@ -498,7 +531,7 @@ impl<'a> HouseholdDay<'a> {
     }
 
     fn after_labor(&mut self, profile: &HouseholdProfile) {
-        let config = self.economy.ledger.config;
+        let config = self.ledger.config;
         let income = self.income();
         self.plan_food(
             income.salary,
@@ -508,7 +541,7 @@ impl<'a> HouseholdDay<'a> {
     }
 
     fn requirements(&mut self, profile: &HouseholdProfile) {
-        let config = self.economy.ledger.config;
+        let config = self.ledger.config;
         let work = self.number(Field::Hours)
             + self.number(Field::CartageMinutes)
             + self.number(Field::HomeMinutes);
@@ -531,7 +564,7 @@ impl<'a> HouseholdDay<'a> {
     }
 
     fn plan_food(&mut self, salary: Ticks, members: u32, minimum: u32) {
-        let ledger = &mut self.economy.ledger;
+        let ledger = &mut self.ledger;
         let target = BreadDemand {
             gross_income: salary,
             daily_savings: divide(
@@ -554,7 +587,7 @@ impl<'a> HouseholdDay<'a> {
         reason = "CubeCL lowers explicit runtime guards"
     )]
     fn individual_mortality(&mut self, mut living: u32) {
-        let config = self.economy.ledger.config;
+        let config = self.ledger.config;
         let target = self.number(Field::FoodNeed);
         let consumed = target - self.number(Field::Shortage);
         let need = self.number(Field::NutritionNeed);
@@ -567,11 +600,10 @@ impl<'a> HouseholdDay<'a> {
             let infant_food = select(
                 config.food_medium_salary > 0,
                 config.household_need,
-                (self.policy.food[comptime!(AgeBand::Infant as usize)] * config.household_need
-                    + 999)
+                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need + 999)
                     / 1000,
             );
-            let support = family_support(&self.economy.ledger, self.household, need + infant_food);
+            let support = family_support(&self.ledger, self.household, need + infant_food);
             let support = Code::select(
                 comptime!(config.economy == Economy::Industrial) && max(deficit, cold_deficit) > 0,
                 Code::of(FamilySupport::Deprived),
@@ -595,7 +627,7 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.count {
             let first = select(selected == NO_WORKER, self.first, selected + 1);
             let index = self.first + (first - self.first + offset) % max(self.count, 1);
-            let mut person = RecordViewMut::at(&mut self.people, index as usize * P::WORDS);
+            let mut person = self.people.at(index);
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
                 let group = band(age);
@@ -629,20 +661,20 @@ impl<'a> HouseholdDay<'a> {
                 person.set_number(P::SEX_AND_COLD_EXPOSURE, sex | (cold_exposure << 1));
                 person.set_number(P::EMPLOYER, select(work > 0, employer, 0));
                 person.set_number(P::WORK, work + home_work + cartage);
-                let background = rate(self.policy.background[group as usize]);
+                let background = rate(self.policy.background(group));
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
                     let firm = employer - 1;
-                    let good = self.economy.actors.kind(firm).bits();
+                    let good = self.actors.kind(firm).bits();
                     occupational = OccupationalExposure {
                         minutes: work,
-                        condition: self.economy.ledger.number(Field::EquipmentCondition, firm),
-                        safety: self.economy.ledger.number(Field::SafetyProvision, firm),
+                        condition: self.ledger.number(Field::EquipmentCondition, firm),
+                        safety: self.ledger.number(Field::SafetyProvision, firm),
                         fatigue: person.number(P::FATIGUE),
-                        method: self.economy.ledger.number(Field::ActiveMethod, firm),
+                        method: self.ledger.number(Field::ActiveMethod, firm),
                     }
                     .risk(
-                        self.policy.occupational[good as usize - 1],
+                        self.policy.occupational(good - 1),
                         self.policy.parameters.reference_minutes,
                     );
                 }
@@ -662,13 +694,13 @@ impl<'a> HouseholdDay<'a> {
                 let famine = famine_risk(
                     exposure,
                     self.policy.parameters.famine,
-                    self.policy.vulnerability[group as usize],
+                    self.policy.vulnerability(group),
                 );
-                let draw = person_draw(self.samples, index, DEATH_DRAW);
+                let draw = self.samples.draw(index, DEATH_DRAW);
                 let cold = cold_risk(
                     cold_exposure,
                     self.policy.parameters.cold,
-                    self.policy.cold_vulnerability[group as usize],
+                    self.policy.cold_vulnerability(group),
                 );
                 let cause = MortalityRisks {
                     background,
@@ -690,7 +722,7 @@ impl<'a> HouseholdDay<'a> {
                     && (self.day + person.number(P::IDENTITY)) % DAYS_PER_YEAR == 0
                     && living > 1
                 {
-                    self.economy.ledger.set(
+                    self.ledger.set(
                         Field::SplitPerson,
                         self.household,
                         person.amount(P::IDENTITY),
@@ -714,17 +746,17 @@ impl<'a> HouseholdDay<'a> {
                     && sex == 0
                     && cooldown == 0
                     && cause == LIVING;
-                let birth_draw = person_draw(self.samples, index, BIRTH_DRAW);
+                let birth_draw = self.samples.draw(index, BIRTH_DRAW);
                 let fertility = select(
                     comptime!(config.economy == Economy::Industrial)
                         && max(exposure, cold_exposure) > 0,
                     zero(),
                     supported_births,
                 );
-                if fertile && lt(birth_draw, fertility) && self.births[self.household as usize] == 0
-                {
-                    self.births[self.household as usize] = 1 + u32::cast_from(
-                        self.samples[index as usize * PERSON_DRAWS + TWIN_DRAW] >= 0.5,
+                if fertile && lt(birth_draw, fertility) && self.births.get(self.household) == 0 {
+                    self.births.set(
+                        self.household,
+                        1 + u32::cast_from(self.samples.person(index, TWIN_DRAW) >= 0.5),
                     );
                     person.set_number(P::COOLDOWN, self.policy.parameters.spacing);
                 }
@@ -737,72 +769,80 @@ impl<'a> HouseholdDay<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cube]
-impl DemographyInput {
-    pub(super) fn advance(&mut self) {
-        let household = ABSOLUTE_POS as u32;
-        if household < self.config.actors {
-            let stage = comptime!(self.stage);
-            let model = comptime!(self.model);
-            let mut day = HouseholdDay::new(self, household);
-            let profile = day.profile(stage, model);
-            match stage {
-                Stage::Observation => day.observe(&profile),
-                Stage::Diet => day.after_labor(&profile),
-                Stage::Requirements => day.requirements(&profile),
-                Stage::Mortality => match model {
-                    PopulationModel::Cohorts => super::cohorts::advance(
-                        &mut day.economy,
-                        day.policy,
-                        day.samples,
-                        household,
-                    ),
-                    PopulationModel::Individuals => day.individual_mortality(profile.living),
-                },
-            }
-        }
+pub(super) fn advance(
+    config: &EconomyConfig,
+    tiles: &HouseholdTiles,
+    today: u32,
+    household: u32,
+    first: u32,
+    count: u32,
+    #[comptime] stage: Stage,
+    #[comptime] model: PopulationModel,
+) {
+    let mut day = HouseholdDay::new(config, tiles, today, household, first, count);
+    let profile = day.profile(stage, model);
+    match stage {
+        Stage::Observation => day.observe(&profile),
+        Stage::Diet => day.after_labor(&profile),
+        Stage::Requirements => day.requirements(&profile),
+        Stage::Mortality => match model {
+            PopulationModel::Cohorts => crate::simulation::demography::cohorts::advance(
+                &mut day.ledger,
+                &day.actors,
+                &day.policy,
+                &day.samples,
+                household,
+            ),
+            PopulationModel::Individuals => day.individual_mortality(profile.living),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{
-        AsBufferArg, Kernel, LaunchShape, ProbeBuffers, ProbeBuffersLaunch, System,
-    };
+    use crate::simulation::gpu::batch::{self, RECORD, RECORD_WORD, RecordTiles};
+    use crate::simulation::storage::tiles::{Row, RowMut};
+    use crate::simulation::system::{Kernel, Partitioning};
     use anyhow::Result;
 
     struct RiskProbe;
 
     #[cube]
     impl Kernel for RiskProbe {
-        type Input = ProbeBuffers;
+        type Input = RecordTiles;
 
-        fn execute(mut probe: ProbeBuffers) {
-            let input: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let index = ABSOLUTE_POS;
-            if index * 8 < input.len() {
-                let base = index * 8;
-                let risk = OccupationalExposure {
-                    minutes: input[base + 1],
-                    condition: input[base + 2],
-                    safety: input[base + 3],
-                    fatigue: input[base + 4],
-                    method: input[base + 5],
+        fn execute(mut probe: RecordTiles, space: &Partitioning) {
+            let records = probe.records.tile(space);
+            let output = probe.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(RECORD) as u32) < probe.count {
+                        let case = Row::of(&records.at(&unit), RECORD_WORD);
+                        let risk = OccupationalExposure {
+                            minutes: case.number(1usize),
+                            condition: case.number(2usize),
+                            safety: case.number(3usize),
+                            fatigue: case.number(4usize),
+                            method: case.number(5usize),
+                        }
+                        .risk(case.number(0usize), 144_000);
+                        let draw = probability_draw(
+                            (case.number(6usize) >> 8) as f32 / 16777216.0,
+                            (case.number(7usize) >> 8) as f32 / 16777216.0,
+                        );
+                        let daily = rate(case.number(0usize));
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(0usize, risk.extract(0usize));
+                        result.set_number(1usize, risk.extract(1usize));
+                        result.set_number(2usize, draw.extract(0usize));
+                        result.set_number(3usize, draw.extract(1usize));
+                        result.set_number(4usize, daily.extract(0usize));
+                        result.set_number(5usize, daily.extract(1usize));
+                    }
                 }
-                .risk(input[base], 144_000);
-                let draw = probability_draw(
-                    (input[base + 6] >> 8) as f32 / 16777216.0,
-                    (input[base + 7] >> 8) as f32 / 16777216.0,
-                );
-                let daily = rate(input[base]);
-                output[index * 6] = risk.extract(0usize);
-                output[index * 6 + 1] = risk.extract(1usize);
-                output[index * 6 + 2] = draw.extract(0usize);
-                output[index * 6 + 3] = draw.extract(1usize);
-                output[index * 6 + 4] = daily.extract(0usize);
-                output[index * 6 + 5] = daily.extract(1usize);
             }
         }
     }
@@ -811,26 +851,34 @@ mod tests {
 
     #[cube]
     impl Kernel for FamineProbe {
-        type Input = ProbeBuffers;
+        type Input = RecordTiles;
 
-        fn execute(mut probe: ProbeBuffers) {
-            let input: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let index = ABSOLUTE_POS;
-            if index * 4 < input.len() {
-                let base = index * 4;
-                let exposure = famine_exposure(input[base], input[base + 1], 500);
-                let risk = famine_risk(exposure, 20_000, input[base + 2]);
-                output[base] = exposure;
-                output[base + 1] = risk.extract(0usize);
-                output[base + 2] = risk.extract(1usize);
-                output[base + 3] = MortalityRisks {
-                    background: ticks(10, 0),
-                    occupational: ticks(20, 0),
-                    famine: ticks(30, 0),
-                    cold: zero(),
+        fn execute(mut probe: RecordTiles, space: &Partitioning) {
+            let records = probe.records.tile(space);
+            let output = probe.output.tile_mut(space);
+            for group in space {
+                for unit in &group {
+                    if (unit.origin(RECORD) as u32) < probe.count {
+                        let case = Row::of(&records.at(&unit), RECORD_WORD);
+                        let exposure =
+                            famine_exposure(case.number(0usize), case.number(1usize), 500);
+                        let risk = famine_risk(exposure, 20_000, case.number(2usize));
+                        let mut result = RowMut::of(output.at(&unit));
+                        result.set_number(0usize, exposure);
+                        result.set_number(1usize, risk.extract(0usize));
+                        result.set_number(2usize, risk.extract(1usize));
+                        result.set_number(
+                            3usize,
+                            MortalityRisks {
+                                background: ticks(10, 0),
+                                occupational: ticks(20, 0),
+                                famine: ticks(30, 0),
+                                cold: zero(),
+                            }
+                            .cause(ticks(case.number(3usize), 0)),
+                        );
+                    }
                 }
-                .cause(ticks(input[base + 3], 0));
             }
         }
     }
@@ -848,18 +896,7 @@ mod tests {
             [365_000, 1000, 1000, 60],
             [10, 0, 1000, u32::MAX],
         ];
-        let input = device.tensor(bytemuck::cast_slice(&cases));
-        let output = device.empty(cases.len() * 4);
-        FamineProbe::launch(
-            &device,
-            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
-            ProbeBuffersLaunch {
-                input: input.buffer_arg(),
-                output: output.buffer_arg(),
-            },
-        );
-        let words = device.read(&output)?;
-        let rows = words.chunks_exact(4).collect::<Vec<_>>();
+        let rows = batch::records::<FamineProbe, [u32; 4], [u32; 4]>(&device, &cases)?;
         let risk = |index: usize| u64::from(rows[index][1]) | (u64::from(rows[index][2]) << 32);
         assert_eq!(
             rows.iter().map(|row| row[0]).collect::<Vec<_>>(),
@@ -898,19 +935,9 @@ mod tests {
             [1_000_000, 480, 1000, 0, 0, 0, 7, 8],
             [u32::MAX, 480, 1000, 0, 0, 0, 9, 10],
         ];
-        let input = device.tensor(bytemuck::cast_slice(&cases));
-        let output = device.empty(cases.len() * 6);
-        RiskProbe::launch(
-            &device,
-            LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(64)),
-            ProbeBuffersLaunch {
-                input: input.buffer_arg(),
-                output: output.buffer_arg(),
-            },
-        );
-        let words = device.read(&output)?;
-        let risks = words
-            .chunks_exact(6)
+        let rows = batch::records::<RiskProbe, [u32; 6], [u32; 8]>(&device, &cases)?;
+        let risks = rows
+            .iter()
             .map(|row| u64::from(row[0]) | (u64::from(row[1]) << 32))
             .collect::<Vec<_>>();
         assert_eq!(risks[0], 0);
@@ -922,7 +949,7 @@ mod tests {
         assert!(risks[6] > risks[2]);
         assert!(risks[7] > risks[2]);
         assert!(risks[8] > risks[2]);
-        for (case, row) in cases.iter().zip(words.chunks_exact(6)) {
+        for (case, row) in cases.iter().zip(&rows) {
             let random = (u64::from(case[6] >> 8) << 24) | u64::from(case[7] >> 8);
             let expected = (u128::from(random) * u128::from(PROBABILITY_SCALE)) >> 48;
             let actual = u64::from(row[2]) | (u64::from(row[3]) << 32);
@@ -943,13 +970,14 @@ mod tests {
 #[cfg(test)]
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct OriginalGrowthInput {
-    pub source: Box<[u32]>,
-    pub target: Box<[u32]>,
-    pub old_ranges: Box<[u32]>,
-    pub new_ranges: Box<[u32]>,
-    pub births: Box<[u32]>,
+    pub source: TileTensor<'static>,
+    pub target: TileTensor<'static>,
+    pub old_ranges: TileTensor<'static>,
+    pub new_ranges: TileTensor<'static>,
+    pub births: TileTensor<'static>,
     pub next_low: u32,
     pub next_high: u32,
+    pub count: u32,
 }
 
 #[cfg(test)]
@@ -960,36 +988,36 @@ pub(super) struct OriginalGrowth;
 impl Kernel for OriginalGrowth {
     type Input = OriginalGrowthInput;
 
-    fn execute(mut input: OriginalGrowthInput) {
-        let source: &[u32] = &input.source;
-        let target: &mut [u32] = &mut input.target;
-        let old_ranges: &[u32] = &input.old_ranges;
-        let new_ranges: &[u32] = &input.new_ranges;
-        let births: &[u32] = &input.births;
-        let next_low = input.next_low;
-        let next_high = input.next_high;
-        let household = ABSOLUTE_POS;
-        if household < births.len() {
-            let start = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
-            let count = old_ranges[household * HouseholdRange::WORDS + HouseholdRange::COUNT];
-            let destination = new_ranges[household * HouseholdRange::WORDS + HouseholdRange::START];
-            for person in 0..count {
-                for word in 0..P::WORDS {
-                    target[(destination + person) as usize * P::WORDS + word] =
-                        source[(start + person) as usize * P::WORDS + word];
+    fn execute(mut input: OriginalGrowthInput, space: &Partitioning) {
+        let source = People::of(&input.source.tile(space));
+        let target = People::of(&input.target.tile_mut(space));
+        let old_ranges = input.old_ranges.tile(space);
+        let new_ranges = input.new_ranges.tile(space);
+        let births = Births::of(&input.births.tile(space));
+        for group in space {
+            for unit in &group {
+                let household = unit.origin(HOUSEHOLD) as u32;
+                if household < input.count {
+                    let old = Row::of(&old_ranges.at(&unit), RANGE_WORD);
+                    let start = old.number(HouseholdRange::START);
+                    let count = old.number(HouseholdRange::COUNT);
+                    let destination =
+                        Row::of(&new_ranges.at(&unit), RANGE_WORD).number(HouseholdRange::START);
+                    for person in 0..count {
+                        let mut record = target.at(destination + person);
+                        record.copy_from(&source.at(start + person));
+                    }
+                    let birth = births.get(household);
+                    if birth > 0 {
+                        let identity = plus(
+                            ticks(input.next_low, input.next_high),
+                            ticks(destination - start, 0),
+                        )
+                        .value;
+                        let mut record = target.at(destination + count);
+                        newborn(&mut record, identity, household, birth);
+                    }
                 }
-            }
-            if births[household] > 0 {
-                let base = (destination + count) as usize * P::WORDS;
-                for word in 0..P::WORDS {
-                    target[base + word] = 0;
-                }
-                let identity =
-                    plus(ticks(next_low, next_high), ticks(destination - start, 0)).value;
-                target[base + P::IDENTITY] = identity.extract(0usize);
-                target[base + P::IDENTITY + 1] = identity.extract(1usize);
-                target[base + P::HOUSEHOLD] = household as u32;
-                target[base + P::SEX_AND_COLD_EXPOSURE] = births[household] - 1;
             }
         }
     }

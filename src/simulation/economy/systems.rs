@@ -1,11 +1,11 @@
 use super::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct EconomyInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub spatial: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub bundles: Box<[u32]>,
@@ -15,72 +15,64 @@ pub(in crate::simulation) struct EconomyInput {
     pub stage: EconomyStage,
 }
 
+#[derive(CubeType)]
+pub(in crate::simulation) struct EconomyTiles {
+    pub state: Words,
+    pub actors: ActorTable,
+    pub config: EconomyConfig,
+    pub spatial: Words,
+    pub proposals: Words,
+    pub bundles: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+    #[cube(comptime)]
+    pub stage: EconomyStage,
+}
+
+#[cube]
+impl EconomyTiles {
+    pub fn of(input: EconomyInput) -> EconomyTiles {
+        EconomyTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            proposals: Words::buffer(&input.proposals),
+            bundles: Words::buffer(&input.bundles),
+            control: input.control,
+            parameters: input.parameters,
+            stage: comptime!(input.stage),
+        }
+    }
+}
+
 pub(in crate::simulation) struct EconomySystem;
 
 #[cube]
 impl Kernel for EconomySystem {
     type Input = EconomyInput;
 
-    fn execute(mut input: EconomyInput) {
-        input.parameters.refresh(&mut input.config);
-        input.dispatch(ABSOLUTE_POS as u32);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(in crate::simulation) struct BlockInput {
-    pub economy: EconomyInput,
-    pub dispatches: Box<[u32]>,
-    pub offset: u32,
-}
-
-pub(in crate::simulation) struct SettleBlocks;
-
-#[cube]
-impl Kernel for SettleBlocks {
-    type Input = BlockInput;
-
-    fn execute(mut input: BlockInput) {
-        input.economy.parameters.refresh(&mut input.economy.config);
-        let groups =
-            input.dispatches[input.offset as usize] * input.dispatches[input.offset as usize + 1];
-        let mut group = CUBE_POS as u32;
-        while group < groups {
-            input.economy.dispatch(group * CUBE_DIM + UNIT_POS);
-            if comptime!(input.economy.stage == EconomyStage::GroupRanges) {
-                sync_cube();
+    fn execute(input: EconomyInput, space: &Partitioning) {
+        let mut economy = EconomyTiles::of(input);
+        economy.parameters.refresh(&mut economy.config);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                economy.dispatch(members.item, &members);
             }
-            group += CUBE_COUNT as u32;
-        }
-    }
-}
-
-pub(in crate::simulation) struct FeedbackBlocks;
-
-#[cube]
-impl Kernel for FeedbackBlocks {
-    type Input = EconomyInput;
-
-    fn execute(mut input: EconomyInput) {
-        input.parameters.refresh(&mut input.config);
-        let count = input.control[orders::FEEDBACK_EVENTS_WORD].load();
-        let mut id = ABSOLUTE_POS as u32;
-        while id < count {
-            input.dispatch(id);
-            id += CUBE_COUNT as u32 * CUBE_DIM;
         }
     }
 }
 
 #[cube]
-impl EconomyInput {
-    fn dispatch(&mut self, id: u32) {
-        let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
+impl EconomyTiles {
+    fn dispatch(&mut self, id: u32, members: &Members) {
+        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &mut view;
         let config = &self.config;
-        let spatial: &mut [u32] = &mut self.spatial;
-        let proposals: &mut [u32] = &mut self.proposals;
-        let bundles: &mut [u32] = &mut self.bundles;
+        let spatial = &mut self.spatial;
+        let proposals = &mut self.proposals;
+        let bundles = &mut self.bundles;
         let control: &[Atomic<u32>] = &self.control;
         let parameters = &self.parameters;
 
@@ -114,7 +106,7 @@ impl EconomyInput {
                                     comptime!(pricing::SearchLanes::Plane),
                                 );
                         if UNIT_POS_PLANE == 0 {
-                            proposals[quote as usize] = price;
+                            proposals.set(quote, price);
                         }
                     }
                 }
@@ -124,16 +116,18 @@ impl EconomyInput {
                     let input = id % comptime!(pricing::REPLACEMENT_QUOTES as u32);
                     if buyer < config.actors {
                         if comptime!(self.stage == EconomyStage::InputQuotes) {
-                            proposals[id as usize] =
+                            proposals.set(
+                                id,
                                 pricing::ReplacementMarket::new(&*spatial, control, parameters.day)
                                     .replacement(
                                         &*economy,
                                         buyer,
                                         input,
                                         comptime!(pricing::SearchLanes::Single),
-                                    );
+                                    ),
+                            );
                         } else {
-                            let quote = proposals[id as usize];
+                            let quote = proposals.get(id);
                             if quote > 0 {
                                 economy.ledger.set_number_at(
                                     pricing::replacement_field(input),
@@ -163,19 +157,20 @@ impl EconomyInput {
                                 employment::LaborRound::Retained,
                             _ => employment::LaborRound::Vacancies,
                         }),
+                        members,
                     );
-                    orders::compact_proposal(peer, bundles, parameters, id);
+                    orders::compact_proposal(peer, bundles, parameters, id, members);
                 }
                 EconomyStage::GroupCompactFill => {
                     if control[FAULT_WORD].load() == 0 {
-                        orders::compact_fill(proposals, bundles, control, parameters, id);
+                        orders::compact_fill(proposals, bundles, control, parameters, id, members);
                     }
                 }
                 EconomyStage::GroupRadixLocal => {
-                    orders::radix_local(bundles, control, parameters, id)
+                    orders::radix_local(bundles, control, parameters, id, members)
                 }
                 EconomyStage::GroupRadixScatter => {
-                    orders::radix_scatter(bundles, control, parameters, id)
+                    orders::radix_scatter(bundles, control, parameters, id, members)
                 }
                 EconomyStage::SupplierRanges => {
                     orders::OrderRanges::new(bundles, control, parameters)
@@ -184,7 +179,7 @@ impl EconomyInput {
                 EconomyStage::GroupRanges => {
                     if control[FAULT_WORD].load() == 0 {
                         orders::OrderRanges::new(bundles, control, parameters)
-                            .record_order(config, id);
+                            .record_order(config, id, members);
                     }
                 }
                 EconomyStage::ClearFeedback => {
@@ -199,16 +194,16 @@ impl EconomyInput {
                     feedback::apply_feedback(&mut economy.ledger, control, id)
                 }
                 EconomyStage::IndexCount => {
-                    indexing::index_count(&*economy, spatial, bundles, parameters, id)
+                    indexing::index_count(&*economy, spatial, bundles, parameters, id, members)
                 }
                 EconomyStage::IndexOffsets => {
-                    indexing::index_offsets(config, spatial, bundles, parameters, id)
+                    indexing::index_offsets(config, spatial, bundles, parameters, id, members)
                 }
                 EconomyStage::IndexFill => {
-                    indexing::index_fill(config, spatial, bundles, parameters, id)
+                    indexing::index_fill(config, spatial, bundles, parameters, id, members)
                 }
                 EconomyStage::IndexPrices => {
-                    indexing::index_prices(&*economy, spatial, parameters.traded_good())
+                    indexing::index_prices(&*economy, spatial, parameters.traded_good(), members)
                 }
                 EconomyStage::FirmRent => rent::collect(economy, control, id, rent::Tenants::Firms),
                 EconomyStage::HouseholdRent => {
@@ -230,20 +225,27 @@ impl EconomyInput {
                         parameters,
                         id,
                         comptime!(employment::LaborRound::FromClock),
+                        members,
                     );
                 }
                 EconomyStage::MarketActivity => {
-                    market.record_activity(&*proposals, config.actors, id)
+                    market.record_activity(&*proposals, config.actors, id, members)
                 }
-                EconomyStage::Construct => construct(
-                    economy,
-                    proposals,
-                    bundles,
-                    control,
-                    parameters,
-                    id,
-                    comptime!(EventStorage::Buffer),
-                ),
+                EconomyStage::Construct => {
+                    let mut event = LocalWords::new(EVENT_WORDS);
+                    construct(
+                        economy,
+                        proposals,
+                        &mut event,
+                        control,
+                        parameters,
+                        id,
+                        comptime!(EventStorage::Buffer),
+                    );
+                    if id < parameters.count {
+                        events::store_event(&event, bundles, id);
+                    }
+                }
                 EconomyStage::GroupInitialize
                 | EconomyStage::GroupSort
                 | EconomyStage::GroupMerge
@@ -252,7 +254,7 @@ impl EconomyInput {
                 | EconomyStage::GroupRemainder => {
                     let mut orders =
                         groups::GroupedOrders::new(proposals, bundles, control, parameters);
-                    orders.dispatch(economy, comptime!(self.stage), id);
+                    orders.dispatch(economy, comptime!(self.stage), id, members);
                 }
                 EconomyStage::GroupPrepare => actor_settlement(
                     economy,
@@ -269,9 +271,7 @@ impl EconomyInput {
                     {
                         let count = self.parameters.count;
                         let peer = WordWindow::at(&*bundles, parameters.sort_source).get(id);
-                        if id
-                            >= bundles
-                                [scratch_slot(ScratchRegion::FILL_CURSORS, count, peer) as usize]
+                        if id >= bundles.get(scratch_slot(ScratchRegion::FILL_CURSORS, count, peer))
                         {
                             let actor =
                                 WordWindow::at(&*bundles, parameters.sort_source).get(count + id);
@@ -288,9 +288,12 @@ impl EconomyInput {
                                 bundles,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
-                            proposals[(actor + parameters.offset) as usize
-                                * ProposalLayout::WORDS
-                                + ProposalLayout::QUANTITY_HIGH] = 0;
+                            proposals.set(
+                                (actor + parameters.offset)
+                                    * comptime!(ProposalLayout::WORDS as u32)
+                                    + comptime!(ProposalLayout::QUANTITY_HIGH as u32),
+                                0,
+                            );
                         }
                     }
                     actor_settlement(

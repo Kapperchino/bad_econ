@@ -14,7 +14,7 @@ use cubecl::prelude::*;
 impl<'a> ResearchView<'a> {
     pub fn summarize(&mut self, id: usize) {
         let metrics = comptime!(SummaryLayout::WORDS / TICK_WORDS);
-        let shards = self.output.len() / SummaryLayout::WORDS;
+        let shards = self.shards as usize;
         let shard = id / metrics;
         let metric = id % metrics;
         if shard < shards {
@@ -93,7 +93,8 @@ impl<'a> ResearchView<'a> {
                     .record(self.control);
                 }
             }
-            store(&mut self.output, id as u32, total);
+            self.output
+                .set_amount(id as u32 * comptime!(TICK_WORDS as u32), total);
         }
     }
 

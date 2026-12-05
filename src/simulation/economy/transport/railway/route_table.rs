@@ -1,8 +1,8 @@
 use super::*;
 
 #[cube]
-fn row_cell(row: u32, node: u32) -> usize {
-    (row + node * RouteCell::WORDS as u32) as usize
+fn row_cell(row: u32, node: u32) -> u32 {
+    row + node * RouteCell::WORDS as u32
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -22,10 +22,10 @@ impl RouteCandidate {
         }
     }
 
-    fn consider(&mut self, routes: &[u32], cell: usize, node: u32) {
-        let foreign = routes[cell + RouteCell::FOREIGN];
-        let distance = routes[cell + RouteCell::DISTANCE];
-        let improve = routes[cell + RouteCell::SETTLED] == 0
+    fn consider(&mut self, routes: &Words, cell: u32, node: u32) {
+        let foreign = routes.get(cell + RouteCell::FOREIGN as u32);
+        let distance = routes.get(cell + RouteCell::DISTANCE as u32);
+        let improve = routes.get(cell + RouteCell::SETTLED as u32) == 0
             && (foreign < self.foreign || foreign == self.foreign && distance < self.distance);
         self.node = select(improve, node, self.node);
         self.distance = select(improve, distance, self.distance);
@@ -50,69 +50,84 @@ impl RouteCandidate {
 
 #[cube]
 impl RailNetwork {
-    pub(super) fn mark_dirty_carriers(&mut self, levels: &LedgerColumn<'_>) {
+    pub(super) fn mark_dirty_carriers(&mut self, levels: &LedgerColumn, members: &Members) {
         let companies = self.company_count;
         let cache = RouteCacheWords::new(companies);
-        let carrier = CUBE_POS as u32;
-        let mut affected = Code::<RouteCacheState>::load(self.companies[cache.routes()])
+        let carrier = members.group;
+        let mut affected = Code::<RouteCacheState>::load(self.companies.get(cache.routes()))
             .is(RouteCacheState::Unknown);
-        let mut owner = UNIT_POS;
+        let mut owner = members.unit;
         while owner < companies && !affected {
             let firm = self.company(owner, CompanyRecord::FIRM);
             let operating = levels.number(firm);
-            let cached = self.companies[cache.operating(owner)];
+            let cached = self.companies.get(cache.operating(owner));
             affected = cached != operating && self.shares_track(carrier, owner);
-            owner += CUBE_DIM;
+            owner += members.width;
         }
-        let changed =
-            parallel::reduce::<u32>(u32::cast_from(affected), comptime!(Reduction::Maximum));
-        if UNIT_POS == 0 && carrier < companies {
-            self.companies[cache.carrier(carrier)] = select(
-                changed > 0,
-                code_word::<RouteCacheState>(RouteCacheState::Dirty),
-                code_word::<RouteCacheState>(RouteCacheState::Clean),
+        let changed = parallel::reduce::<u32>(
+            u32::cast_from(affected),
+            comptime!(Reduction::Maximum),
+            members,
+        );
+        if members.unit == 0 && carrier < companies {
+            self.companies.set(
+                cache.carrier(carrier),
+                select(
+                    changed > 0,
+                    code_word::<RouteCacheState>(RouteCacheState::Dirty),
+                    code_word::<RouteCacheState>(RouteCacheState::Clean),
+                ),
             );
         }
     }
 
-    pub(super) fn prepare_routes(&mut self, levels: &LedgerColumn<'_>) {
+    pub(super) fn prepare_routes(&mut self, levels: &LedgerColumn, members: &Members) {
         let companies = self.company_count;
         let cache = RouteCacheWords::new(companies);
         let mut changed = 0u32;
-        let mut owner = UNIT_POS;
+        let mut owner = members.unit;
         while owner < companies {
             let firm = self.company(owner, CompanyRecord::FIRM);
-            self.companies[cache.operating(owner)] = levels.number(firm);
+            self.companies
+                .set(cache.operating(owner), levels.number(firm));
             changed |= u32::cast_from(
-                Code::<RouteCacheState>::load(self.companies[cache.carrier(owner)])
+                Code::<RouteCacheState>::load(self.companies.get(cache.carrier(owner)))
                     .is(RouteCacheState::Dirty),
             );
-            owner += CUBE_DIM;
+            owner += members.width;
         }
-        let any = parallel::reduce::<u32>(changed, comptime!(Reduction::Maximum));
-        if UNIT_POS == 0 {
-            self.companies[cache.routes()] = select(
-                any > 0,
-                code_word::<RouteCacheState>(RouteCacheState::Dirty),
-                code_word::<RouteCacheState>(RouteCacheState::Clean),
+        let any = parallel::reduce::<u32>(changed, comptime!(Reduction::Maximum), members);
+        if members.unit == 0 {
+            self.companies.set(
+                cache.routes(),
+                select(
+                    any > 0,
+                    code_word::<RouteCacheState>(RouteCacheState::Dirty),
+                    code_word::<RouteCacheState>(RouteCacheState::Clean),
+                ),
             );
             if any > 0 {
-                self.companies[cache.quotes()] =
-                    code_word::<RouteCacheState>(RouteCacheState::Dirty);
+                self.companies.set(
+                    cache.quotes(),
+                    code_word::<RouteCacheState>(RouteCacheState::Dirty),
+                );
             }
         }
     }
 
-    pub(super) fn complete_quotes(&mut self) {
-        if ABSOLUTE_POS == 0 {
+    pub(super) fn complete_quotes(&mut self, members: &Members) {
+        if members.item == 0 {
             let cache = RouteCacheWords::new(self.company_count);
-            self.companies[cache.quotes()] = code_word::<RouteCacheState>(RouteCacheState::Clean);
+            self.companies.set(
+                cache.quotes(),
+                code_word::<RouteCacheState>(RouteCacheState::Clean),
+            );
         }
     }
 
     pub(super) fn quotes_stale(&self) -> bool {
         let cache = RouteCacheWords::new(self.company_count);
-        self.companies[cache.quotes()] != code_word::<RouteCacheState>(RouteCacheState::Clean)
+        self.companies.get(cache.quotes()) != code_word::<RouteCacheState>(RouteCacheState::Clean)
     }
 
     fn route_pair(&self, invocation: u32) -> u32 {
@@ -131,27 +146,34 @@ impl RailNetwork {
     fn carrier_dirty(&self, carrier: u32) -> bool {
         let cache = RouteCacheWords::new(self.company_count);
         let cached_carrier = min(carrier, self.company_count - 1);
-        Code::<RouteCacheState>::load(self.companies[cache.carrier(cached_carrier)])
+        Code::<RouteCacheState>::load(self.companies.get(cache.carrier(cached_carrier)))
             .is(RouteCacheState::Dirty)
     }
 
     fn reset_route(&mut self, row: u32, node: u32, origin: u32) {
         let cell = row_cell(row, node);
-        self.routes[cell + RouteCell::DISTANCE] = select(node == origin, 0, UNREACHABLE);
-        self.routes[cell + RouteCell::EDGE] = u32::MAX;
-        self.routes[cell + RouteCell::CARRIER] = ROAD;
-        self.routes[cell + RouteCell::FEE] = 0;
-        self.routes[cell + RouteCell::VISITS] = 0;
-        self.routes[cell + RouteCell::FOREIGN] = select(node == origin, 0, UNREACHABLE);
+        self.routes.set(
+            cell + RouteCell::DISTANCE as u32,
+            select(node == origin, 0, UNREACHABLE),
+        );
+        self.routes.set(cell + RouteCell::EDGE as u32, u32::MAX);
+        self.routes.set(cell + RouteCell::CARRIER as u32, ROAD);
+        self.routes.set(cell + RouteCell::FEE as u32, 0);
+        self.routes.set(cell + RouteCell::VISITS as u32, 0);
+        self.routes.set(
+            cell + RouteCell::FOREIGN as u32,
+            select(node == origin, 0, UNREACHABLE),
+        );
     }
 
     fn settle_route(&mut self, row: u32, node: u32) {
-        self.routes[row_cell(row, node) + RouteCell::SETTLED] = 1;
+        self.routes
+            .set(row_cell(row, node) + RouteCell::SETTLED as u32, 1);
     }
 
     fn relax_route(
         &mut self,
-        levels: &LedgerColumn<'_>,
+        levels: &LedgerColumn,
         row: u32,
         carrier: u32,
         origin: u32,
@@ -174,20 +196,23 @@ impl RailNetwork {
         let foreign =
             nearest.foreign + select(foreign_owner, self.segment(edge, SegmentRecord::LENGTH), 0);
         let improve = connected
-            && (foreign < self.routes[destination + RouteCell::FOREIGN]
-                || foreign == self.routes[destination + RouteCell::FOREIGN]
-                    && distance < self.routes[destination + RouteCell::DISTANCE]);
+            && (foreign < self.routes.get(destination + RouteCell::FOREIGN as u32)
+                || foreign == self.routes.get(destination + RouteCell::FOREIGN as u32)
+                    && distance < self.routes.get(destination + RouteCell::DISTANCE as u32));
         if improve {
-            self.routes[destination + RouteCell::DISTANCE] = distance;
-            self.routes[destination + RouteCell::EDGE] = edge;
-            self.routes[destination + RouteCell::CARRIER] = carrier;
-            self.routes[destination + RouteCell::FOREIGN] = foreign;
+            self.routes
+                .set(destination + RouteCell::DISTANCE as u32, distance);
+            self.routes.set(destination + RouteCell::EDGE as u32, edge);
+            self.routes
+                .set(destination + RouteCell::CARRIER as u32, carrier);
+            self.routes
+                .set(destination + RouteCell::FOREIGN as u32, foreign);
         }
     }
 
     fn finish_route(&mut self, row: u32, node: u32, origin: u32, carrier: u32) {
         let cell = row_cell(row, node);
-        if self.routes[cell + RouteCell::CARRIER] < self.company_count {
+        if self.routes.get(cell + RouteCell::CARRIER as u32) < self.company_count {
             let traversal = FreightRoute {
                 days: 0,
                 fee: 0,
@@ -197,14 +222,16 @@ impl RailNetwork {
                 foreign_distance: 0,
             }
             .traverse(&*self);
-            self.routes[cell + RouteCell::FEE] = traversal.fee;
-            self.routes[cell + RouteCell::VISITS] =
-                max(min(traversal.visits, max(traversal.segments, 1)), 1);
+            self.routes.set(cell + RouteCell::FEE as u32, traversal.fee);
+            self.routes.set(
+                cell + RouteCell::VISITS as u32,
+                max(min(traversal.visits, max(traversal.segments, 1)), 1),
+            );
         }
     }
 
-    pub(super) fn rebuild_routes(&mut self, levels: &LedgerColumn<'_>) {
-        let invocation = ABSOLUTE_POS as u32;
+    pub(super) fn rebuild_routes(&mut self, levels: &LedgerColumn, members: &Members) {
+        let invocation = members.item;
         let nodes = self.nodes;
         let pair = self.route_pair(invocation);
         let carrier = pair / max(nodes, 1);
@@ -240,8 +267,8 @@ impl RailNetwork {
         }
     }
 
-    pub(super) fn rebuild_routes_plane(&mut self, levels: &LedgerColumn<'_>) {
-        let invocation = ABSOLUTE_POS as u32 / comptime!(ROUTE_PLANE);
+    pub(super) fn rebuild_routes_plane(&mut self, levels: &LedgerColumn, members: &Members) {
+        let invocation = members.item / comptime!(ROUTE_PLANE);
         let lane = UNIT_POS_PLANE;
         let nodes = self.nodes;
         let pair = self.route_pair(invocation);

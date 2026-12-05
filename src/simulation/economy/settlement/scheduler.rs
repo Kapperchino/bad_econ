@@ -1,4 +1,7 @@
 use crate::ledger::{EMPTY, LEG_WORDS, LegLayout, MAX_LEGS};
+use crate::simulation::storage::tiles::Words;
+use crate::simulation::storage::tiles::{WordStore, WordStoreExpand};
+use crate::simulation::system::Members;
 use crate::simulation::{
     economy::parameters::SchedulerParameters,
     parallel::{
@@ -13,7 +16,7 @@ use crate::simulation::{
         layout::*,
         words::*,
     },
-    system::Kernel,
+    system::{Kernel, Partitioning},
 };
 use cubecl::prelude::*;
 
@@ -40,22 +43,56 @@ pub(in crate::simulation) struct ScheduleInput {
     pub stage: SchedulerStage,
 }
 
+#[derive(CubeType)]
+pub(in crate::simulation) struct ScheduleTiles {
+    pub balances: Words,
+    pub events: Words,
+    pub scratch: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub links: Box<[Atomic<u32>]>,
+    pub params: SchedulerParameters,
+    #[cube(comptime)]
+    pub stage: SchedulerStage,
+}
+
+#[cube]
+impl ScheduleTiles {
+    pub(in crate::simulation) fn of(input: ScheduleInput) -> ScheduleTiles {
+        ScheduleTiles {
+            balances: Words::buffer(&input.balances),
+            events: Words::buffer(&input.events),
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            links: input.links,
+            params: input.params,
+            stage: comptime!(input.stage),
+        }
+    }
+}
+
 pub(in crate::simulation) struct EventScheduling;
 
 #[cube]
 impl Kernel for EventScheduling {
     type Input = ScheduleInput;
 
-    fn execute(mut input: ScheduleInput) {
-        schedule(
-            &mut input.balances,
-            &input.events,
-            &mut input.scratch,
-            &input.control,
-            &input.links,
-            input.params,
-            comptime!(input.stage),
-        );
+    fn execute(input: ScheduleInput, space: &Partitioning) {
+        let mut input = ScheduleTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                schedule(
+                    &mut input.balances,
+                    &input.events,
+                    &mut input.scratch,
+                    &input.control,
+                    &input.links,
+                    &input.params,
+                    comptime!(input.stage),
+                    &members,
+                );
+            }
+        }
     }
 }
 
@@ -66,12 +103,12 @@ struct LegScratch {
 
 #[cube]
 impl LegScratch {
-    fn merged(&self, source: u32, position: u32) -> usize {
-        (self.total - source + position) as usize
+    fn merged(&self, source: u32, position: u32) -> u32 {
+        self.total - source + position
     }
 
-    fn predecessor(&self, leg: u32) -> usize {
-        (self.total * ScratchLayout::PREDECESSORS as u32 + leg) as usize
+    fn predecessor(&self, leg: u32) -> u32 {
+        self.total * ScratchLayout::PREDECESSORS as u32 + leg
     }
 
     fn status(&self, event: u32) -> u32 {
@@ -80,8 +117,8 @@ impl LegScratch {
 }
 
 #[cube]
-fn sorted_leg(source: u32, position: u32) -> usize {
-    (source + position) as usize
+fn sorted_leg(source: u32, position: u32) -> u32 {
+    source + position
 }
 
 #[cube]
@@ -95,11 +132,11 @@ fn leg_word(id: u32, slot: u32) -> u32 {
 }
 
 #[cube]
-fn coordinate(events: &[u32], incidence: u32) -> u32 {
-    events[incidence as usize * LEG_WORDS + LegLayout::COORDINATE]
+fn coordinate(events: &Words, incidence: u32) -> u32 {
+    events.get(incidence * comptime!(LEG_WORDS as u32) + comptime!(LegLayout::COORDINATE as u32))
 }
 #[cube]
-fn before(events: &[u32], a: u32, b: u32) -> bool {
+fn before(events: &Words, a: u32, b: u32) -> bool {
     let ca = coordinate(events, a);
     let cb = coordinate(events, b);
     ca < cb || (ca == cb && a < b)
@@ -107,8 +144,8 @@ fn before(events: &[u32], a: u32, b: u32) -> bool {
 
 #[derive(CubeType)]
 struct EventOrder<'a> {
-    events: &'a [u32],
-    order: &'a [u32],
+    events: &'a Words,
+    order: &'a Words,
     source: u32,
     item: u32,
 }
@@ -118,7 +155,7 @@ impl<'a> SortedProbe for EventOrder<'a> {
     fn precedes(&self, index: u32) -> bool {
         before(
             self.events,
-            self.order[sorted_leg(self.source, index)],
+            self.order.get(sorted_leg(self.source, index)),
             self.item,
         )
     }
@@ -126,8 +163,8 @@ impl<'a> SortedProbe for EventOrder<'a> {
 
 #[cube]
 fn merged_rank<'a>(
-    events: &'a [u32],
-    order: &'a [u32],
+    events: &'a Words,
+    order: &'a Words,
     source: u32,
     item: u32,
     run: &MergeRun,
@@ -147,27 +184,31 @@ fn merged_rank<'a>(
 )]
 #[cube]
 pub fn schedule(
-    balances: &mut [u32],
-    events: &[u32],
-    scratch: &mut [u32],
+    balances: &mut Words,
+    events: &Words,
+    scratch: &mut Words,
     control: &[Atomic<u32>],
     links: &[Atomic<u32>],
-    params: SchedulerParameters,
+    params: &SchedulerParameters,
     #[comptime] stage: SchedulerStage,
+    members: &Members,
 ) {
-    let id = ABSOLUTE_POS as u32;
+    let id = members.item;
     let count = params.count;
     let total = count * MAX_LEGS as u32;
     let legs = LegScratch { total };
     match stage {
         SchedulerStage::Initialize => {
             if id < total {
-                scratch[id as usize] = id;
-                scratch[legs.predecessor(id)] = NO_PREDECESSOR;
+                scratch.set(id, id);
+                scratch.set(legs.predecessor(id), NO_PREDECESSOR);
             }
             if id < count {
                 let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
-                if events[id as usize * EVENT_WORDS + LegLayout::COORDINATE] != EMPTY {
+                if events.get(
+                    id * comptime!(EVENT_WORDS as u32) + comptime!(LegLayout::COORDINATE as u32),
+                ) != EMPTY
+                {
                     status.set(comptime!(EventStatus::Pending));
                 }
                 status.store(scratch, legs.status(id));
@@ -183,19 +224,19 @@ pub fn schedule(
             if id < total {
                 let source = params.source;
                 let run = MergeRun::new(id, params.width, total);
-                let item = scratch[sorted_leg(source, id)];
+                let item = scratch.get(sorted_leg(source, id));
                 let low = merged_rank(events, &*scratch, source, item, &run);
-                scratch[legs.merged(source, run.target(low))] = item;
+                scratch.set(legs.merged(source, run.target(low)), item);
             }
         }
         SchedulerStage::Dependencies => {
             if id > 0 && id < total {
-                let previous = scratch[sorted_leg(params.source, id - 1)];
-                let current = scratch[sorted_leg(params.source, id)];
+                let previous = scratch.get(sorted_leg(params.source, id - 1));
+                let current = scratch.get(sorted_leg(params.source, id));
                 if coordinate(events, current) != EMPTY
                     && coordinate(events, previous) == coordinate(events, current)
                 {
-                    scratch[legs.predecessor(current)] = previous / MAX_LEGS as u32;
+                    scratch.set(legs.predecessor(current), previous / MAX_LEGS as u32);
                     let prior = previous / MAX_LEGS as u32;
                     let event = current / MAX_LEGS as u32;
                     links[link(LinkLayout::FIRST_PREDECESSOR, count, event)].fetch_min(prior);
@@ -225,7 +266,8 @@ pub fn schedule(
                     let mut event = id;
                     let mut depth = 0u32;
                     while event != NO_SUCCESSOR {
-                        post(balances, events, control, event).store(scratch, legs.status(event));
+                        post::<Words>(balances, events, control, event)
+                            .store(scratch, legs.status(event));
                         event = links[link(LinkLayout::SUCCESSOR, count, event)].load();
                         depth += 1;
                     }
@@ -246,14 +288,15 @@ pub fn schedule(
                 if status.contains(comptime!(EventStatus::Pending)) {
                     let mut ready = true;
                     for slot in 0..MAX_LEGS as u32 {
-                        let predecessor = scratch[legs.predecessor(id * MAX_LEGS as u32 + slot)];
+                        let predecessor =
+                            scratch.get(legs.predecessor(id * MAX_LEGS as u32 + slot));
                         if predecessor != NO_PREDECESSOR {
                             let prior = KernelEventStatus::load(scratch, old + predecessor);
                             ready = ready && !prior.contains(comptime!(EventStatus::Pending));
                         }
                     }
                     if ready {
-                        status.replace(post(balances, events, control, id));
+                        status.replace(post::<Words>(balances, events, control, id));
                     }
                 }
                 status.store(scratch, next + id);
@@ -266,24 +309,24 @@ pub fn schedule(
 }
 
 #[cube]
-pub(in crate::simulation) fn post(
-    balances: &mut [u32],
-    events: &[u32],
+pub(in crate::simulation) fn post<S: WordStore>(
+    balances: &mut Words,
+    events: &S,
     control: &[Atomic<u32>],
     id: u32,
 ) -> KernelEventStatus {
     control[COMPLETED_WORD].fetch_add(1);
-    apply(balances, events, control, id)
+    apply::<S>(balances, events, control, id)
 }
 
 #[cube]
-pub(in crate::simulation) fn apply(
-    balances: &mut [u32],
-    events: &[u32],
+pub(in crate::simulation) fn apply<S: WordStore>(
+    balances: &mut Words,
+    events: &S,
     control: &[Atomic<u32>],
     id: u32,
 ) -> KernelEventStatus {
-    settle(balances, events, control, id, 0, 1, comptime!(Posting::All))
+    settle::<S>(balances, events, control, id, 0, 1, comptime!(Posting::All))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,9 +338,9 @@ pub(in crate::simulation) enum Posting {
 }
 
 #[cube]
-pub(in crate::simulation) fn settle(
-    balances: &mut [u32],
-    events: &[u32],
+pub(in crate::simulation) fn settle<S: WordStore>(
+    balances: &mut Words,
+    events: &S,
     control: &[Atomic<u32>],
     id: u32,
     actor: u32,
@@ -309,28 +352,29 @@ pub(in crate::simulation) fn settle(
     let mut after = Array::<u32>::new(MAX_LEGS * TICK_WORDS);
     for slot in 0..MAX_LEGS as u32 {
         let base = leg_word(id, slot);
-        let cell = events[base as usize + LegLayout::COORDINATE];
+        let cell = events.word(base + comptime!(LegLayout::COORDINATE as u32));
         let relevant = comptime!(posting == Posting::All || posting == Posting::CheckAll)
             || cell % actors == actor;
         if cell != EMPTY && relevant {
             if cell < balances.len() as u32 / TICK_WORDS as u32 {
                 let balance = load(balances, cell);
                 let debit = ticks(
-                    events[base as usize + LegLayout::DEBIT_LOW],
-                    events[base as usize + LegLayout::DEBIT_HIGH],
+                    events.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),
+                    events.word(base + comptime!(LegLayout::DEBIT_HIGH as u32)),
                 );
                 let credit = ticks(
-                    events[base as usize + LegLayout::CREDIT_LOW],
-                    events[base as usize + LegLayout::CREDIT_HIGH],
+                    events.word(base + comptime!(LegLayout::CREDIT_LOW as u32)),
+                    events.word(base + comptime!(LegLayout::CREDIT_HIGH as u32)),
                 );
                 let guard = ticks(
-                    events[base as usize + LegLayout::GUARD_LOW],
-                    events[base as usize + LegLayout::GUARD_HIGH],
+                    events.word(base + comptime!(LegLayout::GUARD_LOW as u32)),
+                    events.word(base + comptime!(LegLayout::GUARD_HIGH as u32)),
                 );
                 let funded = !lt(balance, debit);
                 valid = valid && funded;
-                let authorization =
-                    KernelAuthorization::load(events[base as usize + LegLayout::AUTHORIZATION]);
+                let authorization = KernelAuthorization::load(
+                    events.word(base + comptime!(LegLayout::AUTHORIZATION as u32)),
+                );
                 valid = valid && authorization.permits(balance, guard);
                 if funded {
                     let proposed = plus(minus(balance, debit), credit);
@@ -349,7 +393,7 @@ pub(in crate::simulation) fn settle(
         && status.contains(comptime!(EventStatus::Accepted))
     {
         for slot in 0..MAX_LEGS as u32 {
-            let cell = events[leg_word(id, slot) as usize + LegLayout::COORDINATE];
+            let cell = events.word(leg_word(id, slot) + comptime!(LegLayout::COORDINATE as u32));
             let relevant = comptime!(posting == Posting::All || posting == Posting::CheckAll)
                 || cell % actors == actor;
             if cell != EMPTY && relevant {

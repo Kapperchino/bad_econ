@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Position, Scenario};
+use crate::simulation::system::Partitioning;
 use crate::simulation::{
     economy::configuration::Configuration, encode, gpu::control::ControlBuffer,
     parallel::bits::pack_pair, storage::flags::ControlLayout,
@@ -18,6 +19,19 @@ struct ConsolidationInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     spatial: Box<[u32]>,
+    config: EconomySettings,
+    control: Box<[Atomic<u32>]>,
+    farm: u32,
+    required: u32,
+    #[cube(comptime)]
+    selection: Selection,
+}
+
+#[derive(CubeType)]
+struct ConsolidationTiles {
+    state: Words,
+    actors: ActorTable,
+    spatial: Words,
     config: EconomyConfig,
     control: Box<[Atomic<u32>]>,
     farm: u32,
@@ -26,25 +40,52 @@ struct ConsolidationInput {
     selection: Selection,
 }
 
+#[cube]
+impl ConsolidationTiles {
+    fn of(input: ConsolidationInput) -> ConsolidationTiles {
+        ConsolidationTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            spatial: Words::buffer(&input.spatial),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            farm: input.farm,
+            required: input.required,
+            selection: comptime!(input.selection),
+        }
+    }
+}
+
 struct ConsolidationCheck;
 
 #[cube]
 impl Kernel for ConsolidationCheck {
     type Input = ConsolidationInput;
 
-    fn execute(mut input: ConsolidationInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        match comptime!(input.selection) {
-            Selection::Serial => {
-                consolidate_serial(&mut economy, &input.control, input.farm, input.required)
+    fn execute(input: ConsolidationInput, space: &Partitioning) {
+        let input = ConsolidationTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                match comptime!(input.selection) {
+                    Selection::Serial => consolidate_serial(
+                        &mut economy,
+                        &input.control,
+                        input.farm,
+                        input.required,
+                        &members,
+                    ),
+                    Selection::Bulk => consolidate_farm(
+                        &mut economy,
+                        &input.spatial,
+                        &input.control,
+                        input.farm,
+                        input.required,
+                        &members,
+                    ),
+                }
             }
-            Selection::Bulk => consolidate_farm(
-                &mut economy,
-                &input.spatial,
-                &input.control,
-                input.farm,
-                input.required,
-            ),
         }
     }
 }
@@ -95,10 +136,10 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
             let state = device.tensor(bytemuck::cast_slice(&encode(&initial.values)));
             let control = ControlBuffer::new(&device);
             for &farm in &farms {
-                ConsolidationCheck::launch(
+                ConsolidationCheck::launch_tiled(
                     &device,
-                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                    ConsolidationInputLaunch {
+                    Tiling::whole(ITEMS, workgroup as usize, workgroup),
+                    |_| ConsolidationInputLaunch {
                         state: state.buffer_arg(),
                         actors: actors.buffer_arg(),
                         spatial: spatial.buffer_arg(),
@@ -123,15 +164,16 @@ fn consolidate_serial(
     control: &[Atomic<u32>],
     farm: u32,
     required: u32,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
     let mut remaining = required;
     while remaining > 0 {
-        let selected = nearest_farmer(&*economy, farm);
+        let selected = nearest_farmer(&*economy, farm, members);
         if selected < config.actors {
             let plots = economy.ledger.value(Field::LandPlots, selected);
             sync_storage();
-            if UNIT_POS == 0 {
+            if members.unit == 0 {
                 economy
                     .ledger
                     .increase(control, Field::OccupiedPlots, farm, plots);
@@ -151,10 +193,10 @@ fn consolidate_serial(
 }
 
 #[cube]
-fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
+fn nearest_farmer(economy: &EconomyView<'_>, farm: u32, members: &Members) -> u32 {
     let config = economy.ledger.config;
     let mut nearest = u64::new(comptime!(u64::MAX as i64));
-    let mut household = UNIT_POS;
+    let mut household = members.unit;
     while household < config.actors {
         let plots = economy.ledger.number(Field::LandPlots, household);
         let trip = economy.actors.distance(farm, household);
@@ -163,17 +205,17 @@ fn nearest_farmer(economy: &EconomyView<'_>, farm: u32) -> u32 {
             && trip <= config.search_radius;
         let rank = pack_pair(trip, household);
         nearest = min(nearest, select(eligible, rank, u64::MAX));
-        household += CUBE_DIM;
+        household += members.width;
     }
     let mut ranks = Shared::<[u64]>::new_slice(256usize);
-    ranks[UNIT_POS as usize] = nearest;
+    ranks[members.unit as usize] = nearest;
     sync_cube();
-    let mut stride = CUBE_DIM / 2;
+    let mut stride = members.width / 2;
     while stride > 0 {
-        if UNIT_POS < stride {
-            ranks[UNIT_POS as usize] = min(
-                ranks[UNIT_POS as usize],
-                ranks[(UNIT_POS + stride) as usize],
+        if members.unit < stride {
+            ranks[members.unit as usize] = min(
+                ranks[members.unit as usize],
+                ranks[(members.unit + stride) as usize],
             );
         }
         sync_cube();

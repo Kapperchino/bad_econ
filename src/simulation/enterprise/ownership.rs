@@ -1,24 +1,28 @@
-use super::firm_reserve;
+use super::{ITEM, RECORD_WORD, StateWords, firm_reserve, word_count};
 #[cfg(test)]
 use crate::domain::Good;
 use crate::domain::{Field, State, enterprise::EstateStatus};
+use crate::ledger::TickLayout;
 use crate::simulation::DeviceEconomy;
-use crate::simulation::economy::configuration::EconomyConfig;
+use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
 #[cfg(test)]
 use crate::simulation::gpu::control::ControlBuffer;
 use crate::simulation::{
     Device,
     storage::{
-        codes::{code_word, field_word},
+        codes::{KernelActorKind, code_word},
+        layout::ActorLayout,
+        rows::word_layout,
         segments::{Member, Segmented},
-        state::{ActorTable, ReadLedger, ReadLedgerExpand, TickLedger},
+        tiles::{Row, RowMut, Words},
         words::*,
     },
-    system::{AsBufferArg, Kernel, System},
+    system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::TileTensor;
 use std::collections::HashMap;
 
 enum IdentityIndex<'a> {
@@ -78,12 +82,18 @@ fn share_index(accounts: &[ShareAccount], actors: usize) -> Result<Segmented<u32
     })?)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct DistributionShare {
-    firm: u32,
-    units: u32,
-}
+word_layout!(
+    struct DistributionShare {
+        firm: u32 => FIRM,
+        units: u32 => UNITS,
+    }
+);
+
+word_layout!(
+    struct PaymentRecord {
+        amount: TickLayout => AMOUNT,
+    }
+);
 
 pub(in crate::simulation) struct OwnershipRuntime {
     shares: CubeTensor,
@@ -127,7 +137,7 @@ impl OwnershipRuntime {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            payments: device.empty(shares.len().max(1) * 2),
+            payments: device.empty(shares.len().max(1) * PaymentRecord::WORDS),
             shares: device.tensor(bytemuck::cast_slice(&shares)),
             beneficiaries: device.tensor(
                 &accounts
@@ -149,23 +159,36 @@ impl OwnershipRuntime {
         }: DeviceEconomy<'_>,
         control: &CubeTensor,
     ) {
-        OwnershipPayments::launch_elements(
+        let shares = word_count(&self.shares) / DistributionShare::WORDS;
+        OwnershipPayments::launch_tiled(
             device,
-            self.shares.meta.num_elements() / 2,
-            PaymentInputLaunch {
+            Tiling::over(ITEM, shares, device.workgroup).axis(
+                RECORD_WORD,
+                DistributionShare::WORDS.max(PaymentRecord::WORDS),
+            ),
+            |binder| PaymentInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
-                shares: self.shares.buffer_arg(),
-                beneficiaries: self.beneficiaries.buffer_arg(),
-                payments: self.payments.buffer_arg(),
+                shares: binder.bind(
+                    &self.shares,
+                    &[ITEM, RECORD_WORD],
+                    &[shares, DistributionShare::WORDS],
+                ),
+                beneficiaries: binder.bind(&self.beneficiaries, &[ITEM], &[shares]),
+                payments: binder.bind(
+                    &self.payments,
+                    &[ITEM, RECORD_WORD],
+                    &[shares, PaymentRecord::WORDS],
+                ),
                 control: control.buffer_arg(),
+                count: shares as u32,
             },
         );
-        OwnershipDistribution::launch_elements(
+        OwnershipDistribution::launch_tiled(
             device,
-            config.actors as usize,
-            DistributionInputLaunch {
+            Tiling::over(ITEM, config.actors as usize, device.workgroup),
+            |_| DistributionInputLaunch {
                 state: state.buffer_arg(),
                 config: config.launch(),
                 shares: self.shares.buffer_arg(),
@@ -180,24 +203,70 @@ impl OwnershipRuntime {
 
 #[derive(CubeType, CubeLaunch)]
 struct PaymentInput {
-    state: Box<[Ticks]>,
+    state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
-    shares: Box<[Vector<u32, Const<2>>]>,
-    beneficiaries: Box<[u32]>,
-    payments: Box<[Ticks]>,
+    config: EconomySettings,
+    shares: TileTensor<'static>,
+    beneficiaries: TileTensor<'static>,
+    payments: TileTensor<'static>,
     control: Box<[Atomic<u32>]>,
+    count: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct DistributionInput {
-    state: Box<[Ticks]>,
-    config: EconomyConfig,
-    shares: Box<[Vector<u32, Const<2>>]>,
+    state: Box<[u32]>,
+    config: EconomySettings,
+    shares: Box<[u32]>,
     offsets: Box<[u32]>,
     entries: Box<[u32]>,
-    payments: Box<[Ticks]>,
+    payments: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
+}
+
+#[derive(CubeType, Clone)]
+struct ActorKinds {
+    words: Words,
+    stride: u32,
+}
+
+#[cube]
+impl ActorKinds {
+    fn kind(&self, actor: u32) -> KernelActorKind {
+        KernelActorKind::load(
+            self.words
+                .get(comptime!(ActorLayout::KIND as u32) * self.stride + actor),
+        )
+    }
+}
+
+#[derive(CubeType, Clone)]
+struct ShareAccounts {
+    shares: Words,
+    offsets: Words,
+    entries: Words,
+    payments: Words,
+}
+
+#[cube]
+impl ShareAccounts {
+    fn entry(&self, index: u32) -> u32 {
+        self.entries.get(index)
+    }
+
+    fn firm(&self, entry: u32) -> u32 {
+        self.shares.get(
+            entry * comptime!(DistributionShare::WORDS as u32)
+                + comptime!(DistributionShare::FIRM as u32),
+        )
+    }
+
+    fn payment(&self, entry: u32) -> Ticks {
+        self.payments.amount(
+            entry * comptime!(PaymentRecord::WORDS as u32)
+                + comptime!(PaymentRecord::AMOUNT as u32),
+        )
+    }
 }
 
 struct OwnershipPayments;
@@ -207,15 +276,33 @@ struct OwnershipDistribution;
 impl Kernel for OwnershipPayments {
     type Input = PaymentInput;
 
-    fn execute(mut input: PaymentInput) {
-        payments(
-            &TickLedger::new(&input.state, &input.config),
-            &ActorTable::with_stride(&input.actors, input.config.actors as usize),
-            &input.shares,
-            &input.beneficiaries,
-            &mut input.payments,
-            &input.control,
-        );
+    fn execute(mut input: PaymentInput, space: &Partitioning) {
+        let config = EconomyConfig::of(input.config);
+        let ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let actors = ActorKinds {
+            words: Words::buffer(&input.actors),
+            stride: config.actors,
+        };
+        let shares = input.shares.tile(space);
+        let beneficiaries = Words::of(&input.beneficiaries.tile(space), ITEM);
+        let payments = input.payments.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.count {
+                    let share = Row::of(&shares.at(&unit), RECORD_WORD);
+                    let amount = payment(
+                        &ledger,
+                        &actors,
+                        share.number(DistributionShare::FIRM),
+                        share.number(DistributionShare::UNITS),
+                        beneficiaries.get(index),
+                        &input.control,
+                    );
+                    RowMut::of(payments.at(&unit)).set_amount(PaymentRecord::AMOUNT, amount);
+                }
+            }
+        }
     }
 }
 
@@ -223,78 +310,80 @@ impl Kernel for OwnershipPayments {
 impl Kernel for OwnershipDistribution {
     type Input = DistributionInput;
 
-    fn execute(mut input: DistributionInput) {
-        distribute(
-            &mut input.state,
-            &input.config,
-            &input.shares,
-            &input.offsets,
-            &input.entries,
-            &input.payments,
-            &input.control,
-        );
+    fn execute(input: DistributionInput, space: &Partitioning) {
+        let config = EconomyConfig::of(input.config);
+        let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let accounts = ShareAccounts {
+            shares: Words::buffer(&input.shares),
+            offsets: Words::buffer(&input.offsets),
+            entries: Words::buffer(&input.entries),
+            payments: Words::buffer(&input.payments),
+        };
+        for group in space {
+            for unit in &group {
+                distribute(
+                    &mut ledger,
+                    &accounts,
+                    unit.origin(ITEM) as u32,
+                    &input.control,
+                );
+            }
+        }
     }
 }
 
 #[cube]
-fn payments(
-    ledger: &TickLedger<'_>,
-    actors: &ActorTable<'_>,
-    shares: &[Vector<u32, Const<2>>],
-    beneficiaries: &[u32],
-    payments: &mut [Ticks],
+fn payment(
+    ledger: &StateWords<'_>,
+    actors: &ActorKinds,
+    firm: u32,
+    units: u32,
+    beneficiary: u32,
     control: &[Atomic<u32>],
-) {
-    let index = ABSOLUTE_POS;
-    if index < shares.len() {
-        let share = shares[index];
-        let firm = share.extract(0usize);
-        let units = share.extract(1usize);
-        let config = ledger.config;
-        let cash = ledger.value(Field::Cash, firm);
-        let kind = actors.kind(firm);
-        let reserve = firm_reserve(config, kind, ledger.value(Field::OperatingReserve, firm));
-        let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
-        amount.faults.record(control);
-        let payment = ratio(amount.value, units, 1_000_000);
-        payment.faults.record(control);
-        let beneficiary = beneficiaries[index];
-        let estate = ledger.value(Field::EstateSettled, beneficiary);
-        payments[index] = select(
-            estate.extract(0usize) == code_word::<EstateStatus>(EstateStatus::Unclaimed),
-            zero(),
-            payment.value,
-        );
-    }
+) -> Ticks {
+    let config = ledger.config;
+    let cash = ledger.value(Field::Cash, firm);
+    let kind = actors.kind(firm);
+    let reserve = firm_reserve(config, kind, ledger.value(Field::OperatingReserve, firm));
+    let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
+    amount.faults.record(control);
+    let payment = ratio(amount.value, units, 1_000_000);
+    payment.faults.record(control);
+    let estate = ledger.value(Field::EstateSettled, beneficiary);
+    select(
+        estate.extract(0usize) == code_word::<EstateStatus>(EstateStatus::Unclaimed),
+        zero(),
+        payment.value,
+    )
 }
 
 #[cube]
 fn distribute(
-    state: &mut [Ticks],
-    config: &EconomyConfig,
-    shares: &[Vector<u32, Const<2>>],
-    offsets: &[u32],
-    entries: &[u32],
-    payments: &[Ticks],
+    ledger: &mut StateWords<'_>,
+    accounts: &ShareAccounts,
+    actor: u32,
     control: &[Atomic<u32>],
 ) {
-    let actor = ABSOLUTE_POS as u32;
-    if actor < config.actors && offsets[actor as usize] < offsets[actor as usize + 1] {
-        let start = offsets[actor as usize];
-        let end = offsets[actor as usize + 1];
+    let start = accounts.offsets.get(actor);
+    let end = accounts.offsets.get(actor + 1);
+    if actor < ledger.config.actors && start < end {
         let mut total = zero();
         for index in start..end {
-            let accrued = plus(total, payments[entries[index as usize] as usize]);
+            let accrued = plus(total, accounts.payment(accounts.entry(index)));
             accrued.faults.record(control);
             total = accrued.value;
         }
-        let coordinate = config.coordinate(field_word(Field::Cash), actor);
-        state[coordinate as usize] = account_balance(
-            state[coordinate as usize],
-            total,
-            shares[entries[start as usize] as usize].extract(0usize),
+        let cash = ledger.value(Field::Cash, actor);
+        ledger.set(
+            Field::Cash,
             actor,
-            control,
+            account_balance(
+                cash,
+                total,
+                accounts.firm(accounts.entry(start)),
+                actor,
+                control,
+            ),
         );
     }
 }
@@ -321,7 +410,7 @@ fn account_balance(
 struct OriginalDistributionInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     shares: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
 }
@@ -334,66 +423,68 @@ struct OriginalDistribution;
 impl Kernel for OriginalDistribution {
     type Input = OriginalDistributionInput;
 
-    fn execute(mut input: OriginalDistributionInput) {
-        let state: &mut [u32] = &mut input.state;
-        let actors: &[u32] = &input.actors;
-        let config = &input.config;
-        let shares: &[u32] = &input.shares;
-        let control: &[Atomic<u32>] = &input.control;
-        if ABSOLUTE_POS == 0 {
-            let table = ActorTable::with_stride(actors, config.actors as usize);
-            let mut cursor = 1usize;
-            for _ in 0..shares[0usize] {
-                let firm = shares[cursor];
-                let count = shares[cursor + 1];
-                cursor += 2;
-                let cash = load(state, config.coordinate(field_word(Field::Cash), firm));
-                let kind = table.kind(firm);
-                let reserve = maximum(
-                    load(
-                        state,
-                        config.coordinate(field_word(Field::OperatingReserve), firm),
-                    ),
-                    select(
-                        kind.produces(Good::Housing),
-                        zero(),
-                        ticks(config.reserve_low, config.reserve_high),
-                    ),
-                );
-                let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
-                amount.faults.record(control);
-                let mut distributed = zero();
-                for _ in 0..count {
-                    let owner = shares[cursor];
-                    let units = shares[cursor + 1];
-                    cursor += 2;
-                    let estate = load(
-                        state,
-                        config.coordinate(field_word(Field::EstateSettled), owner),
-                    );
-                    let eligible = estate.extract(0usize)
-                        != code_word::<EstateStatus>(EstateStatus::Unclaimed);
-                    let payment = ratio(select(eligible, amount.value, zero()), units, 1_000_000);
-                    payment.faults.record(control);
-                    let prior = load(state, config.coordinate(field_word(Field::Cash), owner));
-                    let next = plus(prior, payment.value);
-                    next.faults.record(control);
-                    store(
-                        state,
-                        config.coordinate(field_word(Field::Cash), owner),
-                        next.value,
-                    );
-                    let accrued = plus(distributed, payment.value);
-                    accrued.faults.record(control);
-                    distributed = accrued.value;
+    fn execute(input: OriginalDistributionInput, space: &Partitioning) {
+        let config = EconomyConfig::of(input.config);
+        let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let actors = ActorKinds {
+            words: Words::buffer(&input.actors),
+            stride: config.actors,
+        };
+        let shares = Words::buffer(&input.shares);
+        for group in space {
+            for unit in &group {
+                if unit.origin(ITEM) == 0 {
+                    serial_distribution(&mut ledger, &actors, &shares, &input.control);
                 }
-                store(
-                    state,
-                    config.coordinate(field_word(Field::Cash), firm),
-                    minus(cash, distributed),
-                );
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cube]
+fn serial_distribution(
+    ledger: &mut StateWords<'_>,
+    actors: &ActorKinds,
+    shares: &Words,
+    control: &[Atomic<u32>],
+) {
+    let config = ledger.config;
+    let mut cursor = 1u32;
+    for _ in 0..shares.get(0u32) {
+        let firm = shares.get(cursor);
+        let count = shares.get(cursor + 1);
+        cursor += 2;
+        let cash = ledger.value(Field::Cash, firm);
+        let kind = actors.kind(firm);
+        let reserve = maximum(
+            ledger.value(Field::OperatingReserve, firm),
+            select(
+                kind.produces(Good::Housing),
+                zero(),
+                ticks(config.reserve_low, config.reserve_high),
+            ),
+        );
+        let amount = ratio(positive(cash, reserve), config.distribution_rate, 1000);
+        amount.faults.record(control);
+        let mut distributed = zero();
+        for _ in 0..count {
+            let owner = shares.get(cursor);
+            let units = shares.get(cursor + 1);
+            cursor += 2;
+            let estate = ledger.value(Field::EstateSettled, owner);
+            let eligible =
+                estate.extract(0usize) != code_word::<EstateStatus>(EstateStatus::Unclaimed);
+            let payment = ratio(select(eligible, amount.value, zero()), units, 1_000_000);
+            payment.faults.record(control);
+            let next = plus(ledger.value(Field::Cash, owner), payment.value);
+            next.faults.record(control);
+            ledger.set(Field::Cash, owner, next.value);
+            let accrued = plus(distributed, payment.value);
+            accrued.faults.record(control);
+            distributed = accrued.value;
+        }
+        ledger.set(Field::Cash, firm, minus(cash, distributed));
     }
 }
 
@@ -405,7 +496,7 @@ mod tests {
         enterprise::{Ownership, OwnershipShare},
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{encode, storage::layout::ActorMetadataRows, system::LaunchShape};
+    use crate::simulation::{encode, storage::layout::ActorMetadataRows};
     use std::collections::BTreeMap;
 
     #[test]
@@ -490,10 +581,10 @@ mod tests {
                 let actual = device.tensor(bytemuck::cast_slice(&words));
                 let expected = device.tensor(bytemuck::cast_slice(&words));
                 let control = ControlBuffer::new(&device);
-                OriginalDistribution::launch(
+                OriginalDistribution::launch_tiled(
                     &device,
-                    LaunchShape::new(CubeCount::Static(1, 1, 1), CubeDim::new_1d(workgroup)),
-                    OriginalDistributionInputLaunch {
+                    Tiling::over(ITEM, 1, workgroup),
+                    |_| OriginalDistributionInputLaunch {
                         state: expected.buffer_arg(),
                         actors: actors.buffer_arg(),
                         config: config.launch(),

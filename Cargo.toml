@@ -27,7 +27,7 @@ crossbeam-channel = { version = "0.5.17", optional = true }
 burn = { version = "=0.23.0-pre.3", default-features = false, features = ["std", "wgpu", "cpu", "extension"], optional = true }
 burn-wgpu = { version = "=0.23.0-pre.3", default-features = false, features = ["std"], optional = true }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
-cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["std", "wgpu", "cpu"], optional = true }
+cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["std", "wgpu", "cpu", "tile"], optional = true }
 cubek = { version = "=0.4.0-pre.3", default-features = false, features = ["std", "stdlib", "reduce", "matmul", "random"], optional = true }
 pollster = { version = "1.0.1", optional = true }
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_audio", "wav", "bevy_log", "bevy_winit", "bevy_render", "bevy_core_pipeline", "bevy_sprite", "bevy_sprite_render", "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "ui_picking", "png", "default_font", "debug", "x11", "wayland"], optional = true }

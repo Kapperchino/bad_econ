@@ -5,7 +5,7 @@ use crate::simulation::{
         flags::{FAULT_WORD, FeedbackHeader},
         rows::word_layout,
     },
-    system::Kernel,
+    system::{Kernel, Partitioning},
 };
 
 word_layout!(
@@ -32,6 +32,10 @@ pub(in crate::simulation) fn unfilled_offset(firm: u32) -> u32 {
     comptime!(FeedbackHeader::WORDS as u32) + firm * comptime!(TICK_WORDS as u32)
 }
 
+pub(in crate::simulation) fn record_capacity(words: usize, actors: usize) -> usize {
+    words.saturating_sub(fixed_words(actors) + actors + 1) / RECORD_WORDS
+}
+
 pub(in crate::simulation) fn initial_words(actors: usize) -> usize {
     fixed_words(actors) + actors + 1 + 2 * actors * RECORD_WORDS
 }
@@ -48,7 +52,7 @@ impl FeedbackRecord {
     }
 
     pub(super) fn word(&self, #[comptime] offset: usize) -> usize {
-        offset_word(self.at, offset)
+        offset_word(self.at, offset) as usize
     }
 
     pub(super) fn count(&self, feedback: &[Atomic<u32>]) -> Ticks {
@@ -172,22 +176,29 @@ pub(in crate::simulation) struct PublishStapleObservations;
 impl Kernel for PublishStapleObservations {
     type Input = ObservationInput;
 
-    fn execute(input: ObservationInput) {
+    fn execute(input: ObservationInput, space: &Partitioning) {
         let feedback = &input.feedback;
         let journal = StapleJournal::new(input.actors);
-        let count = feedback[journal.cursor as usize].load();
-        let mut record = grid_position();
-        while record < count as usize && feedback[FAULT_WORD].load() == 0 {
-            let entry = journal.entry(record as u32);
-            let seller = feedback[entry.word(StapleRecord::SELLER)].load();
-            let quantity = ticks(
-                feedback[entry.word(StapleRecord::UNMET_LOW)].load(),
-                feedback[entry.word(StapleRecord::UNMET_HIGH)].load(),
-            );
-            if !equal(quantity, zero()) {
-                market::feedback::add_count(feedback, journal.observation_offset(seller), quantity);
+        for group in space {
+            for unit in &group {
+                let record = Members::of(space, &unit).item;
+                let count = feedback[journal.cursor as usize].load();
+                if record < count && feedback[FAULT_WORD].load() == 0 {
+                    let entry = journal.entry(record);
+                    let seller = feedback[entry.word(StapleRecord::SELLER)].load();
+                    let quantity = ticks(
+                        feedback[entry.word(StapleRecord::UNMET_LOW)].load(),
+                        feedback[entry.word(StapleRecord::UNMET_HIGH)].load(),
+                    );
+                    if !equal(quantity, zero()) {
+                        market::feedback::add_count(
+                            feedback,
+                            journal.observation_offset(seller),
+                            quantity,
+                        );
+                    }
+                }
             }
-            record += grid_cubes() as usize * CUBE_DIM as usize;
         }
     }
 }

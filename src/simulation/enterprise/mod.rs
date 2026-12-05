@@ -1,5 +1,10 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::storage::state::*;
+use crate::simulation::storage::{
+    layout::{LOW_WORD, TICK_WORDS, WORD_BYTES},
+    state::*,
+    tiles::Words,
+};
+use crate::simulation::system::Partitioning;
 pub(super) mod acquisitions;
 mod assets;
 mod formation;
@@ -22,24 +27,62 @@ use super::{
     registry::{
         records::{
             CountRecords, ProposedRecord, RecordBuffers, RecordCountBuffers,
-            RecordCountBuffersLaunch,
+            RecordCountBuffersLaunch, RecordCountTiles,
         },
         request::{HouseholdSplit, KernelRequest, RequestKind},
     },
     storage::words::*,
-    system::{AsBufferArg, Kernel, LaunchShape, Pipeline, System, gpu_passes},
+    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, Pipeline, System, Tiling, gpu_passes},
 };
 use crate::domain::{
     ActorKind, Field, Good,
+    codes::StateCode,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
-use crate::simulation::economy::configuration::{EconomyConfig, Feature};
+use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings, Feature};
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{Code, KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::Dimension;
 
 const ENTRY_CAPITAL: u32 = 10_000;
+const ITEM: Dimension = Dimension(2);
+const RECORD_WORD: Dimension = Dimension(3);
+
+fn word_count(tensor: &CubeTensor) -> usize {
+    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
+}
+
+#[derive(CubeType)]
+struct StateWords<'a> {
+    words: Words,
+    config: &'a EconomyConfig,
+}
+
+#[cube]
+impl<'a> StateWords<'a> {
+    fn new(words: Words, config: &'a EconomyConfig) -> Self {
+        StateWords::<'a> { words, config }
+    }
+
+    fn word(&self, #[comptime] field: Field, actor: u32) -> u32 {
+        self.config.coordinate(comptime!(field as u32), actor) * comptime!(TICK_WORDS as u32)
+    }
+
+    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
+        self.words.amount(self.word(field, actor))
+    }
+
+    fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
+        Code::<E>::load(self.value(comptime!(E::FIELD), actor).extract(LOW_WORD))
+    }
+
+    fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
+        let word = self.word(field, actor);
+        self.words.set_amount(word, value);
+    }
+}
 const FOUNDING_REVIEW_DAYS: u32 = 30;
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
@@ -127,7 +170,7 @@ pub(in crate::simulation) fn founder_shares(economy: &EconomyView<'_>, household
 struct ProposalInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     spatial: Box<[u32]>,
     output: Box<[u32]>,
     records: RecordCountBuffers,
@@ -137,6 +180,37 @@ struct ProposalInput {
     quote_mode: opportunities::EntryQuoteMode,
 }
 
+#[derive(CubeType)]
+struct ProposalTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    spatial: Words,
+    output: Words,
+    records: RecordCountTiles,
+    day: u32,
+    entrepreneurship: u32,
+    #[cube(comptime)]
+    quote_mode: opportunities::EntryQuoteMode,
+}
+
+#[cube]
+impl ProposalTiles {
+    fn of(input: ProposalInput) -> ProposalTiles {
+        ProposalTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            output: Words::buffer(&input.output),
+            records: RecordCountTiles::of(input.records),
+            day: input.day,
+            entrepreneurship: input.entrepreneurship,
+            quote_mode: comptime!(input.quote_mode),
+        }
+    }
+}
+
 struct ProposeEnterprises;
 struct EntryQuotes;
 
@@ -144,20 +218,28 @@ struct EntryQuotes;
 impl Kernel for EntryQuotes {
     type Input = ProposalInput;
 
-    fn execute(mut input: ProposalInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        opportunities::prepare_quotes(
-            &economy,
-            &input.spatial,
-            &mut input.records.scratch,
-            input.day,
-        );
-        crate::simulation::economy::households::mobility::prepare_quotes(
-            &mut economy,
-            &input.spatial,
-            &mut input.records.scratch,
-            input.day,
-        );
+    fn execute(input: ProposalInput, space: &Partitioning) {
+        let mut input = ProposalTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                opportunities::prepare_quotes(
+                    &economy,
+                    &input.spatial,
+                    &mut input.records.scratch,
+                    input.day,
+                    &members,
+                );
+                crate::simulation::economy::households::mobility::prepare_quotes(
+                    &mut economy,
+                    &input.spatial,
+                    &mut input.records.scratch,
+                    input.day,
+                    &members,
+                );
+            }
+        }
     }
 }
 
@@ -167,17 +249,25 @@ type EnterpriseProposals = Pipeline<ProposalInput, gpu_passes![ProposeEnterprise
 impl GpuPass<ProposalInput> for ProposeEnterprises {
     type Output = ProposedRecord;
 
-    fn execute(mut input: ProposalInput) -> ProposedRecord {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let request = requests(
-            &mut economy,
-            &input.spatial,
-            &input.records.scratch,
-            &mut input.output,
-            input.day,
-            input.entrepreneurship,
-            comptime!(input.quote_mode),
-        );
+    fn execute(input: ProposalInput, space: &Partitioning) -> ProposedRecord {
+        let mut input = ProposalTiles::of(input);
+        let mut request = 0u32;
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                request = requests(
+                    &mut economy,
+                    &input.spatial,
+                    &input.records.scratch,
+                    &mut input.output,
+                    input.day,
+                    input.entrepreneurship,
+                    comptime!(input.quote_mode),
+                    &members,
+                );
+            }
+        }
         ProposedRecord {
             buffers: input.records,
             request,
@@ -192,15 +282,16 @@ impl GpuPass<ProposalInput> for ProposeEnterprises {
 #[cube]
 fn requests(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &[u32],
-    output: &mut [u32],
+    spatial: &Words,
+    quotes: &Words,
+    output: &mut Words,
     day: u32,
     entrepreneurship: u32,
     #[comptime] quote_mode: opportunities::EntryQuoteMode,
+    members: &Members,
 ) -> u32 {
     let config = economy.ledger.config;
-    let actor = ABSOLUTE_POS as u32;
+    let actor = members.item;
     let mut action = 0u32;
     if actor < config.actors {
         if comptime!(config.home_mode == Feature::Enabled)
@@ -379,7 +470,7 @@ fn requests(
                 KernelRequest::household(HouseholdSplit::SeparateOwner).bits(),
             );
         }
-        output[actor as usize] = action;
+        output.set(actor, action);
     }
     action
 }
@@ -417,8 +508,8 @@ fn propose_quotes(
         actors,
         config,
     });
-    let cube_count = device.count(records.requests.meta.num_elements());
-    let input = || ProposalInputLaunch {
+    let elements = records.requests.meta.num_elements();
+    let input = |_: &Binder<'_>| ProposalInputLaunch {
         state: state.buffer_arg(),
         actors: actors.buffer_arg(),
         config: config.launch(),
@@ -427,16 +518,14 @@ fn propose_quotes(
         records: RecordCountBuffersLaunch {
             births: records.births.buffer_arg(),
             scratch: records.scratch.buffer_arg(),
+            actors: crate::simulation::system::word_count(records.births) as u32,
             scan: super::parallel::ScanMode::new(device),
         },
         day,
         entrepreneurship: config.entrepreneurship,
         quote_mode,
     };
-    EntryQuotes::launch(
-        device,
-        LaunchShape::dispatched(device, cube_count.clone()),
-        input(),
-    );
-    EnterpriseProposals::launch(device, LaunchShape::dispatched(device, cube_count), input());
+    let tiling = || Tiling::whole(ITEMS, elements, device.workgroup);
+    EntryQuotes::launch_tiled(device, tiling(), input);
+    EnterpriseProposals::launch_tiled(device, tiling(), input);
 }

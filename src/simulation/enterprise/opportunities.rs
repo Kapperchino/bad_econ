@@ -10,7 +10,9 @@ use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWo
 use crate::simulation::storage::codes::{field_word, good_word};
 use crate::simulation::storage::spatial::SpatialView;
 use crate::simulation::storage::state::*;
+use crate::simulation::storage::tiles::Words;
 use crate::simulation::storage::words::*;
+use crate::simulation::system::Members;
 use anyhow::{Context, anyhow};
 use cubecl::prelude::*;
 
@@ -202,14 +204,14 @@ fn sourced_model(kind: RequestKind) -> EnterpriseModel {
 }
 
 #[cube]
-fn firm_at(firms: &SpatialView<'_>, offset: u32) -> u32 {
+fn firm_at(firms: &SpatialView, offset: u32) -> u32 {
     firms.firm(offset % max(firms.firm_count(), 1))
 }
 
 #[cube]
 pub(super) fn purchase(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
+    spatial: &Words,
     buyer: u32,
     day: u32,
     available: Ticks,
@@ -246,7 +248,7 @@ pub(super) fn purchase(
 #[cube]
 fn input_price(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
+    spatial: &Words,
     site: u32,
     good: u32,
     quantity: u32,
@@ -290,12 +292,13 @@ fn cached_quote(config: &EconomyConfig, source: u32, slot: u32) -> u32 {
 #[cube]
 pub(super) fn prepare_quotes(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &mut [u32],
+    spatial: &Words,
+    quotes: &mut Words,
     day: u32,
+    members: &Members,
 ) {
     let config = economy.ledger.config;
-    let member = ABSOLUTE_POS as u32;
+    let member = members.item;
     let firms = SpatialView::new(spatial, config);
     if member < firms.firm_count() {
         let source = firm_at(&firms, member);
@@ -305,8 +308,10 @@ pub(super) fn prepare_quotes(
             let good = economy
                 .ledger
                 .number_at(field_word(Field::BasicFirstInput) + slot, source);
-            quotes[cached_quote(config, source, slot) as usize] =
-                input_price(economy, spatial, source, good, inputs, day);
+            quotes.set(
+                cached_quote(config, source, slot),
+                input_price(economy, spatial, source, good, inputs, day),
+            );
         }
     }
 }
@@ -314,8 +319,8 @@ pub(super) fn prepare_quotes(
 #[cube]
 pub(in crate::simulation) fn discover(
     economy: &mut EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &[u32],
+    spatial: &Words,
+    quotes: &Words,
     owner: u32,
     day: u32,
     #[comptime] quote_mode: EntryQuoteMode,
@@ -421,7 +426,7 @@ pub(in crate::simulation) fn discover(
                 || kind == good_word(Good::Wood)
                 || kind == good_word(Good::Coal)
                 || (comptime!(config.economy == crate::domain::Economy::Industrial)
-                    && config.market_table[kind as usize - 1] > 1);
+                    && config.market_table.get(kind - 1) > 1);
             if traded && !lt(stock, ticks(24, 0)) {
                 let quote = price * 1250 / 1000 + ceildiv(60 * wage + config.firm_rent, 24);
                 let revenue = times32(24, quote);
@@ -468,8 +473,8 @@ pub(in crate::simulation) fn discover(
 #[cube]
 fn entry_quote(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
-    quotes: &[u32],
+    spatial: &Words,
+    quotes: &Words,
     source: u32,
     quantity: u32,
     day: u32,
@@ -478,7 +483,7 @@ fn entry_quote(
 ) -> u32 {
     let config = economy.ledger.config;
     match comptime!(mode) {
-        EntryQuoteMode::Cached => quotes[cached_quote(config, source, slot) as usize],
+        EntryQuoteMode::Cached => quotes.get(cached_quote(config, source, slot)),
         EntryQuoteMode::Sampled => {
             let good = economy
                 .ledger

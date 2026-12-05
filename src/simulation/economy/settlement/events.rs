@@ -2,6 +2,7 @@ use super::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::state::good_column;
+use crate::simulation::storage::tiles::{LocalWords, WordStore, WordStoreExpand};
 
 #[derive(CubeType, Clone, Copy)]
 struct KernelLeg {
@@ -15,18 +16,20 @@ struct KernelLeg {
 
 #[derive(CubeType)]
 struct EventBuilder<'a> {
-    bundles: &'a mut [u32],
+    bundles: &'a mut LocalWords,
     config: &'a EconomyConfig,
     position: usize,
 }
 #[cube]
 impl<'a> EventBuilder<'a> {
-    fn new(bundles: &'a mut [u32], config: &'a EconomyConfig, event: u32) -> Self {
+    fn new(bundles: &'a mut LocalWords, config: &'a EconomyConfig, event: u32) -> Self {
         let position = event as usize * EVENT_WORDS;
         for slot in 0u32..MAX_LEGS as u32 {
             for word in 0..LEG_WORDS {
-                bundles[position + slot as usize * LEG_WORDS + word] =
-                    select(word == LegLayout::COORDINATE, EMPTY, 0u32);
+                bundles.put(
+                    (position + slot as usize * LEG_WORDS + word) as u32,
+                    select(word == LegLayout::COORDINATE, EMPTY, 0u32),
+                );
             }
         }
         EventBuilder::<'a> {
@@ -37,14 +40,38 @@ impl<'a> EventBuilder<'a> {
     }
     fn leg(&mut self, leg: KernelLeg) {
         let base = self.position;
-        self.bundles[base + LegLayout::COORDINATE] = self.config.coordinate(leg.field, leg.actor);
-        self.bundles[base + LegLayout::DEBIT_LOW] = leg.debit.extract(LOW_WORD);
-        self.bundles[base + LegLayout::DEBIT_HIGH] = leg.debit.extract(HIGH_WORD);
-        self.bundles[base + LegLayout::CREDIT_LOW] = leg.credit.extract(LOW_WORD);
-        self.bundles[base + LegLayout::CREDIT_HIGH] = leg.credit.extract(HIGH_WORD);
-        self.bundles[base + LegLayout::AUTHORIZATION] = leg.authorization.bits();
-        self.bundles[base + LegLayout::GUARD_LOW] = leg.guard.extract(LOW_WORD);
-        self.bundles[base + LegLayout::GUARD_HIGH] = leg.guard.extract(HIGH_WORD);
+        self.bundles.put(
+            (base + LegLayout::COORDINATE) as u32,
+            self.config.coordinate(leg.field, leg.actor),
+        );
+        self.bundles.put(
+            (base + LegLayout::DEBIT_LOW) as u32,
+            leg.debit.extract(LOW_WORD),
+        );
+        self.bundles.put(
+            (base + LegLayout::DEBIT_HIGH) as u32,
+            leg.debit.extract(HIGH_WORD),
+        );
+        self.bundles.put(
+            (base + LegLayout::CREDIT_LOW) as u32,
+            leg.credit.extract(LOW_WORD),
+        );
+        self.bundles.put(
+            (base + LegLayout::CREDIT_HIGH) as u32,
+            leg.credit.extract(HIGH_WORD),
+        );
+        self.bundles.put(
+            (base + LegLayout::AUTHORIZATION) as u32,
+            leg.authorization.bits(),
+        );
+        self.bundles.put(
+            (base + LegLayout::GUARD_LOW) as u32,
+            leg.guard.extract(LOW_WORD),
+        );
+        self.bundles.put(
+            (base + LegLayout::GUARD_HIGH) as u32,
+            leg.guard.extract(HIGH_WORD),
+        );
         self.position += LEG_WORDS;
     }
 
@@ -86,10 +113,22 @@ pub(in crate::simulation::economy) enum EventStorage {
 }
 
 #[cube]
+pub(in crate::simulation::economy) fn store_event(
+    event: &LocalWords,
+    bundles: &mut Words,
+    id: u32,
+) {
+    let base = id * comptime!(EVENT_WORDS as u32);
+    for word in 0..comptime!(EVENT_WORDS as u32) {
+        bundles.set(base + word, event.word(word));
+    }
+}
+
+#[cube]
 pub(in crate::simulation::economy) fn construct(
     economy: &mut EconomyView<'_>,
-    proposals: &mut [u32],
-    bundles: &mut [u32],
+    proposals: &mut Words,
+    bundles: &mut LocalWords,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     id: u32,
@@ -98,17 +137,13 @@ pub(in crate::simulation::economy) fn construct(
     let config = economy.ledger.config;
     if id < parameters.count {
         let actor = id + parameters.offset;
-        let other = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-        let event_id = match comptime!(storage) {
-            EventStorage::Buffer => id,
-            EventStorage::Local => 0,
-        };
-        let mut event = EventBuilder::new(bundles, config, event_id);
+        let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
+        let mut event = EventBuilder::new(bundles, config, 0u32);
         let quantity = ticks(
-            proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
-            proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH],
+            proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
+            proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
         );
-        let trip = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::DISTANCE];
+        let trip = proposals.get(proposal_word(actor, ProposalLayout::DISTANCE));
         let zero = ticks(0u32, 0u32);
         if other != NO_ACTOR {
             if comptime!(storage == EventStorage::Buffer) {

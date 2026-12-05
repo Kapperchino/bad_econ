@@ -1,4 +1,7 @@
-use super::super::storage::words::{divide, times32};
+use super::super::storage::{
+    tiles::Words,
+    words::{divide, times32},
+};
 use cubecl::prelude::*;
 
 pub const PROBABILITY_SCALE: u32 = 1_000_000;
@@ -28,17 +31,17 @@ pub const HAZARD_TABLE: [u32; 257] = [
 ];
 
 #[cube]
-pub fn hazard(exposure: u32, table: &[u32]) -> u32 {
+pub fn hazard(exposure: u32, table: &Words) -> u32 {
     let position = min(exposure, 16000) * 16;
     let index = min(position / 1000, 255);
     let remainder = position - index * 1000;
-    let lower = table[index as usize];
-    let upper = table[index as usize + 1];
+    let lower = table.get(index);
+    let upper = table.get(index + 1);
     lower + (upper - lower) * remainder / 1000
 }
 
 #[cube]
-pub fn sigmoid(score: i32, table: &[u32]) -> u32 {
+pub fn sigmoid(score: i32, table: &Words) -> u32 {
     let magnitude = u32::cast_from(max(score, -score));
     let exponential = PROBABILITY_SCALE - hazard(magnitude, table);
     let denominator = PROBABILITY_SCALE + exponential;
@@ -49,28 +52,42 @@ pub fn sigmoid(score: i32, table: &[u32]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{
-        AsBufferArg, Kernel, ProbeBuffers, ProbeBuffersLaunch, System,
-    };
+    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
     use crate::{arithmetic::hex, domain::research::RESEARCH_TABLE_HASH, simulation::Device};
     use anyhow::Result;
+    use cubecl::tile::{Dimension, TileTensor};
     use sha2::{Digest, Sha256};
+
+    const EXPOSURE: Dimension = Dimension(2);
+    const WORD: Dimension = Dimension(3);
+    const EXPOSURES: usize = 16001;
+    const OUTPUT_WORDS: usize = 25002;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct NonlinearTiles {
+        table: TileTensor<'static>,
+        output: TileTensor<'static>,
+    }
 
     struct NonlinearProbe;
 
     #[cube]
     impl Kernel for NonlinearProbe {
-        type Input = ProbeBuffers;
+        type Input = NonlinearTiles;
 
-        fn execute(mut probe: ProbeBuffers) {
-            let table: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let id = ABSOLUTE_POS;
-            if id <= 16000 {
-                output[id] = hazard(id as u32, table);
-            }
-            if id <= 9000 {
-                output[16001 + id] = sigmoid(i32::cast_from(id) - 4500, table);
+        fn execute(mut probe: NonlinearTiles, space: &Partitioning) {
+            let table = Words::of(&probe.table.tile(space), WORD);
+            let mut output = Words::of(&probe.output.tile_mut(space), WORD);
+            for group in space {
+                for unit in &group {
+                    let id = unit.origin(EXPOSURE) as u32;
+                    if id <= 16000 {
+                        output.set(id, hazard(id, &table));
+                    }
+                    if id <= 9000 {
+                        output.set(16001 + id, sigmoid(i32::cast_from(id) - 4500, &table));
+                    }
+                }
             }
         }
     }
@@ -81,13 +98,13 @@ mod tests {
             RESEARCH_TABLE_HASH
         );
         let table = device.tensor(&HAZARD_TABLE);
-        let output = device.empty(25002);
-        NonlinearProbe::launch_elements(
+        let output = device.empty(OUTPUT_WORDS);
+        NonlinearProbe::launch_tiled(
             &device,
-            16001,
-            ProbeBuffersLaunch {
-                input: table.buffer_arg(),
-                output: output.buffer_arg(),
+            Tiling::over(EXPOSURE, EXPOSURES, device.workgroup).axis(WORD, OUTPUT_WORDS),
+            |binder| NonlinearTilesLaunch {
+                table: binder.bind(&table, &[WORD], &[HAZARD_TABLE.len()]),
+                output: binder.bind(&output, &[WORD], &[OUTPUT_WORDS]),
             },
         );
         let values = device.read(&output)?;

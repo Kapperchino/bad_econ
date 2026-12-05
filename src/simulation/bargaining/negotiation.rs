@@ -7,7 +7,7 @@ use crate::simulation::{
         configuration::{EconomyConfig, Feature},
         policy::MAXIMUM_WAGE,
     },
-    storage::{codes::code_word, layout::LOW_WORD, words::*},
+    storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use cubecl::prelude::*;
 
@@ -283,6 +283,7 @@ pub fn negotiate(
         .record(control);
     payment.whole = required.value;
     let gross = required_gross(request.prior_gross, payment, denominator, config, control);
+    let mut faults = KernelFaults::none();
     let mut quote = KernelWageBounds {
         legal: ticks(config.bargaining.legal_minimum, 0),
         gross_needed: gross,
@@ -291,7 +292,7 @@ pub fn negotiate(
         employer_charge: 0,
         quantum: config.bargaining.quantum,
     }
-    .quote(control);
+    .quote(&mut faults);
     let quantum = config.bargaining.quantum;
     quote.maximum = minimum(quote.maximum, ticks(MAXIMUM_WAGE / quantum * quantum, 0));
     let weight = config.bargaining.factors().weight();
@@ -306,18 +307,23 @@ pub fn negotiate(
             0,
         ),
     );
-    let mut wage = zero();
-    let mut status = code_word::<NegotiationStatus>(NegotiationStatus::Unavailable);
-    if !lt(quote.maximum, quote.minimum) {
-        wage = quote.second_offer(
-            ticks(request.candidate_wage, 0),
-            desired,
-            weight,
-            quantum,
-            control,
-        );
-        status = code_word::<NegotiationStatus>(NegotiationStatus::Agreed);
-    }
+    let available = !lt(quote.maximum, quote.minimum);
+    let mut offer_faults = KernelFaults::none();
+    let offer = quote.second_offer(
+        ticks(request.candidate_wage, 0),
+        desired,
+        weight,
+        quantum,
+        &mut offer_faults,
+    );
+    faults.insert(KernelFaults::when(available, offer_faults));
+    faults.record(control);
+    let wage = select(available, offer, zero());
+    let status = select(
+        available,
+        code_word::<NegotiationStatus>(NegotiationStatus::Agreed),
+        code_word::<NegotiationStatus>(NegotiationStatus::Unavailable),
+    );
     NegotiationQuote {
         wage,
         minimum: quote.minimum,
@@ -331,10 +337,13 @@ pub fn negotiate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::economy::configuration::{Configuration, TaxBracket};
+    use crate::simulation::economy::configuration::{Configuration, EconomySettings, TaxBracket};
     use crate::simulation::storage::layout::TICK_WORDS;
     use crate::simulation::storage::rows::{RecordView, word_layout};
-    use crate::simulation::system::{AsBufferArg, Kernel, System};
+    use crate::simulation::storage::tiles::Words;
+    use crate::simulation::system::{
+        AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling,
+    };
     use crate::{
         ledger::TickLayout,
         simulation::{Device, gpu::control::ControlBuffer, storage::flags::FAULT_WORD},
@@ -352,8 +361,28 @@ mod tests {
     struct IncomeProbeInput {
         input: Box<[u32]>,
         output: Box<[u32]>,
+        config: EconomySettings,
+        control: Box<[Atomic<u32>]>,
+    }
+
+    #[derive(CubeType)]
+    struct IncomeProbeTiles {
+        input: Words,
+        output: Words,
         config: EconomyConfig,
         control: Box<[Atomic<u32>]>,
+    }
+
+    #[cube]
+    impl IncomeProbeTiles {
+        fn of(input: IncomeProbeInput) -> IncomeProbeTiles {
+            IncomeProbeTiles {
+                input: Words::buffer(&input.input),
+                output: Words::buffer(&input.output),
+                config: EconomyConfig::of(input.config),
+                control: input.control,
+            }
+        }
     }
 
     struct IncomeProbe;
@@ -362,27 +391,29 @@ mod tests {
     impl Kernel for IncomeProbe {
         type Input = IncomeProbeInput;
 
-        fn execute(mut probe: IncomeProbeInput) {
-            let input_words: &[u32] = &probe.input;
-            let output: &mut [u32] = &mut probe.output;
-            let config = &probe.config;
-            let control: &[Atomic<u32>] = &probe.control;
-            let id = ABSOLUTE_POS;
-            if id < input_words.len() / IncomeCase::WORDS {
-                let case = RecordView::at(input_words, id * IncomeCase::WORDS);
-                let prior = case.amount(IncomeCase::PRIOR);
-                let need = NetAmount {
-                    whole: case.amount(IncomeCase::WHOLE),
-                    remainder: case.number(IncomeCase::REMAINDER),
-                };
-                let gross = required_gross(
-                    prior,
-                    need,
-                    case.number(IncomeCase::DENOMINATOR),
-                    config,
-                    control,
-                );
-                write_tick_words(output, id * TICK_WORDS, gross);
+        fn execute(probe: IncomeProbeInput, space: &Partitioning) {
+            let mut probe = IncomeProbeTiles::of(probe);
+            let cases = probe.input.len() as usize / IncomeCase::WORDS;
+            for group in space {
+                for unit in &group {
+                    let id = Members::of(space, &unit).item as usize;
+                    if id < cases {
+                        let case = RecordView::at(&probe.input, id * IncomeCase::WORDS);
+                        let prior = case.amount(IncomeCase::PRIOR);
+                        let need = NetAmount {
+                            whole: case.amount(IncomeCase::WHOLE),
+                            remainder: case.number(IncomeCase::REMAINDER),
+                        };
+                        let gross = required_gross(
+                            prior,
+                            need,
+                            case.number(IncomeCase::DENOMINATOR),
+                            &probe.config,
+                            &probe.control,
+                        );
+                        write_tick_words(&mut probe.output, id * TICK_WORDS, gross);
+                    }
+                }
             }
         }
     }
@@ -472,10 +503,10 @@ mod tests {
         let output = device.empty(cases.len() * 2);
         let config = fixture.configuration(&device)?;
         let control = ControlBuffer::new(&device);
-        IncomeProbe::launch_elements(
+        IncomeProbe::launch_tiled(
             &device,
-            cases.len(),
-            IncomeProbeInputLaunch {
+            Tiling::whole(ITEMS, cases.len(), device.workgroup),
+            |_| IncomeProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),
                 config: config.launch(),

@@ -4,13 +4,14 @@ use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 #[cube]
 pub(super) fn collect_firms(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
-    searches: &mut [u32],
-    cache: &mut [u32],
+    spatial: &Words,
+    searches: &mut Words,
+    cache: &mut Words,
     control: &[Atomic<u32>],
+    members: &Members,
 ) {
     let config = economy.ledger.config;
-    let member = grid_position() as u32;
+    let member = members.item;
     let mut firm = no_actor();
     let mut household_quote = max_word();
     let sellers = SpatialView::single_cell(spatial, config);
@@ -45,8 +46,13 @@ pub(super) fn collect_firms(
 }
 
 #[cube]
-pub(super) fn refresh_supply(economy: &EconomyView<'_>, spatial: &[u32], cache: &mut [u32]) {
-    let member = grid_position() as u32;
+pub(super) fn refresh_supply(
+    economy: &EconomyView<'_>,
+    spatial: &Words,
+    cache: &mut Words,
+    members: &Members,
+) {
+    let member = members.item;
     let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
     if member < sellers.seller_count() {
         let seller = sellers.seller(member);
@@ -87,9 +93,9 @@ pub(super) struct Trade {
 #[cube]
 pub(super) fn search(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
-    searches: &[u32],
-    cache: &[u32],
+    spatial: &Words,
+    searches: &Words,
+    cache: &Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     buyer: &MatchingBuyer,

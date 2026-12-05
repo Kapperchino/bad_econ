@@ -1,10 +1,21 @@
-use super::{LevelSlots, ScanMode, add_block_offsets, ceildiv, scan_blocks, scan_prefix};
-use crate::simulation::system::Kernel;
+use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
+use crate::simulation::{
+    storage::{
+        flags::{CONSTRUCTED_EVENTS_WORD, FAULT_WORD, LATCH_WORD},
+        tiles::Words,
+    },
+    system::{Kernel, Members, Partitioning},
+};
 use cubecl::prelude::*;
+use cubecl::tile::{Dimension, TileTensor};
+
+pub(super) const SLOT: Dimension = Dimension(2);
+pub(super) const WORD: Dimension = Dimension(3);
+pub(super) const CONTROL: Dimension = Dimension(4);
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BlockScanInput {
-    pub buffer: Box<[u32]>,
+    pub buffer: TileTensor<'static>,
     pub offset: u32,
     pub count: u32,
     #[cube(comptime)]
@@ -17,19 +28,34 @@ pub(super) struct BlockScan;
 impl Kernel for BlockScan {
     type Input = BlockScanInput;
 
-    fn execute(mut input: BlockScanInput) {
-        scan_blocks(
-            &mut input.buffer,
-            input.offset,
-            input.count,
-            comptime!(input.mode),
-        );
+    fn execute(mut input: BlockScanInput, space: &Partitioning) {
+        let mut words = Words::of(&input.buffer.tile_mut(space), WORD);
+        let level = LevelSlots::new(input.offset, input.count);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let id = unit.origin(SLOT) as u32;
+                let block = group.coord(SLOT) as u32;
+                let present = id < input.count;
+                let mut value = 0u32;
+                if present {
+                    value = words.get(level.value(id));
+                }
+                let prefix = scan_prefix(value, comptime!(input.mode), &members);
+                if present {
+                    words.set(level.value(id), prefix.inclusive);
+                }
+                if members.unit == 0 && block < ceildiv(input.count, members.width) {
+                    words.set(level.block_total(block), prefix.total);
+                }
+            }
+        }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BlockOffsetInput {
-    pub buffer: Box<[u32]>,
+    pub buffer: TileTensor<'static>,
     pub offset: u32,
     pub count: u32,
 }
@@ -40,8 +66,20 @@ pub(super) struct BlockOffsets;
 impl Kernel for BlockOffsets {
     type Input = BlockOffsetInput;
 
-    fn execute(mut input: BlockOffsetInput) {
-        add_block_offsets(&mut input.buffer, input.offset, input.count);
+    fn execute(mut input: BlockOffsetInput, space: &Partitioning) {
+        let mut words = Words::of(&input.buffer.tile_mut(space), WORD);
+        let level = LevelSlots::new(input.offset, input.count);
+        for group in space {
+            for unit in &group {
+                let id = unit.origin(SLOT) as u32;
+                let block = group.coord(SLOT) as u32;
+                if id < input.count && block > 0 {
+                    let total =
+                        words.get(level.value(id)) + words.get(level.preceding_total(block));
+                    words.set(level.value(id), total);
+                }
+            }
+        }
     }
 }
 
@@ -53,8 +91,8 @@ pub(super) enum HistogramPass {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct HistogramInput {
-    pub buffer: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub buffer: TileTensor<'static>,
+    pub control: TileTensor<'static>,
     pub offset: u32,
     pub bound: u32,
     pub divisor: u32,
@@ -74,57 +112,62 @@ pub(super) struct HistogramKernel;
 impl Kernel for HistogramKernel {
     type Input = HistogramInput;
 
-    fn execute(mut input: HistogramInput) {
-        let events =
-            input.control[crate::simulation::storage::flags::CONSTRUCTED_EVENTS_WORD].load();
+    fn execute(mut input: HistogramInput, space: &Partitioning) {
+        let control = Words::of(&input.control.tile(space), CONTROL);
+        let mut words = Words::of(&input.buffer.tile_mut(space), WORD);
+        let events = control.get(CONSTRUCTED_EVENTS_WORD as u32);
+        let clear = (control.get(LATCH_WORD as u32) | control.get(FAULT_WORD as u32)) == 0;
         let count = ceildiv(
             input.histogram_bins * ceildiv(events, input.source_workgroup),
             input.divisor,
         );
-        let block = CUBE_POS as u32;
         let items = comptime!(input.items);
-        let block_start = block * CUBE_DIM * items;
         let level = LevelSlots::new(input.offset, input.bound);
-        match comptime!(input.pass) {
-            HistogramPass::Scan(mode) => {
-                if block_start < count && crate::simulation::orders::faults_clear(&input.control) {
-                    let start = block_start + UNIT_POS * items;
-                    let mut values = Array::<u32>::new(items as usize);
-                    let mut total = 0u32;
-                    #[unroll]
-                    for item in 0..items {
-                        let id = start + item;
-                        if id < count {
-                            total += input.buffer[level.value(id)];
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let block = group.coord(SLOT) as u32;
+                let block_start = block * members.width * items;
+                match comptime!(input.pass) {
+                    HistogramPass::Scan(mode) => {
+                        if block_start < count && clear {
+                            let start = block_start + members.unit * items;
+                            let mut values = Array::<u32>::new(items as usize);
+                            let mut total = 0u32;
+                            #[unroll]
+                            for item in 0..items {
+                                let id = start + item;
+                                if id < count {
+                                    total += words.get(level.value(id));
+                                }
+                                values[item as usize] = total;
+                            }
+                            let prefix = scan_prefix(total, mode, &members);
+                            let preceding = prefix.inclusive - total;
+                            #[unroll]
+                            for item in 0..items {
+                                let id = start + item;
+                                if id < count {
+                                    words.set(level.value(id), preceding + values[item as usize]);
+                                }
+                            }
+                            if members.unit == 0 {
+                                words.set(level.block_total(block), prefix.total);
+                            }
                         }
-                        values[item as usize] = total;
                     }
-                    let prefix = scan_prefix(total, mode);
-                    let preceding = prefix.inclusive - total;
-                    #[unroll]
-                    for item in 0..items {
-                        let id = start + item;
-                        if id < count {
-                            input.buffer[level.value(id)] = preceding + values[item as usize];
-                        }
-                    }
-                    if UNIT_POS == 0 {
-                        input.buffer[level.block_total(block)] = prefix.total;
-                    }
-                }
-            }
-            HistogramPass::AddOffsets => {
-                let start = block_start + UNIT_POS;
-                if start < count
-                    && block > 0
-                    && crate::simulation::orders::faults_clear(&input.control)
-                {
-                    let preceding = input.buffer[level.preceding_total(block)];
-                    #[unroll]
-                    for item in 0..items {
-                        let id = start + item * CUBE_DIM;
-                        if id < count {
-                            input.buffer[level.value(id)] += preceding;
+                    HistogramPass::AddOffsets => {
+                        let start = block_start + members.unit;
+                        if start < count && block > 0 && clear {
+                            let preceding = words.get(level.preceding_total(block));
+                            #[unroll]
+                            for item in 0..items {
+                                let id = start + item * members.width;
+                                if id < count {
+                                    let value = words.get(level.value(id)) + preceding;
+                                    words.set(level.value(id), value);
+                                }
+                            }
                         }
                     }
                 }

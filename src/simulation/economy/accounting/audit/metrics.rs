@@ -7,7 +7,7 @@ use crate::domain::{
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
 use crate::simulation::parallel::workgroup::WorkgroupTree;
 use crate::simulation::storage::codes::CodeExpand;
-use crate::simulation::system::{Kernel, LaunchShape};
+use crate::simulation::system::{Kernel, Partitioning};
 use bytemuck::{Pod, Zeroable};
 
 const METRIC_PLANE_WIDTH: u32 = PlaneProfile::WIDTH;
@@ -364,13 +364,10 @@ impl AuditBuffers {
             config,
         } = input.economy;
         for set in &self.sets {
-            MetricSummary::launch(
+            MetricSummary::launch_tiled(
                 device,
-                LaunchShape::dispatched(
-                    device,
-                    dispatch(device, set.groups, set.ids.meta.num_elements()),
-                ),
-                SummaryInputLaunch {
+                dispatch(device.workgroup, set.groups, set.ids.meta.num_elements()),
+                |_| SummaryInputLaunch {
                     state: state.buffer_arg(),
                     actors: actors.buffer_arg(),
                     config: config.launch(),
@@ -397,13 +394,13 @@ impl AuditBuffers {
 
 #[derive(CubeType, CubeLaunch)]
 struct SummaryInput {
-    state: Box<[Ticks]>,
+    state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     spatial: Box<[u32]>,
-    metrics: Box<[Vector<u32, Const<4>>]>,
+    metrics: Box<[u32]>,
     ids: Box<[u32]>,
-    output: Box<[Ticks]>,
+    output: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
     groups: u32,
     #[cube(comptime)]
@@ -412,21 +409,65 @@ struct SummaryInput {
     reduction: MetricReduction,
 }
 
+#[derive(CubeType)]
+struct SummaryTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    spatial: Words,
+    metrics: Words,
+    ids: Words,
+    output: Words,
+    control: Box<[Atomic<u32>]>,
+    groups: u32,
+    #[cube(comptime)]
+    population: MetricPopulation,
+    #[cube(comptime)]
+    reduction: MetricReduction,
+}
+
+#[cube]
+impl SummaryTiles {
+    fn of(input: SummaryInput) -> SummaryTiles {
+        SummaryTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            metrics: Words::buffer(&input.metrics),
+            ids: Words::buffer(&input.ids),
+            output: Words::buffer(&input.output),
+            control: input.control,
+            groups: input.groups,
+            population: comptime!(input.population),
+            reduction: comptime!(input.reduction),
+        }
+    }
+}
+
 struct MetricSummary;
 
 #[cube]
 impl Kernel for MetricSummary {
     type Input = SummaryInput;
 
-    fn execute(mut input: SummaryInput) {
-        let group = CUBE_POS_X + CUBE_POS_Z * CUBE_COUNT_X;
-        if group < input.groups {
-            let metric = input.ids[CUBE_POS_Y as usize];
-            let total = input.measure(metric, group);
-            if UNIT_POS == 0 {
-                let base = group * SummaryLayout::METRICS as u32 + metric;
-                input.output[base as usize] =
-                    ticks(u32::cast_from(total), u32::cast_from(total >> 32));
+    fn execute(input: SummaryInput, space: &Partitioning) {
+        let mut input = SummaryTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let block = members.group;
+                if block < input.groups {
+                    let metric = input.ids.get(group.coord(LANES) as u32);
+                    let total = input.measure(metric, block, &members);
+                    if members.unit == 0 {
+                        let base = block * SummaryLayout::METRICS as u32 + metric;
+                        input.output.set_amount(
+                            base * comptime!(TICK_WORDS as u32),
+                            ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -434,12 +475,13 @@ impl Kernel for MetricSummary {
 
 #[cube]
 impl Metric {
-    fn unpack(vector: Vector<u32, Const<4>>) -> Self {
+    fn of(metrics: &Words, metric: u32) -> Self {
+        let base = metric * 4;
         Metric {
-            field: vector.extract(0usize),
-            kind: vector.extract(1usize),
-            operation: vector.extract(2usize),
-            source: vector.extract(3usize),
+            field: metrics.get(base),
+            kind: metrics.get(base + 1),
+            operation: metrics.get(base + 2),
+            source: metrics.get(base + 3),
         }
     }
 
@@ -474,7 +516,7 @@ impl Metric {
     fn value(
         &self,
         ledger: &TickLedger<'_>,
-        actors: &ActorTable<'_>,
+        actors: &ActorTable,
         control: &[Atomic<u32>],
         actor: u32,
         actor_kind: u32,
@@ -616,7 +658,7 @@ impl Metric {
 }
 
 #[cube]
-impl SummaryInput {
+impl SummaryTiles {
     fn firm_index_offset(&self) -> u32 {
         SpatialSegments::new(
             self.config.spatial_side * self.config.spatial_side,
@@ -628,7 +670,7 @@ impl SummaryInput {
     fn members(&self, firms: u32) -> u32 {
         match comptime!(self.population) {
             MetricPopulation::Actors => self.config.actors,
-            MetricPopulation::Firms => self.spatial[firms as usize],
+            MetricPopulation::Firms => self.spatial.get(firms),
         }
     }
 
@@ -639,15 +681,15 @@ impl SummaryInput {
         }
     }
 
-    fn measure(&self, metric: u32, group: u32) -> u64 {
+    fn measure(&self, metric: u32, group: u32, members: &Members) -> u64 {
         let ledger = TickLedger::new(&self.state, &self.config);
-        let actors = ActorTable::new(&self.actors);
+        let actors = self.actors.clone();
         let control: &[Atomic<u32>] = &self.control;
-        let definition = Metric::unpack(self.metrics[metric as usize]);
+        let definition = Metric::of(&self.metrics, metric);
         let mut total = definition.identity();
         let firms = self.firm_index_offset();
         let end = min((group + 1) * TILE_ACTORS as u32, self.members(firms));
-        let mut member = group * TILE_ACTORS as u32 + UNIT_POS;
+        let mut member = group * TILE_ACTORS as u32 + members.unit;
         if definition.source == code_word::<Source>(Source::Field) {
             while member < end {
                 let actor = self.member_actor(firms, member);
@@ -662,7 +704,7 @@ impl SummaryInput {
                         control,
                     );
                 }
-                member += CUBE_DIM;
+                member += members.width;
             }
         }
         let priced = definition.needs_stock();
@@ -719,11 +761,11 @@ impl SummaryInput {
                     }
                 }
             }
-            member += CUBE_DIM;
+            member += members.width;
         }
         match comptime!(self.reduction) {
-            MetricReduction::Shared => reduce_metric(total, definition.operation, control),
-            MetricReduction::PlaneSum => reduce_actor_sum(total, control),
+            MetricReduction::Shared => reduce_metric(total, definition.operation, control, members),
+            MetricReduction::PlaneSum => reduce_actor_sum(total, control, members),
         }
     }
 }
@@ -734,7 +776,7 @@ fn sum_plane_word(word: u32) -> u64 {
 }
 
 #[cube]
-fn reduce_actor_sum(value: u64, control: &[Atomic<u32>]) -> u64 {
+fn reduce_actor_sum(value: u64, control: &[Atomic<u32>], members: &Members) -> u64 {
     let low = sum_plane_word(u32::cast_from(value));
     let high = sum_plane_word(u32::cast_from(value >> 32)) + (low >> 32);
     let mut subtotals = WorkgroupTree::planes::<u64>();
@@ -746,8 +788,8 @@ fn reduce_actor_sum(value: u64, control: &[Atomic<u32>]) -> u64 {
     }
     sync_cube();
     let mut total = 0u64;
-    if UNIT_POS == 0 {
-        for plane in 0..CUBE_DIM / METRIC_PLANE_WIDTH {
+    if members.unit == 0 {
+        for plane in 0..members.width / METRIC_PLANE_WIDTH {
             total = checked_sum(total, subtotals[plane as usize], control);
         }
     }

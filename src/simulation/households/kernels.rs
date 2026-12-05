@@ -3,17 +3,19 @@ use super::{
     RequestLayout, ResultLayout, ServiceLayout,
 };
 use crate::simulation::{
-    gpu::batch::SegmentedInput,
+    gpu::batch::{ENTRY, ENTRY_WORD, RECORD, RECORD_WORD, SegmentedTiles},
     pass::GpuPass,
     storage::{
         codes::{Code, code_word},
+        flags::KernelFaults,
         layout::{HIGH_WORD, LOW_WORD},
-        rows::{RecordView, RecordViewMut},
+        tiles::{CellMut, Row, RowMut},
         words::*,
     },
-    system::{Pipeline, gpu_passes},
+    system::{Partitioning, Pipeline, gpu_passes},
 };
 use cubecl::prelude::*;
+use cubecl::tile::Level;
 
 #[derive(CubeType, Clone, Copy)]
 pub struct KernelDeficit {
@@ -118,19 +120,23 @@ pub struct KernelObservation {
 
 #[cube]
 impl KernelObservation {
-    pub fn blend(&self, previous: Ticks, weight: u32, control: &[Atomic<u32>]) -> Ticks {
-        if self.kind == code_word::<ObservationKind>(ObservationKind::Observed) {
-            let baseline = minimum(previous, self.value);
-            let difference = minus(maximum(previous, self.value), baseline);
-            let selected_weight =
-                select(lt(self.value, previous), HOUSEHOLD_SCALE - weight, weight);
-            let delta = ratio(difference, selected_weight, HOUSEHOLD_SCALE);
-            let increased = plus(baseline, delta.value);
-            delta.faults.union(increased.faults).record(control);
-            increased.value
-        } else {
-            previous
+    pub fn blended(&self, previous: Ticks, weight: u32) -> CheckedTicks {
+        let baseline = minimum(previous, self.value);
+        let difference = minus(maximum(previous, self.value), baseline);
+        let selected_weight = select(lt(self.value, previous), HOUSEHOLD_SCALE - weight, weight);
+        let delta = ratio(difference, selected_weight, HOUSEHOLD_SCALE);
+        let increased = plus(baseline, delta.value);
+        let observed = self.kind == code_word::<ObservationKind>(ObservationKind::Observed);
+        CheckedTicks {
+            value: select(observed, increased.value, previous),
+            faults: KernelFaults::when(observed, delta.faults.union(increased.faults)),
         }
+    }
+
+    pub fn blend(&self, previous: Ticks, weight: u32, control: &[Atomic<u32>]) -> Ticks {
+        let blended = self.blended(previous, weight);
+        blended.faults.record(control);
+        blended.value
     }
 }
 
@@ -140,7 +146,7 @@ pub(super) struct UpdateFatigue;
 pub(super) struct UpdateForecast;
 
 pub(super) type HouseholdPolicy = Pipeline<
-    SegmentedInput,
+    SegmentedTiles,
     gpu_passes![
         MeasureDeficits,
         EvaluateCapacity,
@@ -150,97 +156,121 @@ pub(super) type HouseholdPolicy = Pipeline<
 >;
 
 #[cube]
-impl GpuPass<SegmentedInput> for MeasureDeficits {
-    type Output = SegmentedInput;
+impl GpuPass<SegmentedTiles> for MeasureDeficits {
+    type Output = SegmentedTiles;
 
-    fn execute(mut input: SegmentedInput) -> SegmentedInput {
-        let index = ABSOLUTE_POS;
-        if index < input.count as usize {
-            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
-            let mut result = RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS);
-            let mut lower = 0u32;
-            let mut upper = 0u32;
-            let start = request.number(RequestLayout::SERVICE_OFFSET);
-            let end = start + request.number(RequestLayout::SERVICE_COUNT);
-            for service in start..end {
-                let record =
-                    RecordView::at(&input.entries, service as usize * ServiceLayout::WORDS);
-                let deficit = KernelDeficit::measure(
-                    record.amount(ServiceLayout::NEED),
-                    record.amount(ServiceLayout::DELIVERED),
-                    record.number(ServiceLayout::WEIGHT),
-                );
-                lower += deficit.lower;
-                upper += deficit.upper;
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) -> SegmentedTiles {
+        let records = input.records.tile(space);
+        let entries = input.entries.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let request = Row::of(&records.at(&unit), RECORD_WORD);
+                    let start = request.number(RequestLayout::SERVICE_OFFSET);
+                    let end = start + request.number(RequestLayout::SERVICE_COUNT);
+                    let services = entries.within(ENTRY, start as usize, end as usize);
+                    let mut lower = 0u32;
+                    let mut upper = 0u32;
+                    for service in services
+                        .over(&comptime!(Level::every(&[(ENTRY, 1)])))
+                        .range(0usize, (end - start) as usize)
+                    {
+                        let record = Row::of(&services.at(&service), ENTRY_WORD);
+                        let deficit = KernelDeficit::measure(
+                            record.amount(ServiceLayout::NEED),
+                            record.amount(ServiceLayout::DELIVERED),
+                            record.number(ServiceLayout::WEIGHT),
+                        );
+                        lower += deficit.lower;
+                        upper += deficit.upper;
+                    }
+                    let mut result = RowMut::of(output.at(&unit));
+                    result.set_number(ResultLayout::DEFICIT_LOWER, lower);
+                    result.set_number(ResultLayout::DEFICIT_UPPER, upper);
+                }
             }
-            result.set_number(ResultLayout::DEFICIT_LOWER, lower);
-            result.set_number(ResultLayout::DEFICIT_UPPER, upper);
         }
         input
     }
 }
 
 #[cube]
-impl GpuPass<SegmentedInput> for EvaluateCapacity {
-    type Output = SegmentedInput;
+impl GpuPass<SegmentedTiles> for EvaluateCapacity {
+    type Output = SegmentedTiles;
 
-    fn execute(mut input: SegmentedInput) -> SegmentedInput {
-        let index = ABSOLUTE_POS;
-        if index < input.count as usize {
-            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
-            let capacity = KernelCapacity {
-                participation: Code::load(request.number(RequestLayout::PARTICIPATION)),
-                capacity_minutes: request.number(RequestLayout::CAPACITY),
-                fatigue: request.number(RequestLayout::FATIGUE),
-                reserved_minutes: request.number(RequestLayout::RESERVED),
-            };
-            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
-                .set_number(ResultLayout::AVAILABLE, capacity.available_minutes());
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) -> SegmentedTiles {
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let request = Row::of(&records.at(&unit), RECORD_WORD);
+                    let capacity = KernelCapacity {
+                        participation: Code::load(request.number(RequestLayout::PARTICIPATION)),
+                        capacity_minutes: request.number(RequestLayout::CAPACITY),
+                        fatigue: request.number(RequestLayout::FATIGUE),
+                        reserved_minutes: request.number(RequestLayout::RESERVED),
+                    };
+                    RowMut::of(output.at(&unit))
+                        .set_number(ResultLayout::AVAILABLE, capacity.available_minutes());
+                }
+            }
         }
         input
     }
 }
 
 #[cube]
-impl GpuPass<SegmentedInput> for UpdateFatigue {
-    type Output = SegmentedInput;
+impl GpuPass<SegmentedTiles> for UpdateFatigue {
+    type Output = SegmentedTiles;
 
-    fn execute(mut input: SegmentedInput) -> SegmentedInput {
-        let index = ABSOLUTE_POS;
-        if index < input.count as usize {
-            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
-            let fatigue = KernelFatigue {
-                fatigue: request.number(RequestLayout::FATIGUE),
-                response: request.number(RequestLayout::FATIGUE_RESPONSE),
-                exertion_minutes: request.number(RequestLayout::EXERTION),
-                rest_minutes: request.number(RequestLayout::REST),
-            };
-            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
-                .set_number(ResultLayout::FATIGUE, fatigue.next_fatigue());
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) -> SegmentedTiles {
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let request = Row::of(&records.at(&unit), RECORD_WORD);
+                    let fatigue = KernelFatigue {
+                        fatigue: request.number(RequestLayout::FATIGUE),
+                        response: request.number(RequestLayout::FATIGUE_RESPONSE),
+                        exertion_minutes: request.number(RequestLayout::EXERTION),
+                        rest_minutes: request.number(RequestLayout::REST),
+                    };
+                    RowMut::of(output.at(&unit))
+                        .set_number(ResultLayout::FATIGUE, fatigue.next_fatigue());
+                }
+            }
         }
         input
     }
 }
 
 #[cube]
-impl GpuPass<SegmentedInput> for UpdateForecast {
+impl GpuPass<SegmentedTiles> for UpdateForecast {
     type Output = ();
 
-    fn execute(mut input: SegmentedInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.count as usize {
-            let request = RecordView::at(&input.records, index * RequestLayout::WORDS);
-            let observation = KernelObservation {
-                kind: request.number(RequestLayout::OBSERVATION),
-                value: request.amount(RequestLayout::SIGNAL),
-            };
-            let forecast = observation.blend(
-                request.amount(RequestLayout::FORECAST),
-                request.number(RequestLayout::WEIGHT),
-                &input.control,
-            );
-            RecordViewMut::at(&mut input.output, index * ResultLayout::WORDS)
-                .set_amount(ResultLayout::FORECAST, forecast);
+    fn execute(mut input: SegmentedTiles, space: &Partitioning) {
+        let records = input.records.tile(space);
+        let output = input.output.tile_mut(space);
+        let faults = input.faults.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(RECORD) as u32) < input.count {
+                    let request = Row::of(&records.at(&unit), RECORD_WORD);
+                    let observation = KernelObservation {
+                        kind: request.number(RequestLayout::OBSERVATION),
+                        value: request.amount(RequestLayout::SIGNAL),
+                    };
+                    let forecast = observation.blended(
+                        request.amount(RequestLayout::FORECAST),
+                        request.number(RequestLayout::WEIGHT),
+                    );
+                    RowMut::of(output.at(&unit)).set_amount(ResultLayout::FORECAST, forecast.value);
+                    CellMut::of(faults.at(&unit)).set(forecast.faults.bits());
+                }
+            }
         }
     }
 }

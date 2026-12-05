@@ -1,12 +1,15 @@
 use super::{
     LaneSlot, market::search::exchange::BrokerDirectory, property::PropertyRegionRecord,
-    rebase_lane_buffer, transport::railway,
+    rebase_lane_buffer, rebase_lane_words, transport::railway,
 };
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
-    Device, gpu::tensor, negotiation::BargainingConfig, storage::layout::WORD_BITS,
+    Device,
+    gpu::tensor,
+    negotiation::BargainingConfig,
+    storage::{layout::WORD_BITS, tiles::Words},
     system::AsBufferArg,
 };
 use bytemuck::Zeroable;
@@ -164,22 +167,13 @@ impl LaneTable {
 
     pub(in crate::simulation) fn spread(
         &self,
-        dispatch: crate::simulation::system::Dispatch,
-    ) -> crate::simulation::system::Dispatch {
-        use crate::simulation::system::Dispatch;
-        match (self.mode, dispatch) {
-            (
-                crate::simulation::gpu::lanes::LaneMode::Batched,
-                Dispatch::Grid(cubecl::CubeCount::Static(x, y, _)),
-            ) => Dispatch::Grid(cubecl::CubeCount::Static(x, y, self.count)),
-            (_, dispatch) => dispatch,
+        tiling: crate::simulation::system::Tiling,
+    ) -> crate::simulation::system::Tiling {
+        match self.mode {
+            crate::simulation::gpu::lanes::LaneMode::Batched => tiling.spread(self.count),
+            crate::simulation::gpu::lanes::LaneMode::Single => tiling,
         }
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct LaneTableArgument {
-    pub table: Box<[u32]>,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -189,7 +183,12 @@ pub struct CommercialTables {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct EconomyConfig {
+pub struct LaneTableArgument {
+    pub table: Box<[u32]>,
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct EconomySettings {
     pub heating_per_person: u32,
     pub actors: u32,
     pub state_stride: u32,
@@ -210,7 +209,7 @@ pub struct EconomyConfig {
     pub checkout_seed: u32,
     pub commute_speed: u32,
     pub shipment_speed: u32,
-    pub railway: railway::RailNetwork,
+    pub railway: railway::RailSettings,
     pub household_need: u32,
     pub food_medium_salary: u32,
     pub food_rich_salary: u32,
@@ -275,6 +274,179 @@ pub struct EconomyConfig {
     pub small_business_expansion: u32,
     pub industrial_expansion: u32,
 }
+
+#[derive(CubeType)]
+pub struct EconomyConfig {
+    pub heating_per_person: u32,
+    pub actors: u32,
+    pub state_stride: u32,
+    pub fields: u32,
+    pub ring: u32,
+    #[cube(comptime)]
+    pub(in crate::simulation) ring_occupancy_mode: Feature,
+    pub grain_rounds: u32,
+    pub first_firm: u32,
+    pub brokers: u32,
+    pub retail_rotation: u32,
+    #[cube(comptime)]
+    pub separate_stores: Feature,
+    #[cube(comptime)]
+    pub historical_mills: Feature,
+    pub search_radius: u32,
+    pub map_size: u32,
+    pub checkout_seed: u32,
+    pub commute_speed: u32,
+    pub shipment_speed: u32,
+    pub railway: railway::RailNetwork,
+    pub household_need: u32,
+    pub food_medium_salary: u32,
+    pub food_rich_salary: u32,
+    #[cube(comptime)]
+    pub food_income: crate::domain::food::FoodIncome,
+    pub wheat_kg_per_hectare: u32,
+    #[cube(comptime)]
+    pub commercial_wheat: crate::domain::food::WheatHusbandry,
+    #[cube(comptime)]
+    pub economy: crate::domain::Economy,
+    #[cube(comptime)]
+    pub cohorts: Feature,
+    pub home: HomeProduction,
+    prices_and_rings: Box<[Atomic<u32>]>,
+    pub market_table: Words,
+    #[cube(comptime)]
+    pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
+    #[cube(comptime)]
+    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
+    pub work_cap: u32,
+    pub reserved_minutes: u32,
+    pub forecast_weight: u32,
+    pub coverage: u32,
+    pub distribution_rate: u32,
+    pub minimum_price: u32,
+    pub maximum_price: u32,
+    pub delivery_penalty: u32,
+    pub reserve_low: u32,
+    pub reserve_high: u32,
+    pub spatial_side: u32,
+    pub work_fatigue: u32,
+    pub rest_recovery: u32,
+    pub wage_increment: u32,
+    pub starting_wage: u32,
+    pub price_response: u32,
+    pub shop_discovery: u32,
+    #[cube(comptime)]
+    pub payroll: Feature,
+    pub tax_base_rate: u32,
+    pub employee_charge: u32,
+    pub household_rent: u32,
+    pub firm_rent: u32,
+    #[cube(comptime)]
+    pub household_policy: Feature,
+    pub fatigue_response: u32,
+    pub rest_minutes: u32,
+    pub bargaining: BargainingConfig,
+    pub price_table: Box<[Atomic<u32>]>,
+    commercial: ComptimeOption<CommercialTables>,
+    lanes: Words,
+    #[cube(comptime)]
+    pub lane_mode: crate::simulation::gpu::lanes::LaneMode,
+    #[cube(comptime)]
+    pub home_mode: Feature,
+    pub tax_brackets: Sequence<TaxBracket>,
+    #[cube(comptime)]
+    pub property_mode: Feature,
+    pub property_regions: Words,
+    pub grain_farms: Words,
+    pub rental_accounts: Words,
+    pub rental_businesses: u32,
+    pub small_business_expansion: u32,
+    pub industrial_expansion: u32,
+}
+
+#[cube]
+impl EconomyConfig {
+    pub fn of(settings: EconomySettings) -> EconomyConfig {
+        let market_table = Words::buffer(&settings.market_table);
+        let lanes = match comptime!(settings.lane_mode) {
+            crate::simulation::gpu::lanes::LaneMode::Batched => {
+                Words::buffer(&settings.lanes.as_ref().unwrap().table)
+            }
+            crate::simulation::gpu::lanes::LaneMode::Single => market_table.clone(),
+        };
+        EconomyConfig {
+            heating_per_person: settings.heating_per_person,
+            actors: settings.actors,
+            state_stride: settings.state_stride,
+            fields: settings.fields,
+            ring: settings.ring,
+            ring_occupancy_mode: comptime!(settings.ring_occupancy_mode),
+            grain_rounds: settings.grain_rounds,
+            first_firm: settings.first_firm,
+            brokers: settings.brokers,
+            retail_rotation: settings.retail_rotation,
+            separate_stores: comptime!(settings.separate_stores),
+            historical_mills: comptime!(settings.historical_mills),
+            search_radius: settings.search_radius,
+            map_size: settings.map_size,
+            checkout_seed: settings.checkout_seed,
+            commute_speed: settings.commute_speed,
+            shipment_speed: settings.shipment_speed,
+            railway: railway::RailNetwork::of(settings.railway),
+            household_need: settings.household_need,
+            food_medium_salary: settings.food_medium_salary,
+            food_rich_salary: settings.food_rich_salary,
+            food_income: comptime!(settings.food_income),
+            wheat_kg_per_hectare: settings.wheat_kg_per_hectare,
+            commercial_wheat: comptime!(settings.commercial_wheat),
+            economy: comptime!(settings.economy),
+            cohorts: comptime!(settings.cohorts),
+            home: settings.home,
+            prices_and_rings: settings.prices_and_rings,
+            market_table,
+            commercial_networks: comptime!(settings.commercial_networks),
+            wholesale_layout: comptime!(settings.wholesale_layout),
+            work_cap: settings.work_cap,
+            reserved_minutes: settings.reserved_minutes,
+            forecast_weight: settings.forecast_weight,
+            coverage: settings.coverage,
+            distribution_rate: settings.distribution_rate,
+            minimum_price: settings.minimum_price,
+            maximum_price: settings.maximum_price,
+            delivery_penalty: settings.delivery_penalty,
+            reserve_low: settings.reserve_low,
+            reserve_high: settings.reserve_high,
+            spatial_side: settings.spatial_side,
+            work_fatigue: settings.work_fatigue,
+            rest_recovery: settings.rest_recovery,
+            wage_increment: settings.wage_increment,
+            starting_wage: settings.starting_wage,
+            price_response: settings.price_response,
+            shop_discovery: settings.shop_discovery,
+            payroll: comptime!(settings.payroll),
+            tax_base_rate: settings.tax_base_rate,
+            employee_charge: settings.employee_charge,
+            household_rent: settings.household_rent,
+            firm_rent: settings.firm_rent,
+            household_policy: comptime!(settings.household_policy),
+            fatigue_response: settings.fatigue_response,
+            rest_minutes: settings.rest_minutes,
+            bargaining: settings.bargaining,
+            price_table: settings.price_table,
+            commercial: settings.commercial,
+            lanes,
+            lane_mode: comptime!(settings.lane_mode),
+            home_mode: comptime!(settings.home_mode),
+            tax_brackets: settings.tax_brackets,
+            property_mode: comptime!(settings.property_mode),
+            property_regions: Words::buffer(&settings.property_regions),
+            grain_farms: Words::buffer(&settings.grain_farms),
+            rental_accounts: Words::buffer(&settings.rental_accounts),
+            rental_businesses: settings.rental_businesses,
+            small_business_expansion: settings.small_business_expansion,
+            industrial_expansion: settings.industrial_expansion,
+        }
+    }
+}
 struct CartageAccounts {
     accounts: burn_wgpu::CubeTensor,
     firms: u32,
@@ -310,17 +482,18 @@ impl EconomyConfig {
         self.commercial.as_ref().unwrap()
     }
 
-    pub fn lane_table(&self) -> &[u32] {
-        &self.lanes.as_ref().unwrap().table
+    pub fn lane_table(&self) -> &Words {
+        &self.lanes
     }
 
-    pub fn rebase_market_tables(&mut self) {
-        let lanes = &self.lanes.as_ref().unwrap().table;
-        rebase_lane_buffer(&mut self.price_table, lanes, LaneSlot::Prices);
-        rebase_lane_buffer(&mut self.market_table, lanes, LaneSlot::Markets);
+    pub fn rebase_market_tables(&mut self, lane: u32) {
+        let lanes = self.lanes.clone();
+        rebase_lane_buffer(&mut self.price_table, &lanes, lane, LaneSlot::Prices);
+        rebase_lane_words(&mut self.market_table, &lanes, lane, LaneSlot::Markets);
         rebase_lane_buffer(
             &mut self.commercial.as_mut().unwrap().brokers,
-            lanes,
+            &lanes,
+            lane,
             LaneSlot::Brokers,
         );
     }
@@ -1086,8 +1259,8 @@ impl Configuration {
             broker_table,
         }
     }
-    pub fn commercial_launch(&self) -> EconomyConfigLaunch {
-        EconomyConfigLaunch {
+    pub fn commercial_launch(&self) -> EconomySettingsLaunch {
+        EconomySettingsLaunch {
             commercial: Some(CommercialTablesLaunch {
                 portfolios: self.portfolios.buffer_arg(),
                 brokers: self.broker_table.buffer_arg(),
@@ -1097,8 +1270,8 @@ impl Configuration {
         }
     }
 
-    pub fn launch(&self) -> EconomyConfigLaunch {
-        launch_copy!(self => EconomyConfigLaunch {
+    pub fn launch(&self) -> EconomySettingsLaunch {
+        launch_copy!(self => EconomySettingsLaunch {
             heating_per_person,
             small_business_expansion,
             industrial_expansion,

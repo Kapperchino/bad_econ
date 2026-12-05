@@ -1,6 +1,4 @@
 use crate::domain::{Good, Market, Phase};
-use crate::simulation::capabilities::Backend;
-use crate::simulation::system::{LaunchShape, System};
 use crate::simulation::{
     DeviceEconomy, Simulation,
     economy::{
@@ -128,21 +126,6 @@ impl Simulation {
             control: &self.market.work.feedback,
             ..self.market_buffers()
         };
-        match (
-            stage,
-            parameters.discovery,
-            self.device.capabilities.backend,
-            count,
-        ) {
-            (EconomyStage::RecordFeedback, Discovery::Indexed, Backend::Metal, 4096..) => {
-                let groups = count.div_ceil(self.device.workgroup as usize).min(256);
-                crate::simulation::economy::FeedbackBlocks::launch(
-                    &self.device,
-                    LaunchShape::groups(&self.device, groups as u32),
-                    buffers.launch_input(stage, parameters),
-                );
-            }
-            _ => buffers.run(stage, count, parameters),
-        }
+        buffers.run(stage, count, parameters);
     }
 }

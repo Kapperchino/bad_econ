@@ -84,33 +84,33 @@ impl From<&RouteStorage> for RouteIndexing {
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct RouteCacheWords {
-    base: usize,
-    companies: usize,
+    base: u32,
+    companies: u32,
 }
 
 #[cube]
 impl RouteCacheWords {
     pub(super) fn new(companies: u32) -> RouteCacheWords {
         RouteCacheWords {
-            base: companies as usize * CompanyRecord::WORDS,
-            companies: companies as usize,
+            base: companies * CompanyRecord::WORDS as u32,
+            companies,
         }
     }
 
-    pub(super) fn routes(&self) -> usize {
-        self.base + RouteCacheHeader::ROUTES
+    pub(super) fn routes(&self) -> u32 {
+        self.base + RouteCacheHeader::ROUTES as u32
     }
 
-    pub(super) fn quotes(&self) -> usize {
-        self.base + RouteCacheHeader::QUOTES
+    pub(super) fn quotes(&self) -> u32 {
+        self.base + RouteCacheHeader::QUOTES as u32
     }
 
-    pub(super) fn operating(&self, owner: u32) -> usize {
-        self.base + RouteCacheHeader::WORDS + owner as usize
+    pub(super) fn operating(&self, owner: u32) -> u32 {
+        self.base + RouteCacheHeader::WORDS as u32 + owner
     }
 
-    pub(super) fn carrier(&self, carrier: u32) -> usize {
-        self.base + RouteCacheHeader::WORDS + self.companies + carrier as usize
+    pub(super) fn carrier(&self, carrier: u32) -> u32 {
+        self.base + RouteCacheHeader::WORDS as u32 + self.companies + carrier
     }
 }
 
@@ -122,33 +122,33 @@ pub(super) struct TableSpan {
 
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct QuoteTable {
-    cells: usize,
-    nodes: usize,
+    cells: u32,
+    nodes: u32,
 }
 
 #[cube]
 impl QuoteTable {
     pub(super) fn new(nodes: u32, ring: u32) -> QuoteTable {
         QuoteTable {
-            cells: (nodes * nodes * ring) as usize,
-            nodes: nodes as usize,
+            cells: nodes * nodes * ring,
+            nodes,
         }
     }
 
-    pub(super) fn days(&self, index: usize) -> usize {
+    pub(super) fn days(&self, index: u32) -> u32 {
         self.cells + self.nodes + index
     }
 
-    pub(super) fn fee(&self, index: usize) -> usize {
+    pub(super) fn fee(&self, index: u32) -> u32 {
         self.cells + self.nodes + self.cells + index
     }
 
-    pub(super) fn foreign(&self, index: usize) -> usize {
+    pub(super) fn foreign(&self, index: u32) -> u32 {
         self.cells + self.nodes + 2 * self.cells + index
     }
 
-    pub(super) fn inbound(&self, node: u32) -> usize {
-        self.cells + node as usize
+    pub(super) fn inbound(&self, node: u32) -> u32 {
+        self.cells + node
     }
 }
 
@@ -160,15 +160,18 @@ pub(super) fn travel_days(distance: u32, speed: u32) -> u32 {
 #[cube]
 impl RailNetwork {
     pub(super) fn company(&self, company: u32, #[comptime] word: usize) -> u32 {
-        self.companies[company as usize * CompanyRecord::WORDS + word]
+        self.companies
+            .get(company * CompanyRecord::WORDS as u32 + word as u32)
     }
 
     pub(super) fn segment(&self, edge: u32, #[comptime] word: usize) -> u32 {
-        self.segments[edge as usize * SegmentRecord::WORDS + word]
+        self.segments
+            .get(edge * SegmentRecord::WORDS as u32 + word as u32)
     }
 
     pub(super) fn region(&self, record: u32, #[comptime] word: usize) -> u32 {
-        self.regions[record as usize * RegionRecord::WORDS + word]
+        self.regions
+            .get(record * RegionRecord::WORDS as u32 + word as u32)
     }
 
     pub(super) fn track_length(&self, edge: u32) -> u32 {
@@ -176,31 +179,32 @@ impl RailNetwork {
     }
 
     pub(super) fn owned_segments(&self, company: u32) -> TableSpan {
-        let index = self.segment_count as usize * SegmentRecord::WORDS + company as usize;
+        let index = self.segment_count * SegmentRecord::WORDS as u32 + company;
         TableSpan {
-            start: self.segments[index],
-            end: self.segments[index + 1],
+            start: self.segments.get(index),
+            end: self.segments.get(index + 1),
         }
     }
 
     pub(super) fn owned_regions(&self, company: u32) -> TableSpan {
-        let index = self.region_count as usize * RegionRecord::WORDS + company as usize;
+        let index = self.region_count * RegionRecord::WORDS as u32 + company;
         TableSpan {
-            start: self.regions[index],
-            end: self.regions[index + 1],
+            start: self.regions.get(index),
+            end: self.regions.get(index + 1),
         }
     }
 
     pub(super) fn segment_region(&self, entry: u32) -> u32 {
-        self.segment_regions[entry as usize]
+        self.segment_regions.get(entry)
     }
 
     pub(super) fn shares_track(&self, carrier: u32, owner: u32) -> bool {
-        self.access_rights[(carrier * self.company_count + owner) as usize] > 0
+        self.access_rights.get(carrier * self.company_count + owner) > 0
     }
 
     pub(super) fn station_access(&self, actor: u32, #[comptime] word: usize) -> u32 {
-        self.access[actor as usize * StationAccess::WORDS + word]
+        self.access
+            .get(actor * StationAccess::WORDS as u32 + word as u32)
     }
 
     pub(super) fn foreign_owner(&self, owner: u32, carrier: u32) -> bool {
@@ -209,43 +213,44 @@ impl RailNetwork {
 
     pub(super) fn station_carriers(&self, station: u32) -> TableSpan {
         TableSpan {
-            start: self.station_companies[station as usize],
-            end: self.station_companies[station as usize + 1],
+            start: self.station_companies.get(station),
+            end: self.station_companies.get(station + 1),
         }
     }
 
     pub(super) fn incidence(&self) -> u32 {
-        self.station_companies[self.nodes as usize]
+        self.station_companies.get(self.nodes)
     }
 
     pub(super) fn incident_segments(&self, incidence: u32, station: u32) -> TableSpan {
         TableSpan {
-            start: self.station_companies[(incidence + station) as usize],
-            end: self.station_companies[(incidence + station + 1) as usize],
+            start: self.station_companies.get(incidence + station),
+            end: self.station_companies.get(incidence + station + 1),
         }
     }
 
     pub(super) fn table_entry(&self, entry: u32) -> u32 {
-        self.station_companies[entry as usize]
+        self.station_companies.get(entry)
     }
 
     pub(super) fn indexed_pair(&self, row: u32) -> u32 {
-        self.station_companies[(self.route_index + self.nodes * self.company_count + row) as usize]
+        self.station_companies
+            .get(self.route_index + self.nodes * self.company_count + row)
     }
 
     pub(super) fn route_row(&self, carrier: u32, origin: u32) -> u32 {
         let mut row = carrier * self.nodes + origin;
         match comptime!(self.indexing) {
             RouteIndexing::Indexed => {
-                row = self.station_companies[(self.route_index + row) as usize];
+                row = self.station_companies.get(self.route_index + row);
             }
             RouteIndexing::Dense => (),
         }
         row
     }
 
-    pub(super) fn route_cell(&self, carrier: u32, origin: u32, destination: u32) -> usize {
-        (self.route_row(carrier, origin) * self.nodes + destination) as usize * RouteCell::WORDS
+    pub(super) fn route_cell(&self, carrier: u32, origin: u32, destination: u32) -> u32 {
+        (self.route_row(carrier, origin) * self.nodes + destination) * RouteCell::WORDS as u32
     }
 
     pub(super) fn route_word(
@@ -255,6 +260,7 @@ impl RailNetwork {
         destination: u32,
         #[comptime] word: usize,
     ) -> u32 {
-        self.routes[self.route_cell(carrier, origin, destination) + word]
+        self.routes
+            .get(self.route_cell(carrier, origin, destination) + word as u32)
     }
 }

@@ -1,5 +1,6 @@
 use super::configuration::scalar_launch;
 use crate::domain::{Good, Phase};
+use crate::simulation::storage::tiles::Words;
 use crate::simulation::{
     parallel::ScanMode,
     storage::{
@@ -25,8 +26,8 @@ impl MarketClockLayout {
 }
 
 #[cube]
-fn clock_index(#[comptime] word: usize) -> usize {
-    comptime!(MarketClockLayout::START + word)
+fn clock_index(#[comptime] word: usize) -> u32 {
+    comptime!((MarketClockLayout::START + word) as u32)
 }
 
 #[cube]
@@ -34,7 +35,7 @@ pub(in crate::simulation) fn clock_word(
     config: &crate::simulation::economy::configuration::EconomyConfig,
     #[comptime] word: usize,
 ) -> u32 {
-    config.market_table[clock_index(word)]
+    config.market_table.get(clock_index(word))
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -88,12 +89,18 @@ scalar_launch! {
 
 #[cube]
 impl EconomyParameters {
-    pub fn write_clock(&self, clock: &mut [u32], heating: u32) {
-        clock[clock_index(MarketClockLayout::DAY)] = self.day;
-        clock[clock_index(MarketClockLayout::SETTLEMENT_ROTATION)] = self.settlement_rotation;
-        clock[clock_index(MarketClockLayout::GOOD)] = self.good;
-        clock[clock_index(MarketClockLayout::HEATING)] = heating;
-        clock[clock_index(MarketClockLayout::MATCHING_ROUND)] = self.matching_round;
+    pub fn write_clock(&self, clock: &mut Words, heating: u32) {
+        clock.set(clock_index(MarketClockLayout::DAY), self.day);
+        clock.set(
+            clock_index(MarketClockLayout::SETTLEMENT_ROTATION),
+            self.settlement_rotation,
+        );
+        clock.set(clock_index(MarketClockLayout::GOOD), self.good);
+        clock.set(clock_index(MarketClockLayout::HEATING), heating);
+        clock.set(
+            clock_index(MarketClockLayout::MATCHING_ROUND),
+            self.matching_round,
+        );
     }
 
     pub fn refresh(&mut self, config: &mut super::configuration::EconomyConfig) {

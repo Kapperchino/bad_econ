@@ -1,4 +1,5 @@
 mod accounts;
+mod control;
 mod kernels;
 mod matrices;
 mod request;
@@ -18,16 +19,18 @@ pub use valuation::*;
 
 use super::{
     Device,
-    gpu::{control::ControlBuffer, tensor},
+    gpu::tensor,
     reduction,
     storage::layout::MIN_BUFFER_WORDS,
-    system::{AsBufferArg, System},
+    system::{System, Tiling},
 };
 use anyhow::{Context, Result};
+use burn::tensor::DType;
 use burn_wgpu::CubeTensor;
+use control::{AnalyticControl, intervals, items, reduced, single};
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::ReduceOperation;
-use kernels::{AnalyticStatus, ReciprocalStatus};
+use kernels::{AnalyticStatus, CertificateWords, FIELD, ITEM, ReciprocalStatus, WORD};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use systems::*;
@@ -274,10 +277,6 @@ impl ReciprocalStatus {
     }
 }
 
-fn status(device: &Device, control: &ControlBuffer) -> Result<u32> {
-    control.read(device)?.checked()?.progress()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Interval {
     pub lower: u64,
@@ -461,12 +460,12 @@ impl DeviceVector {
             .then_some(())
             .context("analytical vector dimensions disagree")?;
         let output = Self::empty(device, self.length);
-        let control = ControlBuffer::new(device);
+        let control = AnalyticControl::new(device, self.length);
         Addition {
             left: &self.data,
             right: &other.data,
             output: &output.data,
-            control: control.tensor(),
+            control: &control,
         }
         .launch(device);
         control.check(device)?;
@@ -479,12 +478,12 @@ impl DeviceVector {
             .then_some(())
             .context("dot product requires equal dimensions")?;
         let output = Self::empty(device, 1);
-        let control = ControlBuffer::new(device);
+        let control = AnalyticControl::new(device, 1);
         let left = tensor::reshape(&self.data, [2, 1, self.length]);
         let right = tensor::reshape(&other.data, [2, self.length, 1]);
         let product = tensor::reshape(&output.data, [2, 1, 1]);
         tensor::matmul(device, &left, &right, &product)?;
-        VectorRescaling::launch_vectorized(device, &output.data, control.tensor(), scale.units());
+        VectorRescaling::rescale(device, &output.data, &control, scale.units());
         control.check(device)?;
         Ok(output)
     }
@@ -500,20 +499,21 @@ impl DeviceVector {
             .then_some(())
             .context("normalization requires an existing reference")?;
         let output = Self::empty(device, self.length);
-        let control = ControlBuffer::new(device);
-        VectorNormalization::launch_elements(
+        let control = AnalyticControl::new(device, self.length);
+        VectorNormalization::launch_tiled(
             device,
-            self.length,
-            VectorNormalizationInputLaunch {
-                input: self.data.buffer_arg(),
-                output: output.data.buffer_arg(),
-                control: control.tensor().buffer_arg(),
+            items(device, self.length).axis(WORD, 1),
+            |binder| NormalizationTilesLaunch {
+                values: intervals(binder, &self.data, ITEM, self.length),
+                output: intervals(binder, &output.data, ITEM, self.length),
+                status: control.status(binder),
+                overflow: control.overflow(binder, self.length),
                 length: self.length as u32,
                 reference: reference as u32,
                 scale: scale.get(),
             },
         );
-        Ok(AnalyticStatus::reported(status(device, &control)?).flagged(output))
+        Ok(AnalyticStatus::reported(control.reported(device)?).flagged(output))
     }
 }
 
@@ -540,7 +540,7 @@ impl DeviceOperator {
         &self,
         device: &Device,
         certificate: &Contraction,
-        control: &ControlBuffer,
+        control: &AnalyticControl,
     ) -> Result<()> {
         let weights = DeviceVector::from_ticks(
             device,
@@ -557,42 +557,42 @@ impl DeviceOperator {
             &tensor::reshape(&weights.data, [2, self.columns, 1]),
             &tensor::reshape(&product.data, [2, self.rows, 1]),
         )?;
-        VectorRescaling::launch_vectorized(
+        VectorRescaling::rescale(device, &product.data, control, self.matrix.scale.units());
+        let rows = device.empty((self.rows * CertificateWords::WORDS).max(CertificateWords::WORDS));
+        CertificateRows::launch_tiled(
             device,
-            &product.data,
-            control.tensor(),
-            self.matrix.scale.units(),
-        );
-        let rows = device.empty((self.rows * 2).max(2));
-        CertificateRows::launch_elements(
-            device,
-            self.rows,
-            CertificateRowsInputLaunch {
-                product: product.data.buffer_arg(),
-                weights: weights.data.buffer_arg(),
-                output: rows.buffer_arg(),
+            items(device, self.rows).axis(FIELD, CertificateWords::WORDS),
+            |binder| CertificateRowTilesLaunch {
+                product: intervals(binder, &product.data, ITEM, self.rows),
+                weights: intervals(binder, &weights.data, ITEM, self.rows),
+                flags: binder.bind(&rows, &[ITEM, FIELD], &[self.rows, CertificateWords::WORDS]),
                 rows: self.rows as u32,
                 numerator: certificate.numerator,
                 denominator: certificate.denominator,
             },
         );
         let input = TensorHandle::new_contiguous(
-            [self.rows, 2],
+            [self.rows, CertificateWords::WORDS],
             rows.handle.clone(),
             u32::elem_type_native(),
         );
-        let flags = reduction::reduce(
+        let flags = reduced(
             device,
-            &input,
-            0,
-            ReduceOperation::All,
-            u32::elem_type_native(),
-        )?;
-        CertificateStatus::launch_single(
+            reduction::reduce(
+                device,
+                &input,
+                0,
+                ReduceOperation::All,
+                u32::elem_type_native(),
+            )?,
+            DType::U32,
+        );
+        CertificateStatus::launch_tiled(
             device,
-            CertificateStatusInputLaunch {
-                flags: flags.into_arg().into_buffer_arg(),
-                control: control.tensor().buffer_arg(),
+            Tiling::over(ITEM, 1, 1).axis(WORD, CertificateWords::WORDS),
+            |binder| CertificateStatusTilesLaunch {
+                flags: binder.bind(&flags, &[WORD], &[CertificateWords::WORDS]),
+                status: control.status(binder),
             },
         );
         Ok(())
@@ -634,7 +634,7 @@ impl DeviceOperator {
             .then_some(())
             .context("analytical solve dimensions are invalid")?;
         let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
-        let control = ControlBuffer::new(device);
+        let control = AnalyticControl::new(device, self.rows);
         self.certificate(device, certificate, &control)?;
         let mut buffers = solver::IterationBuffers::new(device, initial);
         let iterations = match self.rows {
@@ -642,54 +642,59 @@ impl DeviceOperator {
             _ => budget.iterations,
         };
         (0..iterations).try_for_each(|_| {
-            buffers.step(device, self, rhs, control.tensor())?;
+            buffers.step(device, self, rhs, &control)?;
             buffers.advance();
             Ok::<_, anyhow::Error>(())
         })?;
-        buffers.step(device, self, rhs, control.tensor())?;
+        buffers.step(device, self, rhs, &control)?;
         let residuals = tensor::empty(device, [self.rows]);
-        SolutionResidual::launch_elements(
+        SolutionResidual::launch_tiled(
             device,
-            self.rows,
-            SolutionResidualInputLaunch {
-                product: buffers.next.buffer_arg(),
-                estimate: buffers.current.buffer_arg(),
-                weights: weights.buffer_arg(),
-                output: residuals.buffer_arg(),
+            items(device, self.rows).axis(WORD, self.rows),
+            |binder| ResidualTilesLaunch {
+                product: intervals(binder, &buffers.next, ITEM, self.rows),
+                estimate: intervals(binder, &buffers.current, ITEM, self.rows),
+                weights: binder.bind(&weights, &[WORD], &[self.rows]),
+                residuals: binder.bind_as::<f32>(&residuals, &[ITEM], &[self.rows]),
                 rows: self.rows as u32,
             },
         );
         let residuals =
             TensorHandle::new_contiguous([self.rows], residuals.handle, f32::elem_type_native());
-        let norm = reduction::reduce(
+        let norm = reduced(
             device,
-            &residuals,
-            0,
-            ReduceOperation::Max,
-            f32::elem_type_native(),
-        )?;
+            reduction::reduce(
+                device,
+                &residuals,
+                0,
+                ReduceOperation::Max,
+                f32::elem_type_native(),
+            )?,
+            DType::F32,
+        );
         let error = tensor::empty(device, [1]);
-        SolutionError::launch_single(
-            device,
-            SolutionErrorInputLaunch {
-                norm: norm.into_arg().into_buffer_arg(),
-                error: error.buffer_arg(),
-                control: control.tensor().buffer_arg(),
+        SolutionError::launch_tiled(device, single().axis(WORD, 1), |binder| {
+            SolutionErrorTilesLaunch {
+                norm: binder.bind_as::<f32>(&norm, &[WORD], &[1]),
+                error: binder.bind_as::<f32>(&error, &[ITEM], &[1]),
+                status: control.status(binder),
+                overflow: control.overflow(binder, 1),
                 numerator: certificate.numerator,
                 denominator: certificate.denominator,
                 tolerance: budget.weighted_tolerance as f32,
-            },
-        );
+            }
+        });
         let output = DeviceVector::empty(device, self.rows);
-        SolutionBounds::launch_elements(
+        SolutionBounds::launch_tiled(
             device,
-            self.rows,
-            SolutionBoundsInputLaunch {
-                estimate: buffers.current.buffer_arg(),
-                weights: weights.buffer_arg(),
-                error: error.buffer_arg(),
-                output: output.data.buffer_arg(),
-                control: control.tensor().buffer_arg(),
+            items(device, self.rows).axis(WORD, self.rows),
+            |binder| SolutionBoundsTilesLaunch {
+                estimate: intervals(binder, &buffers.current, ITEM, self.rows),
+                weights: binder.bind(&weights, &[WORD], &[self.rows]),
+                error: binder.bind_as::<f32>(&error, &[WORD], &[1]),
+                output: intervals(binder, &output.data, ITEM, self.rows),
+                status: control.status(binder),
+                overflow: control.overflow(binder, self.rows),
                 rows: self.rows as u32,
             },
         );
@@ -705,14 +710,14 @@ impl DeviceOperator {
 
 pub struct DeviceSolution {
     values: DeviceVector,
-    control: ControlBuffer,
+    control: AnalyticControl,
     error: CubeTensor,
     iterations: u32,
 }
 
 impl DeviceSolution {
     pub fn values(&self, device: &Device) -> Result<Diagnostic<&DeviceVector>> {
-        Ok(AnalyticStatus::reported(status(device, &self.control)?).certified(&self.values))
+        Ok(AnalyticStatus::reported(self.control.reported(device)?).certified(&self.values))
     }
 
     pub fn read(&self, device: &Device) -> Result<Diagnostic<ApproximateValues>> {

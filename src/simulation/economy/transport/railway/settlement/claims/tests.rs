@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
-use crate::simulation::system::System;
+use crate::simulation::system::{Partitioning, System};
 use crate::simulation::{Market, Simulation};
 use anyhow::Result;
 
@@ -19,20 +19,44 @@ struct TotalsInput {
     count: u32,
 }
 
+#[derive(CubeType)]
+struct TotalsTiles {
+    records: Words,
+    resources: Box<[Atomic<u32>]>,
+    count: u32,
+}
+
+#[cube]
+impl TotalsTiles {
+    fn of(input: TotalsInput) -> TotalsTiles {
+        TotalsTiles {
+            records: Words::buffer(&input.records),
+            resources: input.resources,
+            count: input.count,
+        }
+    }
+}
+
 struct RequestTotals;
 
 #[cube]
 impl Kernel for RequestTotals {
     type Input = TotalsInput;
 
-    fn execute(input: TotalsInput) {
-        request_totals(&input.records, &input.resources, input.count);
+    fn execute(input: TotalsInput, space: &Partitioning) {
+        let input = TotalsTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                request_totals(&input.records, &input.resources, input.count, &members);
+            }
+        }
     }
 }
 
 #[cube]
-fn request_totals(records: &[u32], resources: &[Atomic<u32>], count: u32) {
-    let index = ABSOLUTE_POS as u32;
+fn request_totals(records: &Words, resources: &[Atomic<u32>], count: u32, members: &Members) {
+    let index = members.item;
     if index < count {
         let claim = Claim::load(records, index);
         let base = claim.resource as usize * RESOURCE_WORDS;
@@ -118,15 +142,13 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
         let claims = device.tensor(&records);
         let resources = device.tensor(&initial);
         let count = records.len() / FREIGHT_CLAIM_WORDS;
-        RequestTotals::launch(
-            &device,
-            LaunchShape::new(device.count(count), CubeDim::new_1d(workgroup)),
+        RequestTotals::launch_tiled(&device, Tiling::whole(ITEMS, count, workgroup), |_| {
             TotalsInputLaunch {
-                records: claims.into_buffer_arg(),
+                records: claims.buffer_arg(),
                 resources: resources.buffer_arg(),
                 count: count as u32,
-            },
-        );
+            }
+        });
         let actual = device.read(&resources)?;
         for (resource, case) in cases.iter().enumerate() {
             let sum = u128::from(case.opening)
@@ -345,10 +367,10 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             &vec![0; buffers.accounts.meta.num_elements()],
         );
         device.write(&buffers.progress, &[0, 0, records.len() as u32, 0, 0]);
-        RequestTotals::launch(
+        RequestTotals::launch_tiled(
             &device,
-            LaunchShape::new(device.count(records.len()), CubeDim::new_1d(workgroup)),
-            TotalsInputLaunch {
+            Tiling::whole(ITEMS, records.len(), workgroup),
+            |_| TotalsInputLaunch {
                 records: buffers.claims.buffer_arg(),
                 resources: buffers.resources.buffer_arg(),
                 count: records.len() as u32,

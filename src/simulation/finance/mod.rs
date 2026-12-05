@@ -6,16 +6,16 @@ mod scan;
 mod support;
 mod systems;
 
-use super::storage::rows::{RowIndex, row_layout};
+use super::storage::rows::word_layout;
 use super::{
     Device,
-    gpu::control::ControlBuffer,
     storage::{
         codes::{ConsentCode, code_word},
+        flags::FaultFlags,
         layout::{TICK_WORDS, decode},
         words::*,
     },
-    system::{AsBufferArg, System},
+    system::{Binder, System, Tiling},
 };
 use crate::{
     domain::{codes::word_codes, finance::*},
@@ -65,7 +65,7 @@ impl BankTotal {
     const CHANNELS: usize = 5;
 }
 
-row_layout!(BankMetaRows, BankMeta {
+word_layout!(BankMeta {
     state: u32 => STATE,
     first_loan: u32 => FIRST_LOAN,
     loan_count: u32 => LOAN_COUNT,
@@ -73,7 +73,7 @@ row_layout!(BankMetaRows, BankMeta {
     risk_weight: u32 => RISK_WEIGHT,
 });
 
-row_layout!(LoanMetaRows, LoanMeta {
+word_layout!(LoanMeta {
     state: u32 => STATE,
     cash: u32 => CASH,
     requested: crate::ledger::TickLayout => REQUESTED,
@@ -90,11 +90,43 @@ row_layout!(LoanMetaRows, LoanMeta {
     consent: u32 => CONSENT,
 });
 
-row_layout!(SupportMetaRows, SupportMeta {
+word_layout!(SupportMeta {
     cash: u32 => CASH,
     target: crate::ledger::TickLayout => TARGET,
     consent: u32 => CONSENT,
 });
+
+word_layout!(PhaseOutcome {
+    faults: u32 => FAULTS,
+    events: u32 => EVENTS,
+});
+
+struct PhaseTally {
+    faults: u32,
+    events: usize,
+}
+
+impl PhaseTally {
+    fn read(device: &Device, outcomes: &CubeTensor, items: usize) -> Result<Self> {
+        Ok(device
+            .read_range(outcomes, 0, items * PhaseOutcome::WORDS)?
+            .chunks_exact(PhaseOutcome::WORDS)
+            .fold(
+                Self {
+                    faults: 0,
+                    events: 0,
+                },
+                |tally, outcome| Self {
+                    faults: tally.faults | outcome[PhaseOutcome::FAULTS],
+                    events: tally.events + outcome[PhaseOutcome::EVENTS] as usize,
+                },
+            ))
+    }
+
+    fn faults(&self) -> Result<()> {
+        FaultFlags::new(self.faults)?.into_result()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FinanceStage {
@@ -147,7 +179,7 @@ pub struct FinanceRuntime {
     bank_scan: scan::Scan,
     support_scan: scan::Scan,
     output: CubeTensor,
-    control: ControlBuffer,
+    outcomes: CubeTensor,
     decisions: CubeTensor,
     last_event_count: std::cell::Cell<usize>,
     last_support_count: std::cell::Cell<usize>,
@@ -216,7 +248,7 @@ impl FinanceRuntime {
                     risk_weight: bank.risk_weight,
                 }
             })
-            .collect::<BankMetaRows>();
+            .collect::<Vec<_>>();
         let loans = admitted
             .loans
             .iter()
@@ -237,7 +269,7 @@ impl FinanceRuntime {
                 secured: loan.secured.into(),
                 consent: ConsentCode::from(loan.consent).into(),
             })
-            .collect::<LoanMetaRows>();
+            .collect::<Vec<_>>();
         let recipients = admitted
             .support
             .as_ref()
@@ -250,7 +282,7 @@ impl FinanceRuntime {
                         target: recipient.target_cash.into(),
                         consent: ConsentCode::from(recipient.consent).into(),
                     })
-                    .collect::<SupportMetaRows>()
+                    .collect::<Vec<_>>()
             })
             .unwrap_or_default();
         let scratch = recipients
@@ -261,14 +293,19 @@ impl FinanceRuntime {
         let bank_scan = scan::Scan::new(device, banks.len(), BankTotal::CHANNELS);
         let support_scan = scan::Scan::new(device, recipients.len(), 1);
         Ok(Self {
-            banks: with_trailing_word(device, &banks.words()),
-            loans: with_trailing_word(device, &loans.words()),
-            support: with_trailing_word(device, &recipients.words()),
+            banks: device.record_tensor(&banks),
+            loans: device.record_tensor(&loans),
+            support: device.record_tensor(&recipients),
             scanned: device.empty(bank_scan.words().max(support_scan.words())),
             bank_scan,
             support_scan,
             output: device.empty(scratch + 4 * TICK_WORDS),
-            control: ControlBuffer::new(device),
+            outcomes: device.empty(
+                banks
+                    .len()
+                    .max((recipients.len() + 1).div_ceil(device.workgroup as usize))
+                    * PhaseOutcome::WORDS,
+            ),
             decisions: device.empty(loans.len().max(1)),
             last_event_count: std::cell::Cell::new(0),
             last_support_count: std::cell::Cell::new(0),
@@ -297,81 +334,126 @@ impl FinanceRuntime {
         stage: FinanceStage,
     ) -> Result<()> {
         self.check_state(state)?;
-        self.control.clear(device);
-        BankAccounting::launch_elements(
+        let words = state.meta.shape()[0];
+        let totals = self.scanned.meta.shape()[0];
+        BankAccounting::launch_tiled(
             device,
-            self.bank_count,
-            BankInputLaunch {
-                state: state.buffer_arg(),
-                banks: self.banks.buffer_arg(),
-                loans: self.loans.buffer_arg(),
-                output: self.scanned.buffer_arg(),
-                decisions: self.decisions.buffer_arg(),
-                control: self.control.tensor().buffer_arg(),
+            Tiling::over(ITEM, self.bank_count, device.workgroup)
+                .axis(ITEM_WORD, BankMeta::WORDS)
+                .axis(LOAN, self.loan_count)
+                .axis(LOAN_WORD, LoanMeta::WORDS)
+                .axis(WORD, words.max(totals))
+                .axis(OUTCOME_WORD, PhaseOutcome::WORDS),
+            |binder| BankTilesLaunch {
+                state: binder.bind(state, &[WORD], &[words]),
+                banks: binder.bind(
+                    &self.banks,
+                    &[ITEM, ITEM_WORD],
+                    &[self.bank_count, BankMeta::WORDS],
+                ),
+                loans: binder.bind(
+                    &self.loans,
+                    &[LOAN, LOAN_WORD],
+                    &[self.loan_count, LoanMeta::WORDS],
+                ),
+                totals: binder.bind(&self.scanned, &[WORD], &[totals]),
+                decisions: binder.bind(&self.decisions, &[LOAN], &[self.loan_count]),
+                outcomes: binder.bind(
+                    &self.outcomes,
+                    &[ITEM, OUTCOME_WORD],
+                    &[self.bank_count, PhaseOutcome::WORDS],
+                ),
                 day,
                 count: self.bank_count as u32,
+                loan_count: self.loan_count as u32,
                 stage,
             },
         );
-        let control = self.control.read(device)?;
-        self.last_event_count.set(control.phase_data()? as usize);
-        control.faults()
+        let tally = PhaseTally::read(device, &self.outcomes, self.bank_count)?;
+        self.last_event_count.set(tally.events);
+        tally.faults()
     }
 
     pub fn support(&self, device: &Device, state: &CubeTensor) -> Result<()> {
         self.check_state(state)?;
-        self.control.clear(device);
         self.last_event_count.set(0);
         self.last_support_count.set(0);
         match self.support_mode {
-            SupportMode::Absent => (),
-            SupportMode::Present => {
-                SupportNeeds::launch_elements(
-                    device,
-                    self.support_count,
-                    SupportNeedsInputLaunch {
-                        state: state.buffer_arg(),
-                        recipients: self.support.buffer_arg(),
-                        output: self.scanned.buffer_arg(),
-                        count: self.support_count as u32,
-                    },
-                );
-                let scanned = self.scan(device, &self.support_scan)?;
-                SupportPlanning::launch_elements(
-                    device,
-                    self.support_count + 1,
-                    SupportPlanInputLaunch {
-                        state: state.buffer_arg(),
-                        recipients: self.support.buffer_arg(),
-                        scanned: scanned.buffer_arg(),
-                        output: self.output.buffer_arg(),
-                        control: self.control.tensor().buffer_arg(),
-                        count: self.support_count as u32,
-                        treasury: self.layout.treasury,
-                    },
-                );
-                let control = self.control.read(device)?.checked()?;
-                self.last_event_count.set(control.phase_data()? as usize);
-                self.last_support_count.set(self.last_event_count.get());
-                SupportPosting::launch_elements(
-                    device,
-                    self.support_count + 1,
-                    SupportPostInputLaunch {
-                        state: state.buffer_arg(),
-                        recipients: self.support.buffer_arg(),
-                        output: self.output.buffer_arg(),
-                        count: self.support_count as u32,
-                        treasury: self.layout.treasury,
-                    },
-                );
-            }
+            SupportMode::Absent => Ok(()),
+            SupportMode::Present => self.distribute(device, state),
         }
+    }
+
+    fn distribute(&self, device: &Device, state: &CubeTensor) -> Result<()> {
+        let count = self.support_count;
+        let words = state.meta.shape()[0];
+        let scanned = self.scanned.meta.shape()[0];
+        let recipients = |binder: &Binder<'_>| {
+            binder.bind(
+                &self.support,
+                &[ITEM, ITEM_WORD],
+                &[count, SupportMeta::WORDS],
+            )
+        };
+        SupportNeeds::launch_tiled(
+            device,
+            Tiling::over(ITEM, count, device.workgroup)
+                .axis(ITEM_WORD, SupportMeta::WORDS)
+                .axis(WORD, words)
+                .axis(TICK_WORD, TICK_WORDS),
+            |binder| SupportNeedTilesLaunch {
+                state: binder.bind(state, &[WORD], &[words]),
+                recipients: recipients(binder),
+                needs: binder.bind(&self.scanned, &[ITEM, TICK_WORD], &[count, TICK_WORDS]),
+                count: count as u32,
+            },
+        );
+        self.scan(device, &self.support_scan)?;
+        let groups = (count + 1).div_ceil(device.workgroup as usize);
+        SupportPlanning::launch_tiled(
+            device,
+            Tiling::over(ITEM, groups * device.workgroup as usize, device.workgroup)
+                .axis(ITEM_WORD, SupportMeta::WORDS)
+                .axis(WORD, words.max(scanned))
+                .axis(TICK_WORD, TICK_WORDS)
+                .axis(OUTCOME_WORD, groups * PhaseOutcome::WORDS),
+            |binder| SupportPlanTilesLaunch {
+                state: binder.bind(state, &[WORD], &[words]),
+                recipients: recipients(binder),
+                scanned: binder.bind(&self.scanned, &[WORD], &[scanned]),
+                output: binder.bind(&self.output, &[ITEM, TICK_WORD], &[count + 1, TICK_WORDS]),
+                outcomes: binder.bind(
+                    &self.outcomes,
+                    &[OUTCOME_WORD],
+                    &[groups * PhaseOutcome::WORDS],
+                ),
+                count: count as u32,
+                treasury: self.layout.treasury,
+            },
+        );
+        let tally = PhaseTally::read(device, &self.outcomes, groups)?;
+        tally.faults()?;
+        self.last_event_count.set(tally.events);
+        self.last_support_count.set(tally.events);
+        SupportPosting::launch_tiled(
+            device,
+            Tiling::over(ITEM, count + 1, device.workgroup)
+                .axis(ITEM_WORD, SupportMeta::WORDS)
+                .axis(WORD, words)
+                .axis(TICK_WORD, TICK_WORDS),
+            |binder| SupportPostTilesLaunch {
+                state: binder.bind(state, &[WORD], &[words]),
+                recipients: recipients(binder),
+                output: binder.bind(&self.output, &[ITEM, TICK_WORD], &[count + 1, TICK_WORDS]),
+                count: count as u32,
+                treasury: self.layout.treasury,
+            },
+        );
         Ok(())
     }
 
     fn scan<'a>(&'a self, device: &Device, plan: &scan::Scan) -> Result<&'a CubeTensor> {
-        plan.run(device, &self.scanned, self.control.tensor());
-        self.control.check(device)?;
+        plan.run(device, &self.scanned)?.into_result()?;
         Ok(&self.scanned)
     }
 
@@ -439,14 +521,4 @@ fn read_tick(device: &Device, tensor: &CubeTensor, coordinate: usize) -> Result<
         .into_iter()
         .next()
         .context("missing financial tick")
-}
-
-fn with_trailing_word(device: &Device, words: &[u32]) -> CubeTensor {
-    device.tensor(
-        &words
-            .iter()
-            .copied()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>(),
-    )
 }

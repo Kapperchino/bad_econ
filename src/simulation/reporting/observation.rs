@@ -6,7 +6,7 @@ use crate::simulation::{
 use crate::simulation::{
     gpu::tensor,
     reduction,
-    system::{AsBufferArg, System},
+    system::{AsBufferArg, ITEMS, System, Tiling},
 };
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;
@@ -80,10 +80,10 @@ impl Simulation {
                     .len()
                     .div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize);
                 let economy = self.gpu();
-                economy::accounting::observation::SummaryReference::launch_elements(
+                economy::accounting::observation::SummaryReference::launch_tiled(
                     economy.device,
-                    groups,
-                    economy::accounting::observation::SummaryReferenceInputLaunch {
+                    Tiling::whole(ITEMS, groups, economy.device.workgroup),
+                    |_| economy::accounting::observation::SummaryReferenceInputLaunch {
                         state: economy.state.buffer_arg(),
                         actors: economy.actors.buffer_arg(),
                         config: economy.config.launch(),

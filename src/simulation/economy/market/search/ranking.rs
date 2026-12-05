@@ -26,22 +26,26 @@ impl workgroup::TreeStorage for CandidateTree {
 }
 
 #[cube]
-pub(super) fn group_winner(rank: CandidateRank, #[comptime] mode: parallel::ScanMode) -> u32 {
+pub(super) fn group_winner(
+    rank: CandidateRank,
+    #[comptime] mode: parallel::ScanMode,
+    members: &Members,
+) -> u32 {
     let mut winner = no_actor();
     if comptime!(mode == parallel::ScanMode::Plane) {
-        let local = plane_winner(rank);
-        if CUBE_DIM <= PLANE_DIM {
+        let local = plane_winner(rank, members);
+        if members.width <= PLANE_DIM {
             winner = local.lane;
         } else {
             let mut scores = WorkgroupTree::planes::<u64>();
             let mut lanes = WorkgroupTree::planes::<u32>();
             if UNIT_POS_PLANE == 0 {
-                scores[PLANE_POS as usize] = local.score;
-                lanes[PLANE_POS as usize] = local.lane;
+                scores[(members.unit / PLANE_DIM) as usize] = local.score;
+                lanes[(members.unit / PLANE_DIM) as usize] = local.lane;
             }
             sync_storage();
             let mut best = u64::new(-1);
-            for plane in 0..ceildiv(CUBE_DIM, PLANE_DIM) {
+            for plane in 0..ceildiv(members.width, PLANE_DIM) {
                 let score = scores[plane as usize];
                 let lane = lanes[plane as usize];
                 if score < best || score == best && lane < winner {
@@ -54,10 +58,13 @@ pub(super) fn group_winner(rank: CandidateRank, #[comptime] mode: parallel::Scan
     } else {
         let score = native(rank.score);
         let mut tree = CandidateTree {
-            scores: WorkgroupTree::lanes::<u64>(select(rank.active > 0, score, u64::MAX)),
-            lanes: WorkgroupTree::lanes::<u32>(select(rank.active > 0, UNIT_POS, NO_ACTOR)),
+            scores: WorkgroupTree::lanes::<u64>(select(rank.active > 0, score, u64::MAX), members),
+            lanes: WorkgroupTree::lanes::<u32>(
+                select(rank.active > 0, members.unit, NO_ACTOR),
+                members,
+            ),
         };
-        WorkgroupTree::reduce::<CandidateTree>(&mut tree);
+        WorkgroupTree::reduce::<CandidateTree>(&mut tree, members);
         winner = tree.lanes[0usize];
         sync_cube();
     }
@@ -71,7 +78,7 @@ pub(super) struct RankedLane {
 }
 
 #[cube]
-pub(super) fn plane_winner(rank: CandidateRank) -> RankedLane {
+pub(super) fn plane_winner(rank: CandidateRank, members: &Members) -> RankedLane {
     let high = select(rank.active > 0, rank.score.extract(HIGH_WORD), u32::MAX);
     let minimum_high = plane_min(high);
     let low = select(
@@ -83,7 +90,7 @@ pub(super) fn plane_winner(rank: CandidateRank) -> RankedLane {
     RankedLane {
         lane: plane_min(select(
             rank.active > 0 && high == minimum_high && low == minimum_low,
-            UNIT_POS,
+            members.unit,
             NO_ACTOR,
         )),
         score: u64::cast_from(minimum_low) | (u64::cast_from(minimum_high) << 32),
@@ -149,6 +156,7 @@ impl MatchSelection {
         offer: &Candidate,
         parameters: &EconomyParameters,
         window: &CandidateWindow,
+        members: &Members,
     ) {
         let eligible = u32::cast_from(offer.eligible);
         let score = offer.score;
@@ -159,16 +167,21 @@ impl MatchSelection {
             );
         let improving =
             eligible * u32::cast_from(self.proposal.peer == NO_ACTOR || lt(score, self.score));
-        let prefix = parallel::scan_prefix(counted | (improving << 16), comptime!(parameters.scan));
+        let prefix = parallel::scan_prefix(
+            counted | (improving << 16),
+            comptime!(parameters.scan),
+            members,
+        );
         let remaining = self.limit - self.considered;
         let included = u32::cast_from(
-            window.includes_lane() && (prefix.inclusive & 0xffff) - counted < remaining,
+            window.includes_lane(members) && (prefix.inclusive & 0xffff) - counted < remaining,
         );
         if comptime!(parameters.market == MarketFlag::Household) {
             self.seen_supply = self.seen_supply
                 || parallel::reduce::<u32>(
                     u32::cast_from(offer.seen_supply) * included,
                     comptime!(Reduction::Sum),
+                    members,
                 ) > 0;
         }
         if prefix.total >> 16 > 0 {
@@ -178,6 +191,7 @@ impl MatchSelection {
                     score,
                 },
                 comptime!(parameters.scan),
+                members,
             );
             if winner != NO_ACTOR {
                 let slot = winner as usize;
@@ -191,6 +205,7 @@ impl MatchSelection {
                     score,
                 },
                 comptime!(parameters.scan),
+                members,
             );
             if fallback != NO_ACTOR {
                 let slot = fallback as usize;
@@ -211,6 +226,7 @@ impl MatchSelection {
         parameters: &EconomyParameters,
         control: &[Atomic<u32>],
         window: &CandidateWindow,
+        members: &Members,
     ) {
         let eligible = u32::cast_from(offer.eligible);
         let counted = eligible
@@ -219,13 +235,13 @@ impl MatchSelection {
                     || offer.score.extract(HIGH_WORD) == 0,
             );
         let preceding = plane_exclusive_sum(counted);
-        let visited = window.includes_lane() && preceding < self.limit - self.considered;
+        let visited = window.includes_lane(members) && preceding < self.limit - self.considered;
         let included = u32::cast_from(visited);
         let total = plane_sum(counted * included);
         self.seen_supply =
             self.seen_supply || plane_sum(u32::cast_from(offer.seen_supply) * included) > 0;
         if comptime!(parameters.market == MarketFlag::Labor) {
-            let faults = candidates.faults(UNIT_POS as usize);
+            let faults = candidates.faults(members.unit as usize);
             if visited && faults != 0 {
                 control[FAULT_WORD].fetch_or(faults);
             }
@@ -235,14 +251,20 @@ impl MatchSelection {
         if comptime!(parameters.market == MarketFlag::Labor) {
             order = ticks(!score.extract(LOW_WORD), !score.extract(HIGH_WORD));
         }
-        let winner = plane_winner(CandidateRank {
-            active: eligible * included,
-            score: order,
-        });
-        let fallback = plane_winner(CandidateRank {
-            active: u32::cast_from(offer.empty) * included,
-            score,
-        });
+        let winner = plane_winner(
+            CandidateRank {
+                active: eligible * included,
+                score: order,
+            },
+            members,
+        );
+        let fallback = plane_winner(
+            CandidateRank {
+                active: u32::cast_from(offer.empty) * included,
+                score,
+            },
+            members,
+        );
         if winner.lane != NO_ACTOR {
             let mut value = winner.score;
             if comptime!(parameters.market == MarketFlag::Labor) {
@@ -274,8 +296,9 @@ impl MatchSelection {
         parameters: &EconomyParameters,
         control: &[Atomic<u32>],
         window: &CandidateWindow,
+        members: &Members,
     ) {
-        if UNIT_POS == 0 {
+        if members.unit == 0 {
             let mut slot = 0usize;
             while slot < window.slots() && self.considered < self.limit {
                 if comptime!(parameters.market == MarketFlag::Labor) {

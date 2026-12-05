@@ -55,17 +55,14 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             mask,
             crate::simulation::gpu::tensor::RingMaskState::Empty,
         );
-        ActorValidation::launch(
+        ActorValidation::launch_tiled(
             &simulation.device,
-            LaunchShape::new(
-                dispatch(
-                    &simulation.device,
-                    count.div_ceil(workgroup as usize),
-                    Good::COUNT + 1,
-                ),
-                CubeDim::new_1d(workgroup),
+            dispatch(
+                workgroup,
+                count.div_ceil(workgroup as usize),
+                Good::COUNT + 1,
             ),
-            ValidationInputLaunch {
+            |_| ValidationInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),
@@ -83,19 +80,12 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
         let indices = simulation
             .device
             .tensor(&(0..count as u32).collect::<Vec<_>>());
-        SelectedValidation::launch(
+        SelectedValidation::launch_tiled(
             &simulation.device,
-            LaunchShape::new(
-                dispatch(
-                    &simulation.device,
-                    count.div_ceil(workgroup as usize),
-                    Good::COUNT,
-                ),
-                CubeDim::new_1d(workgroup),
-            ),
-            SelectedValidationInputLaunch {
+            dispatch(workgroup, count.div_ceil(workgroup as usize), Good::COUNT),
+            |_| SelectedValidationInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
-                indices: indices.into_buffer_arg(),
+                indices: indices.buffer_arg(),
                 config: simulation.economy.config.launch(),
                 control: simulation.economy.control.buffer_arg(),
                 ring_mask: mask.buffer_arg(),

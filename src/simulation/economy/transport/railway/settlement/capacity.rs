@@ -151,7 +151,7 @@ pub(super) struct CapacityRequest<'a> {
 #[cube]
 impl<'a> CapacityRequest<'a> {
     pub(super) fn new(
-        input: &'a FreightSettlementInput,
+        input: &'a FreightSettlementTiles,
         path: &'a FreightRoute,
         quantity: Ticks,
         sender: u32,
@@ -300,7 +300,11 @@ impl<'a> CapacityRequest<'a> {
                 self.path.origin,
                 self.path.destination,
             );
-            let visits = self.config.railway.routes[base + RouteCell::VISITS];
+            let visits = self
+                .config
+                .railway
+                .routes
+                .get(base + RouteCell::VISITS as u32);
             let upper = minimum(
                 original_upper,
                 times(self.quantity, visits).record(self.control),
@@ -382,7 +386,7 @@ impl FreightRoute {
 }
 
 #[cube]
-impl FreightSettlementInput {
+impl FreightSettlementTiles {
     pub(super) fn budget(&self, resource: u32) -> Ticks {
         AtomicBalance::at(
             &self.resources,
@@ -434,7 +438,7 @@ impl FreightSettlementInput {
             let region = id - actors;
             let capacity = RegionalCapacity::new(&self.config.railway, region);
             let available = self.budget(id);
-            let mut ledger = Ledger::new(&mut self.state, &self.config);
+            let mut ledger = Ledger::new(&self.state, &self.config);
             capacity.set(
                 &mut ledger,
                 comptime!(RailCapacityField::Available),

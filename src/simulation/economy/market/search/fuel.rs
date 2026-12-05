@@ -9,24 +9,23 @@ enum ScanPopulation {
 }
 
 #[cube]
-impl SearchInput {
-    pub(super) fn match_fuel(&mut self, #[comptime] plan: FuelPlan) {
+impl SearchTiles {
+    pub(super) fn match_fuel(&mut self, #[comptime] plan: FuelPlan, members: &Members) {
         let order = comptime!(plan.order);
-        let mut view = EconomyView::new(&mut self.state, &self.actors, &self.config);
+        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
-        let spatial: &[u32] = &self.spatial;
-        let proposals: &mut [u32] = &mut self.proposals;
-        let searches: &mut [u32] = &mut self.searches;
+        let spatial = &self.spatial;
+        let proposals = &mut self.proposals;
+        let searches = &mut self.searches;
         let successes: &[Atomic<u32>] = &self.successes;
-        let scratch: &[u32] = &self.scratch;
+        let scratch = &self.scratch;
         let control: &[Atomic<u32>] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let pooled = comptime!(plan.pooling == Pooling::Pooled);
         let config = economy.ledger.config;
-        let mut job = grid_position() as u32;
-        let stride = grid_cubes() as u32 * CUBE_DIM;
+        let job = members.item;
         let jobs = control[SEARCHES_WORD].load();
         let mut lowest_price = 0u32;
         if pooled {
@@ -34,7 +33,7 @@ impl SearchInput {
         }
         let spatial_order = comptime!(order == SearchOrder::Spatial) && jobs > config.actors / 8;
         let count = select(spatial_order, config.actors, jobs);
-        while job < count {
+        if job < count {
             let id = if spatial_order {
                 QueryTiles::new(spatial, config).member(job)
             } else {
@@ -379,7 +378,6 @@ impl SearchInput {
                     record_wide_order(control, parameters, quantity);
                 }
             }
-            job += stride;
         }
     }
 }

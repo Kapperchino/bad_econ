@@ -11,12 +11,13 @@ mod submission;
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
+use crate::simulation::system::ITEMS;
 use crate::{
     domain::{ActorRows, Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
     simulation::{
         Device, Simulation, Trace,
         economy::{
-            BlockInputLaunch, EconomyStage, EconomySystem, SettleBlocks,
+            EconomyStage, EconomySystem,
             configuration::Feature,
             market::{
                 MarketStart, orders,
@@ -32,7 +33,7 @@ use crate::{
             buffers::PhaseBuffers,
             flags::{self, ControlLayout, EventStatus},
         },
-        system::{AsBufferArg, LaunchShape, System},
+        system::{System, Tiling},
     },
 };
 use anyhow::Result;
@@ -669,10 +670,12 @@ impl<'a> MarketRound<'a> {
         };
         let dispatch = match stage {
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
-            | GroupRadixScatter | GroupRemainder | GroupRanges => {
-                orders::dispatch(&simulation.market.searches.dispatches, offset, groups)
-            }
-            _ => device.count(invocations).into(),
+            | GroupRadixScatter | GroupRemainder | GroupRanges => orders::dispatch(
+                &simulation.market.searches.dispatches,
+                offset,
+                Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
+            ),
+            _ => Tiling::whole(ITEMS, invocations, device.workgroup),
         };
         match stage {
             MarketBoundary => orders::prepare_dispatch(
@@ -681,29 +684,11 @@ impl<'a> MarketRound<'a> {
                 &simulation.market.searches.dispatches,
                 self.count,
             ),
-            GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
-            | GroupRanges
-                if device.capabilities.metal() && groups > 256 =>
-            {
-                SettleBlocks::launch(
-                    device,
-                    LaunchShape::groups(device, 256),
-                    BlockInputLaunch {
-                        economy: simulation
-                            .market_buffers()
-                            .launch_input(stage, &self.parameters),
-                        dispatches: simulation.market.searches.dispatches.buffer_arg(),
-                        offset: offset as u32,
-                    },
-                )
-            }
-            _ => EconomySystem::launch(
-                device,
-                LaunchShape::dispatched(device, dispatch),
+            _ => EconomySystem::launch_tiled(device, dispatch, |_| {
                 simulation
                     .market_buffers()
-                    .launch_input(stage, &self.parameters),
-            ),
+                    .launch_input(stage, &self.parameters)
+            }),
         }
     }
 

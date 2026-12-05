@@ -9,8 +9,8 @@ mod tests;
 #[cube]
 pub(in crate::simulation::economy) fn actor_settlement(
     economy: &mut EconomyView<'_>,
-    proposals: &mut [u32],
-    scratch: &mut [u32],
+    proposals: &mut Words,
+    scratch: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     id: u32,
@@ -20,13 +20,13 @@ pub(in crate::simulation::economy) fn actor_settlement(
     if comptime!(parameters.discovery == Discovery::Indexed) {
         invocation = parameters.count;
         if id < control[CONSTRUCTED_EVENTS_WORD].load() {
-            invocation = scratch[SortedOrders::of(parameters).buyer(id)];
+            invocation = scratch.get(SortedOrders::of(parameters).buyer(id) as u32);
         }
     }
     let id = invocation;
     if id < parameters.count {
         let actor = id + parameters.offset;
-        let other = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+        let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(
             scratch,
             scratch_slot(ScratchRegion::Statuses, parameters.count, id),
@@ -55,26 +55,26 @@ pub(in crate::simulation::economy) fn actor_settlement(
 #[cube]
 fn event_settlement(
     economy: &mut EconomyView<'_>,
-    proposals: &mut [u32],
+    proposals: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     id: u32,
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
-    let mut event = Array::<u32>::new(EVENT_WORDS);
+    let mut event = LocalWords::new(EVENT_WORDS);
     construct(
         economy,
         proposals,
-        &mut event[..],
+        &mut event,
         control,
         parameters,
         id,
         comptime!(EventStorage::Local),
     );
-    settle(
+    settle::<LocalWords>(
         &mut economy.ledger.words,
-        &event[..],
+        &event,
         control,
         0,
         id + parameters.offset,
@@ -86,7 +86,7 @@ fn event_settlement(
 #[cube]
 pub(in crate::simulation::economy) fn buyer_settlement(
     economy: &mut EconomyView<'_>,
-    proposals: &mut [u32],
+    proposals: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     actor: u32,
@@ -95,8 +95,8 @@ pub(in crate::simulation::economy) fn buyer_settlement(
 ) -> KernelEventStatus {
     let good = parameters.traded_good();
     let mut quantity = ticks(
-        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
-        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH],
+        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
+        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
     );
     if comptime!(posting == Posting::ApplyActor)
         && market::search::exchange::commercial_input(economy.ledger.config, parameters, actor)
@@ -107,10 +107,14 @@ pub(in crate::simulation::economy) fn buyer_settlement(
             other,
             quantity,
         );
-        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW] =
-            quantity.extract(LOW_WORD);
-        proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
-            quantity.extract(HIGH_WORD);
+        proposals.set(
+            proposal_word(actor, ProposalLayout::QUANTITY_LOW),
+            quantity.extract(LOW_WORD),
+        );
+        proposals.set(
+            proposal_word(actor, ProposalLayout::QUANTITY_HIGH),
+            quantity.extract(HIGH_WORD),
+        );
     }
     let terms =
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
@@ -246,7 +250,7 @@ fn empty_seller_bulk(config: &EconomyConfig, parameters: &EconomyParameters) -> 
 #[cube]
 fn empty_seller_quantity(
     config: &EconomyConfig,
-    proposals: &[u32],
+    proposals: &Words,
     parameters: &EconomyParameters,
     actor: u32,
 ) -> Ticks {
@@ -254,8 +258,8 @@ fn empty_seller_quantity(
     select(
         empty_seller_bulk(config, parameters),
         ticks(
-            proposals[base + ProposalLayout::QUANTITY_LOW],
-            proposals[base + ProposalLayout::QUANTITY_HIGH],
+            proposals.get((base + ProposalLayout::QUANTITY_LOW) as u32),
+            proposals.get((base + ProposalLayout::QUANTITY_HIGH) as u32),
         ),
         ticks(1, 0),
     )
@@ -297,7 +301,7 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
 #[cube]
 pub(in crate::simulation::economy) fn empty_seller_settlement(
     economy: &mut EconomyView<'_>,
-    proposals: &[u32],
+    proposals: &Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     actor: u32,
@@ -362,7 +366,7 @@ impl PeerBalances {
         economy: &mut EconomyView<'_>,
         parameters: &EconomyParameters,
         peer: u32,
-        proposals: &[u32],
+        proposals: &Words,
         control: &[Atomic<u32>],
     ) -> Self {
         let mut balances = PeerBalances {
@@ -411,7 +415,7 @@ impl PeerBalances {
                     && peer < parameters.offset + parameters.count
                 {
                     let base = peer as usize * ProposalLayout::WORDS;
-                    let supplier = proposals[base + ProposalLayout::ACTOR];
+                    let supplier = proposals.get((base + ProposalLayout::ACTOR) as u32);
                     if supplier < economy.ledger.config.actors && supplier != peer {
                         let terms = household_production::TradeFields::new(
                             &economy.actors,
@@ -420,8 +424,8 @@ impl PeerBalances {
                             good,
                         );
                         let quantity = ticks(
-                            proposals[base + ProposalLayout::QUANTITY_LOW],
-                            proposals[base + ProposalLayout::QUANTITY_HIGH],
+                            proposals.get((base + ProposalLayout::QUANTITY_LOW) as u32),
+                            proposals.get((base + ProposalLayout::QUANTITY_HIGH) as u32),
                         );
                         let payment = cartage::FreightPayment::new(
                             &*economy,
@@ -479,7 +483,7 @@ impl PeerBalances {
     pub fn offer(
         &mut self,
         economy: &mut EconomyView<'_>,
-        proposals: &mut [u32],
+        proposals: &mut Words,
         control: &[Atomic<u32>],
         parameters: &EconomyParameters,
         offer: PeerOffer,
@@ -492,11 +496,11 @@ impl PeerBalances {
         let base = actor as usize * ProposalLayout::WORDS;
         let low = base + ProposalLayout::QUANTITY_LOW;
         let high = base + ProposalLayout::QUANTITY_HIGH;
-        let mut quantity = ticks(proposals[low], proposals[high]);
+        let mut quantity = ticks(proposals.get(low as u32), proposals.get(high as u32));
         if comptime!(parameters.market == MarketFlag::Household) && lt(self.reserve, self.stock) {
             quantity = minimum(quantity, self.available_stock());
-            proposals[low] = quantity.extract(LOW_WORD);
-            proposals[high] = quantity.extract(HIGH_WORD);
+            proposals.set(low as u32, quantity.extract(LOW_WORD));
+            proposals.set(high as u32, quantity.extract(HIGH_WORD));
         }
         let mut valid = prior.contains(comptime!(EventStatus::Accepted));
         let mut faults = KernelFaults::none();
@@ -536,9 +540,7 @@ impl PeerBalances {
                         select(second > 0, unit_input, zero()),
                         shifts,
                     );
-                    proposals
-                        [actor as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
-                        shifts;
+                    proposals.set(proposal_word(actor, ProposalLayout::QUANTITY_HIGH), shifts);
                     valid = valid && shifts > 0;
                 }
                 let wage = times32(rate, labor * shifts);

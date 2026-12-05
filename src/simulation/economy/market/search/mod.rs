@@ -9,7 +9,7 @@ use crate::domain::{
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning, active_walk};
 use crate::simulation::{
     orders::{LATCH_WORD, SEARCHES_WORD},
     storage::flags::InputMarket,
@@ -90,7 +90,7 @@ pub(in crate::simulation) fn empty_bounds_invocations(
 pub(in crate::simulation) struct SearchInput {
     pub state: Box<[u32]>,
     pub actors: Box<[u32]>,
-    pub config: EconomyConfig,
+    pub config: EconomySettings,
     pub spatial: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub searches: Box<[u32]>,
@@ -104,19 +104,57 @@ pub(in crate::simulation) struct SearchInput {
     pub program: SearchProgram,
 }
 
+#[derive(CubeType)]
+pub(in crate::simulation) struct SearchTiles {
+    pub state: Words,
+    pub actors: ActorTable,
+    pub config: EconomyConfig,
+    pub spatial: Words,
+    pub proposals: Words,
+    pub searches: Words,
+    pub successes: Box<[Atomic<u32>]>,
+    pub scratch: Words,
+    pub control: Box<[Atomic<u32>]>,
+    pub parameters: EconomyParameters,
+    #[cube(comptime)]
+    pub status_reset: StatusReset,
+    #[cube(comptime)]
+    pub program: SearchProgram,
+}
+
+#[cube]
+impl SearchTiles {
+    pub(in crate::simulation) fn of(input: SearchInput) -> SearchTiles {
+        SearchTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            spatial: Words::buffer(&input.spatial),
+            proposals: Words::buffer(&input.proposals),
+            searches: Words::buffer(&input.searches),
+            successes: input.successes,
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            parameters: input.parameters,
+            status_reset: comptime!(input.status_reset),
+            program: comptime!(input.program),
+        }
+    }
+}
+
 pub(in crate::simulation) struct MarketSearch;
 
 #[cube]
-impl SearchInput {
-    fn rebase_lane(&mut self) {
-        let lanes = self.config.lane_table();
-        rebase_lane_buffer(&mut self.control, lanes, LaneSlot::Control);
-        rebase_lane_buffer(&mut self.proposals, lanes, LaneSlot::Proposals);
-        rebase_lane_buffer(&mut self.scratch, lanes, LaneSlot::Scratch);
-        rebase_lane_buffer(&mut self.searches, lanes, LaneSlot::Requests);
-        rebase_lane_buffer(&mut self.successes, lanes, LaneSlot::Successes);
-        rebase_lane_buffer(&mut self.spatial, lanes, LaneSlot::Spatial);
-        self.config.rebase_market_tables();
+impl SearchTiles {
+    fn rebase_lane(&mut self, lane: u32) {
+        let lanes = self.config.lane_table().clone();
+        rebase_lane_buffer(&mut self.control, &lanes, lane, LaneSlot::Control);
+        rebase_lane_words(&mut self.proposals, &lanes, lane, LaneSlot::Proposals);
+        rebase_lane_words(&mut self.scratch, &lanes, lane, LaneSlot::Scratch);
+        rebase_lane_words(&mut self.searches, &lanes, lane, LaneSlot::Requests);
+        rebase_lane_buffer(&mut self.successes, &lanes, lane, LaneSlot::Successes);
+        rebase_lane_words(&mut self.spatial, &lanes, lane, LaneSlot::Spatial);
+        self.config.rebase_market_tables(lane);
     }
 }
 
@@ -124,9 +162,10 @@ impl SearchInput {
 impl Kernel for MarketSearch {
     type Input = SearchInput;
 
-    fn execute(mut input: SearchInput) {
+    fn execute(input: SearchInput, space: &Partitioning) {
+        let mut input = SearchTiles::of(input);
         if comptime!(input.config.lane_mode == LaneMode::Batched) {
-            input.rebase_lane();
+            input.rebase_lane(space.walk().region(0usize).coord(LANES) as u32);
         }
         match comptime!(input.program.suppliers) {
             SupplierSearch::SingleCell { shipment_speed } => {
@@ -139,40 +178,112 @@ impl Kernel for MarketSearch {
             SupplierSearch::Inactive => (),
         }
         input.parameters.refresh(&mut input.config);
-        if input.control[LATCH_WORD].load() == 0 {
-            match comptime!(input.program.step()) {
-                SearchStep::Supply(step) => input.index_supply(step),
-                SearchStep::Prepare(plan) => input.prepare_buyers(plan),
-                SearchStep::Match(plan) => input.match_suppliers(plan),
-                SearchStep::Fuel(plan) => input.match_fuel(plan),
-                SearchStep::BreadOffers(plan) => {
-                    if bread::indexed(&input) {
-                        bread::search(&mut input);
-                    } else {
-                        input.match_fuel(plan);
+        let active = input.active_groups(space);
+        for group in active_walk(space, active) {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                if input.control[LATCH_WORD].load() == 0 {
+                    match comptime!(input.program.step()) {
+                        SearchStep::Supply(step) => input.index_supply(step, &members),
+                        SearchStep::Prepare(plan) => input.prepare_buyers(plan, &members),
+                        SearchStep::Match(plan) => input.match_suppliers(plan, &members),
+                        SearchStep::Fuel(plan) => input.match_fuel(plan, &members),
+                        SearchStep::BreadOffers(plan) => {
+                            if bread::indexed(&input) {
+                                bread::search(&mut input, &members);
+                            } else {
+                                input.match_fuel(plan, &members);
+                            }
+                        }
+                        SearchStep::Collect(collection) => {
+                            input.collect_local(collection, &members)
+                        }
+                        SearchStep::Checkout(step) => input.checkout(step, &members),
+                        SearchStep::Exchange(step) => input.exchange_step(step, &members),
+                        SearchStep::Filter(step) => input.filter_orders(step, &members),
+                        SearchStep::Compact => input.compact_orders(&members),
                     }
                 }
-                SearchStep::Collect(collection) => input.collect_local(collection),
-                SearchStep::Checkout(step) => input.checkout(step),
-                SearchStep::Exchange(step) => input.exchange_step(step),
-                SearchStep::Filter(step) => input.filter_orders(step),
-                SearchStep::Compact => input.compact_orders(),
+            }
+            match comptime!((input.program.step(), input.program.stage)) {
+                (SearchStep::Match(_), _)
+                | (SearchStep::Prepare(_), _)
+                | (SearchStep::Collect(_), _)
+                | (SearchStep::Exchange(ExchangeStep::Discover), _)
+                | (_, SearchStage::RequestBrokerPlane) => sync_cube(),
+                _ => (),
             }
         }
     }
 }
 
 #[cube]
-impl SearchInput {
-    fn index_supply(&mut self, #[comptime] step: SupplyStep) {
+impl SearchTiles {
+    fn active_groups(&self, space: &Partitioning) -> u32 {
+        let work = comptime!(space.levels()[0].dimensions()[0]);
+        let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
+        let searches = self.control[SEARCHES_WORD].load();
+        match comptime!((
+            self.program.step(),
+            self.config.lane_mode,
+            self.program.stage
+        )) {
+            (SearchStep::Match(plan), LaneMode::Single, _) => {
+                if comptime!(self.program.buyers == SearchBuyers::BrokerRetries) {
+                    exchange::retries(&self.config)
+                } else {
+                    orders::job_count(&self.control, comptime!(plan.queue.count_word()))
+                }
+            }
+            (
+                SearchStep::Exchange(ExchangeStep::Request),
+                LaneMode::Single,
+                SearchStage::RequestBrokerPlane,
+            ) => searches,
+            (
+                SearchStep::Exchange(
+                    ExchangeStep::LocateCustomers
+                    | ExchangeStep::Request
+                    | ExchangeStep::QueueShortfalls
+                    | ExchangeStep::Publish,
+                ),
+                LaneMode::Single,
+                _,
+            ) => ceildiv(searches, width),
+            (
+                SearchStep::Exchange(ExchangeStep::Discover),
+                LaneMode::Single,
+                SearchStage::DiscoverRetryBrokers,
+            ) => exchange::retries(&self.config),
+            (SearchStep::Exchange(ExchangeStep::Discover), LaneMode::Single, _) => {
+                exchange::discoveries(&self.config)
+            }
+            (SearchStep::Prepare(plan), LaneMode::Single, _) => match comptime!(plan.round) {
+                PreparationRound::Selected => {
+                    let clear = ceildiv(self.config.actors, 32)
+                        + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
+                    ceildiv(
+                        max(clear, self.control[orders::PREPARATION_ACTORS_WORD].load()),
+                        width,
+                    )
+                }
+                _ => u32::MAX.runtime(),
+            },
+            (SearchStep::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
+            _ => u32::MAX.runtime(),
+        }
+    }
+
+    fn index_supply(&mut self, #[comptime] step: SupplyStep, members: &Members) {
         match comptime!(step) {
-            SupplyStep::Index => self.build_supplier_index(),
+            SupplyStep::Index => self.build_supplier_index(members),
             SupplyStep::QuoteMasks => {
                 let firms = SpatialView::single_cell(&self.spatial, &self.config).firm_count();
                 pricing::index_quote_masks(
                     &mut self.spatial,
                     firms,
                     comptime!(self.parameters.market),
+                    members,
                 );
             }
             SupplyStep::EmptySort => empty::sort(
@@ -182,124 +293,133 @@ impl SearchInput {
                 &mut self.searches,
                 comptime!(self.parameters.scan),
                 comptime!(self.program.directory),
+                members,
             ),
             SupplyStep::EmptyBounds => empty::bounds(
-                &ActorTable::new(&self.actors),
+                &self.actors.clone(),
                 &self.config,
                 &self.spatial,
                 &mut self.scratch,
                 comptime!(self.parameters.scan),
+                members,
             ),
             SupplyStep::RefreshGrain => grain::refresh_supply(
-                &EconomyView::new(&mut self.state, &self.actors, &self.config),
+                &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.spatial,
                 &mut self.scratch,
+                members,
             ),
             SupplyStep::GrainFirms => grain::collect_firms(
-                &EconomyView::new(&mut self.state, &self.actors, &self.config),
+                &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.spatial,
                 &mut self.searches,
                 &mut self.scratch,
                 &self.control,
+                members,
             ),
             SupplyStep::ListInputOffers => {
-                wholesale::refresh_offers(self);
-                self.list_input_offers();
+                wholesale::refresh_offers(self, members);
+                self.list_input_offers(members);
             }
-            SupplyStep::IndexLocalShops => local::index_pickups(self),
+            SupplyStep::IndexLocalShops => local::index_pickups(self, members),
             SupplyStep::IndexStapleShops => {
-                wholesale::refresh_offers(self);
-                local::index_staple_shops(self);
+                wholesale::refresh_offers(self, members);
+                local::index_staple_shops(self, members);
             }
             SupplyStep::RoadCandidates => road::prepare(
-                &ActorTable::new(&self.actors),
+                &self.actors.clone(),
                 &self.config,
                 &self.spatial,
                 &self.scratch,
                 &mut self.searches,
                 &self.control,
+                members,
             ),
         }
     }
 
-    fn prepare_buyers(&mut self, #[comptime] plan: PreparationPlan) {
-        let mut group = grid_cube() as u32;
-        let groups = match comptime!(plan.round) {
+    fn prepare_buyers(&mut self, #[comptime] plan: PreparationPlan, members: &Members) {
+        match comptime!(plan.round) {
             PreparationRound::Selected => {
                 let clear = ceildiv(self.config.actors, 32)
                     + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
-                ceildiv(
+                let groups = ceildiv(
                     max(clear, self.control[orders::PREPARATION_ACTORS_WORD].load()),
-                    CUBE_DIM,
-                )
+                    members.width,
+                );
+                if members.group < groups {
+                    self.prepare_buyer(members.item, plan, members);
+                }
             }
-            _ => grid_cubes() as u32,
-        };
-        while group < groups {
-            self.prepare_buyer(group * CUBE_DIM + UNIT_POS, plan);
-            group += grid_cubes() as u32;
-            sync_cube();
+            _ => self.prepare_buyer(members.item, plan, members),
         }
     }
 
-    fn checkout(&mut self, #[comptime] step: CheckoutStep) {
+    fn checkout(&mut self, #[comptime] step: CheckoutStep, members: &Members) {
         match comptime!(step) {
-            CheckoutStep::OrderShops => bread::order_shops(self),
-            CheckoutStep::RefreshOffers => bread::refresh(self),
-            CheckoutStep::ListOffers => bread::list_offers(self, comptime!(OfferListing::Indexed)),
-            CheckoutStep::Place => bread::place(self),
-            CheckoutStep::SortTiles => queue::sort(self),
-            CheckoutStep::MergeTiles => queue::merge(self),
-            CheckoutStep::Fill => bread::fill(self),
-            CheckoutStep::Post => bread::post(self),
+            CheckoutStep::OrderShops => bread::order_shops(self, members),
+            CheckoutStep::RefreshOffers => bread::refresh(self, members),
+            CheckoutStep::ListOffers => {
+                bread::list_offers(self, comptime!(OfferListing::Indexed), members)
+            }
+            CheckoutStep::Place => bread::place(self, members),
+            CheckoutStep::SortTiles => queue::sort(self, members),
+            CheckoutStep::MergeTiles => queue::merge(self, members),
+            CheckoutStep::Fill => bread::fill(self, members),
+            CheckoutStep::Post => bread::post(self, members),
         }
     }
 
-    fn exchange_step(&mut self, #[comptime] step: ExchangeStep) {
+    fn exchange_step(&mut self, #[comptime] step: ExchangeStep, members: &Members) {
         match comptime!(step) {
             ExchangeStep::Reset => {
                 if comptime!(self.program.input_offers == SupplySource::Exchange) {
-                    wholesale::refresh_offers(self);
+                    wholesale::refresh_offers(self, members);
                 }
-                exchange::reset(self);
+                exchange::reset(self, members);
             }
-            ExchangeStep::List => exchange::list(self),
-            ExchangeStep::ListPlane => exchange::list_plane(self),
-            ExchangeStep::Share(propagation) => exchange::share(self, propagation),
-            ExchangeStep::SharePlane(propagation) => exchange::share_plane(self, propagation),
-            ExchangeStep::LocateCustomers => exchange::locate_customers(&*self),
-            ExchangeStep::Request => exchange::request(self),
-            ExchangeStep::Enqueue => exchange::enqueue(self),
-            ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(&*self),
-            ExchangeStep::RetryCapacity => exchange::retry_capacity(&*self),
-            ExchangeStep::Discover => exchange::discover(self),
-            ExchangeStep::Publish => exchange::publish(self),
-            ExchangeStep::Reserve => exchange::reserve(self),
+            ExchangeStep::List => exchange::list(self, members),
+            ExchangeStep::ListPlane => exchange::list_plane(self, members),
+            ExchangeStep::Share(propagation) => exchange::share(self, propagation, members),
+            ExchangeStep::SharePlane(propagation) => {
+                exchange::share_plane(self, propagation, members)
+            }
+            ExchangeStep::LocateCustomers => exchange::locate_customers(&*self, members),
+            ExchangeStep::Request => exchange::request(self, members),
+            ExchangeStep::Enqueue => exchange::enqueue(self, members),
+            ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(&*self, members),
+            ExchangeStep::RetryCapacity => exchange::retry_capacity(&*self, members),
+            ExchangeStep::Discover => exchange::discover(self, members),
+            ExchangeStep::Publish => exchange::publish(self, members),
+            ExchangeStep::Reserve => exchange::reserve(self, members),
         }
     }
 
-    fn filter_orders(&mut self, #[comptime] step: FilterStep) {
+    fn filter_orders(&mut self, #[comptime] step: FilterStep, members: &Members) {
         match comptime!(step) {
             FilterStep::StockLimits => filter::stock_limits(
-                &Ledger::new(&mut self.state, &self.config),
+                &Ledger::new(&self.state, &self.config),
                 &self.spatial,
                 &self.scratch,
                 &self.successes,
+                members,
             ),
             FilterStep::Buyers => filter::buyers(
-                &EconomyView::new(&mut self.state, &self.actors, &self.config),
+                &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.proposals,
                 &self.searches,
                 &self.successes,
                 &self.control,
                 &self.parameters,
+                members,
             ),
             FilterStep::Orders => filter::orders(
-                &EconomyView::new(&mut self.state, &self.actors, &self.config),
+                &EconomyView::new(&self.state, &self.actors, &self.config),
                 &self.proposals,
                 &self.successes,
                 &self.control,
                 &self.parameters,
+                members,
             ),
             FilterStep::Finish => filter::finish(
                 &self.config,
@@ -308,12 +428,13 @@ impl SearchInput {
                 &self.control,
                 &self.parameters,
                 comptime!(self.program.collection),
+                members,
             ),
         }
     }
 
-    fn compact_orders(&mut self) {
-        let mut economy = EconomyView::new(&mut self.state, &self.actors, &self.config);
+    fn compact_orders(&mut self, members: &Members) {
+        let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
         if self.control[FAULT_WORD].load() == 0 {
             compact(
                 &self.proposals,
@@ -322,18 +443,20 @@ impl SearchInput {
                 &mut self.scratch,
                 &self.control,
                 &self.parameters,
-                grid_position() as u32,
+                members.item,
             );
             if comptime!(matches!(
                 self.parameters.market,
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
-                let job = grid_position() as u32;
+                let job = members.item;
                 if job < self.control[SEARCHES_WORD].load() {
                     let actor = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
                         .get(SearchColumn::Jobs, job);
-                    let peer = self.proposals
-                        [actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+                    let peer = self.proposals.get(
+                        actor * comptime!(ProposalLayout::WORDS as u32)
+                            + comptime!(ProposalLayout::ACTOR as u32),
+                    );
                     if peer != NO_ACTOR {
                         let mut status = clearing::buyer_settlement(
                             &mut economy,
@@ -376,7 +499,7 @@ impl SearchInput {
 }
 
 #[cube]
-fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) -> u32 {
+fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) -> u32 {
     match comptime!(parameters.market) {
         MarketFlag::Household => {
             Columns::<BreadColumn>::new(requests, parameters.count)
@@ -390,7 +513,7 @@ fn order_position(requests: &[u32], parameters: &EconomyParameters, actor: u32) 
 
 #[cube]
 pub(in crate::simulation::economy) fn record_success(
-    requests: &[u32],
+    requests: &Words,
     successes: &[Atomic<u32>],
     parameters: &EconomyParameters,
     actor: u32,
@@ -418,10 +541,10 @@ pub(in crate::simulation::economy) fn record_wide_order(
 
 #[cube]
 pub(in crate::simulation::economy) fn compact(
-    proposals: &[u32],
-    searches: &[u32],
+    proposals: &Words,
+    searches: &Words,
     successes: &[Atomic<u32>],
-    scratch: &mut [u32],
+    scratch: &mut Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     job: u32,
@@ -434,7 +557,10 @@ pub(in crate::simulation::economy) fn compact(
     }
     if job < control[SEARCHES_WORD].load() {
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
-        let peer = proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
+        let peer = proposals.get(
+            actor * comptime!(ProposalLayout::WORDS as u32)
+                + comptime!(ProposalLayout::ACTOR as u32),
+        );
         if peer != NO_ACTOR {
             KernelEventStatus::new(comptime!(EventStatus::Inactive))
                 .store(scratch, scratch_slot(ScratchRegion::Statuses, count, actor));

@@ -232,7 +232,7 @@ pub fn evaluate(device: &Device, requests: &[BargainingRequest]) -> Result<Vec<B
         .map(RequestLayout::try_from)
         .collect::<Result<Vec<_>>>()?;
     Ok(
-        batch::records::<kernels::BargainingEvaluation, ResultLayout>(device, &encoded)?
+        batch::records::<kernels::BargainingEvaluation, ResultLayout, _>(device, &encoded)?
             .into_iter()
             .map(BargainingResult::from)
             .collect(),

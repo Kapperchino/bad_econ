@@ -113,7 +113,7 @@ pub(super) fn column_word<C: ColumnIndex>(#[comptime] column: C, stride: u32, ro
 
 #[cube]
 pub(super) fn queued_buyer(
-    searches: &[u32],
+    searches: &Words,
     actors: u32,
     job: u32,
     #[comptime] queue: JobQueue,

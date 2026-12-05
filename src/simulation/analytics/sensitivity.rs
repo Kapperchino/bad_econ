@@ -1,7 +1,14 @@
-use super::kernels::{AnalyticStatus, Bounds, checked, report_status, scaled, sum};
+use super::kernels::{
+    AnalyticStatus, Bounds, CELL, ITEM, IntervalCell, IntervalCellMut, IntervalCells, RangeCheck,
+    StatusWord, WORD, scaled, status_code, sum, value_word,
+};
 use super::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::{
+    storage::tiles::Words,
+    system::{Kernel, Partitioning},
+};
 use cubecl::prelude::*;
+use cubecl::tile::TileTensor;
 
 pub struct LaborDirection<'a> {
     pub goods: &'a DeviceSignedMatrix,
@@ -113,25 +120,25 @@ impl Sensitivity {
         (reference < beta.length && beta.length == beta_change.positive.length)
             .then_some(())
             .context("normalized derivative dimensions or reference disagree")?;
-        let positive = DeviceVector::empty(device, beta.length);
-        let negative = DeviceVector::empty(device, beta.length);
-        let control = ControlBuffer::new(device);
-        NormalizedDerivative::launch_elements(
-            device,
-            beta.length,
-            NormalizedDerivativeInputLaunch {
-                beta: beta.data.buffer_arg(),
-                change_positive: beta_change.positive.data.buffer_arg(),
-                change_negative: beta_change.negative.data.buffer_arg(),
-                positive_output: positive.data.buffer_arg(),
-                negative_output: negative.data.buffer_arg(),
-                control: control.tensor().buffer_arg(),
-                length: beta.length as u32,
+        let length = beta.length;
+        let positive = DeviceVector::empty(device, length);
+        let negative = DeviceVector::empty(device, length);
+        let control = AnalyticControl::new(device, length);
+        NormalizedDerivative::launch_tiled(device, items(device, length).axis(WORD, 1), |binder| {
+            DerivativeTilesLaunch {
+                beta: intervals(binder, &beta.data, ITEM, length),
+                change_positive: intervals(binder, &beta_change.positive.data, ITEM, length),
+                change_negative: intervals(binder, &beta_change.negative.data, ITEM, length),
+                positive_output: intervals(binder, &positive.data, ITEM, length),
+                negative_output: intervals(binder, &negative.data, ITEM, length),
+                status: control.status(binder),
+                overflow: control.overflow(binder, length),
+                length: length as u32,
                 reference: reference as u32,
                 scale: scale.get(),
-            },
-        );
-        let status = AnalyticStatus::reported(status(device, &control)?);
+            }
+        });
+        let status = AnalyticStatus::reported(control.reported(device)?);
         Ok(status.flagged(DeviceSignedVector::difference(positive, negative)?))
     }
 
@@ -294,9 +301,10 @@ impl LaborTruncation {
             .context("labor truncation dimensions or witness disagree")?;
         let sparse = DeviceOperator::new(device, goods);
         let weights = device.tensor(&minimum_buffer(contraction.weights.clone()));
-        let control = ControlBuffer::new(device);
+        let cells = labor.rows * labor.columns;
+        let control = AnalyticControl::new(device, goods.rows.max(cells));
         sparse.certificate(device, contraction, &control)?;
-        match AnalyticStatus::reported(status(device, &control)?) {
+        match AnalyticStatus::reported(control.reported(device)?) {
             AnalyticStatus::Available => {
                 let goods = DeviceMatrix::scaled(device, goods, labor.scale)?;
                 let partial = DeviceMatrix::scaled(
@@ -314,14 +322,14 @@ impl LaborTruncation {
                 let partial = series.partial;
                 let weighted = tensor::empty(device, [2, labor.rows, labor.columns]);
                 let weighted_tail = DeviceVector::empty(device, 1);
-                WeightedValues::launch_elements(
+                WeightedValues::launch_tiled(
                     device,
-                    labor.rows * labor.columns,
-                    WeightedValuesInputLaunch {
-                        labor: labor.data.buffer_arg(),
-                        weights: weights.buffer_arg(),
-                        output: weighted.buffer_arg(),
-                        rows: labor.rows as u32,
+                    items(device, cells).axis(WORD, labor.columns),
+                    |binder| WeightedTilesLaunch {
+                        labor: intervals(binder, &labor.data, ITEM, cells),
+                        weights: binder.bind(&weights, &[WORD], &[labor.columns]),
+                        output: intervals(binder, &weighted, ITEM, cells),
+                        cells: cells as u32,
                         columns: labor.columns as u32,
                     },
                 );
@@ -342,36 +350,39 @@ impl LaborTruncation {
                     norms.handle,
                     f32::elem_type_native(),
                 );
-                let norm = reduction::reduce(
+                let norm = reduced(
                     device,
-                    &norms,
-                    0,
-                    ReduceOperation::Max,
-                    f32::elem_type_native(),
-                )?;
-                TailBound::launch_single(
-                    device,
-                    TailBoundInputLaunch {
-                        norms: norm.into_arg().into_buffer_arg(),
-                        output: weighted_tail.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
+                    reduction::reduce(
+                        device,
+                        &norms,
+                        0,
+                        ReduceOperation::Max,
+                        f32::elem_type_native(),
+                    )?,
+                    DType::F32,
+                );
+                TailBound::launch_tiled(device, single().axis(WORD, 1), |binder| {
+                    TailBoundTilesLaunch {
+                        norm: binder.bind_as::<f32>(&norm, &[WORD], &[1]),
+                        output: intervals(binder, &weighted_tail.data, ITEM, 1),
+                        overflow: control.overflow(binder, 1),
                         numerator: contraction.numerator,
                         denominator: contraction.denominator,
                         terms: terms.0,
-                    },
-                );
+                    }
+                });
                 let enclosure =
                     DeviceMatrix::empty(device, labor.rows, labor.columns, labor.scale)?;
-                TailEnclosure::launch_elements(
+                TailEnclosure::launch_tiled(
                     device,
-                    labor.rows * labor.columns,
-                    TailEnclosureInputLaunch {
-                        partial: partial.data.buffer_arg(),
-                        tail: weighted_tail.data.buffer_arg(),
-                        weights: weights.buffer_arg(),
-                        output: enclosure.data.buffer_arg(),
-                        control: control.tensor().buffer_arg(),
-                        rows: labor.rows as u32,
+                    items(device, cells).axis(CELL, 1).axis(WORD, labor.columns),
+                    |binder| EnclosureTilesLaunch {
+                        partial: intervals(binder, &partial.data, ITEM, cells),
+                        tail: intervals(binder, &weighted_tail.data, CELL, 1),
+                        weights: binder.bind(&weights, &[WORD], &[labor.columns]),
+                        output: intervals(binder, &enclosure.data, ITEM, cells),
+                        overflow: control.overflow(binder, cells),
+                        cells: cells as u32,
                         columns: labor.columns as u32,
                     },
                 );
@@ -411,13 +422,14 @@ impl LaborTruncation {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct NormalizedDerivativeInput {
-    pub(super) beta: Box<[f32]>,
-    pub(super) change_positive: Box<[f32]>,
-    pub(super) change_negative: Box<[f32]>,
-    pub(super) positive_output: Box<[f32]>,
-    pub(super) negative_output: Box<[f32]>,
-    pub(super) control: Box<[Atomic<u32>]>,
+pub(super) struct DerivativeTiles {
+    pub(super) beta: TileTensor<'static>,
+    pub(super) change_positive: TileTensor<'static>,
+    pub(super) change_negative: TileTensor<'static>,
+    pub(super) positive_output: TileTensor<'static>,
+    pub(super) negative_output: TileTensor<'static>,
+    pub(super) status: TileTensor<'static>,
+    pub(super) overflow: TileTensor<'static>,
     pub(super) length: u32,
     pub(super) reference: u32,
     pub(super) scale: u32,
@@ -427,74 +439,75 @@ pub(super) struct NormalizedDerivative;
 
 #[cube]
 impl Kernel for NormalizedDerivative {
-    type Input = NormalizedDerivativeInput;
+    type Input = DerivativeTiles;
 
-    fn execute(mut input: NormalizedDerivativeInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.length as usize {
-            let divisor = Bounds::read(&input.beta, input.reference as usize);
-            if divisor.lower == 0.0 {
-                report_status(&input.control, AnalyticStatus::Unresolved);
-            }
-            if index == input.reference as usize {
-                Bounds {
-                    lower: 0.0,
-                    upper: 0.0,
+    fn execute(mut input: DerivativeTiles, space: &Partitioning) {
+        let beta = input.beta.tile(space);
+        let change_positive = input.change_positive.tile(space);
+        let change_negative = input.change_negative.tile(space);
+        let positive_output = input.positive_output.tile_mut(space);
+        let negative_output = input.negative_output.tile_mut(space);
+        let status = input.status.tile_mut(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.length {
+                    let divisor = IntervalCells::of(&beta, ITEM).read(input.reference);
+                    if index == input.reference {
+                        let mut word = StatusWord::of(&status);
+                        word.set(select(
+                            divisor.lower == 0.0,
+                            status_code(AnalyticStatus::Unresolved),
+                            status_code(AnalyticStatus::Unflagged),
+                        ));
+                        IntervalCellMut::of(positive_output.at(&unit)).store(Bounds::zero());
+                        IntervalCellMut::of(negative_output.at(&unit)).store(Bounds::zero());
+                    }
+                    if index != input.reference && !(divisor.lower == 0.0) {
+                        let range = RangeCheck::of(overflow.at(&unit));
+                        let alpha = IntervalCell::of(&beta.at(&unit)).read().quotient(
+                            &divisor,
+                            input.scale,
+                            &range,
+                        );
+                        let dp = IntervalCell::of(&change_positive.at(&unit))
+                            .read()
+                            .quotient(&divisor, input.scale, &range);
+                        let dn = IntervalCell::of(&change_negative.at(&unit))
+                            .read()
+                            .quotient(&divisor, input.scale, &range);
+                        let cp = alpha.product_quotient(
+                            IntervalCells::of(&change_negative, ITEM).read(input.reference),
+                            &divisor,
+                            &range,
+                        );
+                        let cn = alpha.product_quotient(
+                            IntervalCells::of(&change_positive, ITEM).read(input.reference),
+                            &divisor,
+                            &range,
+                        );
+                        IntervalCellMut::of(positive_output.at(&unit)).store(Bounds {
+                            lower: sum(dp.lower, cp.lower, &range),
+                            upper: sum(dp.upper, cp.upper, &range),
+                        });
+                        IntervalCellMut::of(negative_output.at(&unit)).store(Bounds {
+                            lower: sum(dn.lower, cn.lower, &range),
+                            upper: sum(dn.upper, cn.upper, &range),
+                        });
+                    }
                 }
-                .store(&mut input.positive_output, index);
-                Bounds {
-                    lower: 0.0,
-                    upper: 0.0,
-                }
-                .store(&mut input.negative_output, index);
-            }
-            if index != input.reference as usize && !(divisor.lower == 0.0) {
-                let alpha = Bounds::read(&input.beta, index).quotient(
-                    &divisor,
-                    input.scale,
-                    &input.control,
-                );
-                let dp = Bounds::read(&input.change_positive, index).quotient(
-                    &divisor,
-                    input.scale,
-                    &input.control,
-                );
-                let dn = Bounds::read(&input.change_negative, index).quotient(
-                    &divisor,
-                    input.scale,
-                    &input.control,
-                );
-                let cp = alpha.product_quotient(
-                    Bounds::read(&input.change_negative, input.reference as usize),
-                    &divisor,
-                    &input.control,
-                );
-                let cn = alpha.product_quotient(
-                    Bounds::read(&input.change_positive, input.reference as usize),
-                    &divisor,
-                    &input.control,
-                );
-                let positive = Bounds {
-                    lower: sum(dp.lower, cp.lower, &input.control),
-                    upper: sum(dp.upper, cp.upper, &input.control),
-                };
-                let negative = Bounds {
-                    lower: sum(dn.lower, cn.lower, &input.control),
-                    upper: sum(dn.upper, cn.upper, &input.control),
-                };
-                positive.store(&mut input.positive_output, index);
-                negative.store(&mut input.negative_output, index);
             }
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct WeightedValuesInput {
-    pub(super) labor: Box<[f32]>,
-    pub(super) weights: Box<[u32]>,
-    pub(super) output: Box<[f32]>,
-    pub(super) rows: u32,
+pub(super) struct WeightedTiles {
+    pub(super) labor: TileTensor<'static>,
+    pub(super) weights: TileTensor<'static>,
+    pub(super) output: TileTensor<'static>,
+    pub(super) cells: u32,
     pub(super) columns: u32,
 }
 
@@ -502,27 +515,33 @@ pub(super) struct WeightedValues;
 
 #[cube]
 impl Kernel for WeightedValues {
-    type Input = WeightedValuesInput;
+    type Input = WeightedTiles;
 
-    fn execute(mut input: WeightedValuesInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.rows as usize * input.columns as usize {
-            let weighted = Bounds::read(&input.labor, index).upper
-                * input.weights[index % input.columns as usize] as f32;
-            Bounds {
-                lower: weighted,
-                upper: weighted,
+    fn execute(mut input: WeightedTiles, space: &Partitioning) {
+        let labor = input.labor.tile(space);
+        let weights = Words::of(&input.weights.tile(space), WORD);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.cells {
+                    let weighted = IntervalCell::of(&labor.at(&unit)).read().upper
+                        * weights.get(index % input.columns) as f32;
+                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
+                        lower: weighted,
+                        upper: weighted,
+                    });
+                }
             }
-            .store(&mut input.output, index);
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct TailBoundInput {
-    pub(super) norms: Box<[f32]>,
-    pub(super) output: Box<[f32]>,
-    pub(super) control: Box<[Atomic<u32>]>,
+pub(super) struct TailBoundTiles {
+    pub(super) norm: TileTensor<'static>,
+    pub(super) output: TileTensor<'static>,
+    pub(super) overflow: TileTensor<'static>,
     pub(super) numerator: u32,
     pub(super) denominator: u32,
     pub(super) terms: u32,
@@ -532,38 +551,45 @@ pub(super) struct TailBound;
 
 #[cube]
 impl Kernel for TailBound {
-    type Input = TailBoundInput;
+    type Input = TailBoundTiles;
 
-    fn execute(mut input: TailBoundInput) {
-        if ABSOLUTE_POS == 0 {
-            let mut bound = checked(max(input.norms[0], 0.0), &input.control);
-            for _term in 0..input.terms {
-                bound = scaled(bound, input.numerator, input.denominator, &input.control).upper;
+    fn execute(mut input: TailBoundTiles, space: &Partitioning) {
+        let norm = input.norm.tile(space);
+        let output = input.output.tile_mut(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if unit.origin(ITEM) == 0 {
+                    let range = RangeCheck::of(overflow.at(&unit));
+                    let mut bound = range.checked(max(value_word(&norm, 0u32), 0.0));
+                    for _term in 0..input.terms {
+                        bound = scaled(bound, input.numerator, input.denominator, &range).upper;
+                    }
+                    bound = scaled(
+                        bound,
+                        input.denominator,
+                        input.denominator - input.numerator,
+                        &range,
+                    )
+                    .upper;
+                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
+                        lower: 0.0,
+                        upper: bound,
+                    });
+                }
             }
-            bound = scaled(
-                bound,
-                input.denominator,
-                input.denominator - input.numerator,
-                &input.control,
-            )
-            .upper;
-            Bounds {
-                lower: 0.0,
-                upper: bound,
-            }
-            .store(&mut input.output, 0usize);
         }
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct TailEnclosureInput {
-    pub(super) partial: Box<[f32]>,
-    pub(super) tail: Box<[f32]>,
-    pub(super) weights: Box<[u32]>,
-    pub(super) output: Box<[f32]>,
-    pub(super) control: Box<[Atomic<u32>]>,
-    pub(super) rows: u32,
+pub(super) struct EnclosureTiles {
+    pub(super) partial: TileTensor<'static>,
+    pub(super) tail: TileTensor<'static>,
+    pub(super) weights: TileTensor<'static>,
+    pub(super) output: TileTensor<'static>,
+    pub(super) overflow: TileTensor<'static>,
+    pub(super) cells: u32,
     pub(super) columns: u32,
 }
 
@@ -571,24 +597,33 @@ pub(super) struct TailEnclosure;
 
 #[cube]
 impl Kernel for TailEnclosure {
-    type Input = TailEnclosureInput;
+    type Input = EnclosureTiles;
 
-    fn execute(mut input: TailEnclosureInput) {
-        let index = ABSOLUTE_POS;
-        if index < input.rows as usize * input.columns as usize {
-            let value = Bounds::read(&input.partial, index);
-            let bound = scaled(
-                Bounds::read(&input.tail, 0usize).upper,
-                1u32,
-                input.weights[index % input.columns as usize],
-                &input.control,
-            )
-            .upper;
-            Bounds {
-                lower: value.lower,
-                upper: sum(value.upper, bound, &input.control),
+    fn execute(mut input: EnclosureTiles, space: &Partitioning) {
+        let partial = input.partial.tile(space);
+        let tail = IntervalCells::of(&input.tail.tile(space), CELL);
+        let weights = Words::of(&input.weights.tile(space), WORD);
+        let output = input.output.tile_mut(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let index = unit.origin(ITEM) as u32;
+                if index < input.cells {
+                    let range = RangeCheck::of(overflow.at(&unit));
+                    let value = IntervalCell::of(&partial.at(&unit)).read();
+                    let bound = scaled(
+                        tail.read(0u32).upper,
+                        1u32,
+                        weights.get(index % input.columns),
+                        &range,
+                    )
+                    .upper;
+                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
+                        lower: value.lower,
+                        upper: sum(value.upper, bound, &range),
+                    });
+                }
             }
-            .store(&mut input.output, index);
         }
     }
 }

@@ -1,12 +1,32 @@
 use crate::simulation::economy::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct OpeningReferenceInput {
     pub state: Box<[u32]>,
+    pub config: EconomySettings,
+    pub control: Box<[Atomic<u32>]>,
+    pub day: u32,
+}
+
+#[derive(CubeType)]
+pub(in crate::simulation) struct OpeningReferenceTiles {
+    pub state: Words,
     pub config: EconomyConfig,
     pub control: Box<[Atomic<u32>]>,
     pub day: u32,
+}
+
+#[cube]
+impl OpeningReferenceTiles {
+    pub(in crate::simulation) fn of(input: OpeningReferenceInput) -> OpeningReferenceTiles {
+        OpeningReferenceTiles {
+            state: Words::buffer(&input.state),
+            config: EconomyConfig::of(input.config),
+            control: input.control,
+            day: input.day,
+        }
+    }
 }
 
 pub(in crate::simulation) struct OpeningReference;
@@ -15,11 +35,17 @@ pub(in crate::simulation) struct OpeningReference;
 impl Kernel for OpeningReference {
     type Input = OpeningReferenceInput;
 
-    fn execute(mut input: OpeningReferenceInput) {
-        let id = ABSOLUTE_POS as u32;
-        let mut ledger = Ledger::new(&mut input.state, &input.config);
-        if id < input.config.actors {
-            open_day(&mut ledger, &input.control, id, input.day);
+    fn execute(input: OpeningReferenceInput, space: &Partitioning) {
+        let input = OpeningReferenceTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let id = members.item;
+                let mut ledger = Ledger::new(&input.state, &input.config);
+                if id < input.config.actors {
+                    open_day(&mut ledger, &input.control, id, input.day);
+                }
+            }
         }
     }
 }

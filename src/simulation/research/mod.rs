@@ -9,14 +9,14 @@ mod nonlinear;
 mod projects;
 
 use self::{
-    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem},
+    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, WORD, WORK},
     layout::*,
 };
 use super::{
     Device,
     gpu::control::{ControlBuffer, ControlWords},
-    storage::{codes::ConsentCode, flags::CONTROL_WORDS},
-    system::System,
+    storage::{codes::ConsentCode, flags::CONTROL_WORDS, layout::WORD_BYTES},
+    system::{System, Tiling},
 };
 use crate::arithmetic::hex;
 use crate::domain::{Good, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*};
@@ -210,6 +210,10 @@ struct ResearchLaunch<'a> {
     state: &'a CubeTensor,
     stage: ResearchStage,
     day: u32,
+}
+
+fn word_count(tensor: &CubeTensor) -> usize {
+    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }
 
 fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
@@ -626,24 +630,42 @@ impl ResearchRuntime {
             ResearchStage::Summary => self.summary_shards.meta.shape()[0] / 2,
             _ => self.work_items,
         };
-        ResearchSystem::launch_elements(
+        let output = match launch.stage {
+            ResearchStage::Summary => &self.summary_shards,
+            _ => &self.summary,
+        };
+        let operands = [
+            launch.main,
+            launch.state,
+            &self.configuration,
+            &self.table,
+            &samples,
+            output,
+        ];
+        let span = operands
+            .iter()
+            .map(|tensor| word_count(tensor))
+            .max()
+            .unwrap_or(1);
+        ResearchSystem::launch_tiled(
             device,
-            count,
-            ResearchInputLaunch {
-                main: launch.main.buffer_arg(),
-                state: launch.state.buffer_arg(),
+            Tiling::over(WORK, count, device.workgroup).axis(WORD, span),
+            |binder| ResearchInputLaunch {
+                main: binder.bind(launch.main, &[WORD], &[word_count(launch.main)]),
+                state: binder.bind(launch.state, &[WORD], &[word_count(launch.state)]),
                 config: KernelResearchConfigLaunch {
                     parameters: self.header.launch(self.state_stride, self.historical_mills),
-                    records: self.configuration.buffer_arg(),
+                    records: binder.bind(
+                        &self.configuration,
+                        &[WORD],
+                        &[word_count(&self.configuration)],
+                    ),
                 },
-                table: self.table.buffer_arg(),
-                samples: samples.buffer_arg(),
-                output: match launch.stage {
-                    ResearchStage::Summary => &self.summary_shards,
-                    _ => &self.summary,
-                }
-                .buffer_arg(),
+                table: binder.bind(&self.table, &[WORD], &[word_count(&self.table)]),
+                samples: binder.bind(&samples, &[WORD], &[word_count(&samples)]),
+                output: binder.bind(output, &[WORD], &[word_count(output)]),
                 control: launch.control.buffer_arg(),
+                shards: (word_count(output) / SummaryLayout::WORDS) as u32,
                 stage: launch.stage,
             },
         );

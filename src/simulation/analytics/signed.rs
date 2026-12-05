@@ -116,19 +116,23 @@ impl Signed<DeviceVector> {
     }
 
     pub fn read(&self, device: &Device) -> Result<Vec<SignedInterval>> {
-        let output = device.empty(
-            (self.positive.length * SignedIntervalWords::WORDS).max(SignedIntervalWords::WORDS),
-        );
-        let control = ControlBuffer::new(device);
-        SignedVectorRead::launch_elements(
+        let length = self.positive.length;
+        let output =
+            device.empty((length * SignedIntervalWords::WORDS).max(SignedIntervalWords::WORDS));
+        let control = AnalyticControl::new(device, length);
+        SignedVectorRead::launch_tiled(
             device,
-            self.positive.length,
-            SignedVectorReadInputLaunch {
-                positive: self.positive.data.buffer_arg(),
-                negative: self.negative.data.buffer_arg(),
-                output: output.buffer_arg(),
-                control: control.tensor().buffer_arg(),
-                length: self.positive.length as u32,
+            items(device, length).axis(FIELD, SignedIntervalWords::WORDS),
+            |binder| SignedReadTilesLaunch {
+                positive: intervals(binder, &self.positive.data, ITEM, length),
+                negative: intervals(binder, &self.negative.data, ITEM, length),
+                output: binder.bind(
+                    &output,
+                    &[ITEM, FIELD],
+                    &[length, SignedIntervalWords::WORDS],
+                ),
+                overflow: control.overflow(binder, length),
+                length: length as u32,
             },
         );
         control.check(device)?;

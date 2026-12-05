@@ -9,9 +9,9 @@ pub(in crate::simulation) fn broker_map_words(firms: usize) -> usize {
 }
 
 #[cube]
-pub(super) fn index(input: &SearchInput) {
+pub(super) fn index(input: &SearchTiles, members: &Members) {
     let config = &input.config;
-    if grid_cube() == 0 && config.brokers > 0 {
+    if members.group == 0 && config.brokers > 0 {
         let brokers = &config.commercial().brokers;
         let table = BrokerTable::new(config);
         let active = table.active();
@@ -21,20 +21,20 @@ pub(super) fn index(input: &SearchInput) {
         let mut total = 0u32;
         let mut block = 0u32;
         while block < words {
-            let word = block + UNIT_POS;
+            let word = block + members.unit;
             let mut mask = 0u32;
             if word < words {
                 mask = brokers[active + word as usize].load();
             }
             let count = mask.count_ones();
-            let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan));
+            let scan = parallel::scan_prefix(count, comptime!(input.parameters.scan), members);
             let mut rank = total + scan.inclusive - count;
             if word < words {
                 brokers[ranks + word as usize].store(rank);
             }
-            let mut members = SetBits::new(mask);
-            while members.any() {
-                let slot = word * 32 + members.next();
+            let mut bits = SetBits::new(mask);
+            while bits.any() {
+                let slot = word * 32 + bits.next();
                 let broker = broker_at(config, slot);
                 brokers[list + rank as usize].store(broker);
                 brokers[table.masks() + rank as usize].store(broker_value(
@@ -45,11 +45,11 @@ pub(super) fn index(input: &SearchInput) {
                 rank += 1;
             }
             total += scan.total;
-            block += CUBE_DIM;
+            block += members.width;
             sync_cube();
         }
         sync_storage();
-        let mut region = UNIT_POS;
+        let mut region = members.unit;
         while region <= comptime!(REGIONS as u32) {
             let end = brokers[table.region_starts() + region as usize].load();
             let mut offset = total;
@@ -60,7 +60,7 @@ pub(super) fn index(input: &SearchInput) {
                     brokers[ranks + word].load() + (mask & ((1u32 << (end % 32)) - 1)).count_ones();
             }
             brokers[table.region_offsets() + region as usize].store(offset);
-            region += CUBE_DIM;
+            region += members.width;
         }
     }
 }

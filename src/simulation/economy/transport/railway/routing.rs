@@ -41,7 +41,7 @@ pub(in crate::simulation::economy) struct FreightRequest {
 #[cube]
 impl FreightRequest {
     pub(in crate::simulation::economy) fn new(
-        actors: &ActorTable<'_>,
+        actors: &ActorTable,
         config: &EconomyConfig,
         buyer: u32,
         seller: u32,
@@ -105,42 +105,46 @@ impl FreightRequest {
             let base = config
                 .railway
                 .route_cell(company, self.origin, self.destination);
-            let carrier = config.railway.routes[base + RouteCell::CARRIER];
+            let carrier = config.railway.routes.get(base + RouteCell::CARRIER as u32);
             let days = self.access_days
                 + travel_days(
-                    config.railway.routes[base + RouteCell::DISTANCE],
+                    config.railway.routes.get(base + RouteCell::DISTANCE as u32),
                     config.shipment_speed * config.railway.speed_multiplier,
                 );
             let faster = carrier < config.railway.company_count
                 && days < self.animal_days
-                && config.railway.routes[base + RouteCell::FEE]
+                && config.railway.routes.get(base + RouteCell::FEE as u32)
                     < cartage::rate(config, self.animal_days);
             result.days = select(faster, days, self.animal_days);
-            result.fee = select(faster, config.railway.routes[base + RouteCell::FEE], 0);
+            result.fee = select(
+                faster,
+                config.railway.routes.get(base + RouteCell::FEE as u32),
+                0,
+            );
             result.origin = self.origin;
             result.destination = self.destination;
             result.carrier = select(faster, carrier, ROAD);
             result.foreign_distance = select(
                 faster,
-                config.railway.routes[base + RouteCell::FOREIGN],
+                config.railway.routes.get(base + RouteCell::FOREIGN as u32),
                 u32::MAX,
             );
         }
         result
     }
 
-    fn quote_index(&self, config: &EconomyConfig) -> usize {
+    fn quote_index(&self, config: &EconomyConfig) -> u32 {
         let limit = min(
             max(self.animal_days, self.access_days + 1) - self.access_days - 1,
             config.ring - 1,
         );
-        ((self.origin * config.railway.nodes + self.destination) * config.ring + limit) as usize
+        (self.origin * config.railway.nodes + self.destination) * config.ring + limit
     }
 
     pub(super) fn quoted_carrier(&self, config: &EconomyConfig) -> u32 {
         let mut company = u32::new(comptime!(i64::from(ROAD)));
         if config.railway.has_routes() {
-            company = config.railway.quotes[self.quote_index(config)];
+            company = config.railway.quotes.get(self.quote_index(config));
         }
         company
     }
@@ -150,17 +154,17 @@ impl FreightRequest {
         if config.railway.has_routes() {
             let i = self.quote_index(config);
             let table = QuoteTable::new(config.railway.nodes, config.ring);
-            let carrier = config.railway.quotes[i];
+            let carrier = config.railway.quotes.get(i);
             if carrier < config.railway.company_count {
-                let days = self.access_days + config.railway.quotes[table.days(i)];
-                let fee = config.railway.quotes[table.fee(i)];
+                let days = self.access_days + config.railway.quotes.get(table.days(i));
+                let fee = config.railway.quotes.get(table.fee(i));
                 if days < self.animal_days && fee < cartage::rate(config, self.animal_days) {
                     route.days = days;
                     route.fee = fee;
                     route.origin = self.origin;
                     route.destination = self.destination;
                     route.carrier = carrier;
-                    route.foreign_distance = config.railway.quotes[table.foreign(i)];
+                    route.foreign_distance = config.railway.quotes.get(table.foreign(i));
                 }
             }
         }
@@ -270,7 +274,7 @@ impl TrackAccess {
 #[cube]
 impl FreightRoute {
     pub(in crate::simulation::economy) fn by_road(
-        actors: &ActorTable<'_>,
+        actors: &ActorTable,
         config: &EconomyConfig,
         buyer: u32,
         seller: u32,
@@ -393,7 +397,7 @@ impl RailNetwork {
         comptime!(self.enabled == Feature::Enabled) && self.route_nodes > 0
     }
 
-    pub(super) fn nearest_station(&self, actors: &ActorTable<'_>, actor: u32) -> u32 {
+    pub(super) fn nearest_station(&self, actors: &ActorTable, actor: u32) -> u32 {
         let mut chosen = 0;
         let mut distance = u32::new(comptime!(i64::from(u32::MAX)));
         for node in 0..self.nodes {
@@ -404,45 +408,54 @@ impl RailNetwork {
         chosen
     }
 
-    pub(super) fn refresh_access(&mut self, actors: &ActorTable<'_>, actor_count: u32) {
-        let actor = ABSOLUTE_POS as u32;
+    pub(super) fn refresh_access(
+        &mut self,
+        actors: &ActorTable,
+        actor_count: u32,
+        members: &Members,
+    ) {
+        let actor = members.item;
         if actor < actor_count && self.nodes > 0 {
             let x = actors.x(actor);
             let y = actors.y(actor);
-            let position = self.access.len() / 2 + actor as usize * StationAccess::WORDS;
-            if self.access[position] != x + 1 || self.access[position + 1] != y {
+            let position = self.access.len() / 2 + actor * StationAccess::WORDS as u32;
+            if self.access.get(position) != x + 1 || self.access.get(position + 1) != y {
                 let node = self.nearest_station(actors, actor);
-                let entry = actor as usize * StationAccess::WORDS;
-                self.access[entry + StationAccess::STATION] = node;
-                self.access[entry + StationAccess::DISTANCE] =
-                    self.station_distance(actors, actor, node);
-                self.access[position] = x + 1;
-                self.access[position + 1] = y;
+                let entry = actor * StationAccess::WORDS as u32;
+                self.access.set(entry + StationAccess::STATION as u32, node);
+                self.access.set(
+                    entry + StationAccess::DISTANCE as u32,
+                    self.station_distance(actors, actor, node),
+                );
+                self.access.set(position, x + 1);
+                self.access.set(position + 1, y);
             }
         }
     }
 
-    pub(super) fn station_distance(&self, actors: &ActorTable<'_>, actor: u32, node: u32) -> u32 {
+    pub(super) fn station_distance(&self, actors: &ActorTable, actor: u32, node: u32) -> u32 {
         let x = actors.x(actor);
         let y = actors.y(actor);
-        let nx = self.stations[node as usize * 2];
-        let ny = self.stations[node as usize * 2 + 1];
+        let nx = self.stations.get(node * 2);
+        let ny = self.stations.get(node * 2 + 1);
         max(x, nx) - min(x, nx) + max(y, ny) - min(y, ny)
     }
 
-    pub(super) fn refresh_inbound(&mut self, ring: u32) {
-        let destination = ABSOLUTE_POS as u32;
+    pub(super) fn refresh_inbound(&mut self, ring: u32, members: &Members) {
+        let destination = members.item;
         let nodes = self.nodes;
         if destination < nodes && self.quotes_stale() {
             let mut origin = 0u32;
             let mut connected = false;
             while origin < nodes && !connected {
                 let last = (origin * nodes + destination + 1) * ring - 1;
-                connected = self.quotes[last as usize] < self.company_count;
+                connected = self.quotes.get(last) < self.company_count;
                 origin += 1;
             }
-            self.quotes[QuoteTable::new(nodes, ring).inbound(destination)] =
-                u32::cast_from(connected);
+            self.quotes.set(
+                QuoteTable::new(nodes, ring).inbound(destination),
+                u32::cast_from(connected),
+            );
         }
     }
 
@@ -453,7 +466,10 @@ impl RailNetwork {
             match comptime!(self.indexing) {
                 RouteIndexing::Indexed => {
                     let node = self.station_access(buyer, StationAccess::STATION);
-                    available = self.quotes[QuoteTable::new(self.nodes, ring).inbound(node)] != 0;
+                    available = self
+                        .quotes
+                        .get(QuoteTable::new(self.nodes, ring).inbound(node))
+                        != 0;
                 }
                 RouteIndexing::Dense => (),
             }
@@ -461,8 +477,8 @@ impl RailNetwork {
         available
     }
 
-    pub(super) fn refresh_quotes(&mut self, ring: u32, shipment_speed: u32) {
-        let index = ABSOLUTE_POS as u32;
+    pub(super) fn refresh_quotes(&mut self, ring: u32, shipment_speed: u32, members: &Members) {
+        let index = members.item;
         let nodes = self.nodes;
         let dirty = self.quotes_stale();
         if index < nodes * nodes * ring && dirty {
@@ -482,14 +498,14 @@ impl RailNetwork {
                 let base = self.route_cell(company, selected.origin, selected.destination);
                 let path = FreightRoute {
                     days: travel_days(
-                        self.routes[base + RouteCell::DISTANCE],
+                        self.routes.get(base + RouteCell::DISTANCE as u32),
                         shipment_speed * self.speed_multiplier,
                     ),
-                    fee: self.routes[base + RouteCell::FEE],
+                    fee: self.routes.get(base + RouteCell::FEE as u32),
                     origin: selected.origin,
                     destination: selected.destination,
-                    carrier: self.routes[base + RouteCell::CARRIER],
-                    foreign_distance: self.routes[base + RouteCell::FOREIGN],
+                    carrier: self.routes.get(base + RouteCell::CARRIER as u32),
+                    foreign_distance: self.routes.get(base + RouteCell::FOREIGN as u32),
                 };
                 if path.carrier < self.company_count
                     && path.days <= limit
@@ -499,10 +515,11 @@ impl RailNetwork {
                 }
             }
             let table = QuoteTable::new(nodes, ring);
-            self.quotes[index as usize] = selected.carrier;
-            self.quotes[table.days(index as usize)] = selected.days;
-            self.quotes[table.fee(index as usize)] = selected.fee;
-            self.quotes[table.foreign(index as usize)] = selected.foreign_distance;
+            self.quotes.set(index, selected.carrier);
+            self.quotes.set(table.days(index), selected.days);
+            self.quotes.set(table.fee(index), selected.fee);
+            self.quotes
+                .set(table.foreign(index), selected.foreign_distance);
         }
     }
 

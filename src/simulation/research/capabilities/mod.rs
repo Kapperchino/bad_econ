@@ -3,14 +3,20 @@ mod systems;
 
 use super::super::{
     Device,
-    storage::segments::Segmented,
-    system::{AsBufferArg, System},
+    parallel::{Reduction, reduce},
+    storage::{segments::Segmented, tiles::Words},
+    system::{Members, System, Tiling},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use cubecl::tile::Dimension;
 use serde::{Deserialize, Serialize};
 use systems::*;
+
+const NODE: Dimension = Dimension(2);
+const WORD: Dimension = Dimension(3);
+const CELL: Dimension = Dimension(4);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CapabilityEdge {
@@ -52,31 +58,34 @@ impl CapabilityGraph {
                 });
         let segmented = Segmented::new(&adjacency, |neighbors| neighbors.iter().copied());
         let offsets = segmented.offsets(0).collect::<Vec<_>>();
+        let edges = segmented.entries.len();
+        let words = (self.nodes + 1).max(edges);
         let seed = device.tensor(non_empty(seeds));
         let offsets = device.tensor(&offsets);
         let sources = device.tensor(non_empty(&segmented.entries));
         let mut current = device.empty(self.nodes.max(1));
         let mut next = device.empty(self.nodes.max(1));
-        ClosureInitialization::launch_elements(
+        ClosureInitialization::launch_tiled(
             device,
-            self.nodes,
-            ClosureInitializationInputLaunch {
-                seed: seed.buffer_arg(),
-                output: current.buffer_arg(),
+            Tiling::over(NODE, self.nodes, device.workgroup),
+            |binder| ClosureInitializationInputLaunch {
+                seed: binder.bind(&seed, &[NODE], &[self.nodes]),
+                output: binder.bind(&current, &[NODE], &[self.nodes]),
                 nodes: self.nodes as u32,
             },
         );
-        propagate_until_stable(device, self.nodes, |changed| {
-            ClosurePropagation::launch_elements(
+        propagate_until_stable(device, self.nodes, |changes| {
+            ClosurePropagation::launch_tiled(
                 device,
-                self.nodes,
-                ClosurePropagationInputLaunch {
-                    seed: seed.buffer_arg(),
-                    offsets: offsets.buffer_arg(),
-                    sources: sources.buffer_arg(),
-                    previous: current.buffer_arg(),
-                    next: next.buffer_arg(),
-                    changed: changed.buffer_arg(),
+                Tiling::over(NODE, self.nodes, device.workgroup)
+                    .axis(WORD, words.max(changes.groups)),
+                |binder| ClosurePropagationInputLaunch {
+                    seed: binder.bind(&seed, &[NODE], &[self.nodes]),
+                    offsets: binder.bind(&offsets, &[WORD], &[self.nodes + 1]),
+                    sources: binder.bind(&sources, &[WORD], &[edges]),
+                    previous: binder.bind(&current, &[NODE], &[self.nodes]),
+                    next: binder.bind(&next, &[NODE], &[self.nodes]),
+                    changes: binder.bind(&changes.tensor, &[WORD], &[changes.groups]),
                     nodes: self.nodes as u32,
                 },
             );
@@ -113,54 +122,55 @@ enum ClosureProgress {
     Converged,
 }
 
+struct ChangeFlags {
+    tensor: CubeTensor,
+    groups: usize,
+}
+
+impl ChangeFlags {
+    fn new(device: &Device, nodes: usize) -> Self {
+        let groups = nodes.div_ceil(device.workgroup as usize).max(1);
+        Self {
+            tensor: device.tensor(&vec![0; groups]),
+            groups,
+        }
+    }
+
+    fn progress(&self, device: &Device) -> Result<ClosureProgress> {
+        Ok(
+            match device
+                .read_range(&self.tensor, 0, self.groups)?
+                .into_iter()
+                .fold(0, |changed, flag| changed | flag)
+            {
+                0 => ClosureProgress::Converged,
+                _ => ClosureProgress::Propagating,
+            },
+        )
+    }
+}
+
 fn propagate_until_stable(
     device: &Device,
     nodes: usize,
-    mut propagate: impl FnMut(&CubeTensor),
+    mut propagate: impl FnMut(&ChangeFlags),
 ) -> Result<()> {
-    let changed = device.tensor(&[0]);
+    let changes = ChangeFlags::new(device, nodes);
     (0..nodes.saturating_sub(1))
         .try_fold(ClosureProgress::Propagating, |progress, _| match progress {
             ClosureProgress::Converged => Ok(ClosureProgress::Converged),
             ClosureProgress::Propagating => {
-                device.write(&changed, &[0]);
-                propagate(&changed);
-                Ok(match device.read(&changed)?[0] {
-                    0 => ClosureProgress::Converged,
-                    _ => ClosureProgress::Propagating,
-                })
+                propagate(&changes);
+                changes.progress(device)
             }
         })
         .map(|_| ())
 }
 
 #[cube]
-fn initialize(seed: &[u32], output: &mut [u32], nodes: u32) {
-    let id = ABSOLUTE_POS;
-    if id < nodes as usize {
-        output[id] = seed[id];
-    }
-}
-
-#[cube]
-fn propagate(
-    seed: &[u32],
-    offsets: &[u32],
-    sources: &[u32],
-    previous: &[u32],
-    next: &mut [u32],
-    changed: &[Atomic<u32>],
-    nodes: u32,
-) {
-    let id = ABSOLUTE_POS;
-    if id < nodes as usize {
-        let mut labels = seed[id];
-        for edge in offsets[id]..offsets[id + 1] {
-            labels |= previous[sources[edge as usize] as usize];
-        }
-        next[id] = labels;
-        if next[id] != previous[id] {
-            changed[0].fetch_or(1);
-        }
+fn record_change(changes: &mut Words, changed: u32, group: u32, members: &Members) {
+    let any = reduce::<u32>(changed, Reduction::Maximum, members);
+    if members.unit == 0 {
+        changes.set(group, any);
     }
 }

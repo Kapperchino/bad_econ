@@ -1,6 +1,9 @@
 use super::*;
 use crate::simulation::gpu::control::ControlWords;
-use crate::simulation::system::LaunchShape;
+use crate::simulation::storage::tiles::Words;
+use crate::simulation::system::ITEMS;
+use crate::simulation::system::Members;
+use crate::simulation::system::{Partitioning, Tiling};
 use crate::{
     domain::Phase,
     simulation::{
@@ -27,9 +30,13 @@ struct DispatchProbe;
 impl Kernel for DispatchProbe {
     type Input = DispatchProbeInput;
 
-    fn execute(input: DispatchProbeInput) {
-        if UNIT_POS == 0 {
-            input.executed[0usize].fetch_add(1);
+    fn execute(input: DispatchProbeInput, space: &Partitioning) {
+        for group in space {
+            for unit in &group {
+                if Members::of(space, &unit).unit == 0 {
+                    input.executed[0usize].fetch_add(1);
+                }
+            }
         }
     }
 }
@@ -47,17 +54,14 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
             &search_control([(CONSTRUCTED_EVENTS_WORD, active)]),
         );
         prepare_dispatch(&device, &control, &dispatches, 129);
-        DispatchProbe::launch(
+        DispatchProbe::launch_tiled(
             &device,
-            LaunchShape::dispatched(
-                &device,
-                dispatch(
-                    &dispatches,
-                    SORT_DISPATCH,
-                    129u32.div_ceil(device.workgroup) as usize,
-                ),
+            dispatch(
+                &dispatches,
+                SORT_DISPATCH,
+                Tiling::whole(ITEMS, 129, device.workgroup),
             ),
-            DispatchProbeInputLaunch {
+            |_| DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
         );
@@ -114,15 +118,17 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         simulation.run_stage(stage, count, &parameters, &simulation.market.work.proposals);
         preserved()?;
     }
-    search::MarketSearch::launch_elements(
+    search::MarketSearch::launch_tiled(
         &simulation.device,
-        count,
-        simulation.search_input(
-            simulation.economy.config.launch(),
-            parameters,
-            search::StatusReset::Full,
-            search::SearchStage::Compact.program(&simulation.economy.config),
-        ),
+        Tiling::whole(ITEMS, count, simulation.device.workgroup),
+        |_| {
+            simulation.search_input(
+                simulation.economy.config.launch(),
+                parameters,
+                search::StatusReset::Full,
+                search::SearchStage::Compact.program(&simulation.economy.config),
+            )
+        },
     );
     preserved()
 }
@@ -277,54 +283,88 @@ struct ProposalInput {
     stage: ProposalStage,
 }
 
+#[derive(CubeType)]
+struct ProposalTiles {
+    proposals: Words,
+    searches: Words,
+    successes: Box<[Atomic<u32>]>,
+    scratch: Words,
+    control: Box<[Atomic<u32>]>,
+    parameters: EconomyParameters,
+    #[cube(comptime)]
+    stage: ProposalStage,
+}
+
+#[cube]
+impl ProposalTiles {
+    fn of(input: ProposalInput) -> ProposalTiles {
+        ProposalTiles {
+            proposals: Words::buffer(&input.proposals),
+            searches: Words::buffer(&input.searches),
+            successes: input.successes,
+            scratch: Words::buffer(&input.scratch),
+            control: input.control,
+            parameters: input.parameters,
+            stage: comptime!(input.stage),
+        }
+    }
+}
+
 struct ProposalSystem;
 
 #[cube]
 impl Kernel for ProposalSystem {
     type Input = ProposalInput;
 
-    fn execute(mut input: ProposalInput) {
-        let id = ABSOLUTE_POS as u32;
-        let count = input.parameters.count;
-        match comptime!(input.stage) {
-            ProposalStage::CountDirect => {
-                let mut peer = no_actor();
-                if id < count {
-                    let actor = (id + input.parameters.settlement_rotation) % count;
-                    peer = input.proposals[actor as usize * ProposalLayout::WORDS];
-                }
-                compact_proposal(peer, &mut input.scratch, &input.parameters, id);
-            }
-            ProposalStage::FillDirect => compact_fill(
-                &mut input.proposals,
-                &mut input.scratch,
-                &input.control,
-                &input.parameters,
-                id,
-            ),
-            ProposalStage::RecordSearch => {
-                if id < input.control[SEARCHES_WORD].load() {
-                    let actor = input.searches[id as usize];
-                    let peer = input.proposals[actor as usize * ProposalLayout::WORDS];
-                    if peer != NO_ACTOR {
-                        super::super::search::record_success(
-                            &input.searches,
-                            &input.successes,
-                            &input.parameters,
-                            actor,
-                        );
+    fn execute(input: ProposalInput, space: &Partitioning) {
+        let mut input = ProposalTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let id = members.item;
+                let count = input.parameters.count;
+                match comptime!(input.stage) {
+                    ProposalStage::CountDirect => {
+                        let mut peer = no_actor();
+                        if id < count {
+                            let actor = (id + input.parameters.settlement_rotation) % count;
+                            peer = input.proposals.get(proposal_word(actor, 0usize));
+                        }
+                        compact_proposal(peer, &mut input.scratch, &input.parameters, id, &members);
                     }
+                    ProposalStage::FillDirect => compact_fill(
+                        &mut input.proposals,
+                        &mut input.scratch,
+                        &input.control,
+                        &input.parameters,
+                        id,
+                        &members,
+                    ),
+                    ProposalStage::RecordSearch => {
+                        if id < input.control[SEARCHES_WORD].load() {
+                            let actor = input.searches.get(id);
+                            let peer = input.proposals.get(proposal_word(actor, 0usize));
+                            if peer != NO_ACTOR {
+                                super::super::search::record_success(
+                                    &input.searches,
+                                    &input.successes,
+                                    &input.parameters,
+                                    actor,
+                                );
+                            }
+                        }
+                    }
+                    ProposalStage::CompactSearch => super::super::search::compact(
+                        &input.proposals,
+                        &input.searches,
+                        &input.successes,
+                        &mut input.scratch,
+                        &input.control,
+                        &input.parameters,
+                        id,
+                    ),
                 }
             }
-            ProposalStage::CompactSearch => super::super::search::compact(
-                &input.proposals,
-                &input.searches,
-                &input.successes,
-                &mut input.scratch,
-                &input.control,
-                &input.parameters,
-                id,
-            ),
         }
     }
 }
@@ -411,23 +451,23 @@ impl ProposalCase {
                 ProposalStage::RecordSearch | ProposalStage::CompactSearch => dispatch(
                     &dispatches,
                     SEARCH_COMPACT_DISPATCH,
-                    count.div_ceil(device.workgroup as usize),
+                    Tiling::whole(
+                        ITEMS,
+                        count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
+                        device.workgroup,
+                    ),
                 ),
-                _ => device.count(count).into(),
+                _ => Tiling::whole(ITEMS, count, device.workgroup),
             };
-            ProposalSystem::launch(
-                device,
-                LaunchShape::dispatched(device, dispatch),
-                ProposalInputLaunch {
-                    proposals: proposals.buffer_arg(),
-                    searches: searches.buffer_arg(),
-                    successes: successes.buffer_arg(),
-                    scratch: scratch.buffer_arg(),
-                    control: control.buffer_arg(),
-                    parameters: parameters.launch(),
-                    stage,
-                },
-            );
+            ProposalSystem::launch_tiled(device, dispatch, |_| ProposalInputLaunch {
+                proposals: proposals.buffer_arg(),
+                searches: searches.buffer_arg(),
+                successes: successes.buffer_arg(),
+                scratch: scratch.buffer_arg(),
+                control: control.buffer_arg(),
+                parameters: parameters.launch(),
+                stage,
+            });
         };
         prepare_dispatch(device, &control, &dispatches, count);
         launch(ProposalStage::RecordSearch);

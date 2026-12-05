@@ -35,25 +35,26 @@ impl RoadTile {
         RoadTile { start }
     }
 
-    fn count(&self) -> usize {
-        self.start as usize
+    fn count(&self) -> u32 {
+        self.start
     }
 
-    fn entry(&self, position: u32) -> usize {
-        (self.start + position) as usize
+    fn entry(&self, position: u32) -> u32 {
+        self.start + position
     }
 }
 
 #[cube]
 pub(super) fn prepare(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &[u32],
-    searches: &mut [u32],
+    spatial: &Words,
+    scratch: &Words,
+    searches: &mut Words,
     control: &[Atomic<u32>],
+    members: &Members,
 ) {
-    let tile = grid_cube() as u32;
+    let tile = members.group;
     let sellers = SpatialView::single_cell(spatial, config);
     let count = sellers.seller_count();
     let record = RoadTile::at(base(config, tile));
@@ -61,8 +62,8 @@ pub(super) fn prepare(
         && count <= empty::LIMIT
         && control[SEARCHES_WORD].load() > config.actors / 16
         && empty::EmptySuppliers::new(config, spatial, scratch, count).stocked_count() <= 8;
-    if UNIT_POS == 0 {
-        searches[record.count()] = u32::MAX;
+    if members.unit == 0 {
+        searches.set(record.count(), u32::MAX);
     }
     if active {
         let span = ceildiv(config.map_size, comptime!(SIDE));
@@ -71,7 +72,7 @@ pub(super) fn prepare(
         let last_x = min(x + span - 1, config.map_size - 1);
         let last_y = min(y + span - 1, config.map_size - 1);
         let mut best = max_word();
-        let mut member = UNIT_POS;
+        let mut member = members.unit;
         while member < count {
             let supply = index::Supply::load(scratch, member);
             if supply.empty_listing() {
@@ -83,13 +84,13 @@ pub(super) fn prepare(
                     best = min(best, supply.quote);
                 }
             }
-            member += CUBE_DIM;
+            member += members.width;
         }
-        let bound = parallel::reduce::<u32>(best, comptime!(Reduction::Minimum));
+        let bound = parallel::reduce::<u32>(best, comptime!(Reduction::Minimum), members);
         let mut stored = 0u32;
         let mut block = 0u32;
         while block < count {
-            let member = block + UNIT_POS;
+            let member = block + members.unit;
             let mut candidate = false;
             if member < count {
                 let supply = index::Supply::load(scratch, member);
@@ -104,16 +105,17 @@ pub(super) fn prepare(
             let prefix = parallel::scan_prefix(
                 u32::cast_from(candidate),
                 comptime!(parallel::ScanMode::Plane),
+                members,
             );
             let slot = stored + prefix.inclusive;
             if candidate && slot <= comptime!(CAPACITY) {
-                searches[record.entry(slot)] = member;
+                searches.set(record.entry(slot), member);
             }
             stored += prefix.total;
-            block += CUBE_DIM;
+            block += members.width;
         }
-        if UNIT_POS == 0 {
-            searches[record.count()] = stored;
+        if members.unit == 0 {
+            searches.set(record.count(), stored);
         }
     }
 }
@@ -125,17 +127,17 @@ pub(super) fn candidates(config: &EconomyConfig, x: u32, y: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn available(searches: &[u32], start: u32) -> bool {
-    searches[RoadTile::at(start).count()] <= comptime!(CAPACITY)
+pub(super) fn available(searches: &Words, start: u32) -> bool {
+    searches.get(RoadTile::at(start).count()) <= comptime!(CAPACITY)
 }
 
 #[cube]
 pub(super) fn query(
-    actors: &ActorTable<'_>,
+    actors: &ActorTable,
     config: &EconomyConfig,
-    spatial: &[u32],
-    scratch: &[u32],
-    searches: &[u32],
+    spatial: &Words,
+    scratch: &Words,
+    searches: &Words,
     start: u32,
     buyer: u32,
     rotation: u32,
@@ -148,8 +150,8 @@ pub(super) fn query(
     let mut chosen = no_actor();
     let mut trip = 0u32;
     let record = RoadTile::at(start);
-    for slot in 0..searches[record.count()] {
-        let member = searches[record.entry(1 + slot)];
+    for slot in 0..searches.get(record.count()) {
+        let member = searches.get(record.entry(1 + slot));
         let seller = sellers.seller(member);
         let distance = actors.distance(buyer, seller);
         let price = index::Supply::load(scratch, member).quote;

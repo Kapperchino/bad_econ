@@ -10,26 +10,26 @@ fn local_grid(config: &EconomyConfig) -> SpatialGrid {
 }
 
 #[cube]
-fn tile(config: &EconomyConfig, actors: &ActorTable<'_>, buyer: u32) -> u32 {
+fn tile(config: &EconomyConfig, actors: &ActorTable, buyer: u32) -> u32 {
     local_grid(config).cell_at(actors.x(buyer), actors.y(buyer))
 }
 
 #[cube]
-pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &[u32], buyer: u32) -> u32 {
+pub(super) fn pickup_mask(economy: &EconomyView<'_>, searches: &Words, buyer: u32) -> u32 {
     let config = economy.ledger.config;
     let cell = tile(config, &economy.actors, buyer);
     Columns::<InputColumn>::new(searches, config.actors).get(InputColumn::LocalShops, cell)
 }
 
 #[cube]
-pub(super) fn index_pickups(input: &mut SearchInput) {
+pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
     let config = &input.config;
-    let cell = grid_position() as u32;
+    let cell = members.item;
     if cell < local_grid(config).cell_count() {
         let tiles = QueryTiles::new(&input.spatial, config);
         let first = tiles.start(cell);
         let end = tiles.end(cell);
-        let ledger = Ledger::new(&mut input.state, config);
+        let ledger = Ledger::new(&input.state, config);
         let mut mask = 0u32;
         for offset in 0..min(end - first, comptime!(GRAIN_MARKET_QUOTES)) {
             let seller = tiles.member(end - 1 - offset);
@@ -46,7 +46,7 @@ pub(super) fn index_pickups(input: &mut SearchInput) {
 #[cube]
 pub(in crate::simulation::economy) fn staple(
     economy: &EconomyView<'_>,
-    spatial: &[u32],
+    spatial: &Words,
     control: &[Atomic<u32>],
     parameters: &EconomyParameters,
     buyer: u32,
@@ -122,8 +122,8 @@ pub(in crate::simulation::economy) fn staple(
 }
 
 #[cube]
-pub(super) fn index_staple_shops(input: &mut SearchInput) {
-    let member = grid_position() as u32;
+pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
+    let member = members.item;
     let config = &input.config;
     let sellers = SpatialView::new(&input.spatial, config);
     let count = sellers.seller_count();
@@ -131,7 +131,7 @@ pub(super) fn index_staple_shops(input: &mut SearchInput) {
     let mut stocked = false;
     if member < count {
         let seller = sellers.seller(member);
-        let economy = EconomyView::new(&mut input.state, &input.actors, config);
+        let economy = EconomyView::new(&input.state, &input.actors, config);
         let supply = index::Supply::new(&economy, seller, input.parameters.traded_good());
         supply.store(&mut input.scratch, member);
         if pricing::shop(&economy.ledger, seller) {
@@ -145,18 +145,17 @@ pub(super) fn index_staple_shops(input: &mut SearchInput) {
     let listed_mask = plane_ballot(listed).extract(0usize);
     let stocked_mask = plane_ballot(stocked).extract(0usize);
     if UNIT_POS_PLANE == 0 && member < count {
-        let slot =
-            column_word::<ShopColumn>(ShopColumn::Masks, config.actors, 2 * (member / 32)) as usize;
-        input.searches[slot] = listed_mask;
-        input.searches[slot + 1] = stocked_mask;
+        let slot = column_word::<ShopColumn>(ShopColumn::Masks, config.actors, 2 * (member / 32));
+        input.searches.set(slot, listed_mask);
+        input.searches.set(slot + 1, stocked_mask);
     }
 }
 
 #[cube]
-impl SearchInput {
+impl SearchTiles {
     fn household_staple(&mut self, buyer: u32) {
         let config = &self.config;
-        let economy = EconomyView::new(&mut self.state, &self.actors, config);
+        let economy = EconomyView::new(&self.state, &self.actors, config);
         let demand = BuyerDemand::load(&self.searches, config.actors, buyer);
         let location = BuyerLocation::new(&economy.actors, config, buyer);
         let stores = SpatialView::single_cell(&self.spatial, config);
@@ -164,8 +163,10 @@ impl SearchInput {
         let end = stores.seller_count();
         let count = end - first;
         let limit = supplier_samples(config, &self.parameters, count);
-        let base = buyer as usize * ProposalLayout::WORDS;
-        let existing = self.proposals[base + ProposalLayout::ACTOR];
+        let base = buyer * comptime!(ProposalLayout::WORDS as u32);
+        let existing = self
+            .proposals
+            .get(base + comptime!(ProposalLayout::ACTOR as u32));
         let mut best = max_word();
         if existing != NO_ACTOR {
             best = pricing::posted_price(&economy, existing, self.parameters.traded_good());
@@ -184,7 +185,7 @@ impl SearchInput {
                 2 * (member / 32) + u32::cast_from(existing != NO_ACTOR || chosen != NO_ACTOR),
             );
             let mut candidates =
-                (self.searches[mask as usize] >> (member % 32)) & (u32::MAX >> (32 - width));
+                (self.searches.get(mask) >> (member % 32)) & (u32::MAX >> (32 - width));
             while candidates != 0 && quotes < self.parameters.supplier_limit() {
                 let next = member + candidates.trailing_zeros();
                 let shops = Columns::<ShopColumn>::new(&self.searches, config.actors);
@@ -232,31 +233,38 @@ impl SearchInput {
 }
 
 #[cube]
-impl SearchInput {
-    pub(super) fn collect_local(&mut self, #[comptime] collection: LocalCollection) {
+impl SearchTiles {
+    pub(super) fn collect_local(
+        &mut self,
+        #[comptime] collection: LocalCollection,
+        members: &Members,
+    ) {
         let count = self.control[SEARCHES_WORD].load();
-        let mut group = grid_cube() as u32;
-        while group < ceildiv(count, CUBE_DIM) {
-            let job = group * CUBE_DIM + UNIT_POS;
+        let group = members.group;
+        if group < ceildiv(count, members.width) {
+            let job = group * members.width + members.unit;
             let mut buyer = 0u32;
             let mut matched = 0u32;
             let mut unmatched = 0u32;
             if job < count {
                 buyer = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
                     .get(SearchColumn::Jobs, job);
-                let household = ActorTable::new(&self.actors).kind(buyer).is_household();
-                let dealer =
-                    pricing::distributor(&Ledger::new(&mut self.state, &self.config), buyer);
+                let household = self.actors.clone().kind(buyer).is_household();
+                let dealer = pricing::distributor(&Ledger::new(&self.state, &self.config), buyer);
                 let pickup =
                     comptime!(collection == LocalCollection::Staple) && household && !dealer;
                 if pickup {
                     self.household_staple(buyer);
                 }
-                let start = buyer as usize * ProposalLayout::WORDS;
-                let seller = self.proposals[start + ProposalLayout::ACTOR];
+                let start = buyer * comptime!(ProposalLayout::WORDS as u32);
+                let seller = self
+                    .proposals
+                    .get(start + comptime!(ProposalLayout::ACTOR as u32));
                 if seller != NO_ACTOR && (pickup || !household && !dealer) {
                     matched = 1;
-                    let trip = self.proposals[start + ProposalLayout::DISTANCE];
+                    let trip = self
+                        .proposals
+                        .get(start + comptime!(ProposalLayout::DISTANCE as u32));
                     if !household
                         && self.config.railway.has_routes()
                         && self.control[INPUT_RAIL_WORD].load() == 0
@@ -278,11 +286,14 @@ impl SearchInput {
                     unmatched = 1;
                 }
             }
-            let prefix =
-                parallel::scan_prefix(unmatched | (matched << 16), comptime!(self.parameters.scan));
+            let prefix = parallel::scan_prefix(
+                unmatched | (matched << 16),
+                comptime!(self.parameters.scan),
+                members,
+            );
             let mut missing = Shared::<u32>::new();
             let mut found = Shared::<u32>::new();
-            if UNIT_POS == 0 {
+            if members.unit == 0 {
                 let total = prefix.total & 0xffff;
                 if total > 0 {
                     *missing = self.control[UNMATCHED_WORD].fetch_add(total);
@@ -321,7 +332,6 @@ impl SearchInput {
                 }
             }
             sync_cube();
-            group += grid_cubes() as u32;
         }
     }
 }

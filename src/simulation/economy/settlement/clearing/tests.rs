@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
-use crate::simulation::system::{Kernel, LaunchShape};
+use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{MarketExecution, Simulation, encode};
 use anyhow::Result;
 
@@ -29,7 +29,7 @@ impl BuyerPosting {
 struct BuyerProbeInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     proposals: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
     statuses: Box<[u32]>,
@@ -38,6 +38,38 @@ struct BuyerProbeInput {
     execution: BuyerExecution,
     #[cube(comptime)]
     posting: BuyerPosting,
+}
+
+#[derive(CubeType)]
+struct BuyerProbeTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    proposals: Words,
+    control: Box<[Atomic<u32>]>,
+    statuses: Words,
+    parameters: EconomyParameters,
+    #[cube(comptime)]
+    execution: BuyerExecution,
+    #[cube(comptime)]
+    posting: BuyerPosting,
+}
+
+#[cube]
+impl BuyerProbeTiles {
+    fn of(input: BuyerProbeInput) -> BuyerProbeTiles {
+        BuyerProbeTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            proposals: Words::buffer(&input.proposals),
+            control: input.control,
+            statuses: Words::buffer(&input.statuses),
+            parameters: input.parameters,
+            execution: comptime!(input.execution),
+            posting: comptime!(input.posting),
+        }
+    }
 }
 
 struct BuyerProbe;
@@ -53,34 +85,41 @@ struct BuyerOutcome {
 impl Kernel for BuyerProbe {
     type Input = BuyerProbeInput;
 
-    fn execute(mut input: BuyerProbeInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let id = ABSOLUTE_POS as u32;
-        if id < input.parameters.count {
-            let actor = id + input.parameters.offset;
-            let other =
-                input.proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-            let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-            match comptime!(input.execution) {
-                BuyerExecution::Direct => status.replace(buyer_settlement(
-                    &mut economy,
-                    &mut input.proposals,
-                    &input.control,
-                    &input.parameters,
-                    actor,
-                    other,
-                    comptime!(input.posting.posting()),
-                )),
-                BuyerExecution::Event => status.replace(event_settlement(
-                    &mut economy,
-                    &mut input.proposals,
-                    &input.control,
-                    &input.parameters,
-                    id,
-                    comptime!(input.posting.posting()),
-                )),
+    fn execute(input: BuyerProbeInput, space: &Partitioning) {
+        let mut input = BuyerProbeTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let id = members.item;
+                if id < input.parameters.count {
+                    let actor = id + input.parameters.offset;
+                    let other = input
+                        .proposals
+                        .get(proposal_word(actor, ProposalLayout::ACTOR));
+                    let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
+                    match comptime!(input.execution) {
+                        BuyerExecution::Direct => status.replace(buyer_settlement(
+                            &mut economy,
+                            &mut input.proposals,
+                            &input.control,
+                            &input.parameters,
+                            actor,
+                            other,
+                            comptime!(input.posting.posting()),
+                        )),
+                        BuyerExecution::Event => status.replace(event_settlement(
+                            &mut economy,
+                            &mut input.proposals,
+                            &input.control,
+                            &input.parameters,
+                            id,
+                            comptime!(input.posting.posting()),
+                        )),
+                    }
+                    status.store(&mut input.statuses, id);
+                }
             }
-            status.store(&mut input.statuses, id);
         }
     }
 }
@@ -170,10 +209,10 @@ fn direct_goods_buyers_match_event_fields_rejections_and_faults_on_gpu() -> Resu
                 let state = device.tensor(bytemuck::cast_slice(&encode(&state.values)));
                 let control = device.tensor(&vec![0; CONTROL_WORDS]);
                 let statuses = device.empty(64);
-                BuyerProbe::launch_elements(
+                BuyerProbe::launch_tiled(
                     &device,
-                    64,
-                    BuyerProbeInputLaunch {
+                    Tiling::whole(ITEMS, 64, device.workgroup),
+                    |_| BuyerProbeInputLaunch {
                         state: state.buffer_arg(),
                         actors: simulation.economy.actors.buffer_arg(),
                         config: simulation.economy.config.launch(),
@@ -207,7 +246,7 @@ enum EmptySellerExecution {
 struct EmptySellerProbeInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
-    config: EconomyConfig,
+    config: EconomySettings,
     proposals: Box<[u32]>,
     control: Box<[Atomic<u32>]>,
     statuses: Box<[u32]>,
@@ -216,53 +255,89 @@ struct EmptySellerProbeInput {
     execution: EmptySellerExecution,
 }
 
+#[derive(CubeType)]
+struct EmptySellerProbeTiles {
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
+    proposals: Words,
+    control: Box<[Atomic<u32>]>,
+    statuses: Words,
+    parameters: EconomyParameters,
+    #[cube(comptime)]
+    execution: EmptySellerExecution,
+}
+
+#[cube]
+impl EmptySellerProbeTiles {
+    fn of(input: EmptySellerProbeInput) -> EmptySellerProbeTiles {
+        EmptySellerProbeTiles {
+            state: Words::buffer(&input.state),
+            actors: ActorTable::buffer(&input.actors),
+            config: EconomyConfig::of(input.config),
+            proposals: Words::buffer(&input.proposals),
+            control: input.control,
+            statuses: Words::buffer(&input.statuses),
+            parameters: input.parameters,
+            execution: comptime!(input.execution),
+        }
+    }
+}
+
 struct EmptySellerProbe;
 
 #[cube]
 impl Kernel for EmptySellerProbe {
     type Input = EmptySellerProbeInput;
 
-    fn execute(mut input: EmptySellerProbeInput) {
-        let mut economy = EconomyView::new(&mut input.state, &input.actors, &input.config);
-        let actor = ABSOLUTE_POS as u32;
-        if actor < input.parameters.count {
-            let peer =
-                input.proposals[actor as usize * ProposalLayout::WORDS + ProposalLayout::ACTOR];
-            let prior = KernelEventStatus::load(&mut input.statuses, actor);
-            let status = match comptime!(input.execution) {
-                EmptySellerExecution::Direct => empty_seller_settlement(
-                    &mut economy,
-                    &input.proposals,
-                    &input.control,
-                    &input.parameters,
-                    actor,
-                    peer,
-                    &prior,
-                ),
-                EmptySellerExecution::Peer => {
-                    let mut balances = PeerBalances::new(
-                        &mut economy,
-                        &input.parameters,
-                        peer,
-                        &input.proposals,
-                        &input.control,
-                    );
-                    let status = balances.offer(
-                        &mut economy,
-                        &mut input.proposals,
-                        &input.control,
-                        &input.parameters,
-                        PeerOffer {
+    fn execute(input: EmptySellerProbeInput, space: &Partitioning) {
+        let mut input = EmptySellerProbeTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                let actor = members.item;
+                if actor < input.parameters.count {
+                    let peer = input
+                        .proposals
+                        .get(proposal_word(actor, ProposalLayout::ACTOR));
+                    let prior = KernelEventStatus::load(&mut input.statuses, actor);
+                    let status = match comptime!(input.execution) {
+                        EmptySellerExecution::Direct => empty_seller_settlement(
+                            &mut economy,
+                            &input.proposals,
+                            &input.control,
+                            &input.parameters,
                             actor,
                             peer,
-                            status: prior,
-                        },
-                    );
-                    balances.store(&mut economy, &input.parameters, peer);
-                    status
+                            &prior,
+                        ),
+                        EmptySellerExecution::Peer => {
+                            let mut balances = PeerBalances::new(
+                                &mut economy,
+                                &input.parameters,
+                                peer,
+                                &input.proposals,
+                                &input.control,
+                            );
+                            let status = balances.offer(
+                                &mut economy,
+                                &mut input.proposals,
+                                &input.control,
+                                &input.parameters,
+                                PeerOffer {
+                                    actor,
+                                    peer,
+                                    status: prior,
+                                },
+                            );
+                            balances.store(&mut economy, &input.parameters, peer);
+                            status
+                        }
+                    };
+                    status.store(&mut input.statuses, actor);
                 }
-            };
-            status.store(&mut input.statuses, actor);
+            }
         }
     }
 }
@@ -349,14 +424,15 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
             let state = device.tensor(bytemuck::cast_slice(&encode(&state.values)));
             let control = device.tensor(&vec![0; CONTROL_WORDS]);
             let statuses = device.tensor(&priors);
-            EmptySellerProbe::launch_elements(
+            let proposals = device.tensor(&requests);
+            EmptySellerProbe::launch_tiled(
                 &device,
-                64,
-                EmptySellerProbeInputLaunch {
+                Tiling::whole(ITEMS, 64, device.workgroup),
+                |_| EmptySellerProbeInputLaunch {
                     state: state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
                     config: simulation.economy.config.launch(),
-                    proposals: device.tensor(&requests).into_buffer_arg(),
+                    proposals: proposals.buffer_arg(),
                     control: control.buffer_arg(),
                     statuses: statuses.buffer_arg(),
                     parameters: parameters.launch(),
@@ -445,10 +521,10 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                     u32::from(block >= position / orders::COMPACTION_BLOCK as usize);
             }
             device.write(&simulation.market.searches.successes, &successes);
-            search::MarketSearch::launch_elements(
+            search::MarketSearch::launch_tiled(
                 &device,
-                1,
-                search::SearchInputLaunch {
+                Tiling::whole(ITEMS, 1, device.workgroup),
+                |_| search::SearchInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
                     config: simulation.economy.config.launch(),
@@ -465,9 +541,7 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             );
             let expected_control = device.tensor(&vec![0; CONTROL_WORDS]);
             let expected_status = device.empty(1);
-            BuyerProbe::launch_elements(
-                &device,
-                1,
+            BuyerProbe::launch_tiled(&device, Tiling::whole(ITEMS, 1, device.workgroup), |_| {
                 BuyerProbeInputLaunch {
                     state: expected_state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
@@ -482,8 +556,8 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
                     .launch(),
                     execution: BuyerExecution::Event,
                     posting: BuyerPosting::Check,
-                },
-            );
+                }
+            });
             assert_eq!(
                 device.read(&simulation.economy.state)?,
                 device.read(&expected_state)?
@@ -654,10 +728,10 @@ fn exhausted_purchase_queues_match_serial_settlement_and_faults_on_gpu() -> Resu
                     _ => &[EconomyStage::GroupExecute],
                 };
                 for &stage in stages {
-                    EconomySystem::launch(
+                    EconomySystem::launch_tiled(
                         &device,
-                        LaunchShape::new(device.count(512), CubeDim::new_1d(workgroup)),
-                        EconomyInputLaunch {
+                        Tiling::whole(ITEMS, 512, workgroup),
+                        |_| EconomyInputLaunch {
                             state: simulation.economy.state.buffer_arg(),
                             actors: simulation.economy.actors.buffer_arg(),
                             config: simulation.economy.config.launch(),

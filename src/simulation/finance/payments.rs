@@ -1,17 +1,23 @@
 use super::*;
-use crate::simulation::system::Kernel;
+use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::{
-    ledger::{Decision, EMPTY, LEG_WORDS, LegLayout, MAX_LEGS, TickLayout},
+    ledger::{Decision, EMPTY, LEG_WORDS, LegLayout, TickLayout},
     simulation::{
         Trace,
         gpu::control::ControlBuffer,
         storage::{
             buffers::SchedulerBuffers,
             layout::{EVENT_WORDS, LinkLayout, MIN_BUFFER_WORDS, ScratchLayout},
-            rows::{RecordView, word_layout},
+            rows::word_layout,
+            tiles::{Row, coordinates},
         },
     },
 };
+use cubecl::tile::{Dimension, Tile, TileTensor};
+
+const PAYMENT: Dimension = Dimension(2);
+const PAYMENT_WORD: Dimension = Dimension(3);
+const EVENT_WORD: Dimension = Dimension(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BankAccount {
@@ -54,21 +60,51 @@ struct PaymentLeg {
     credit: Ticks,
 }
 
+#[derive(CubeType)]
+struct EventRow {
+    window: Tile,
+}
+
 #[cube]
-impl PaymentLeg {
-    fn post(&self, output: &mut [u32], base: usize) {
-        output[base + LegLayout::COORDINATE] = self.coordinate;
-        output[base + LegLayout::DEBIT_LOW] = self.debit.extract(0usize);
-        output[base + LegLayout::DEBIT_HIGH] = self.debit.extract(1usize);
-        output[base + LegLayout::CREDIT_LOW] = self.credit.extract(0usize);
-        output[base + LegLayout::CREDIT_HIGH] = self.credit.extract(1usize);
+impl EventRow {
+    fn of(window: Tile) -> EventRow {
+        EventRow { window }
+    }
+
+    fn set(&mut self, word: u32, value: u32) {
+        let mut view = self.window.view_mut::<u32, Const<1>>();
+        view.write(
+            coordinates(0u32, word),
+            Vector::<u32, Const<1>>::cast_from(value),
+        );
+    }
+
+    fn post(&mut self, leg: u32, posted: &PaymentLeg) {
+        let base = leg * LEG_WORDS as u32;
+        self.set(base + LegLayout::COORDINATE as u32, posted.coordinate);
+        self.set(
+            base + LegLayout::DEBIT_LOW as u32,
+            posted.debit.extract(0usize),
+        );
+        self.set(
+            base + LegLayout::DEBIT_HIGH as u32,
+            posted.debit.extract(1usize),
+        );
+        self.set(
+            base + LegLayout::CREDIT_LOW as u32,
+            posted.credit.extract(0usize),
+        );
+        self.set(
+            base + LegLayout::CREDIT_HIGH as u32,
+            posted.credit.extract(1usize),
+        );
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct PaymentInput {
-    input: Box<[u32]>,
-    output: Box<[u32]>,
+struct PaymentTiles {
+    payments: TileTensor<'static>,
+    events: TileTensor<'static>,
     count: u32,
 }
 
@@ -76,51 +112,68 @@ struct BankPaymentConstruction;
 
 #[cube]
 impl Kernel for BankPaymentConstruction {
-    type Input = PaymentInput;
+    type Input = PaymentTiles;
 
-    fn execute(mut input: PaymentInput) {
-        let id = ABSOLUTE_POS as u32;
-        if id < input.count {
-            let record = RecordView::at(&input.input, id as usize * PaymentRecord::WORDS);
-            let event = id as usize * EVENT_WORDS;
-            for leg in 0..MAX_LEGS {
-                for word in 0..LEG_WORDS {
-                    input.output[event + leg * LEG_WORDS + word] =
-                        select(word == LegLayout::COORDINATE, EMPTY, 0);
+    fn execute(mut input: PaymentTiles, space: &Partitioning) {
+        let payments = input.payments.tile(space);
+        let events = input.events.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if (unit.origin(PAYMENT) as u32) < input.count {
+                    let record = Row::of(&payments.at(&unit), PAYMENT_WORD);
+                    let mut event = EventRow::of(events.at(&unit));
+                    for word in 0..EVENT_WORDS as u32 {
+                        event.set(
+                            word,
+                            select(
+                                word % LEG_WORDS as u32 == LegLayout::COORDINATE as u32,
+                                EMPTY,
+                                0,
+                            ),
+                        );
+                    }
+                    let payer = record.number(PaymentRecord::PAYER);
+                    let payee = record.number(PaymentRecord::PAYEE);
+                    let sender = record.number(PaymentRecord::PAYER_RESERVE);
+                    let receiver = record.number(PaymentRecord::PAYEE_RESERVE);
+                    let amount = record.amount(PaymentRecord::AMOUNT);
+                    event.post(
+                        0u32,
+                        &PaymentLeg {
+                            coordinate: payer,
+                            debit: amount,
+                            credit: select(payer == payee, amount, zero()),
+                        },
+                    );
+                    if payer != payee {
+                        event.post(
+                            1u32,
+                            &PaymentLeg {
+                                coordinate: payee,
+                                debit: zero(),
+                                credit: amount,
+                            },
+                        );
+                    }
+                    if sender != receiver {
+                        event.post(
+                            2u32,
+                            &PaymentLeg {
+                                coordinate: sender,
+                                debit: amount,
+                                credit: zero(),
+                            },
+                        );
+                        event.post(
+                            3u32,
+                            &PaymentLeg {
+                                coordinate: receiver,
+                                debit: zero(),
+                                credit: amount,
+                            },
+                        );
+                    }
                 }
-            }
-            let payer = record.number(PaymentRecord::PAYER);
-            let payee = record.number(PaymentRecord::PAYEE);
-            let sender = record.number(PaymentRecord::PAYER_RESERVE);
-            let receiver = record.number(PaymentRecord::PAYEE_RESERVE);
-            let amount = record.amount(PaymentRecord::AMOUNT);
-            PaymentLeg {
-                coordinate: payer,
-                debit: amount,
-                credit: select(payer == payee, amount, zero()),
-            }
-            .post(&mut input.output, event);
-            if payer != payee {
-                PaymentLeg {
-                    coordinate: payee,
-                    debit: zero(),
-                    credit: amount,
-                }
-                .post(&mut input.output, event + LEG_WORDS);
-            }
-            if sender != receiver {
-                PaymentLeg {
-                    coordinate: sender,
-                    debit: amount,
-                    credit: zero(),
-                }
-                .post(&mut input.output, event + 2 * LEG_WORDS);
-                PaymentLeg {
-                    coordinate: receiver,
-                    debit: zero(),
-                    credit: amount,
-                }
-                .post(&mut input.output, event + 3 * LEG_WORDS);
             }
         }
     }
@@ -185,12 +238,22 @@ pub fn post_bank_payments(
         device.empty((payments.len() * ScratchLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
     let links = device.empty((payments.len() * LinkLayout::WORDS_PER_EVENT).max(MIN_BUFFER_WORDS));
     let control = ControlBuffer::new(device);
-    BankPaymentConstruction::launch_elements(
+    BankPaymentConstruction::launch_tiled(
         device,
-        payments.len(),
-        PaymentInputLaunch {
-            input: input.buffer_arg(),
-            output: events.buffer_arg(),
+        Tiling::over(PAYMENT, payments.len(), device.workgroup)
+            .axis(PAYMENT_WORD, PaymentRecord::WORDS)
+            .axis(EVENT_WORD, EVENT_WORDS),
+        |binder| PaymentTilesLaunch {
+            payments: binder.bind(
+                &input,
+                &[PAYMENT, PAYMENT_WORD],
+                &[payments.len(), PaymentRecord::WORDS],
+            ),
+            events: binder.bind(
+                &events,
+                &[PAYMENT, EVENT_WORD],
+                &[payments.len(), EVENT_WORDS],
+            ),
             count: payments.len() as u32,
         },
     );

@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::{Market, Scenario};
 use crate::simulation::Simulation;
+use crate::simulation::system::Partitioning;
 use anyhow::Result;
 
 #[test]
@@ -136,52 +137,54 @@ struct FitCheck;
 impl Kernel for FitCheck {
     type Input = FitCheckInput;
 
-    fn execute(mut input: FitCheckInput) {
-        let worker = ABSOLUTE_POS as u32;
-        if worker < input.workers {
-            let seller = input.freight.config.actors - 9;
-            let path = FreightRequest::new(
-                &ActorTable::new(&input.freight.actors),
-                &input.freight.config,
-                0,
-                seller,
-            )
-            .candidate(&input.freight.config, 0);
-            let quantity = ticks(input.quantity_low, input.quantity_high);
-            let allowed = match comptime!(input.method) {
-                FitMethod::Tracked => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
-                        .fits_tracked()
+    fn execute(input: FitCheckInput, space: &Partitioning) {
+        let workers = input.workers;
+        let quantity = ticks(input.quantity_low, input.quantity_high);
+        let method = comptime!(input.method);
+        let mut freight = FreightSettlementTiles::of(input.freight);
+        for group in space {
+            for unit in &group {
+                let worker = Members::of(space, &unit).item;
+                if worker < workers {
+                    let seller = freight.config.actors - 9;
+                    let path = FreightRequest::new(&freight.actors, &freight.config, 0, seller)
+                        .candidate(&freight.config, 0);
+                    let allowed = match comptime!(method) {
+                        FitMethod::Tracked => {
+                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
+                                .fits_tracked()
+                        }
+                        FitMethod::Exhaustive => {
+                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
+                                .fits_exhaustive()
+                        }
+                        FitMethod::Bounded => {
+                            CapacityRequest::new(&freight, &path, quantity, seller, zero()).fits()
+                        }
+                        FitMethod::Unconstrained => {
+                            CapacityRequest::new(&freight, &path, quantity, seller, zero())
+                                .fits_unconstrained()
+                        }
+                    };
+                    freight.bookings.set(4 * worker, u32::cast_from(allowed));
+                    let mut cursor = RegionCursor::new(&path);
+                    let mut record = cursor.next(&freight.config);
+                    let mut count = 0u32;
+                    let mut multiplicity = 0u32;
+                    while record < freight.config.railway.region_count {
+                        count += 1;
+                        multiplicity = max(multiplicity, path.visits(&freight.config, record));
+                        record = cursor.next(&freight.config);
+                    }
+                    freight.bookings.set(4 * worker + 1, count);
+                    let nodes = freight.config.railway.nodes;
+                    let base = ((path.carrier * nodes + path.origin) * nodes + path.destination)
+                        * RouteCell::WORDS as u32;
+                    let visits = freight.config.railway.routes.get(base + 4);
+                    freight.bookings.set(4 * worker + 2, visits);
+                    freight.bookings.set(4 * worker + 3, multiplicity);
                 }
-                FitMethod::Exhaustive => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
-                        .fits_exhaustive()
-                }
-                FitMethod::Bounded => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero()).fits()
-                }
-                FitMethod::Unconstrained => {
-                    CapacityRequest::new(&input.freight, &path, quantity, seller, zero())
-                        .fits_unconstrained()
-                }
-            };
-            input.freight.bookings[(4 * worker) as usize] = u32::cast_from(allowed);
-            let mut cursor = RegionCursor::new(&path);
-            let mut record = cursor.next(&input.freight.config);
-            let mut count = 0u32;
-            let mut multiplicity = 0u32;
-            while record < input.freight.config.railway.region_count {
-                count += 1;
-                multiplicity = max(multiplicity, path.visits(&input.freight.config, record));
-                record = cursor.next(&input.freight.config);
             }
-            input.freight.bookings[(4 * worker + 1) as usize] = count;
-            let nodes = input.freight.config.railway.nodes;
-            let base = ((path.carrier * nodes + path.origin) * nodes + path.destination) as usize
-                * RouteCell::WORDS;
-            input.freight.bookings[(4 * worker + 2) as usize] =
-                input.freight.config.railway.routes[base + 4];
-            input.freight.bookings[(4 * worker + 3) as usize] = multiplicity;
         }
     }
 }
@@ -275,10 +278,29 @@ enum GeometryCheck {
 
 #[derive(CubeType, CubeLaunch)]
 struct GeometryInput {
+    config: EconomySettings,
+    failures: Box<[Atomic<u32>]>,
+    #[cube(comptime)]
+    check: GeometryCheck,
+}
+
+#[derive(CubeType)]
+struct GeometryTiles {
     config: EconomyConfig,
     failures: Box<[Atomic<u32>]>,
     #[cube(comptime)]
     check: GeometryCheck,
+}
+
+#[cube]
+impl GeometryTiles {
+    fn of(input: GeometryInput) -> GeometryTiles {
+        GeometryTiles {
+            config: EconomyConfig::of(input.config),
+            failures: input.failures,
+            check: comptime!(input.check),
+        }
+    }
 }
 
 struct RouteGeometry;
@@ -287,61 +309,72 @@ struct RouteGeometry;
 impl Kernel for RouteGeometry {
     type Input = GeometryInput;
 
-    fn execute(input: GeometryInput) {
-        let index = ABSOLUTE_POS as u32;
-        let config = &input.config;
-        match comptime!(input.check) {
-            GeometryCheck::Segments => {
-                if index < config.railway.segment_count {
-                    let base = index as usize * SegmentRecord::WORDS;
-                    let owner = config.railway.segments[base + 2];
-                    let start = config.railway.segments[base + 5];
-                    let count = config.railway.segments[base + 6];
-                    for position in 0..count {
-                        let record = config.railway.segment_regions[(start + position) as usize];
-                        if config.railway.regions[record as usize * RegionRecord::WORDS] != owner {
-                            input.failures[0usize].fetch_add(1);
-                        }
-                        for earlier in 0..position {
-                            if config.railway.segment_regions[(start + earlier) as usize] == record
-                            {
-                                input.failures[0usize].fetch_add(1);
+    fn execute(input: GeometryInput, space: &Partitioning) {
+        let input = GeometryTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let index = members.item;
+                let config = &input.config;
+                match comptime!(input.check) {
+                    GeometryCheck::Segments => {
+                        if index < config.railway.segment_count {
+                            let base = index * SegmentRecord::WORDS as u32;
+                            let owner = config.railway.segments.get(base + 2);
+                            let start = config.railway.segments.get(base + 5);
+                            let count = config.railway.segments.get(base + 6);
+                            for position in 0..count {
+                                let record = config.railway.segment_regions.get(start + position);
+                                if config
+                                    .railway
+                                    .regions
+                                    .get(record * RegionRecord::WORDS as u32)
+                                    != owner
+                                {
+                                    input.failures[0usize].fetch_add(1);
+                                }
+                                for earlier in 0..position {
+                                    if config.railway.segment_regions.get(start + earlier) == record
+                                    {
+                                        input.failures[0usize].fetch_add(1);
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            GeometryCheck::Routes => {
-                let nodes = config.railway.nodes;
-                if index < config.railway.company_count * nodes * nodes {
-                    let base = index as usize * RouteCell::WORDS;
-                    if config.railway.routes[base + 2] < config.railway.company_count {
-                        let path = FreightRoute {
-                            days: 0,
-                            fee: config.railway.routes[base + 3],
-                            origin: index / nodes % nodes,
-                            destination: index % nodes,
-                            carrier: index / (nodes * nodes),
-                            foreign_distance: config.railway.routes[base + 5],
-                        };
-                        let mut cursor = RegionCursor::new(&path);
-                        let mut record = cursor.next(config);
-                        let mut count = 0u32;
-                        let mut multiplicity = 0u32;
-                        while record < config.railway.region_count {
-                            count += 1;
-                            multiplicity = max(multiplicity, path.visits(config, record));
-                            record = cursor.next(config);
-                        }
-                        let bound = config.railway.routes[base + 4];
-                        let traversal = path.traverse(&config.railway);
-                        if bound == 0
-                            || bound < multiplicity
-                            || bound > max(count, 1)
-                            || traversal.visits != count
-                            || traversal.segments < multiplicity
-                        {
-                            input.failures[0usize].fetch_add(1);
+                    GeometryCheck::Routes => {
+                        let nodes = config.railway.nodes;
+                        if index < config.railway.company_count * nodes * nodes {
+                            let base = index * RouteCell::WORDS as u32;
+                            if config.railway.routes.get(base + 2) < config.railway.company_count {
+                                let path = FreightRoute {
+                                    days: 0,
+                                    fee: config.railway.routes.get(base + 3),
+                                    origin: index / nodes % nodes,
+                                    destination: index % nodes,
+                                    carrier: index / (nodes * nodes),
+                                    foreign_distance: config.railway.routes.get(base + 5),
+                                };
+                                let mut cursor = RegionCursor::new(&path);
+                                let mut record = cursor.next(config);
+                                let mut count = 0u32;
+                                let mut multiplicity = 0u32;
+                                while record < config.railway.region_count {
+                                    count += 1;
+                                    multiplicity = max(multiplicity, path.visits(config, record));
+                                    record = cursor.next(config);
+                                }
+                                let bound = config.railway.routes.get(base + 4);
+                                let traversal = path.traverse(&config.railway);
+                                if bound == 0
+                                    || bound < multiplicity
+                                    || bound > max(count, 1)
+                                    || traversal.visits != count
+                                    || traversal.segments < multiplicity
+                                {
+                                    input.failures[0usize].fetch_add(1);
+                                }
+                            }
                         }
                     }
                 }
@@ -417,10 +450,10 @@ impl FitFixture {
         let simulation = &self.simulation;
         let device = &simulation.device;
         let buffers = &simulation.economy.config.railway.freight;
-        FitCheck::launch_elements(
+        FitCheck::launch_tiled(
             device,
-            self.workers as usize,
-            FitCheckInputLaunch {
+            Tiling::whole(ITEMS, self.workers as usize, device.workgroup),
+            |_| FitCheckInputLaunch {
                 freight: FreightSettlementInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
@@ -588,10 +621,10 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
                         * simulation.economy.config.railway.topology.nodes.pow(2)
                 }
             };
-            RouteGeometry::launch_elements(
+            RouteGeometry::launch_tiled(
                 device,
-                count as usize,
-                GeometryInputLaunch {
+                Tiling::whole(ITEMS, count as usize, device.workgroup),
+                |_| GeometryInputLaunch {
                     config: simulation.economy.config.launch(),
                     failures: failures.buffer_arg(),
                     check,
