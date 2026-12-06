@@ -3,6 +3,8 @@ use crate::domain::CONSUMPTION_FIELDS;
 #[cfg(test)]
 use crate::simulation::storage::state::EconomyViewExpand;
 #[cfg(test)]
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
+#[cfg(test)]
 use crate::simulation::system::Kernel;
 #[cfg(test)]
 use crate::simulation::system::Partitioning;
@@ -43,7 +45,7 @@ pub(in crate::simulation) struct SummaryReferenceInput {
     pub actors: Box<[u32]>,
     pub config: EconomySettings,
     pub bundles: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
 }
 
 #[cfg(test)]
@@ -53,7 +55,7 @@ pub(in crate::simulation) struct SummaryReferenceTiles {
     pub actors: ActorTable,
     pub config: EconomyConfig,
     pub bundles: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
 }
 
 #[cfg(test)]
@@ -72,6 +74,64 @@ impl SummaryReferenceTiles {
 
 #[cfg(test)]
 pub(in crate::simulation) struct SummaryReference;
+
+#[cfg(test)]
+pub(in crate::simulation) const HISTOGRAM_BINS: usize =
+    SummaryLayout::WEALTH_BINS + SummaryLayout::REGIONS;
+
+#[cfg(test)]
+pub(in crate::simulation) struct HistogramReference;
+
+#[cfg(test)]
+#[cube]
+impl Kernel for HistogramReference {
+    type Input = SummaryReferenceInput;
+
+    fn execute(input: SummaryReferenceInput, space: &Partitioning) {
+        let input = SummaryReferenceTiles::of(input);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let economy = EconomyView::new(&input.state, &input.actors, &input.config);
+                if members.item < HISTOGRAM_BINS as u32 {
+                    economy.reference_histogram(&input.control, members.item);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[cube]
+impl<'a> EconomyView<'a> {
+    fn reference_histogram(&self, control: &[u32], bin: u32) {
+        let config = self.ledger.config;
+        let mut total = 0u32;
+        for actor in 0..config.actors {
+            if self.actors.kind(actor).bits() == ActorKind::HOUSEHOLD_WORD {
+                let members = consumption::consumers(&self.ledger, actor);
+                total += select(
+                    wealth_bin::<Ledger>(&self.ledger, actor, members) == bin,
+                    members,
+                    0u32,
+                );
+                total += select(
+                    SummaryLayout::WEALTH_BINS as u32
+                        + histogram_region(&self.actors, config, actor)
+                        == bin,
+                    self.ledger.number(Field::Shortage, actor),
+                    0u32,
+                );
+            }
+        }
+        let target = select(
+            bin < SummaryLayout::WEALTH_BINS as u32,
+            SummaryLayout::WEALTH_START as u32 + bin,
+            SummaryLayout::REGIONS_START as u32 + bin - SummaryLayout::WEALTH_BINS as u32,
+        ) as usize;
+        control.store_word(target, control[target] + total);
+    }
+}
 
 #[cfg(test)]
 #[cube]
@@ -94,13 +154,13 @@ impl Kernel for SummaryReference {
 #[derive(CubeType)]
 struct ObservationTotals<'a> {
     values: Array<Ticks>,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cfg(test)]
 #[cube]
 impl<'a> ObservationTotals<'a> {
-    fn new(control: &'a [Atomic<u32>]) -> Self {
+    fn new(control: &'a [u32]) -> Self {
         let mut totals = Array::<Ticks>::new(SummaryLayout::METRICS);
         for metric in 0..SummaryLayout::METRICS {
             totals[metric] = zero();
@@ -156,7 +216,7 @@ impl<'a> ObservationTotals<'a> {
 #[cfg(test)]
 #[cube]
 impl<'a> EconomyView<'a> {
-    fn summarize(&self, bundles: &mut Words, control: &[Atomic<u32>], id: u32) {
+    fn summarize(&self, bundles: &mut Words, control: &[u32], id: u32) {
         let config = self.ledger.config;
         let groups = ceildiv(config.actors, SummaryLayout::ACTORS_PER_GROUP);
         if id < groups {
@@ -273,12 +333,6 @@ impl<'a> EconomyView<'a> {
                             SummaryLayout::CONSUMED,
                             self.ledger.value(Field::Consumed, actor),
                         );
-                        let members = consumption::consumers(&self.ledger, actor);
-                        let bin = wealth_bin::<Ledger>(&self.ledger, actor, members);
-                        control[SummaryLayout::WEALTH_START + bin as usize].fetch_add(members);
-                        let region = histogram_region(&self.actors, config, actor);
-                        control[SummaryLayout::REGIONS_START + region as usize]
-                            .fetch_add(self.ledger.number(Field::Shortage, actor));
                     }
                     _ => {
                         totals.add(

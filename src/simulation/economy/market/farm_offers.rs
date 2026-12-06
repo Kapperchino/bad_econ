@@ -5,6 +5,9 @@ use crate::domain::{
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::*;
+use crate::simulation::parallel::scatter::{
+    Fold, Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets,
+};
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, DeviceEconomy};
@@ -21,8 +24,6 @@ const BID_COLUMNS: usize = BID_FIELDS + BID_WORDS;
 const BID_BORDER_WORDS: usize = 2 * BID_BORDERS;
 const SURPLUS_VISITS: u32 = 32;
 const BID_HALF_PLANE: u32 = 16;
-const SELLER_COUNT: usize = 0;
-const SELLER_ENTRIES: u32 = 1;
 
 word_layout!(
     struct BidTerms {
@@ -110,6 +111,7 @@ pub(in crate::simulation) struct CommercialOrders {
     firms: CubeTensor,
     bids: CubeTensor,
     sellers: CubeTensor,
+    offers: CubeTensor,
     count: usize,
 }
 
@@ -126,6 +128,7 @@ impl CommercialOrders {
             firms,
             bids,
             sellers,
+            offers: self.offers.clone(),
             count: self.count,
         }
     }
@@ -170,7 +173,8 @@ impl CommercialOrders {
         Self {
             firms: device.record_tensor(&directory),
             bids: device.tensor(&bids),
-            sellers: device.empty(actors.len() + 1),
+            sellers: device.empty(actors.len().max(1)),
+            offers: device.empty(ScatterGroups::words(actors.len(), 2 * actors.len())),
             count,
         }
     }
@@ -202,12 +206,16 @@ impl CommercialOrders {
                     round,
                 },
             );
-            parallel::scan(
-                device,
-                &self.bids,
-                (BID_COLUMNS + 1) * self.count + BID_BORDER_WORDS,
-                self.count.div_ceil(device.workgroup as usize),
-            );
+            let totals = BidTotals::new(self.count, device.workgroup);
+            match totals {
+                BidTotals::Scanned => parallel::scan(
+                    device,
+                    &self.bids,
+                    (BID_COLUMNS + 1) * self.count + BID_BORDER_WORDS,
+                    self.count.div_ceil(device.workgroup as usize),
+                ),
+                BidTotals::Folded => (),
+            }
             IndexBids::launch_tiled(
                 device,
                 Tiling::whole(ITEMS, self.count.max(BID_BORDERS), device.workgroup),
@@ -215,7 +223,7 @@ impl CommercialOrders {
                     actors: gpu.actors.buffer_arg(),
                     firms: self.firms.buffer_arg(),
                     bids: self.bids.buffer_arg(),
-                    sellers: self.sellers.buffer_arg(),
+                    totals,
                 },
             );
             let first_seller = match sellers {
@@ -223,6 +231,13 @@ impl CommercialOrders {
                 SellerDirectory::Firms => gpu.config.first_firm,
             };
             let candidates = (gpu.config.actors - first_seller) as usize;
+            let keys = 2 * gpu.config.actors as usize;
+            let offers = ScatterGroups::over(
+                reserve(device, &self.offers, ScatterGroups::words(candidates, keys)),
+                candidates,
+                keys,
+            );
+            let queue = reserve(device, &self.sellers, candidates.max(1));
             let surplus = |limit| {
                 SubmitSurplus::launch_tiled(
                     device,
@@ -234,9 +249,9 @@ impl CommercialOrders {
                         firms: self.count as u32,
                         first_seller,
                         bids: self.bids.buffer_arg(),
-                        inbox: gpu.config.market_table.buffer_arg(),
+                        offers: offers.buffer.buffer_arg(),
                         control: control.buffer_arg(),
-                        sellers: self.sellers.buffer_arg(),
+                        sellers: queue.buffer_arg(),
                         limit,
                         parameters: parameters.launch(),
                     },
@@ -255,10 +270,11 @@ impl CommercialOrders {
                         actors: gpu.actors.buffer_arg(),
                         config: gpu.config.launch(),
                         firms: self.count as u32,
+                        first_seller,
                         bids: self.bids.buffer_arg(),
-                        inbox: gpu.config.market_table.buffer_arg(),
+                        offers: offers.buffer.buffer_arg(),
                         control: control.buffer_arg(),
-                        sellers: self.sellers.buffer_arg(),
+                        sellers: queue.buffer_arg(),
                         parameters: parameters.launch(),
                     },
                 )
@@ -284,13 +300,27 @@ impl CommercialOrders {
                             firms: self.count as u32,
                             first_seller,
                             bids: self.bids.buffer_arg(),
-                            sellers: self.sellers.buffer_arg(),
+                            offers: offers.buffer.buffer_arg(),
+                            sellers: queue.buffer_arg(),
                             parameters: parameters.launch(),
                         },
                     );
                     planes();
                 }
             }
+            offers.reduce(
+                device,
+                Folds {
+                    first: Fold::Minimum,
+                    second: Fold::Minimum,
+                },
+                ScatterSink::Complement,
+                &gpu.config.market_table,
+                SinkOffsets {
+                    primary: MAILBOX_START as u32,
+                    secondary: 0,
+                },
+            );
         }
     }
 }
@@ -361,17 +391,71 @@ impl BidTable {
         self.prefix() + self.firms + block
     }
 
-    fn bids_before(&self, bids: &Words, end: u32, members: &Members) -> u32 {
+    fn bids_before(&self, bids: &Words, preceding: &BidBlocks, end: u32, members: &Members) -> u32 {
         let mut total = 0u32;
         if end > 0 {
             let slot = end - 1;
             total = bids.get(self.prefix() + slot);
             let block = slot / members.width;
             if block > 0 {
-                total += bids.get(self.block_total(block - 1));
+                total += preceding.through(bids, self, block - 1);
             }
         }
         total
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum BidTotals {
+    Scanned,
+    Folded,
+}
+
+impl BidTotals {
+    fn new(firms: usize, workgroup: u32) -> Self {
+        match firms.div_ceil(workgroup as usize) <= workgroup as usize {
+            true => Self::Folded,
+            false => Self::Scanned,
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct BidBlocks {
+    scanned: Shared<[u32]>,
+    #[cube(comptime)]
+    totals: BidTotals,
+}
+
+#[cube]
+impl BidBlocks {
+    fn new(
+        bids: &Words,
+        table: &BidTable,
+        #[comptime] totals: BidTotals,
+        members: &Members,
+    ) -> BidBlocks {
+        let mut scanned = Shared::<[u32]>::new_slice(comptime!(
+            crate::simulation::gpu::device::MAX_WORKGROUP_SIZE as usize
+        ));
+        if comptime!(totals == BidTotals::Folded) {
+            let blocks = ceildiv(table.firms, members.width);
+            let total = select(
+                members.unit < blocks,
+                bids.get(table.block_total(min(members.unit, max(blocks, 1) - 1))),
+                0u32,
+            );
+            scanned[members.unit as usize] = parallel::prefix_sum::<u32>(total, members).inclusive;
+            sync_cube();
+        }
+        BidBlocks { scanned, totals }
+    }
+
+    fn through(&self, bids: &Words, table: &BidTable, block: u32) -> u32 {
+        match comptime!(self.totals) {
+            BidTotals::Scanned => bids.get(table.block_total(block)),
+            BidTotals::Folded => self.scanned[block as usize],
+        }
     }
 }
 
@@ -381,7 +465,7 @@ struct PublishInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     spatial: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     firms: Box<[u32]>,
     bids: Box<[u32]>,
     inbox: Box<[u32]>,
@@ -396,7 +480,7 @@ struct PublishTiles {
     actors: ActorTable,
     config: EconomyConfig,
     spatial: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     firms: Words,
     bids: Words,
     inbox: Words,
@@ -449,7 +533,7 @@ impl Kernel for PublishBids {
                     let mut quantity = zero();
                     let mut unit_price = max_word();
                     let open = comptime!(input.round == BidRound::Open)
-                        || control[orders::PREPARATION_ACTORS_WORD].load() > 0;
+                        || control[orders::PREPARATION_ACTORS_WORD] > 0;
                     if open
                         && pricing::distributor(&economy.ledger, firm)
                         && economy
@@ -529,7 +613,8 @@ struct BidIndexInput {
     actors: Box<[u32]>,
     firms: Box<[u32]>,
     bids: Box<[u32]>,
-    sellers: Box<[u32]>,
+    #[cube(comptime)]
+    totals: BidTotals,
 }
 
 #[derive(CubeType)]
@@ -537,7 +622,8 @@ struct BidIndexTiles {
     actors: ActorTable,
     firms: Words,
     bids: Words,
-    sellers: Words,
+    #[cube(comptime)]
+    totals: BidTotals,
 }
 
 #[cube]
@@ -547,7 +633,7 @@ impl BidIndexTiles {
             actors: ActorTable::buffer(&input.actors),
             firms: Words::buffer(&input.firms),
             bids: Words::buffer(&input.bids),
-            sellers: Words::buffer(&input.sellers),
+            totals: comptime!(input.totals),
         }
     }
 }
@@ -566,16 +652,15 @@ impl Kernel for IndexBids {
                 let firms = &input.firms;
                 let count = firms.len() as u32;
                 let table = BidTable::new(count);
+                let preceding =
+                    BidBlocks::new(&input.bids, &table, comptime!(input.totals), &members);
                 let slot = members.item;
-                if slot == 0 {
-                    input.sellers.set(0u32, 0);
-                }
                 let prefix = table.prefix();
                 if slot < comptime!(BID_BORDERS as u32) {
                     let end = input.bids.get(table.row_border(slot));
                     input.bids.set(
                         table.bid_border(slot),
-                        table.bids_before(&input.bids, end, &members),
+                        table.bids_before(&input.bids, &preceding, end, &members),
                     );
                 }
                 if slot < count {
@@ -586,7 +671,8 @@ impl Kernel for IndexBids {
                         0,
                     );
                     if end > start {
-                        let start = table.bids_before(&input.bids, slot + 1, &members) - 1;
+                        let start =
+                            table.bids_before(&input.bids, &preceding, slot + 1, &members) - 1;
                         let buyers = input.actors.clone();
                         let buyer = firms.get(slot);
                         let record = table.record(start);
@@ -612,11 +698,6 @@ impl Kernel for IndexBids {
             }
         }
     }
-}
-
-#[cube]
-fn queued_seller(position: u32) -> u32 {
-    SELLER_ENTRIES + position
 }
 
 #[derive(CubeType)]
@@ -713,8 +794,7 @@ impl DistributorSearch {
                     && offer.price <= bid.unit_price
                 {
                     let freight = config.price_table
-                        [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize]
-                        .load();
+                        [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize];
                     let road_price = offer.price + freight;
                     let cost = times(offered, road_price);
                     let mut sold = offered;
@@ -790,12 +870,12 @@ impl Ask {
     fn notify(
         &self,
         economy: &mut EconomyView<'_>,
-        control: &[Atomic<u32>],
-        inbox: &[Atomic<u32>],
+        control: &[u32],
+        offers: &mut Words,
         parameters: &EconomyParameters,
         surplus: &SurplusOffer,
         good: u32,
-        buyer: u32,
+        offer: &SellerOffer,
     ) {
         let config = economy.ledger.config;
         let mut urgent = false;
@@ -812,10 +892,13 @@ impl Ask {
             );
             urgent = !equal(farm.grain_to_fund_meals(meals), zero());
         }
-        let mailbox = comptime!(MAILBOX_START)
-            + buyer as usize
-            + u32::cast_from(urgent) as usize * config.actors as usize;
-        inbox[mailbox].fetch_max(u32::MAX - (self.seller ^ self.rotation));
+        ScatterSlots::new(0u32, offer.candidates).store(
+            offers,
+            offer.item,
+            offer.buyer + u32::cast_from(urgent) * config.actors,
+            self.seller ^ self.rotation,
+            0u32,
+        );
     }
 
     fn visit_row(
@@ -1011,6 +1094,13 @@ impl Ask {
     }
 }
 
+#[derive(CubeType, Clone, Copy)]
+struct SellerOffer {
+    item: u32,
+    buyer: u32,
+    candidates: u32,
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct SurplusInput {
     state: Box<[u32]>,
@@ -1019,9 +1109,9 @@ struct SurplusInput {
     firms: u32,
     first_seller: u32,
     bids: Box<[u32]>,
-    inbox: Box<[Atomic<u32>]>,
-    control: Box<[Atomic<u32>]>,
-    sellers: Box<[Atomic<u32>]>,
+    offers: Box<[u32]>,
+    control: Box<[u32]>,
+    sellers: Box<[u32]>,
     limit: u32,
     parameters: EconomyParameters,
 }
@@ -1034,9 +1124,9 @@ struct SurplusTiles {
     firms: u32,
     first_seller: u32,
     bids: Words,
-    inbox: Box<[Atomic<u32>]>,
-    control: Box<[Atomic<u32>]>,
-    sellers: Box<[Atomic<u32>]>,
+    offers: Words,
+    control: Box<[u32]>,
+    sellers: Words,
     limit: u32,
     parameters: EconomyParameters,
 }
@@ -1051,9 +1141,9 @@ impl SurplusTiles {
             firms: input.firms,
             first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
-            inbox: input.inbox,
+            offers: Words::buffer(&input.offers),
             control: input.control,
-            sellers: input.sellers,
+            sellers: Words::buffer(&input.sellers),
             limit: input.limit,
             parameters: input.parameters,
         }
@@ -1075,10 +1165,14 @@ impl Kernel for SubmitSurplus {
                 let config = &input.config;
                 let parameters = &input.parameters;
                 let bids = &input.bids;
-                let sellers = &input.sellers;
                 let table = BidTable::new(input.firms);
                 let seller = input.first_seller + members.item;
                 let count = bids.get(table.bid_count());
+                let candidates = config.actors - input.first_seller;
+                if seller < config.actors {
+                    ScatterSlots::new(0u32, candidates).clear(&mut input.offers, members.item);
+                    input.sellers.set(members.item, 0u32);
+                }
                 if seller < config.actors && count > 0 {
                     let mut economy = EconomyView::new(&input.state, &input.actors, config);
                     let surplus = surplus_offer(&economy, parameters, seller);
@@ -1089,17 +1183,20 @@ impl Kernel for SubmitSurplus {
                         let choice = offer.best_bid(&economy, &table, bids, count, input.limit);
                         let buyer = choice.buyer;
                         if choice.exhausted {
-                            let index = sellers[SELLER_COUNT].fetch_add(1);
-                            sellers[queued_seller(index) as usize].store(seller);
+                            input.sellers.set(members.item, 1u32);
                         } else if buyer != NO_ACTOR && offer.price > 0 {
                             offer.notify(
                                 &mut economy,
                                 &input.control,
-                                &input.inbox,
+                                &mut input.offers,
                                 parameters,
                                 &surplus,
                                 good,
-                                buyer,
+                                &SellerOffer {
+                                    item: members.item,
+                                    buyer,
+                                    candidates,
+                                },
                             );
                         }
                     }
@@ -1146,7 +1243,8 @@ struct SellerInput {
     firms: u32,
     first_seller: u32,
     bids: Box<[u32]>,
-    sellers: Box<[Atomic<u32>]>,
+    offers: Box<[u32]>,
+    sellers: Box<[u32]>,
     parameters: EconomyParameters,
 }
 
@@ -1158,7 +1256,8 @@ struct SellerTiles {
     firms: u32,
     first_seller: u32,
     bids: Words,
-    sellers: Box<[Atomic<u32>]>,
+    offers: Words,
+    sellers: Words,
     parameters: EconomyParameters,
 }
 
@@ -1172,7 +1271,8 @@ impl SellerTiles {
             firms: input.firms,
             first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
-            sellers: input.sellers,
+            offers: Words::buffer(&input.offers),
+            sellers: Words::buffer(&input.sellers),
             parameters: input.parameters,
         }
     }
@@ -1192,26 +1292,19 @@ impl Kernel for CollectSellers {
                 let members = Members::of(space, &unit);
                 let config = &input.config;
                 let parameters = &input.parameters;
-                let sellers = &input.sellers;
                 let table = BidTable::new(input.firms);
                 let seller = input.first_seller + members.item;
                 let count = input.bids.get(table.bid_count());
-                let mut eligible = 0u32;
+                if seller < config.actors {
+                    ScatterSlots::new(0u32, config.actors - input.first_seller)
+                        .clear(&mut input.offers, members.item);
+                    input.sellers.set(members.item, 0u32);
+                }
                 if seller < config.actors && count > 0 {
                     let economy = EconomyView::new(&input.state, &input.actors, config);
-                    eligible = u32::cast_from(surplus_offer(&economy, parameters, seller).eligible);
-                }
-                let prefix = parallel::scan_prefix(eligible, comptime!(parameters.scan), &members);
-                let mut base = Shared::<u32>::new();
-                if members.unit == 0 {
-                    *base = match prefix.total {
-                        0 => 0u32,
-                        _ => sellers[SELLER_COUNT].fetch_add(prefix.total),
-                    };
-                }
-                sync_cube();
-                if eligible > 0 {
-                    sellers[queued_seller(*base + prefix.inclusive - 1) as usize].store(seller);
+                    if surplus_offer(&economy, parameters, seller).eligible {
+                        input.sellers.set(members.item, 1u32);
+                    }
                 }
             }
         }
@@ -1224,9 +1317,10 @@ struct PlaneInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     firms: u32,
+    first_seller: u32,
     bids: Box<[u32]>,
-    inbox: Box<[Atomic<u32>]>,
-    control: Box<[Atomic<u32>]>,
+    offers: Box<[u32]>,
+    control: Box<[u32]>,
     sellers: Box<[u32]>,
     parameters: EconomyParameters,
 }
@@ -1237,9 +1331,10 @@ struct PlaneTiles {
     actors: ActorTable,
     config: EconomyConfig,
     firms: u32,
+    first_seller: u32,
     bids: Words,
-    inbox: Box<[Atomic<u32>]>,
-    control: Box<[Atomic<u32>]>,
+    offers: Words,
+    control: Box<[u32]>,
     sellers: Words,
     parameters: EconomyParameters,
 }
@@ -1252,8 +1347,9 @@ impl PlaneTiles {
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
             firms: input.firms,
+            first_seller: input.first_seller,
             bids: Words::buffer(&input.bids),
-            inbox: input.inbox,
+            offers: Words::buffer(&input.offers),
             control: input.control,
             sellers: Words::buffer(&input.sellers),
             parameters: input.parameters,
@@ -1276,13 +1372,12 @@ impl Kernel for SubmitSurplusPlanes {
                 let config = &input.config;
                 let parameters = &input.parameters;
                 let bids = &input.bids;
-                let sellers = &input.sellers;
                 let table = BidTable::new(input.firms);
-                let slot = members.item / comptime!(pricing::SEARCH_PLANE);
-                let total = sellers.get(comptime!(SELLER_COUNT as u32));
+                let item = members.item / comptime!(pricing::SEARCH_PLANE);
+                let candidates = config.actors - input.first_seller;
                 let count = bids.get(table.bid_count());
-                if slot < total {
-                    let seller = sellers.get(queued_seller(slot));
+                if item < candidates && input.sellers.get(min(item, candidates - 1)) != 0 {
+                    let seller = input.first_seller + item;
                     let mut economy = EconomyView::new(&input.state, &input.actors, config);
                     let good = parameters.traded_good();
                     let offer =
@@ -1293,16 +1388,27 @@ impl Kernel for SubmitSurplusPlanes {
                         offer.notify(
                             &mut economy,
                             &input.control,
-                            &input.inbox,
+                            &mut input.offers,
                             parameters,
                             &surplus,
                             good,
-                            buyer,
+                            &SellerOffer {
+                                item,
+                                buyer,
+                                candidates,
+                            },
                         );
                     }
                 }
             }
         }
+    }
+}
+
+fn reserve(device: &Device, tensor: &CubeTensor, words: usize) -> CubeTensor {
+    match tensor.meta.num_elements() >= words {
+        true => tensor.clone(),
+        false => device.empty(words),
     }
 }
 

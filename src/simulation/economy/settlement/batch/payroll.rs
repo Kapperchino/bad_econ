@@ -49,7 +49,6 @@ impl Kernel for PayrollSettlement {
                                 &input.control,
                                 &input.parameters,
                                 actor,
-                                comptime!(EventStorage::Local),
                             );
                             status.replace(settle::<LocalWords>(
                                 &mut economy.ledger.words,
@@ -120,7 +119,7 @@ impl Kernel for PayrollSettlement {
                                 u32::cast_from(escrow[0usize] >> 32),
                             ),
                         );
-                        range.complete(&input.control);
+                        range.complete(&mut input.scratch, count, job);
                     }
                     sync_cube();
                 }

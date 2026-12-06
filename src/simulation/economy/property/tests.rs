@@ -20,7 +20,7 @@ struct ConsolidationInput {
     actors: Box<[u32]>,
     spatial: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     farm: u32,
     required: u32,
     #[cube(comptime)]
@@ -33,7 +33,7 @@ struct ConsolidationTiles {
     actors: ActorTable,
     spatial: Words,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     farm: u32,
     required: u32,
     #[cube(comptime)]
@@ -161,7 +161,7 @@ fn bulk_consolidation_preserves_nearest_whole_grants_and_ties_on_gpu() -> Result
 #[cube]
 fn consolidate_serial(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     farm: u32,
     required: u32,
     members: &Members,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::storage::flags::{COMPLETED_WORD, FAULT_KINDS, FAULT_WORD};
 use crate::simulation::system::Partitioning;
 
 const FUEL_ROTATION_WIDTH: usize = HOUSEHOLD_SEARCH_SAMPLES as usize;
@@ -715,17 +716,25 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
                 reference.is_err(),
                 "{orders:?}, round {round}"
             );
-            let expected = device.read_range(&full.economy.control, 0, 4)?;
-            let observed = device.read_range(&filtered.economy.control, 0, 4)?;
+            let expected = device.read_range(&full.economy.control, 0, CONTROL_WORDS)?;
+            let observed = device.read_range(&filtered.economy.control, 0, CONTROL_WORDS)?;
             let faults = match orders {
                 Orders::BuyerOverflow | Orders::SellerOverflow => {
                     FaultFlags::ARITHMETIC_OVERFLOW.bits()
                 }
                 _ => 0,
             };
-            assert_eq!(expected[FAULT_WORD], faults, "{orders:?}, round {round}");
+            assert_eq!(
+                FaultFlags::read(&expected)?.bits(),
+                faults,
+                "{orders:?}, round {round}"
+            );
             assert_eq!(reference.is_err(), faults != 0, "{orders:?}, round {round}");
-            assert_eq!(&observed[..3], &expected[..3], "{orders:?}, round {round}");
+            assert_eq!(
+                &observed[..=COMPLETED_WORD],
+                &expected[..=COMPLETED_WORD],
+                "{orders:?}, round {round}"
+            );
             assert_eq!(
                 device.read(&filtered.economy.state)?,
                 device.read(&full.economy.state)?,
@@ -733,7 +742,10 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             );
             let expected_feedback = device.read(&full.market.work.feedback)?;
             let actual_feedback = device.read(&filtered.market.work.feedback)?;
-            assert_eq!(actual_feedback[FAULT_WORD], expected_feedback[FAULT_WORD]);
+            assert_eq!(
+                actual_feedback[FAULT_WORD..FAULT_WORD + FAULT_KINDS],
+                expected_feedback[FAULT_WORD..FAULT_WORD + FAULT_KINDS]
+            );
             assert_eq!(
                 &actual_feedback[CONTROL_WORDS..],
                 &expected_feedback[CONTROL_WORDS..],

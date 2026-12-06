@@ -4,7 +4,7 @@ use crate::simulation::{
     economy::{
         self, EconomyStage,
         configuration::{Configuration, Feature},
-        market::{orders, staple_feedback},
+        market::{feedback, orders, staple_feedback},
         parameters::{EconomyParameters, SchedulerParameters},
     },
     scheduler::{self, SchedulerStage},
@@ -44,6 +44,7 @@ pub(in crate::simulation) struct PhaseBuffers {
     pub events: CubeTensor,
     pub scratch: CubeTensor,
     pub feedback: CubeTensor,
+    pub journal: CubeTensor,
     #[cfg(test)]
     pub links: CubeTensor,
 }
@@ -53,6 +54,7 @@ struct BufferSizes {
     events: usize,
     scratch: usize,
     feedback: usize,
+    journal: usize,
     #[cfg(test)]
     links: usize,
 }
@@ -70,6 +72,7 @@ impl BufferSizes {
                 Feature::Enabled => staple_feedback::initial_words(actors),
                 Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
             },
+            journal: feedback::journal_capacity(actors),
             #[cfg(test)]
             links: batch * LinkLayout::WORDS_PER_EVENT,
         };
@@ -98,6 +101,7 @@ impl PhaseBuffers {
             links: device.empty(sizes.links),
             proposals: device.empty(sizes.proposals),
             feedback: device.tensor(&vec![0; sizes.feedback]),
+            journal: device.empty(sizes.journal),
         }
     }
 
@@ -119,6 +123,7 @@ impl PhaseBuffers {
                 &self.feedback,
                 sizes.feedback.max(self.feedback.meta.num_elements()),
             ),
+            journal: device.resize_scratch(&self.journal, sizes.journal),
         }
     }
 }

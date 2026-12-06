@@ -224,7 +224,7 @@ impl MatchSelection {
         offer: &Candidate,
         firm: u32,
         parameters: &EconomyParameters,
-        control: &[Atomic<u32>],
+        control: &[u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
@@ -242,8 +242,8 @@ impl MatchSelection {
             self.seen_supply || plane_sum(u32::cast_from(offer.seen_supply) * included) > 0;
         if comptime!(parameters.market == MarketFlag::Labor) {
             let faults = candidates.faults(members.unit as usize);
-            if visited && faults != 0 {
-                control[FAULT_WORD].fetch_or(faults);
+            if visited {
+                KernelFaults::of_bits(faults).record(control);
             }
         }
         let score = offer.score;
@@ -294,7 +294,7 @@ impl MatchSelection {
         &mut self,
         candidates: &mut CandidateTile,
         parameters: &EconomyParameters,
-        control: &[Atomic<u32>],
+        control: &[u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
@@ -302,10 +302,7 @@ impl MatchSelection {
             let mut slot = 0usize;
             while slot < window.slots() && self.considered < self.limit {
                 if comptime!(parameters.market == MarketFlag::Labor) {
-                    let faults = candidates.faults(slot);
-                    if faults != 0 {
-                        control[FAULT_WORD].fetch_or(faults);
-                    }
+                    KernelFaults::of_bits(candidates.faults(slot)).record(control);
                 }
                 self.seen_supply = self.seen_supply || candidates.seen_supply[slot] != 0;
                 let score = candidates.score[slot];

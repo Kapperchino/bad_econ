@@ -27,7 +27,7 @@ struct RentalInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     stage: RentalStage,
     #[cube(comptime)]
@@ -39,7 +39,7 @@ struct RentalTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     stage: RentalStage,
     #[cube(comptime)]
@@ -168,7 +168,7 @@ fn construction_price(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-fn upkeep_cost(ledger: &Ledger<'_>, control: &[Atomic<u32>], firm: u32) -> Ticks {
+fn upkeep_cost(ledger: &Ledger<'_>, control: &[u32], firm: u32) -> Ticks {
     times(maintenance(ledger, firm), construction_price(ledger, firm)).record(control)
 }
 
@@ -193,7 +193,7 @@ fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
 }
 
 #[cube]
-pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], firm: u32) {
+pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &[u32], firm: u32) {
     let due = maintenance_due(&*ledger, firm);
     let work = minimum(due, ledger.value(Field::Construction, firm));
     if !equal(work, zero()) {
@@ -231,12 +231,12 @@ struct RentalGroup<'a> {
     firm: u32,
     start: u32,
     end: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
 impl<'a> RentalGroup<'a> {
-    fn new(config: &EconomyConfig, control: &'a [Atomic<u32>], group: u32) -> Self {
+    fn new(config: &EconomyConfig, control: &'a [u32], group: u32) -> Self {
         let account = RecordView::at(
             &config.rental_accounts,
             (group * comptime!(RentalAccountRecord::WORDS as u32)) as usize,

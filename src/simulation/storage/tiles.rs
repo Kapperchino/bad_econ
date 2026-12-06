@@ -239,6 +239,37 @@ impl Words {
     }
 }
 
+pub trait SharedWords {
+    fn store_word(&self, index: usize, value: u32);
+}
+
+impl SharedWords for [u32] {
+    fn store_word(&self, _index: usize, _value: u32) {
+        cubecl::unexpanded!()
+    }
+}
+
+pub trait SharedWordsExpand {
+    fn __expand_store_word_method(
+        &self,
+        scope: &Scope,
+        index: NativeExpand<usize>,
+        value: NativeExpand<u32>,
+    );
+}
+
+impl SharedWordsExpand for SliceExpand<u32> {
+    fn __expand_store_word_method(
+        &self,
+        scope: &Scope,
+        index: NativeExpand<usize>,
+        value: NativeExpand<u32>,
+    ) {
+        let mut target = self.__expand_index_owned_method(scope, index);
+        __expand_assign(scope, &mut target, value);
+    }
+}
+
 #[cube]
 pub trait WordStore: CubeType {
     fn word(&self, index: u32) -> u32;

@@ -1,14 +1,17 @@
 use crate::ledger::{EMPTY, LEG_WORDS, LegLayout, MAX_LEGS};
 use crate::simulation::storage::tiles::Words;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::storage::tiles::{WordStore, WordStoreExpand};
 use crate::simulation::system::Members;
 use crate::simulation::{
     economy::parameters::SchedulerParameters,
     parallel::{
+        self, Reduction,
         search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
         sort::MergeRun,
     },
     storage::{
+        codes::max_word,
         flags::{
             COMPLETED_WORD, CONTROL_WORDS, DependencyFlag, EventStatus, FaultFlags,
             KernelAuthorization, KernelEventStatus, KernelFaults, PROGRESS_WORD, record_dependency,
@@ -27,8 +30,8 @@ pub enum SchedulerStage {
     Dependencies,
     CheckChains,
     Chains,
-    Clear,
     Frontier,
+    Fold(Tally),
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -36,8 +39,8 @@ pub(in crate::simulation) struct ScheduleInput {
     pub balances: Box<[u32]>,
     pub events: Box<[u32]>,
     pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
-    pub links: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
+    pub links: Box<[u32]>,
     pub params: SchedulerParameters,
     #[cube(comptime)]
     pub stage: SchedulerStage,
@@ -48,8 +51,8 @@ pub(in crate::simulation) struct ScheduleTiles {
     pub balances: Words,
     pub events: Words,
     pub scratch: Words,
-    pub control: Box<[Atomic<u32>]>,
-    pub links: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
+    pub links: Words,
     pub params: SchedulerParameters,
     #[cube(comptime)]
     pub stage: SchedulerStage,
@@ -63,7 +66,7 @@ impl ScheduleTiles {
             events: Words::buffer(&input.events),
             scratch: Words::buffer(&input.scratch),
             control: input.control,
-            links: input.links,
+            links: Words::buffer(&input.links),
             params: input.params,
             stage: comptime!(input.stage),
         }
@@ -86,7 +89,7 @@ impl Kernel for EventScheduling {
                     &input.events,
                     &mut input.scratch,
                     &input.control,
-                    &input.links,
+                    &mut input.links,
                     &input.params,
                     comptime!(input.stage),
                     &members,
@@ -122,8 +125,8 @@ fn sorted_leg(source: u32, position: u32) -> u32 {
 }
 
 #[cube]
-fn link(#[comptime] word: usize, count: u32, event: u32) -> usize {
-    word * count as usize + event as usize
+fn link(#[comptime] word: usize, count: u32, event: u32) -> u32 {
+    comptime!(word as u32) * count + event
 }
 
 #[cube]
@@ -178,17 +181,94 @@ fn merged_rank<'a>(
     partition_point::<EventOrder<'a>>(&probe, run.start, run.stop, comptime!(Midpoint::Sum))
 }
 
-#[allow(
-    clippy::collapsible_if,
-    reason = "Guard the storage read before indexing a partial workgroup"
-)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum Tally {
+    Chains,
+    Frontier,
+}
+
+impl Tally {
+    const fn progress(self) -> Reduction {
+        match self {
+            Self::Chains => Reduction::Maximum,
+            Self::Frontier => Reduction::Sum,
+        }
+    }
+}
+
+#[cube]
+fn successor_leg(count: u32, leg: u32) -> u32 {
+    link(comptime!(LinkLayout::SUCCESSORS), count, leg)
+}
+
+#[cube]
+fn fold_value(total: u32, value: u32, #[comptime] reduction: Reduction) -> u32 {
+    match reduction {
+        Reduction::Sum => total + value,
+        Reduction::Minimum => min(total, value),
+        Reduction::Maximum => max(total, value),
+    }
+}
+
+#[cube]
+fn publish_tally(
+    links: &mut Words,
+    count: u32,
+    completed: u32,
+    progress: u32,
+    #[comptime] tally: Tally,
+    members: &Members,
+) {
+    let completed = parallel::reduce::<u32>(completed, comptime!(Reduction::Sum), members);
+    let progress = parallel::reduce::<u32>(progress, comptime!(tally.progress()), members);
+    if members.unit == 0 {
+        links.set(
+            link(LinkLayout::COMPLETED_TALLY, count, members.group),
+            completed,
+        );
+        links.set(
+            link(LinkLayout::PROGRESS_TALLY, count, members.group),
+            progress,
+        );
+    }
+}
+
+#[cube]
+fn fold_tally(
+    control: &[u32],
+    links: &Words,
+    count: u32,
+    #[comptime] tally: Tally,
+    members: &Members,
+) {
+    let groups = ceildiv(count, members.width);
+    let mut completed = 0u32;
+    let mut progress = 0u32;
+    let mut group = members.unit;
+    while group < groups {
+        completed += links.get(link(LinkLayout::COMPLETED_TALLY, count, group));
+        progress = fold_value(
+            progress,
+            links.get(link(LinkLayout::PROGRESS_TALLY, count, group)),
+            comptime!(tally.progress()),
+        );
+        group += members.width;
+    }
+    let completed = parallel::reduce::<u32>(completed, comptime!(Reduction::Sum), members);
+    let progress = parallel::reduce::<u32>(progress, comptime!(tally.progress()), members);
+    if members.unit == 0 {
+        control.store_word(COMPLETED_WORD, control[COMPLETED_WORD] + completed);
+        control.store_word(PROGRESS_WORD, progress);
+    }
+}
+
 #[cube]
 pub fn schedule(
     balances: &mut Words,
     events: &Words,
     scratch: &mut Words,
-    control: &[Atomic<u32>],
-    links: &[Atomic<u32>],
+    control: &[u32],
+    links: &mut Words,
     params: &SchedulerParameters,
     #[comptime] stage: SchedulerStage,
     members: &Members,
@@ -202,6 +282,7 @@ pub fn schedule(
             if id < total {
                 scratch.set(id, id);
                 scratch.set(legs.predecessor(id), NO_PREDECESSOR);
+                links.set(successor_leg(count, id), NO_SUCCESSOR);
             }
             if id < count {
                 let mut status = KernelEventStatus::new(comptime!(EventStatus::Inactive));
@@ -212,12 +293,9 @@ pub fn schedule(
                     status.set(comptime!(EventStatus::Pending));
                 }
                 status.store(scratch, legs.status(id));
-                links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].store(NO_PREDECESSOR);
-                links[link(LinkLayout::LAST_PREDECESSOR, count, id)].store(0);
-                links[link(LinkLayout::SUCCESSOR, count, id)].store(NO_SUCCESSOR);
             }
             if id < CONTROL_WORDS as u32 {
-                control[id as usize].store(0);
+                control.store_word(id as usize, 0);
             }
         }
         SchedulerStage::Merge => {
@@ -237,50 +315,63 @@ pub fn schedule(
                     && coordinate(events, previous) == coordinate(events, current)
                 {
                     scratch.set(legs.predecessor(current), previous / MAX_LEGS as u32);
-                    let prior = previous / MAX_LEGS as u32;
-                    let event = current / MAX_LEGS as u32;
-                    links[link(LinkLayout::FIRST_PREDECESSOR, count, event)].fetch_min(prior);
-                    links[link(LinkLayout::LAST_PREDECESSOR, count, event)].fetch_max(prior);
-                    let old = links[link(LinkLayout::SUCCESSOR, count, prior)].exchange(event);
-                    if old != NO_SUCCESSOR && old != event {
-                        record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
-                    }
+                    links.set(successor_leg(count, previous), current / MAX_LEGS as u32);
                 }
             }
         }
         SchedulerStage::CheckChains => {
             if id < count {
-                let low = links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].load();
-                let high = links[link(LinkLayout::LAST_PREDECESSOR, count, id)].load();
-                if low != NO_PREDECESSOR && low != high {
+                let mut first = max_word();
+                let mut last = 0u32;
+                let mut successor = max_word();
+                let mut latest = 0u32;
+                for slot in 0..MAX_LEGS as u32 {
+                    let leg = id * MAX_LEGS as u32 + slot;
+                    let prior = scratch.get(legs.predecessor(leg));
+                    first = min(first, prior);
+                    last = max(last, select(prior != NO_PREDECESSOR, prior, 0u32));
+                    let next = links.get(successor_leg(count, leg));
+                    successor = min(successor, next);
+                    latest = max(latest, select(next != NO_SUCCESSOR, next, 0u32));
+                }
+                links.set(link(LinkLayout::FIRST_PREDECESSOR, count, id), first);
+                links.set(link(LinkLayout::SUCCESSOR, count, id), successor);
+                if first != NO_PREDECESSOR && first != last {
                     record_dependency(control, comptime!(DependencyFlag::MultiplePredecessors));
+                }
+                if successor != NO_SUCCESSOR && successor != latest {
+                    record_dependency(control, comptime!(DependencyFlag::MultipleSuccessors));
                 }
             }
         }
         SchedulerStage::Chains => {
+            let mut depth = 0u32;
             if id < count {
                 let status = KernelEventStatus::load(scratch, legs.status(id));
-                if links[link(LinkLayout::FIRST_PREDECESSOR, count, id)].load() == NO_PREDECESSOR
+                if links.get(link(LinkLayout::FIRST_PREDECESSOR, count, id)) == NO_PREDECESSOR
                     && status.contains(comptime!(EventStatus::Pending))
                 {
                     let mut event = id;
-                    let mut depth = 0u32;
                     while event != NO_SUCCESSOR {
-                        post::<Words>(balances, events, control, event)
+                        apply::<Words>(balances, events, control, event)
                             .store(scratch, legs.status(event));
-                        event = links[link(LinkLayout::SUCCESSOR, count, event)].load();
+                        event = links.get(link(LinkLayout::SUCCESSOR, count, event));
                         depth += 1;
                     }
-                    control[PROGRESS_WORD].fetch_max(depth);
                 }
             }
-        }
-        SchedulerStage::Clear => {
-            if id == 0 {
-                control[PROGRESS_WORD].store(0);
-            }
+            publish_tally(
+                links,
+                count,
+                depth,
+                depth,
+                comptime!(Tally::Chains),
+                members,
+            );
         }
         SchedulerStage::Frontier => {
+            let mut posted = 0u32;
+            let mut pending = 0u32;
             if id < count {
                 let old = legs.status(params.status_offset);
                 let next = legs.status(count - params.status_offset);
@@ -296,34 +387,31 @@ pub fn schedule(
                         }
                     }
                     if ready {
-                        status.replace(post::<Words>(balances, events, control, id));
+                        status.replace(apply::<Words>(balances, events, control, id));
+                        posted = 1;
                     }
                 }
                 status.store(scratch, next + id);
-                if status.contains(comptime!(EventStatus::Pending)) {
-                    control[PROGRESS_WORD].fetch_add(1);
-                }
+                pending = u32::cast_from(status.contains(comptime!(EventStatus::Pending)));
             }
+            publish_tally(
+                links,
+                count,
+                posted,
+                pending,
+                comptime!(Tally::Frontier),
+                members,
+            );
         }
+        SchedulerStage::Fold(tally) => fold_tally(control, &*links, count, tally, members),
     }
-}
-
-#[cube]
-pub(in crate::simulation) fn post<S: WordStore>(
-    balances: &mut Words,
-    events: &S,
-    control: &[Atomic<u32>],
-    id: u32,
-) -> KernelEventStatus {
-    control[COMPLETED_WORD].fetch_add(1);
-    apply::<S>(balances, events, control, id)
 }
 
 #[cube]
 pub(in crate::simulation) fn apply<S: WordStore>(
     balances: &mut Words,
     events: &S,
-    control: &[Atomic<u32>],
+    control: &[u32],
     id: u32,
 ) -> KernelEventStatus {
     settle::<S>(balances, events, control, id, 0, 1, comptime!(Posting::All))
@@ -341,7 +429,7 @@ pub(in crate::simulation) enum Posting {
 pub(in crate::simulation) fn settle<S: WordStore>(
     balances: &mut Words,
     events: &S,
-    control: &[Atomic<u32>],
+    control: &[u32],
     id: u32,
     actor: u32,
     actors: u32,

@@ -106,12 +106,6 @@ impl<'a> EventBuilder<'a> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum EventStorage {
-    Buffer,
-    Local,
-}
-
 #[cube]
 pub(in crate::simulation::economy) fn store_event(
     event: &LocalWords,
@@ -129,10 +123,9 @@ pub(in crate::simulation::economy) fn construct(
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     bundles: &mut LocalWords,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     id: u32,
-    #[comptime] storage: EventStorage,
 ) {
     let config = economy.ledger.config;
     if id < parameters.count {
@@ -146,9 +139,6 @@ pub(in crate::simulation::economy) fn construct(
         let trip = proposals.get(proposal_word(actor, ProposalLayout::DISTANCE));
         let zero = ticks(0u32, 0u32);
         if other != NO_ACTOR {
-            if comptime!(storage == EventStorage::Buffer) {
-                control[CONSTRUCTED_EVENTS_WORD].fetch_add(1u32);
-            }
             match comptime!(parameters.market) {
                 MarketFlag::Labor => {
                     let shifts = employment::shifts(config, quantity);

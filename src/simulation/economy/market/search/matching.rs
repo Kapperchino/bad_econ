@@ -1,4 +1,5 @@
 use super::{ranking::MatchSelection, *};
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[cube]
 impl SearchTiles {
@@ -10,9 +11,9 @@ impl SearchTiles {
         let spatial = &mut self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[Atomic<u32>] = &self.successes;
-        let scratch = &self.scratch;
-        let control: &[Atomic<u32>] = &self.control;
+        let successes: &[u32] = &self.successes;
+        let scratch = &mut self.scratch;
+        let control: &[u32] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
@@ -23,6 +24,15 @@ impl SearchTiles {
             orders::job_count(control, comptime!(plan.queue.count_word()))
         };
         let job = members.group;
+        if !retry {
+            open_purchases(
+                scratch,
+                control,
+                config.actors,
+                comptime!(collection),
+                members,
+            );
+        }
         if job < jobs {
             let id = if retry {
                 exchange::queued(config, job)
@@ -155,10 +165,7 @@ impl SearchTiles {
                 source == index::SupplySource::Index
                     && matches!(parameters.market, MarketFlag::Input(_))
             ) && parameters.traded_good() == good_word(Good::Bread)
-                && lt(
-                    purchasing_power,
-                    ticks(control[MINIMUM_QUOTE_WORD].load(), 0),
-                )
+                && lt(purchasing_power, ticks(control[MINIMUM_QUOTE_WORD], 0))
             {
                 y = side;
             }
@@ -424,19 +431,24 @@ impl SearchTiles {
                         ),
                     );
                 }
+                if !retry {
+                    exchange::list_request(config, parameters, job, jobs, id);
+                }
                 if paid {
-                    exchange::mark(
-                        config,
-                        parameters,
-                        control,
-                        id,
-                        broker,
-                        comptime!(self.program.buyers),
-                        comptime!(self.program.allocation_reference),
-                    );
+                    exchange::mark(config, id, broker);
                 }
                 selection.proposal.store(proposals, id);
-                if !retry && !paid && selection.proposal.peer != NO_ACTOR {
+                let purchased = !retry && !paid && selection.proposal.peer != NO_ACTOR;
+                if !retry {
+                    stage_purchase(
+                        scratch,
+                        config.actors,
+                        job,
+                        select(purchased, id, ABSENT),
+                        comptime!(collection),
+                    );
+                }
+                if purchased {
                     let delivery = railway::DeliveryRequest {
                         buyer: id,
                         seller: selection.proposal.peer,
@@ -467,8 +479,8 @@ pub(super) fn record_purchase(
     config: &EconomyConfig,
     actors: &ActorTable,
     searches: &mut Words,
-    successes: &[Atomic<u32>],
-    control: &[Atomic<u32>],
+    successes: &[u32],
+    control: &[u32],
     parameters: &EconomyParameters,
     id: u32,
     delivery: &railway::DeliveryRequest,
@@ -480,28 +492,13 @@ pub(super) fn record_purchase(
         MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
     )) && config.railway.has_routes()
         && !actors.kind(id).is_household()
-        && control[INPUT_RAIL_WORD].load() == 0
+        && control[INPUT_RAIL_WORD] == 0
         && delivery.may_book(config)
     {
-        control[INPUT_RAIL_WORD].store(1);
-    }
-    if comptime!(matches!(
-        collection,
-        OrderCollection::InputTile | OrderCollection::InputQueue
-    )) {
-        let slot = control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
-        if comptime!(collection == OrderCollection::InputQueue)
-            || slot < comptime!(sorting::INPUT_TILE as u32)
-        {
-            ColumnsMut::<InputColumn>::new(searches, config.actors).set(
-                InputColumn::InputBuyers,
-                slot,
-                id,
-            );
-        }
+        control.store_word(INPUT_RAIL_WORD, 1);
     }
     if comptime!(collection != OrderCollection::InputQueue) {
-        record_success(&*searches, successes, parameters, id);
+        record_success(config.actors, &*searches, successes, parameters, id);
     }
     record_wide_order(control, parameters, quantity);
 }

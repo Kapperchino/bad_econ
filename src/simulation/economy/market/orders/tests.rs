@@ -21,7 +21,7 @@ use burn_wgpu::CubeTensor;
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchProbeInput {
-    executed: Box<[Atomic<u32>]>,
+    executed: Box<[u32]>,
 }
 
 struct DispatchProbe;
@@ -31,10 +31,12 @@ impl Kernel for DispatchProbe {
     type Input = DispatchProbeInput;
 
     fn execute(input: DispatchProbeInput, space: &Partitioning) {
+        let mut executed = Words::buffer(&input.executed);
         for group in space {
             for unit in &group {
-                if Members::of(space, &unit).unit == 0 {
-                    input.executed[0usize].fetch_add(1);
+                let members = Members::of(space, &unit);
+                if members.unit == 0 {
+                    executed.set(members.group, 1);
                 }
             }
         }
@@ -46,9 +48,10 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
     let device = crate::simulation::tests::device(64)?;
     let dispatches = SearchBuffers::dispatch_buffer(&device);
     let control = device.empty(SEARCH_CONTROL_WORDS);
-    let executed = device.tensor(&[17]);
-    let mut expected = 17;
+    let groups = 129usize.div_ceil(device.workgroup as usize);
+    let executed = device.tensor(&vec![0; groups]);
     for active in [0u32, 1, 64, 65, 129, 0] {
+        device.write(&executed, &vec![0; groups]);
         device.write(
             &control,
             &search_control([(CONSTRUCTED_EVENTS_WORD, active)]),
@@ -65,8 +68,10 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
                 executed: executed.buffer_arg(),
             },
         );
-        expected += active.div_ceil(device.workgroup);
-        assert_eq!(device.read(&executed)?, [expected]);
+        assert_eq!(
+            device.read(&executed)?.iter().sum::<u32>(),
+            active.div_ceil(device.workgroup)
+        );
     }
     Ok(())
 }
@@ -249,7 +254,7 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
             [
                 actual.feedback[base],
                 actual.feedback[base + 1],
-                actual.feedback[FAULT_WORD]
+                FaultFlags::read(&actual.feedback)?.bits()
             ],
             expected
         );
@@ -275,9 +280,9 @@ enum ProposalStage {
 struct ProposalInput {
     proposals: Box<[u32]>,
     searches: Box<[u32]>,
-    successes: Box<[Atomic<u32>]>,
+    successes: Box<[u32]>,
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
     stage: ProposalStage,
@@ -287,9 +292,9 @@ struct ProposalInput {
 struct ProposalTiles {
     proposals: Words,
     searches: Words,
-    successes: Box<[Atomic<u32>]>,
+    successes: Box<[u32]>,
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
     stage: ProposalStage,
@@ -341,11 +346,12 @@ impl Kernel for ProposalSystem {
                         &members,
                     ),
                     ProposalStage::RecordSearch => {
-                        if id < input.control[SEARCHES_WORD].load() {
+                        if id < input.control[SEARCHES_WORD] {
                             let actor = input.searches.get(id);
                             let peer = input.proposals.get(proposal_word(actor, 0usize));
                             if peer != NO_ACTOR {
                                 super::super::search::record_success(
+                                    count,
                                     &input.searches,
                                     &input.successes,
                                     &input.parameters,
@@ -417,12 +423,7 @@ impl ProposalCase {
             searches[job] = actor as u32;
         }
         let searches = device.tensor(&searches);
-        let successes = device.tensor(&vec![
-            0;
-            search_counts_offset(count)
-                + 2 * search_blocks(count)
-                + 512
-        ]);
+        let successes = device.tensor(&vec![0; success_samples_offset(count)]);
         let proposals = device.tensor(&proposals);
         let scratch = device.tensor(&vec![NO_ACTOR; scratch_words(count)]);
         let control = device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)]));
@@ -471,6 +472,12 @@ impl ProposalCase {
         };
         prepare_dispatch(device, &control, &dispatches, count);
         launch(ProposalStage::RecordSearch);
+        crate::simulation::economy::market::search::assemble_successes(
+            device,
+            &successes,
+            count,
+            count as u32,
+        );
         parallel::scan(
             device,
             &successes,

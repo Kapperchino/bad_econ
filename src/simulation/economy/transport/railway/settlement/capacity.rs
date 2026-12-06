@@ -1,48 +1,34 @@
 use super::super::routing::{FreightRouteExpand, RouteCursor};
+use super::owners::ShareTotal;
 use super::*;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[derive(CubeType)]
-pub(super) struct AtomicBalance<'a> {
-    words: &'a [Atomic<u32>],
+pub(super) struct WordBalance<'a> {
+    words: &'a [u32],
     offset: usize,
 }
 
 #[cube]
-impl<'a> AtomicBalance<'a> {
-    pub(super) fn at(words: &'a [Atomic<u32>], offset: usize) -> Self {
-        AtomicBalance::<'a> { words, offset }
+impl<'a> WordBalance<'a> {
+    pub(super) fn at(words: &'a [u32], offset: usize) -> Self {
+        WordBalance::<'a> { words, offset }
     }
 
     pub(super) fn load(&self) -> Ticks {
-        ticks(
-            self.words[self.offset].load(),
-            self.words[self.offset + 1].load(),
-        )
+        ticks(self.words[self.offset], self.words[self.offset + 1])
     }
 
     pub(super) fn store(&self, amount: Ticks) {
-        self.words[self.offset].store(amount.extract(LOW_WORD));
-        self.words[self.offset + 1].store(amount.extract(HIGH_WORD));
+        self.words.store_word(self.offset, amount.extract(LOW_WORD));
+        self.words
+            .store_word(self.offset + 1, amount.extract(HIGH_WORD));
     }
 
-    pub(super) fn overflowing_add(&self, amount: Ticks) -> bool {
-        let low = amount.extract(LOW_WORD);
-        let carry = if low == 0 {
-            0u32
-        } else {
-            u32::cast_from(self.words[self.offset].fetch_add(low) > u32::MAX - low)
-        };
-        let high = amount.extract(HIGH_WORD);
-        let increment = high + carry;
-        if increment == 0 {
-            high != 0
-        } else {
-            self.words[self.offset + 1].fetch_add(increment) > u32::MAX - increment
-        }
-    }
-
-    pub(super) fn add(&self, amount: Ticks, control: &[Atomic<u32>]) {
-        if self.overflowing_add(amount) {
+    pub(super) fn accrue(&self, total: &ShareTotal, control: &[u32]) {
+        let sum = plus(self.load(), total.value);
+        self.store(sum.value);
+        if (total.overflow | u32::cast_from(!sum.faults.is_empty())) != 0 {
             KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
     }
@@ -140,8 +126,8 @@ impl RegionCursor {
 #[derive(CubeType)]
 pub(super) struct CapacityRequest<'a> {
     config: &'a EconomyConfig,
-    resources: &'a [Atomic<u32>],
-    control: &'a [Atomic<u32>],
+    resources: &'a [u32],
+    control: &'a [u32],
     path: &'a FreightRoute,
     quantity: Ticks,
     sender: u32,
@@ -169,7 +155,7 @@ impl<'a> CapacityRequest<'a> {
     }
 
     fn available(&self, resource: u32) -> Ticks {
-        AtomicBalance::at(
+        WordBalance::at(
             self.resources,
             resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
         )
@@ -388,38 +374,18 @@ impl FreightRoute {
 #[cube]
 impl FreightSettlementTiles {
     pub(super) fn budget(&self, resource: u32) -> Ticks {
-        AtomicBalance::at(
+        WordBalance::at(
             &self.resources,
             resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
         )
         .load()
     }
 
-    pub(super) fn claim(&self, resource: u32, amount: Ticks) {
-        let base = resource as usize * RESOURCE_WORDS;
-        if !equal(amount, zero()) {
-            self.resources[base + ResourceWords::CLAIMS].fetch_add(1);
-            claims::add_demand(
-                &self.resources,
-                base + ResourceWords::REQUESTED,
-                base + ResourceWords::REQUEST_OVERFLOW,
-                amount,
-            );
-        }
-    }
-
-    pub(super) fn consume_resource(&self, resource: u32, amount: Ticks) {
-        AtomicBalance::at(
-            &self.resources,
-            resource as usize * RESOURCE_WORDS + ResourceWords::CONSUMED,
-        )
-        .add(amount, &self.control);
-    }
-
     pub(super) fn reset_resource(&self, id: u32) {
         if id < self.config.actors + self.config.railway.region_count {
             for offset in ResourceWords::REQUESTED..RESOURCE_WORDS {
-                self.resources[id as usize * RESOURCE_WORDS + offset].store(0);
+                self.resources
+                    .store_word(id as usize * RESOURCE_WORDS + offset, 0);
             }
         }
     }
@@ -430,8 +396,8 @@ impl FreightSettlementTiles {
         let base = id as usize * RESOURCE_WORDS;
         if id < resources {
             let available = self.budget(id);
-            let used = AtomicBalance::at(&self.resources, base + ResourceWords::CONSUMED).load();
-            AtomicBalance::at(&self.resources, base + ResourceWords::BALANCE)
+            let used = WordBalance::at(&self.resources, base + ResourceWords::CONSUMED).load();
+            WordBalance::at(&self.resources, base + ResourceWords::BALANCE)
                 .store(minus(available, used));
         }
         if id >= actors && id < resources {
@@ -447,7 +413,7 @@ impl FreightSettlementTiles {
             let level = capacity.level(&ledger);
             let before = plus(
                 available,
-                AtomicBalance::at(&self.resources, base + ResourceWords::CONSUMED).load(),
+                WordBalance::at(&self.resources, base + ResourceWords::CONSUMED).load(),
             )
             .value;
             let used = minus(times32(level, self.config.railway.units_per_level), before);

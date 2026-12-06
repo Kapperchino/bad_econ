@@ -11,7 +11,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     scratch: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     id: u32,
     #[comptime] posting: Posting,
@@ -19,7 +19,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
     let mut invocation = id;
     if comptime!(parameters.discovery == Discovery::Indexed) {
         invocation = parameters.count;
-        if id < control[CONSTRUCTED_EVENTS_WORD].load() {
+        if id < control[CONSTRUCTED_EVENTS_WORD] {
             invocation = scratch.get(SortedOrders::of(parameters).buyer(id) as u32);
         }
     }
@@ -56,22 +56,14 @@ pub(in crate::simulation::economy) fn actor_settlement(
 fn event_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     id: u32,
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
     let config = economy.ledger.config;
     let mut event = LocalWords::new(EVENT_WORDS);
-    construct(
-        economy,
-        proposals,
-        &mut event,
-        control,
-        parameters,
-        id,
-        comptime!(EventStorage::Local),
-    );
+    construct(economy, proposals, &mut event, control, parameters, id);
     settle::<LocalWords>(
         &mut economy.ledger.words,
         &event,
@@ -87,7 +79,7 @@ fn event_settlement(
 pub(in crate::simulation::economy) fn buyer_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     actor: u32,
     other: u32,
@@ -157,7 +149,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
 #[cube]
 fn receive_shipment(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     actor: u32,
     other: u32,
@@ -302,7 +294,7 @@ pub(in crate::simulation::economy) fn empty_seller_safe(
 pub(in crate::simulation::economy) fn empty_seller_settlement(
     economy: &mut EconomyView<'_>,
     proposals: &Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     actor: u32,
     peer: u32,
@@ -367,7 +359,7 @@ impl PeerBalances {
         parameters: &EconomyParameters,
         peer: u32,
         proposals: &Words,
-        control: &[Atomic<u32>],
+        control: &[u32],
     ) -> Self {
         let mut balances = PeerBalances {
             cash: zero(),
@@ -484,7 +476,7 @@ impl PeerBalances {
         &mut self,
         economy: &mut EconomyView<'_>,
         proposals: &mut Words,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         offer: PeerOffer,
     ) -> KernelEventStatus {

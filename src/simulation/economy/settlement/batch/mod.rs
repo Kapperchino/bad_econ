@@ -12,7 +12,7 @@ pub(in crate::simulation) struct SettlementInput {
     pub config: EconomySettings,
     pub proposals: Box<[u32]>,
     pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 
@@ -23,7 +23,7 @@ pub(in crate::simulation) struct SettlementTiles {
     pub config: EconomyConfig,
     pub proposals: Words,
     pub scratch: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 

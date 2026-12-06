@@ -18,18 +18,18 @@ impl SearchTiles {
         let spatial = &self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[Atomic<u32>] = &self.successes;
+        let successes: &[u32] = &self.successes;
         let scratch = &self.scratch;
-        let control: &[Atomic<u32>] = &self.control;
+        let control: &[u32] = &self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
         let pooled = comptime!(plan.pooling == Pooling::Pooled);
         let config = economy.ledger.config;
         let job = members.item;
-        let jobs = control[SEARCHES_WORD].load();
+        let jobs = control[SEARCHES_WORD];
         let mut lowest_price = 0u32;
         if pooled {
-            lowest_price = control[MINIMUM_QUOTE_WORD].load();
+            lowest_price = control[MINIMUM_QUOTE_WORD];
         }
         let spatial_order = comptime!(order == SearchOrder::Spatial) && jobs > config.actors / 8;
         let count = select(spatial_order, config.actors, jobs);
@@ -373,7 +373,13 @@ impl SearchTiles {
                 .store(proposals, id);
                 if chosen != NO_ACTOR {
                     if comptime!(collection != OrderCollection::ConsumerMask) {
-                        record_success(&*searches, successes, parameters, id);
+                        record_success(
+                            economy.ledger.config.actors,
+                            &*searches,
+                            successes,
+                            parameters,
+                            id,
+                        );
                     }
                     record_wide_order(control, parameters, quantity);
                 }

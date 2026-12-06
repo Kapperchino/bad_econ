@@ -97,12 +97,12 @@ impl ReferenceRound {
         );
         simulation.run_stage(
             MarketActivity,
-            self.count,
+            simulation.device.workgroup as usize,
             &parameters,
             &simulation.market.work.proposals,
         );
         let activity = simulation.read_market_control()?;
-        FaultFlags::new(activity.faults)?.into_result()?;
+        FaultFlags::gather(&activity.faults)?.into_result()?;
         Ok(activity.phase_data)
     }
 
@@ -118,6 +118,12 @@ impl ReferenceRound {
         simulation.clear_control();
         let buffers = simulation.market_buffers();
         buffers.run(GroupInitialize, self.count, &parameters);
+        buffers.run(
+            ScanInitialize,
+            simulation.device.workgroup as usize,
+            &parameters,
+        );
+        buffers.run(GroupInitializeFill, self.count, &parameters);
         if let Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household =
             self.market
         {
@@ -137,13 +143,18 @@ impl ReferenceRound {
         });
         parameters.sort_source = passes.output() as u32;
         buffers.run(GroupExecute, active as usize, &parameters);
+        buffers.run(
+            FoldOrderEvidence,
+            simulation.device.workgroup as usize,
+            &parameters,
+        );
         if let Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household =
             self.market
         {
             buffers.run(GroupFinalize, self.count, &parameters);
         }
         let counters = simulation.read_market_control()?;
-        FaultFlags::new(counters.faults)?.into_result()?;
+        FaultFlags::gather(&counters.faults)?.into_result()?;
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
         evidence.events += counters.completed as usize;
         parameters.status_start = ScratchRegion::Statuses.start(self.count) as u32;
@@ -206,6 +217,12 @@ impl ReferenceRound {
         simulation.run_stage(
             Construct,
             batch.count,
+            &parameters,
+            &simulation.market.work.proposals,
+        );
+        simulation.run_stage(
+            ConstructedCount,
+            simulation.device.workgroup as usize,
             &parameters,
             &simulation.market.work.proposals,
         );

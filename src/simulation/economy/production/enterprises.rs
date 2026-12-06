@@ -66,7 +66,7 @@ pub(crate) fn mobility(
 #[cube]
 pub(in crate::simulation::economy) fn household_quote(
     ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     household: u32,
 ) {
     let config = ledger.config;
@@ -93,7 +93,7 @@ pub(in crate::simulation::economy) fn household_quote(
 #[cube]
 pub(in crate::simulation::economy) fn expand(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     owner: u32,
 ) {
     let config = economy.ledger.config;
@@ -226,12 +226,12 @@ impl ProductionRecipe {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct FirmPolicy<'a> {
     firm: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
 impl<'a> FirmPolicy<'a> {
-    pub fn new(firm: u32, control: &'a [Atomic<u32>]) -> Self {
+    pub fn new(firm: u32, control: &'a [u32]) -> Self {
         FirmPolicy::<'a> { firm, control }
     }
 

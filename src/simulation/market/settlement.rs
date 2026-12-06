@@ -40,6 +40,33 @@ enum MarketBatch {
     Grouped,
 }
 
+#[derive(Clone, Copy)]
+enum SupplierJoin {
+    Fused,
+    Separate,
+}
+
+impl SupplierJoin {
+    fn new(simulation: &Simulation, parameters: &EconomyParameters, firms: usize) -> Self {
+        match (
+            simulation.economy.config.lanes.mode,
+            parameters.discovery,
+            firms <= orders::RANGE_JOIN_LIMIT,
+        ) {
+            (crate::simulation::gpu::lanes::LaneMode::Single, Discovery::Indexed, true) => {
+                Self::Fused
+            }
+            _ => Self::Separate,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RangeEvidence {
+    Pending,
+    Folded,
+}
+
 pub(super) enum SettlementOrders {
     FullMarket,
     InputQueue(InputOrders),
@@ -94,16 +121,19 @@ impl MarketRound<'_> {
         {
             self.launch_stage(simulation, GroupRemainder, limit);
         }
-        self.finalize_orders(simulation, batch, limit);
-        match (orders, freight) {
+        let evidence = self.finalize_orders(simulation, batch, limit, RangeEvidence::Pending);
+        match (orders, freight, evidence) {
             (
                 SettlementOrders::Continuation(InputOrders {
                     routing: RouteAvailability::Dormant,
                     ..
                 }),
                 None,
+                RangeEvidence::Folded,
             ) => (),
-            _ => self.launch_stage(simulation, MarketBoundary, 1),
+            (_, _, evidence) => {
+                self.launch_boundary(simulation, evidence);
+            }
         }
         if let Some(execution) = freight {
             self.book_freight(simulation, execution)?;
@@ -171,20 +201,63 @@ impl MarketRound<'_> {
         );
     }
 
+    fn launch_supplier_ranges(&self, simulation: &Simulation, firms: usize) {
+        match SupplierJoin::new(simulation, &self.parameters, firms) {
+            SupplierJoin::Fused => {
+                let started = std::time::Instant::now();
+                self.profile.measure(
+                    &simulation.device,
+                    "MARKET",
+                    EconomyStage::SupplierRanges,
+                    || {
+                        self.dispatch_stage(simulation, EconomyStage::SupplierRanges, firms);
+                        self.dispatch_range_boundary(simulation, firms);
+                    },
+                );
+                self.report_stage(simulation, "MARKET", EconomyStage::SupplierRanges, started);
+            }
+            SupplierJoin::Separate => {
+                self.launch_stage(simulation, EconomyStage::SupplierRanges, firms);
+                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+            }
+        }
+    }
+
+    fn dispatch_range_boundary(&self, simulation: &Simulation, firms: usize) {
+        use crate::simulation::system::{AsBufferArg, System, Tiling};
+        let device = &simulation.device;
+        orders::RangeBoundary::launch_tiled(
+            device,
+            Tiling::whole(ITEMS, firms, device.workgroup),
+            |_| orders::RangeBoundaryInputLaunch {
+                config: simulation.economy.config.launch(),
+                spatial: simulation.economy.spatial.buffer_arg(),
+                scratch: simulation.market.work.scratch.buffer_arg(),
+                control: simulation.economy.control.buffer_arg(),
+                dispatches: simulation.market.searches.dispatches.buffer_arg(),
+                parameters: self.parameters.launch(),
+                preparation_resets: orders::preparation_resets(self.count),
+                shape: orders::DispatchShape::new(
+                    device,
+                    self.count,
+                    orders::PreparationWorkgroup::Native,
+                ),
+            },
+        );
+    }
+
     fn prepare_ranges(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) {
         use EconomyStage::*;
         match (self.market, observed) {
-            (_, Some(1..=INPUT_TILE)) => (),
+            (_, Some(1..=INPUT_TILE)) => self.launch_stage(simulation, MarketBoundary, 1),
             (Market::Consumer(good), _) if !matches!(good, Good::Bread | Good::Grain) => {
-                self.launch_stage(
-                    simulation,
-                    SupplierRanges,
-                    simulation.metadata.actors.firms(),
-                );
+                self.launch_supplier_ranges(simulation, simulation.metadata.actors.firms())
             }
-            _ => self.launch_stage(simulation, GroupRanges, limit),
+            _ => {
+                self.launch_stage(simulation, GroupRanges, limit);
+                self.launch_stage(simulation, MarketBoundary, 1);
+            }
         }
-        self.launch_stage(simulation, MarketBoundary, 1);
         if let Market::Labor | Market::Input(_) = self.market {
             self.launch_stage(simulation, GroupPrepare, limit);
         }
@@ -258,18 +331,26 @@ impl MarketRound<'_> {
         }
     }
 
-    fn finalize_orders(&self, simulation: &Simulation, batch: MarketBatch, limit: usize) {
-        if let Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household =
-            self.market
-        {
-            let stage = match batch {
-                MarketBatch::Batched(BatchSettlement::Labor(LaborExecution::Deferred)) => {
-                    EconomyStage::FinalizeFixedWages
-                }
-                _ => EconomyStage::GroupFinalize,
-            };
-            self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
-            self.launch_stage(simulation, stage, limit);
+    fn finalize_orders(
+        &self,
+        simulation: &Simulation,
+        batch: MarketBatch,
+        limit: usize,
+        evidence: RangeEvidence,
+    ) -> RangeEvidence {
+        match self.market {
+            Market::Labor | Market::Input(_) | Market::Consumer(_) | Market::Household => {
+                let stage = match batch {
+                    MarketBatch::Batched(BatchSettlement::Labor(LaborExecution::Deferred)) => {
+                        EconomyStage::FinalizeFixedWages
+                    }
+                    _ => EconomyStage::GroupFinalize,
+                };
+                let folded = self.launch_boundary(simulation, evidence);
+                self.launch_stage(simulation, stage, limit);
+                folded
+            }
+            _ => evidence,
         }
     }
 }

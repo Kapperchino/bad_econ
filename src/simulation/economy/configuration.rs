@@ -5,6 +5,7 @@ use super::{
 use crate::domain::{ActorKind, Good, Scenario, State};
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::{
     Device,
     gpu::tensor,
@@ -178,8 +179,8 @@ impl LaneTable {
 
 #[derive(CubeType, CubeLaunch)]
 pub struct CommercialTables {
-    pub portfolios: Box<[Atomic<u32>]>,
-    pub brokers: Box<[Atomic<u32>]>,
+    pub portfolios: Box<[u32]>,
+    pub brokers: Box<[u32]>,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -223,7 +224,7 @@ pub struct EconomySettings {
     #[cube(comptime)]
     pub cohorts: Feature,
     pub home: HomeProduction,
-    prices_and_rings: Box<[Atomic<u32>]>,
+    prices_and_rings: Box<[u32]>,
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
@@ -257,7 +258,7 @@ pub struct EconomySettings {
     pub fatigue_response: u32,
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
-    pub price_table: Box<[Atomic<u32>]>,
+    pub price_table: Box<[u32]>,
     commercial: ComptimeOption<CommercialTables>,
     lanes: ComptimeOption<LaneTableArgument>,
     #[cube(comptime)]
@@ -311,7 +312,7 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub cohorts: Feature,
     pub home: HomeProduction,
-    prices_and_rings: Box<[Atomic<u32>]>,
+    prices_and_rings: Box<[u32]>,
     pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
@@ -345,7 +346,7 @@ pub struct EconomyConfig {
     pub fatigue_response: u32,
     pub rest_minutes: u32,
     pub bargaining: BargainingConfig,
-    pub price_table: Box<[Atomic<u32>]>,
+    pub price_table: Box<[u32]>,
     commercial: ComptimeOption<CommercialTables>,
     lanes: Words,
     #[cube(comptime)]
@@ -522,19 +523,16 @@ impl EconomyConfig {
     }
 
     pub(in crate::simulation::economy) fn opening_price(&self, good: u32) -> u32 {
-        self.prices_and_rings[good as usize].load()
+        self.prices_and_rings[good as usize]
     }
 
     pub(in crate::simulation::economy) fn construction_quote(&self) -> u32 {
-        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].load()
+        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)]
     }
 
-    pub(in crate::simulation::economy) fn clear_construction_quote(&self) {
-        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].store(u32::MAX);
-    }
-
-    pub(in crate::simulation::economy) fn post_construction_quote(&self, price: u32) {
-        self.prices_and_rings[comptime!(CONSTRUCTION_QUOTE_WORD)].fetch_min(price);
+    pub(in crate::simulation::economy) fn set_construction_quote(&self, price: u32) {
+        self.prices_and_rings
+            .store_word(comptime!(CONSTRUCTION_QUOTE_WORD), price);
     }
 
     pub(in crate::simulation::economy) fn ring_occupied(&self, actor: u32, good: u32) -> bool {
@@ -544,18 +542,22 @@ impl EconomyConfig {
     pub(in crate::simulation::economy) fn ring_goods(&self, actor: u32) -> u32 {
         match comptime!(self.ring_occupancy_mode) {
             Feature::Enabled => {
-                self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize].load()
+                self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize]
             }
             Feature::Disabled => u32::new(comptime!((1i64 << Good::COUNT) - 1)),
         }
     }
 
     pub(in crate::simulation::economy) fn mark_ring_occupancy(&self, actor: u32, good: u32) {
+        self.mark_ring_goods(actor, 1u32 << good);
+    }
+
+    pub(in crate::simulation::economy) fn mark_ring_goods(&self, actor: u32, goods: u32) {
         if comptime!(self.ring_occupancy_mode == Feature::Enabled) {
-            let bit = 1u32 << good;
-            let mask = &self.prices_and_rings[comptime!(OPENING_PRICE_WORDS) + actor as usize];
-            if mask.load() & bit == 0 {
-                mask.fetch_or(bit);
+            let at = comptime!(OPENING_PRICE_WORDS) + actor as usize;
+            let held = self.prices_and_rings[at];
+            if held & goods != goods {
+                self.prices_and_rings.store_word(at, held | goods);
             }
         }
     }

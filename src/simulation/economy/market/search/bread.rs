@@ -7,7 +7,7 @@ const SHOP_LIMIT: usize = 2048;
 pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
     let count = SpatialView::single_cell(&input.spatial, &input.config).seller_count();
     if members.unit == 0 {
-        input.control[BREAD_INDEX_WORD].store(0);
+        input.control[BREAD_INDEX_WORD] = 0;
     }
     if count <= comptime!(SHOP_LIMIT as u32) {
         let actors = input.config.actors;
@@ -41,7 +41,7 @@ pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
                 comptime!(BreadCount::Unindexed as u32),
                 u32::cast_from(sentinel),
             );
-            input.control[BREAD_INDEX_WORD].store(u32::cast_from(!sentinel));
+            input.control[BREAD_INDEX_WORD] = u32::cast_from(!sentinel);
         }
     }
 }
@@ -228,7 +228,7 @@ fn cheapest(
 #[cube]
 pub(super) fn search(input: &mut SearchTiles, members: &Members) {
     let actors = input.config.actors;
-    let jobs = input.control[SEARCHES_WORD].load();
+    let jobs = input.control[SEARCHES_WORD];
     let job = members.item;
     if job < jobs {
         let buyer =
@@ -236,7 +236,13 @@ pub(super) fn search(input: &mut SearchTiles, members: &Members) {
         let demand = BuyerDemand::load(&input.searches, actors, buyer);
         let proposal = pickup(input, buyer, &demand);
         if proposal.peer != NO_ACTOR {
-            record_success(&input.searches, &input.successes, &input.parameters, buyer);
+            record_success(
+                input.config.actors,
+                &input.searches,
+                &input.successes,
+                &input.parameters,
+                buyer,
+            );
         }
         proposal.store(&mut input.proposals, buyer);
     }
@@ -295,7 +301,7 @@ fn pickup(input: &mut SearchTiles, buyer: u32, demand: &BuyerDemand) -> MarketPr
 
 #[cube]
 pub(super) fn refresh(input: &mut SearchTiles, members: &Members) {
-    if input.control[orders::PREPARATION_ACTORS_WORD].load() > 0 {
+    if input.control[orders::PREPARATION_ACTORS_WORD] > 0 {
         list_offers(input, comptime!(OfferListing::Refresh), members);
     }
 }
@@ -303,8 +309,9 @@ pub(super) fn refresh(input: &mut SearchTiles, members: &Members) {
 #[cube]
 pub(super) fn place(input: &mut SearchTiles, members: &Members) {
     let actors = input.config.actors;
-    let candidates = input.control[orders::PREPARATION_ACTORS_WORD].load();
+    let candidates = input.control[orders::PREPARATION_ACTORS_WORD];
     let slot = members.item;
+    let mut placed = max_word();
     if slot < candidates {
         let buyer =
             Columns::<SearchColumn>::new(&input.searches, actors).get(SearchColumn::Prepared, slot);
@@ -324,10 +331,12 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
             let proposal = pickup(input, buyer, &demand);
             proposal.store(&mut input.proposals, buyer);
             if proposal.peer != NO_ACTOR {
-                let position = input.control[CONSTRUCTED_EVENTS_WORD].fetch_add(1);
-                let mut placed = ColumnsMut::<BreadColumn>::new(&mut input.searches, actors);
-                placed.set(BreadColumn::Placed, position, buyer);
-                placed.set(BreadColumn::ByPriority, priority - 1, buyer);
+                placed = buyer;
+                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                    BreadColumn::ByPriority,
+                    priority - 1,
+                    buyer,
+                );
                 let status = clearing::buyer_settlement(
                     &mut EconomyView::new(&input.state, &input.actors, &input.config),
                     &mut input.proposals,
@@ -356,17 +365,26 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
             );
         }
     }
+    input.append_item(
+        comptime!(AppendList::Placed),
+        comptime!(AppendBlock::Plane),
+        slot,
+        candidates,
+        placed,
+        members,
+    );
 }
 
 #[cube]
 pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
     let group = members.group;
-    let groups = input.control[orders::RANGE_SLOTS_WORD].load();
+    let groups = input.control[orders::RANGE_SLOTS_WORD];
     let count = input.config.actors;
     let source = input.parameters.sort_source;
     if group < groups {
         let start = Columns::<ScratchRegion>::new(&input.scratch, count)
             .get(ScratchRegion::RangeStarts, group);
+        let mut completed = 0u32;
         if start < count {
             let length = Columns::<ScratchRegion>::new(&input.scratch, count)
                 .get(ScratchRegion::RangeLengths, group);
@@ -442,30 +460,27 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                     if sold > 0 {
                         shop.sell_bread(sold);
                         shop.store(&mut economy, &input.parameters, seller);
-                        input.control[orders::BREAD_FILLED_WORD].store(1);
+                        input.control[orders::BREAD_FILLED_WORD] = 1;
                     }
                     ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
                         ScratchRegion::FILL_CURSORS,
                         seller,
                         cursor,
                     );
-                    input.control[PROGRESS_WORD].fetch_max(length);
-                    input.control[COMPLETED_WORD].fetch_add(length);
+                    completed = length;
                 }
             } else if members.unit == 0 {
-                groups::GroupedOrders::new(
+                completed = groups::GroupedOrders::new(
                     &mut input.proposals,
                     &mut input.scratch,
                     &input.control,
                     &input.parameters,
                 )
-                .dispatch(
-                    &mut economy,
-                    comptime!(EconomyStage::GroupExecute),
-                    group,
-                    members,
-                );
+                .execute_job(&mut economy, group);
             }
+        }
+        if members.unit == 0 {
+            settlement::record_evidence(&mut input.scratch, count, group, completed);
         }
     }
 }
@@ -473,7 +488,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
 #[cube]
 pub(super) fn post(input: &mut SearchTiles, members: &Members) {
     let slot = members.item;
-    if slot < input.control[CONSTRUCTED_EVENTS_WORD].load() {
+    if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
         groups::GroupedOrders::new(
             &mut input.proposals,

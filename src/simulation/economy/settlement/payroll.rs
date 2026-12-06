@@ -15,7 +15,7 @@ struct ScaledAmount {
 
 #[cube]
 impl ScaledAmount {
-    fn new(amount: Ticks, rate: u32, control: &[Atomic<u32>]) -> Self {
+    fn new(amount: Ticks, rate: u32, control: &[u32]) -> Self {
         let whole = ratio(amount, rate, PAYROLL_SCALE);
         whole.faults.record(control);
         let units = divide(amount, PAYROLL_SCALE);
@@ -26,7 +26,7 @@ impl ScaledAmount {
         }
     }
 
-    fn add(&mut self, other: ScaledAmount, control: &[Atomic<u32>]) {
+    fn add(&mut self, other: ScaledAmount, control: &[u32]) {
         let fraction = self.remainder + other.remainder;
         let sum = plus(self.whole, other.whole);
         let carried = plus(sum.value, ticks(fraction / PAYROLL_SCALE, 0));
@@ -46,12 +46,7 @@ pub struct PayrollAccrual {
 
 #[cube]
 impl PayrollAccrual {
-    pub fn new(
-        gross: Ticks,
-        members: u32,
-        config: &EconomyConfig,
-        control: &[Atomic<u32>],
-    ) -> Self {
+    pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &[u32]) -> Self {
         let mut tax = ScaledAmount {
             whole: zero(),
             remainder: 0,
@@ -104,7 +99,7 @@ mod tests {
     };
     use crate::simulation::{
         economy::policy::{KernelStarts, proposed_starts},
-        storage::flags::{CONTROL_WORDS, FAULT_WORD},
+        storage::flags::{CONTROL_WORDS, FaultFlags},
     };
     use anyhow::Result;
 
@@ -113,7 +108,7 @@ mod tests {
         gross: Box<[u32]>,
         output: Box<[u32]>,
         config: EconomySettings,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[derive(CubeType)]
@@ -121,7 +116,7 @@ mod tests {
         gross: Words,
         output: Words,
         config: EconomyConfig,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[cube]
@@ -164,7 +159,7 @@ mod tests {
         gross: &Words,
         output: &mut Words,
         config: &EconomyConfig,
-        control: &[Atomic<u32>],
+        control: &[u32],
         members: &Members,
     ) {
         let id = members.item;
@@ -218,7 +213,10 @@ mod tests {
         let actual = device.read(&output)?;
         assert_eq!(actual, [6800, 0, 8500, 0, 9202, 0, 15, 0]);
         assert_eq!(actual[4] - actual[0], 2402);
-        assert_eq!(device.read(&control)?[FAULT_WORD], 0);
+        assert_eq!(
+            FaultFlags::read(&device.read(&control)?)?,
+            FaultFlags::empty()
+        );
         Ok(())
     }
 }

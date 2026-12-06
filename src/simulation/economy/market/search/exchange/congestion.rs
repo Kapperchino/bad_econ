@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::commerce::{
     FAILED_DAY, FAILED_GOOD, FAILED_PEER, FLOW_WORDS, RECOVERY_DAYS, SUPPLIER_FLOW,
 };
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 const RISK_SCALE: u32 = 1000;
 const LIVE_OFFERED: u32 = 1;
@@ -39,16 +40,20 @@ pub(super) fn observe(
     seller: u32,
     good: u32,
     day: u32,
-    shipped: Ticks,
-    missing: Ticks,
-    control: &[Atomic<u32>],
+    requested: &Wide,
+    shipped: &Wide,
+    control: &[u32],
 ) {
-    let at = account(config, seller, good);
-    let requested = plus(shipped, missing).record(control);
-    if !equal(requested, zero()) {
-        config.commercial().portfolios[at].store(day);
-        accumulate(&config.commercial().portfolios, at + 1, requested, control);
-        accumulate(&config.commercial().portfolios, at + 3, shipped, control);
+    if seller < config.actors && (requested.value != 0 || requested.overflow != 0) {
+        let at = account(config, seller, good);
+        let words = &config.commercial().portfolios;
+        let demand = requested.onto(load_tick_pair(words, at, 1usize));
+        let delivered = shipped.onto(load_tick_pair(words, at, 3usize));
+        words.store_word(at, day);
+        store_tick_pair(words, at, 1usize, demand.value);
+        store_tick_pair(words, at, 3usize, delivered.value);
+        demand.faults.record(control);
+        delivered.faults.record(control);
     }
 }
 
@@ -63,21 +68,21 @@ fn forecast(
     let at = account(config, seller, good);
     let words = &config.commercial().portfolios;
     let day = parameters.day;
-    let previous = words[at].load();
+    let previous = words[at];
     let mut flow = Array::<u64>::new(2usize);
     for i in 0..2usize {
         let pos = at + 1 + 2 * i;
-        let total = native(ticks(words[pos].load(), words[pos + 1].load()));
+        let total = native(ticks(words[pos], words[pos + 1]));
         flow[i] = total;
         if previous != day {
             let age = day - min(day, previous);
             let recent = select(age >= 64, 0u64, total >> u64::cast_from(min(age, 63)));
-            words[pos].store(recent as u32);
-            words[pos + 1].store((recent >> 32) as u32);
+            words.store_word(pos, recent as u32);
+            words.store_word(pos + 1, (recent >> 32) as u32);
             flow[i] = recent;
         }
     }
-    words[at].store(day);
+    words.store_word(at, day);
     let mut risk = 0u32;
     if flow[0usize] > 0 {
         let demand = flow[0usize];
@@ -100,7 +105,7 @@ pub(super) fn refresh_household(
     let at = account(config, seller, good);
     let history = &config.commercial().portfolios;
     let mut risk = 0u32;
-    if history[at + 1].load() != 0 || history[at + 2].load() != 0 {
+    if history[at + 1] != 0 || history[at + 2] != 0 {
         let supply = index::Supply::new(economy, seller, good);
         risk = forecast(
             config,
@@ -109,7 +114,9 @@ pub(super) fn refresh_household(
             select(supply.offered, supply.available, zero()),
         );
     }
-    config.price_table[household_risk(config, seller)].store(risk);
+    config
+        .price_table
+        .store_word(household_risk(config, seller), risk);
 }
 
 #[cube]
@@ -165,11 +172,11 @@ pub(super) fn refresh(economy: &EconomyView<'_>, parameters: &EconomyParameters,
         comptime!(Column::LiveFlags),
     );
     let book = relationships::portfolio(config, seller);
-    let date = words[book + comptime!(FAILED_DAY)].load();
+    let date = words[book + comptime!(FAILED_DAY)];
     let age = min(day + 1 - min(day + 1, date), comptime!(RECOVERY_DAYS));
     let household = select(
-        date > 0 && words[book + comptime!(FAILED_GOOD)].load() == good,
-        words[book + comptime!(FAILED_PEER)].load(),
+        date > 0 && words[book + comptime!(FAILED_GOOD)] == good,
+        words[book + comptime!(FAILED_PEER)],
         no_actor(),
     );
     write(config, seller, household, comptime!(Column::HouseholdPeer));
@@ -187,7 +194,7 @@ pub(in crate::simulation::economy) fn risk(config: &EconomyConfig, buyer: u32, s
     if seller >= config.first_firm && seller < config.actors {
         loss = read(config, seller, comptime!(Column::SupplierRisk));
     } else if seller < config.first_firm {
-        loss = config.price_table[household_risk(config, seller)].load();
+        loss = config.price_table[household_risk(config, seller)];
         if seller == read(config, buyer, comptime!(Column::HouseholdPeer)) {
             loss = max(loss, read(config, buyer, comptime!(Column::HouseholdRisk)));
         }

@@ -116,6 +116,9 @@ fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
                         companies * stations.pow(2) * railway::RAIL_ROUTE_WORDS as u64
                     }
                 }
+                + railway::freight_share_words(
+                    scenario.rail_geography.regions.len() + companies as usize,
+                ) as u64
                 + 4 * stations.pow(2) * scenario.ring() as u64
                 + companies.pow(2)
                 + 2 * companies
@@ -125,6 +128,8 @@ fn railway_words(scenario: &Scenario, actors: u64) -> u64 {
                 + 2 * config.railway.segments.len() as u64
                 + railway::FREIGHT_DISPATCH_WORDS as u64
                 + railway::FREIGHT_PROGRESS_WORDS as u64
+                + railway::FREIGHT_FUSED_WORDS as u64
+                + railway::FREIGHT_TALLY_WORDS as u64
         }
     }
 }

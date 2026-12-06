@@ -58,7 +58,7 @@ impl PurchaseRequest {
     pub fn new(
         economy: &mut EconomyView<'_>,
         spatial: &Words,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         id: u32,
         #[comptime] quotes: pricing::QuoteSource,
@@ -77,7 +77,7 @@ impl PurchaseRequest {
     pub(super) fn with_reserves(
         economy: &mut EconomyView<'_>,
         spatial: &Words,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         id: u32,
         #[comptime] quotes: pricing::QuoteSource,
@@ -206,7 +206,7 @@ impl PurchaseRequest {
     fn prepare_input(
         &mut self,
         economy: &mut EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         id: u32,
         k: &KernelActorKind,
         good: u32,
@@ -326,14 +326,14 @@ pub(super) struct ProducerReplenishment<'a> {
     capacity: Ticks,
     input: u32,
     profitable: bool,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
 impl<'a> ProducerReplenishment<'a> {
     pub(super) fn new(
         economy: &EconomyView<'_>,
-        control: &'a [Atomic<u32>],
+        control: &'a [u32],
         id: u32,
         output_good: u32,
     ) -> Self {

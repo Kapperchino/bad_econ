@@ -1,7 +1,7 @@
 use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
 use crate::simulation::{
     storage::{
-        flags::{CONSTRUCTED_EVENTS_WORD, FAULT_WORD, LATCH_WORD},
+        flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults, LATCH_WORD},
         tiles::Words,
     },
     system::{Kernel, Members, Partitioning},
@@ -47,6 +47,63 @@ impl Kernel for BlockScan {
                 }
                 if members.unit == 0 && block < ceildiv(input.count, members.width) {
                     words.set(level.block_total(block), prefix.total);
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct FlatScanInput {
+    pub buffer: Box<[u32]>,
+    pub offset: u32,
+    pub count: u32,
+    pub span: u32,
+    #[cube(comptime)]
+    pub mode: ScanMode,
+}
+
+pub(super) struct FlatScan;
+
+#[cube]
+impl Kernel for FlatScan {
+    type Input = FlatScanInput;
+
+    fn execute(input: FlatScanInput, space: &Partitioning) {
+        let mut words = Words::buffer(&input.buffer);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let chunk = ceildiv(input.count, members.width);
+                let start = min(members.unit * chunk, input.count);
+                let end = min(start + chunk, input.count);
+                let mut total = 0u32;
+                for index in start..end {
+                    total += words.get(input.offset + index);
+                }
+                let prefix = scan_prefix(total, comptime!(input.mode), &members);
+                let mut running = prefix.inclusive - total;
+                for index in start..end {
+                    running += words.get(input.offset + index);
+                    words.set(input.offset + index, running);
+                }
+                sync_storage();
+                sync_cube();
+                let mut level = input.offset;
+                let mut count = input.count;
+                let mut stride = 1u32;
+                while count > 1 {
+                    let blocks = ceildiv(count, input.span);
+                    let totals = level + count;
+                    stride *= input.span;
+                    let mut block = members.unit;
+                    while block < blocks {
+                        let last = min((block + 1) * stride, input.count) - 1;
+                        words.set(totals + block, words.get(input.offset + last));
+                        block += members.width;
+                    }
+                    level = totals;
+                    count = blocks;
                 }
             }
         }
@@ -116,7 +173,7 @@ impl Kernel for HistogramKernel {
         let control = Words::of(&input.control.tile(space), CONTROL);
         let mut words = Words::of(&input.buffer.tile_mut(space), WORD);
         let events = control.get(CONSTRUCTED_EVENTS_WORD as u32);
-        let clear = (control.get(LATCH_WORD as u32) | control.get(FAULT_WORD as u32)) == 0;
+        let clear = (control.get(LATCH_WORD as u32) | KernelFaults::gather(&control).bits()) == 0;
         let count = ceildiv(
             input.histogram_bins * ceildiv(events, input.source_workgroup),
             input.divisor,

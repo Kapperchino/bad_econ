@@ -256,14 +256,14 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
 struct DeliveryFloorInput {
     actors: Box<[u32]>,
     config: EconomySettings,
-    findings: Box<[Atomic<u32>]>,
+    findings: Box<[u32]>,
 }
 
 #[derive(CubeType)]
 struct DeliveryFloorTiles {
     actors: ActorTable,
     config: EconomyConfig,
-    findings: Box<[Atomic<u32>]>,
+    findings: Words,
 }
 
 #[cube]
@@ -272,7 +272,7 @@ impl DeliveryFloorTiles {
         DeliveryFloorTiles {
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
-            findings: input.findings,
+            findings: Words::buffer(&input.findings),
         }
     }
 }
@@ -284,7 +284,7 @@ impl Kernel for DeliveryFloorCheck {
     type Input = DeliveryFloorInput;
 
     fn execute(input: DeliveryFloorInput, space: &Partitioning) {
-        let input = DeliveryFloorTiles::of(input);
+        let mut input = DeliveryFloorTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -311,13 +311,13 @@ impl Kernel for DeliveryFloorCheck {
                     .quote(&input.config)
                     .days;
                     if route.days < max(ceildiv(trip, input.config.shipment_speed), 1) {
-                        input.findings[3usize].fetch_add(1);
+                        input.findings.set(3, 1);
                     }
                     if days != route.days {
-                        input.findings[2usize].fetch_add(1);
+                        input.findings.set(2, 1);
                     }
                     if floor > route.days {
-                        input.findings[0usize].fetch_add(1);
+                        input.findings.set(0, 1);
                     }
                     let previous = max(
                         ceildiv(
@@ -327,7 +327,7 @@ impl Kernel for DeliveryFloorCheck {
                         1,
                     );
                     if floor > previous {
-                        input.findings[1usize].fetch_add(1);
+                        input.findings.set(1, 1);
                     }
                 }
             }

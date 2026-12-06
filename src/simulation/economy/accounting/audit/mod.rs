@@ -1,5 +1,7 @@
 use crate::simulation::capabilities::PlaneProfile;
 use crate::simulation::economy::*;
+use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, DeviceEconomy};
 use anyhow::Result;
@@ -112,25 +114,41 @@ impl AuditInput<'_> {
         }
         let ring_mask = self.ring_mask.unwrap_or(self.control);
         let validation_workgroup = 128;
+        let groups = count.div_ceil(validation_workgroup as usize);
+        let histograms = device.empty((groups * HISTOGRAM_BINS as usize).max(1));
+        let (tasks, ring_seeding) = match self.rings {
+            RingValidation::All | RingValidation::Occupied => {
+                (Good::COUNT + 1, RingSeeding::Seeded)
+            }
+            RingValidation::Unchanged
+            | RingValidation::Selected(_)
+            | RingValidation::Changed { .. } => (1, RingSeeding::Skipped),
+        };
         ActorValidation::launch_tiled(
             device,
-            dispatch(
-                validation_workgroup,
-                count.div_ceil(validation_workgroup as usize),
-                match self.rings {
-                    RingValidation::All | RingValidation::Occupied => Good::COUNT + 1,
-                    RingValidation::Unchanged
-                    | RingValidation::Selected(_)
-                    | RingValidation::Changed { .. } => 1,
-                },
-            ),
+            dispatch(validation_workgroup, groups, tasks),
             |_| ValidationInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
                 control: self.control.buffer_arg(),
                 ring_mask: ring_mask.buffer_arg(),
+                histograms: histograms.buffer_arg(),
                 ring_tracking: actor_ring_tracking,
+                ring_seeding,
+            },
+        );
+        HistogramTotals::launch_tiled(
+            device,
+            Tiling::whole(
+                ITEMS,
+                HISTOGRAM_BINS as usize * device.workgroup as usize,
+                device.workgroup,
+            ),
+            |_| HistogramInputLaunch {
+                rows: histograms.buffer_arg(),
+                control: self.control.buffer_arg(),
+                groups: groups as u32,
             },
         );
         let selected = |indices: &CubeTensor| {
@@ -151,6 +169,7 @@ impl AuditInput<'_> {
                     control: self.control.buffer_arg(),
                     ring_mask: ring_mask.buffer_arg(),
                     ring_tracking,
+                    ring_seeding: RingSeeding::Seeded,
                 },
             );
         };
@@ -173,10 +192,13 @@ struct ValidationInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
-    ring_mask: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    ring_mask: Box<[u32]>,
+    histograms: Box<[u32]>,
     #[cube(comptime)]
     ring_tracking: RingTracking,
+    #[cube(comptime)]
+    ring_seeding: RingSeeding,
 }
 
 #[derive(CubeType)]
@@ -184,10 +206,13 @@ struct ValidationTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
-    ring_mask: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    ring_mask: Box<[u32]>,
+    histograms: Words,
     #[cube(comptime)]
     ring_tracking: RingTracking,
+    #[cube(comptime)]
+    ring_seeding: RingSeeding,
 }
 
 #[cube]
@@ -199,9 +224,71 @@ impl ValidationTiles {
             config: EconomyConfig::of(input.config),
             control: input.control,
             ring_mask: input.ring_mask,
+            histograms: Words::buffer(&input.histograms),
             ring_tracking: comptime!(input.ring_tracking),
+            ring_seeding: comptime!(input.ring_seeding),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RingSeeding {
+    Seeded,
+    Skipped,
+}
+
+impl RingSeeding {
+    fn seeds(self, tracking: RingTracking, occupancy: Feature) -> bool {
+        self == Self::Seeded
+            && tracking != RingTracking::ObservedOccupiedPlane
+            && occupancy == Feature::Enabled
+    }
+}
+
+const HISTOGRAM_BINS: u32 = (SummaryLayout::WEALTH_BINS + SummaryLayout::REGIONS) as u32;
+
+#[derive(CubeType, CubeLaunch)]
+struct HistogramInput {
+    rows: Box<[u32]>,
+    control: Box<[u32]>,
+    groups: u32,
+}
+
+struct HistogramTotals;
+
+#[cube]
+impl Kernel for HistogramTotals {
+    type Input = HistogramInput;
+
+    fn execute(mut input: HistogramInput, space: &Partitioning) {
+        let rows = Words::buffer(&input.rows);
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let bin = members.group;
+                let mut total = 0u32;
+                let mut row = members.unit;
+                while row < input.groups {
+                    total += rows.get(row * HISTOGRAM_BINS + bin);
+                    row += members.width;
+                }
+                let total = parallel::reduce::<u32>(total, comptime!(Reduction::Sum), &members);
+                if members.unit == 0 && bin < HISTOGRAM_BINS {
+                    let target = histogram_word(bin) as usize;
+                    input.control[target] = input.control[target] + total;
+                }
+            }
+        }
+    }
+}
+
+#[cube]
+fn histogram_word(bin: u32) -> u32 {
+    select(
+        bin < SummaryLayout::WEALTH_BINS as u32,
+        SummaryLayout::WEALTH_START as u32 + bin,
+        SummaryLayout::REGIONS_START as u32 + bin - SummaryLayout::WEALTH_BINS as u32,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -225,10 +312,12 @@ struct SelectedValidationInput {
     state: Box<[u32]>,
     indices: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
-    ring_mask: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    ring_mask: Box<[u32]>,
     #[cube(comptime)]
     ring_tracking: RingTracking,
+    #[cube(comptime)]
+    ring_seeding: RingSeeding,
 }
 
 #[derive(CubeType)]
@@ -236,10 +325,12 @@ struct SelectedValidationTiles {
     state: Words,
     indices: Words,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
-    ring_mask: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    ring_mask: Box<[u32]>,
     #[cube(comptime)]
     ring_tracking: RingTracking,
+    #[cube(comptime)]
+    ring_seeding: RingSeeding,
 }
 
 #[cube]
@@ -252,6 +343,7 @@ impl SelectedValidationTiles {
             control: input.control,
             ring_mask: input.ring_mask,
             ring_tracking: comptime!(input.ring_tracking),
+            ring_seeding: comptime!(input.ring_seeding),
         }
     }
 }
@@ -275,12 +367,14 @@ impl Kernel for SelectedValidation {
                         &input.control,
                         &input.ring_mask,
                         comptime!(input.ring_tracking),
+                        comptime!(input.ring_seeding),
                     );
-                    audit.validate_ring(
-                        input.indices.get(index),
-                        group.coord(LANES) as u32,
-                        &members,
-                    );
+                    let actor = input.indices.get(index);
+                    let good = group.coord(LANES) as u32;
+                    audit.validate_ring(actor, good, &members);
+                    if good == 0 {
+                        audit.seed_selected(actor);
+                    }
                 }
             }
         }
@@ -292,7 +386,7 @@ impl Kernel for ActorValidation {
     type Input = ValidationInput;
 
     fn execute(input: ValidationInput, space: &Partitioning) {
-        let input = ValidationTiles::of(input);
+        let mut input = ValidationTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -303,8 +397,14 @@ impl Kernel for ActorValidation {
                     &input.control,
                     &input.ring_mask,
                     comptime!(input.ring_tracking),
+                    comptime!(input.ring_seeding),
                 );
-                audit.validate_actors(&actors, group.coord(LANES) as u32, &members);
+                audit.validate_actors(
+                    &actors,
+                    group.coord(LANES) as u32,
+                    &mut input.histograms,
+                    &members,
+                );
             }
         }
     }
@@ -313,10 +413,28 @@ impl Kernel for ActorValidation {
 #[derive(CubeType)]
 struct LedgerAudit<'a> {
     ledger: TickLedger<'a>,
-    control: &'a [Atomic<u32>],
-    ring_mask: &'a [Atomic<u32>],
+    control: &'a [u32],
+    ring_mask: &'a [u32],
     #[cube(comptime)]
     tracking: RingTracking,
+    #[cube(comptime)]
+    seeding: RingSeeding,
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct HistogramEntry {
+    bin: u32,
+    count: u32,
+}
+
+#[cube]
+impl HistogramEntry {
+    fn empty() -> HistogramEntry {
+        HistogramEntry {
+            bin: HISTOGRAM_BINS,
+            count: 0u32,
+        }
+    }
 }
 
 #[derive(CubeType)]
@@ -340,7 +458,7 @@ impl TransitTotal {
         self.amount = sum;
     }
 
-    fn check(&self, held: Ticks, control: &[Atomic<u32>]) {
+    fn check(&self, held: Ticks, control: &[u32]) {
         let mut faults = KernelFaults::none();
         if self.overflow {
             faults.insert(KernelFaults::new(comptime!(
@@ -359,25 +477,50 @@ impl<'a> LedgerAudit<'a> {
     fn new(
         state: &'a Words,
         config: &'a EconomyConfig,
-        control: &'a [Atomic<u32>],
-        ring_mask: &'a [Atomic<u32>],
+        control: &'a [u32],
+        ring_mask: &'a [u32],
         #[comptime] tracking: RingTracking,
+        #[comptime] seeding: RingSeeding,
     ) -> Self {
         LedgerAudit::<'a> {
             ledger: TickLedger::new(state, config),
             control,
             ring_mask,
             tracking,
+            seeding,
         }
     }
 
-    fn validate_actors(&self, actors: &ActorTable, task: u32, members: &Members) {
+    fn transit_goods(&self, actor: u32) -> u32 {
+        let mut goods = 0u32;
+        for good in 0u32..Good::COUNT as u32 {
+            let held = self
+                .ledger
+                .value_at(indexed_good_column(GoodAccount::Transit, good), actor);
+            goods |= u32::cast_from(!equal(held, zero())) << good;
+        }
+        goods
+    }
+
+    fn seed_selected(&self, actor: u32) {
+        let config = self.ledger.config;
+        let valid = comptime!(!self.tracking.uses_plane()) || actor < config.actors;
+        if comptime!(
+            self.seeding
+                .seeds(self.tracking, config.ring_occupancy_mode)
+        ) && valid
+        {
+            config.mark_ring_goods(actor, self.transit_goods(actor));
+        }
+    }
+
+    fn validate_actors(&self, actors: &ActorTable, task: u32, rows: &mut Words, members: &Members) {
         let config = self.ledger.config;
         let actor = members.item;
         match task {
             0 => {
                 self.validate_actor(actors, actor);
-                self.household_histograms(actors, actor, members);
+                self.household_histograms(actors, rows, actor, members);
             }
             _ => match comptime!(self.tracking) {
                 RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
@@ -413,11 +556,6 @@ impl<'a> LedgerAudit<'a> {
         };
         let mut total = TransitTotal::new();
         if scan {
-            let seed = comptime!(
-                self.tracking != RingTracking::ObservedOccupiedPlane
-                    && config.ring_occupancy_mode == Feature::Enabled
-            );
-            let mut populated = false;
             for slot in 0u32..config.ring {
                 let field = config.delivery_column(good, slot);
                 let mut waiting = zero();
@@ -426,16 +564,10 @@ impl<'a> LedgerAudit<'a> {
                     amount = self.ledger.value_at(field, actor);
                     waiting = self.ledger.value_at(config.waiting_column(field), actor);
                 }
-                if seed {
-                    populated |= !equal(amount, zero()) || !equal(waiting, zero());
-                }
                 self.mark_transit(actor, field, amount, members);
                 self.mark_transit(actor, config.waiting_column(field), waiting, members);
                 total.add(amount);
                 total.add(waiting);
-            }
-            if seed && populated {
-                config.mark_ring_occupancy(actor, good);
             }
         }
         total.check(held, self.control);
@@ -449,12 +581,12 @@ impl<'a> LedgerAudit<'a> {
             RingTracking::ObservedPlane | RingTracking::ObservedOccupiedPlane => {
                 let present = plane_any(!equal(amount, zero()));
                 if present && members.unit % 32 == 0 {
-                    self.ring_mask[block as usize].store(1);
+                    self.ring_mask.store_word(block as usize, 1);
                 }
             }
             RingTracking::Observed => {
                 if !equal(amount, zero()) {
-                    self.ring_mask[block as usize].store(1);
+                    self.ring_mask.store_word(block as usize, 1);
                 }
             }
             RingTracking::Untracked => (),
@@ -496,49 +628,62 @@ impl<'a> LedgerAudit<'a> {
                 );
             }
             transit.check(self.ledger.value(Field::Transit, actor), self.control);
+            if comptime!(
+                self.seeding
+                    .seeds(self.tracking, config.ring_occupancy_mode)
+            ) {
+                config.mark_ring_goods(actor, self.transit_goods(actor));
+            }
         }
     }
 
-    fn household_histograms(&self, actors: &ActorTable, actor: u32, members: &Members) {
+    fn household_histograms(
+        &self,
+        actors: &ActorTable,
+        rows: &mut Words,
+        actor: u32,
+        members: &Members,
+    ) {
         let config = self.ledger.config;
-        let histograms = Shared::<[Atomic<u32>]>::new_slice(comptime!(
-            SummaryLayout::WEALTH_BINS + SummaryLayout::REGIONS
-        ));
-        let mut index = members.unit;
-        while index < SummaryLayout::WEALTH_BINS as u32 + SummaryLayout::REGIONS as u32 {
-            histograms[index as usize].store(0);
-            index += members.width;
-        }
-        sync_cube();
+        let lane = members.unit as usize;
+        let mut wealth_bins = Shared::<[u32]>::new_slice(MAX_WORKGROUP_SIZE as usize);
+        let mut wealth_counts = Shared::<[u32]>::new_slice(MAX_WORKGROUP_SIZE as usize);
+        let mut region_bins = Shared::<[u32]>::new_slice(MAX_WORKGROUP_SIZE as usize);
+        let mut region_counts = Shared::<[u32]>::new_slice(MAX_WORKGROUP_SIZE as usize);
+        let mut wealth = HistogramEntry::empty();
+        let mut region = HistogramEntry::empty();
         if actor < config.actors && actors.kind(actor).is_household() {
-            let members = select(
+            let living = select(
                 comptime!(config.cohorts == Feature::Enabled),
                 self.ledger.number(Field::LivingMembers, actor),
                 1,
             );
-            let bin = observation::wealth_bin::<TickLedger>(&self.ledger, actor, members);
-            histograms[bin as usize].fetch_add(members);
+            wealth.bin = observation::wealth_bin::<TickLedger>(&self.ledger, actor, living);
+            wealth.count = living;
             let shortage = self.ledger.number(Field::Shortage, actor);
             if shortage > 0 {
-                let region = observation::histogram_region(actors, config, actor);
-                histograms[(SummaryLayout::WEALTH_BINS as u32 + region) as usize]
-                    .fetch_add(shortage);
+                region.bin = SummaryLayout::WEALTH_BINS as u32
+                    + observation::histogram_region(actors, config, actor);
+                region.count = shortage;
             }
         }
+        wealth_bins[lane] = wealth.bin;
+        wealth_counts[lane] = wealth.count;
+        region_bins[lane] = region.bin;
+        region_counts[lane] = region.count;
         sync_cube();
-        index = members.unit;
-        while index < SummaryLayout::WEALTH_BINS as u32 + SummaryLayout::REGIONS as u32 {
-            let count = histograms[index as usize].load();
-            let target = select(
-                index < SummaryLayout::WEALTH_BINS as u32,
-                SummaryLayout::WEALTH_START as u32 + index,
-                SummaryLayout::REGIONS_START as u32 + index - SummaryLayout::WEALTH_BINS as u32,
-            );
-            if count > 0 {
-                self.control[target as usize].fetch_add(count);
+        let mut index = members.unit;
+        while index < HISTOGRAM_BINS {
+            let mut total = 0u32;
+            for other in 0..members.width {
+                let unit = other as usize;
+                total += select(wealth_bins[unit] == index, wealth_counts[unit], 0u32)
+                    + select(region_bins[unit] == index, region_counts[unit], 0u32);
             }
+            rows.set(members.group * HISTOGRAM_BINS + index, total);
             index += members.width;
         }
+        sync_cube();
     }
 }
 

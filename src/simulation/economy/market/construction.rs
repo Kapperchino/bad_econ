@@ -5,8 +5,8 @@ use crate::simulation::system::{Partitioning, Pipeline};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum QuoteStage {
-    Reset,
     Post,
+    Fold,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -14,6 +14,7 @@ struct QuoteInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
+    cells: Box<[u32]>,
     #[cube(comptime)]
     stage: QuoteStage,
 }
@@ -23,6 +24,7 @@ struct QuoteTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
+    cells: Words,
     #[cube(comptime)]
     stage: QuoteStage,
 }
@@ -34,6 +36,7 @@ impl QuoteTiles {
             state: Words::buffer(&input.state),
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
+            cells: Words::buffer(&input.cells),
             stage: comptime!(input.stage),
         }
     }
@@ -48,21 +51,16 @@ impl GpuPass<QuoteInput> for PostQuote {
     type Output = ();
 
     fn execute(input: QuoteInput, space: &Partitioning) {
-        let input = QuoteTiles::of(input);
+        let mut input = QuoteTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let economy = EconomyView::new(&input.state, &input.actors, &input.config);
                 let config = economy.ledger.config;
-                let index = members.item;
-                let firm = config.first_firm + index;
                 match comptime!(input.stage) {
-                    QuoteStage::Reset => {
-                        if index == 0 {
-                            config.clear_construction_quote();
-                        }
-                    }
                     QuoteStage::Post => {
+                        let firm = config.first_firm + members.item;
+                        let mut quote = max_word();
                         if firm < config.actors
                             && economy.actors.kind(firm).produces(Good::Construction)
                             && economy.ledger.number(Field::EnterpriseModel, firm)
@@ -72,8 +70,30 @@ impl GpuPass<QuoteInput> for PostQuote {
                                 .code::<EnterpriseState>(firm)
                                 .is(EnterpriseState::Operating)
                         {
-                            config
-                                .post_construction_quote(economy.ledger.number(Field::Price, firm));
+                            quote = economy.ledger.number(Field::Price, firm);
+                        }
+                        let lowest =
+                            parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum), &members);
+                        if members.unit == 0 {
+                            input.cells.set(members.group, lowest);
+                        }
+                    }
+                    QuoteStage::Fold => {
+                        let groups =
+                            ceildiv(max(config.actors - config.first_firm, 1), members.width);
+                        let mut lowest = max_word();
+                        let mut cell = members.unit;
+                        while cell < groups {
+                            lowest = min(lowest, input.cells.get(cell));
+                            cell += members.width;
+                        }
+                        let lowest = parallel::reduce::<u32>(
+                            lowest,
+                            comptime!(Reduction::Minimum),
+                            &members,
+                        );
+                        if members.unit == 0 {
+                            config.set_construction_quote(lowest);
                         }
                     }
                 }
@@ -90,14 +110,16 @@ pub(in crate::simulation) fn refresh(
         config,
     }: DeviceEconomy<'_>,
 ) {
-    for stage in [QuoteStage::Reset, QuoteStage::Post] {
+    let firms = (config.actors - config.first_firm).max(1) as usize;
+    let cells = device.empty(firms.div_ceil(device.workgroup as usize));
+    for stage in [QuoteStage::Post, QuoteStage::Fold] {
         ConstructionQuotes::launch_tiled(
             device,
             Tiling::whole(
                 ITEMS,
                 match stage {
-                    QuoteStage::Reset => 1,
-                    QuoteStage::Post => (config.actors - config.first_firm).max(1) as usize,
+                    QuoteStage::Post => firms,
+                    QuoteStage::Fold => device.workgroup as usize,
                 },
                 device.workgroup,
             ),
@@ -105,6 +127,7 @@ pub(in crate::simulation) fn refresh(
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),
                 config: config.launch(),
+                cells: cells.buffer_arg(),
                 stage,
             },
         );

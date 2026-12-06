@@ -1,6 +1,8 @@
 use crate::simulation::system::Members;
 pub(super) mod bits;
+pub(super) mod group;
 pub(super) mod reduction;
+pub(super) mod scatter;
 pub(super) mod search;
 pub(super) mod sort;
 mod systems;
@@ -52,7 +54,47 @@ impl ScanHierarchy {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ScanRoute {
+    Levels,
+    Flat,
+}
+
+impl ScanRoute {
+    fn new(count: usize, span: u32) -> Self {
+        match (count > span as usize, count <= FLAT_SCAN_LIMIT) {
+            (true, true) => Self::Flat,
+            _ => Self::Levels,
+        }
+    }
+}
+
+const FLAT_SCAN_LIMIT: usize = 1 << 16;
+
 pub(super) fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
+    match ScanRoute::new(count, device.workgroup) {
+        ScanRoute::Flat => flat_scan(device, buffer, offset, count),
+        ScanRoute::Levels => level_scan(device, buffer, offset, count),
+    }
+}
+
+fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
+    use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
+    use crate::simulation::system::{AsBufferArg, ITEMS};
+    FlatScan::launch_tiled(
+        device,
+        Tiling::whole(ITEMS, MAX_WORKGROUP_SIZE as usize, MAX_WORKGROUP_SIZE),
+        |_| FlatScanInputLaunch {
+            buffer: buffer.buffer_arg(),
+            offset: offset as u32,
+            count: count as u32,
+            span: device.workgroup,
+            mode: ScanMode::new(device),
+        },
+    );
+}
+
+fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup, 1);
     let words = buffer.meta.num_elements();
@@ -251,6 +293,32 @@ mod tests {
     }
 
     #[test]
+    fn flat_prefix_sums_match_every_hierarchy_level_on_gpu() -> Result<()> {
+        for workgroup in [32, 64, 256] {
+            let device = crate::simulation::tests::device(workgroup)?;
+            for count in [2usize, 33, 65, 257, 4097, 65_536] {
+                let offset = 5;
+                let words = (0..offset + 2 * count + 64)
+                    .map(|index| match index % 3 {
+                        0 => u32::MAX - index as u32,
+                        _ => (index * 2_654_435_761usize % 1_000_003) as u32,
+                    })
+                    .collect::<Vec<_>>();
+                let levels = device.tensor(&words);
+                let flat = device.tensor(&words);
+                level_scan(&device, &levels, offset, count);
+                flat_scan(&device, &flat, offset, count);
+                assert_eq!(
+                    device.read(&flat)?,
+                    device.read(&levels)?,
+                    "workgroup {workgroup}, count {count}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hierarchical_prefix_sums_preserve_partial_blocks_on_gpu() -> Result<()> {
         for workgroup in [32, 256] {
             let device = crate::simulation::tests::device(workgroup)?;
@@ -429,6 +497,35 @@ fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
         (false, 1..) => planes.width(),
         _ => PlaneWidth::Varying,
     }
+}
+
+#[cube]
+pub(super) fn scan_blocks(
+    words: &mut crate::simulation::storage::tiles::Words,
+    start: u32,
+    blocks: u32,
+    origin: u32,
+    members: &Members,
+) -> u32 {
+    let span = ceildiv(blocks, members.width);
+    let first = min(members.unit * span, blocks);
+    let last = min(first + span, blocks);
+    let mut sum = 0u32;
+    let mut block = first;
+    while block < last {
+        sum += words.get(start + block);
+        block += 1;
+    }
+    let prefix = prefix_sum::<u32>(sum, members);
+    let mut base = origin + prefix.inclusive - sum;
+    block = first;
+    while block < last {
+        let count = words.get(start + block);
+        words.set(start + block, base);
+        base += count;
+        block += 1;
+    }
+    origin + prefix.total
 }
 
 #[cube]

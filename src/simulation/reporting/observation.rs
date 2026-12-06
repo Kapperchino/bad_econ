@@ -91,6 +91,21 @@ impl Simulation {
                         control: self.economy.control.buffer_arg(),
                     },
                 );
+                economy::accounting::observation::HistogramReference::launch_tiled(
+                    economy.device,
+                    Tiling::whole(
+                        ITEMS,
+                        economy::accounting::observation::HISTOGRAM_BINS,
+                        economy.device.workgroup,
+                    ),
+                    |_| economy::accounting::observation::SummaryReferenceInputLaunch {
+                        state: economy.state.buffer_arg(),
+                        actors: economy.actors.buffer_arg(),
+                        config: economy.config.launch(),
+                        bundles: self.market.work.events.buffer_arg(),
+                        control: self.economy.control.buffer_arg(),
+                    },
+                );
                 let groups = self
                     .device
                     .tensor(&vec![groups as u32; SummaryLayout::METRICS]);
@@ -138,7 +153,7 @@ impl Simulation {
         };
         let totals = SummaryLayout::new(&totals)?;
         let control = ObservationControlLayout::new(&control)?;
-        FaultFlags::new(control.scheduler.faults)?.into_result()?;
+        FaultFlags::gather(&control.scheduler.faults)?.into_result()?;
         let financial = self
             .runtimes
             .finance

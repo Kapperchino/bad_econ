@@ -23,10 +23,7 @@ pub(super) enum Counter {
     Discoveries,
     Retries,
     RetryRequests,
-    RetryBrokers,
     InitialOrders,
-    InitialRequests,
-    InitialBrokers,
     SellerRetries,
     SellerSource,
 }
@@ -81,6 +78,15 @@ pub(super) enum SellerConstraint {
 }
 
 pub(super) const SELLER_DECIDED: u32 = 1;
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BrokerSettlement {
+    Pending = 0,
+    New = 1,
+    Repeat = 2,
+}
+}
 
 impl SellerConstraint {
     pub(super) const fn mask(self) -> usize {
@@ -137,8 +143,10 @@ pub(super) enum Column {
     EarlyRelease,
     FreshRelease,
     HeldRelease,
-    RequestNext,
-    Ordinal,
+    Settlement,
+    SettledValueLow,
+    SettledValueHigh,
+    RetainedHeld,
     RequestQuantity,
 }
 
@@ -156,6 +164,7 @@ pub(super) enum WideColumn {
     Fallback,
     Shortfall,
     LiveStock,
+    SettledValue,
 }
 
 impl WideColumn {
@@ -169,6 +178,7 @@ impl WideColumn {
             Self::Fallback => Column::FallbackLow,
             Self::Shortfall => Column::ShortfallLow,
             Self::LiveStock => Column::LiveStockLow,
+            Self::SettledValue => Column::SettledValueLow,
         }
     }
 
@@ -182,6 +192,7 @@ impl WideColumn {
             Self::Fallback => Column::FallbackHigh,
             Self::Shortfall => Column::ShortfallHigh,
             Self::LiveStock => Column::LiveStockHigh,
+            Self::SettledValue => Column::SettledValueHigh,
         }
     }
 }
@@ -191,30 +202,37 @@ pub(super) enum BrokerField {
     Capacity,
     QuotedUnits,
     RequestCount,
-    RequestHead,
     Reserved,
     SettledUnits,
     Customers,
-    CreditLow,
-    CreditHigh,
     InitialRequests,
     SettledBefore,
     PriorOrders,
     ReservedOrders,
     LaborMinutes,
     Output,
-    RetryStart,
     Listings,
     RebuiltPasses,
     LocalDirty,
     FirstDirty,
     SecondDirty,
     EligibleListings,
+    RequestedUnitsLow,
+    RequestedUnitsHigh,
+    RequestedFeesLow,
+    RequestedFeesHigh,
+    RequestedOverflow,
+    Active,
 }
 
 impl BrokerField {
-    pub(super) const COUNT: usize = BrokerField::EligibleListings as usize + 1;
+    pub(super) const COUNT: usize = BrokerField::Active as usize + 1;
 }
+
+const _: () = assert!(
+    BrokerField::RequestedUnitsHigh as usize == BrokerField::RequestedUnitsLow as usize + 1
+        && BrokerField::RequestedFeesHigh as usize == BrokerField::RequestedFeesLow as usize + 1
+);
 
 word_layout!(pub(super) struct FirmRow {
     columns: [u32; Column::COUNT] => COLUMNS,
@@ -296,10 +314,30 @@ pub(in crate::simulation) fn firm_word(slot: usize, field: usize) -> usize {
     slot / FIRM_LANES * (FirmRow::WORDS * FIRM_LANES) + field * FIRM_LANES + slot % FIRM_LANES
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum BrokerList {
+    Requests,
+    Published,
+    Discoveries,
+    SellerRetries,
+}
+
+impl BrokerList {
+    const COUNT: usize = BrokerList::SellerRetries as usize + 1;
+}
+
+const LIST_SLACK: usize = crate::simulation::gpu::device::MAX_WORKGROUP_SIZE as usize;
+
+word_layout!(pub(super) struct ListHeader {
+    capacity: u32 => CAPACITY,
+    blocks: u32 => BLOCKS,
+});
+
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation) struct PriceTable {
     radius: u32,
     blocks: u32,
+    households: u32,
 }
 
 #[cube]
@@ -308,6 +346,7 @@ impl PriceTable {
         PriceTable {
             radius: config.search_radius,
             blocks: ceildiv(config.actors - config.first_firm, FIRM_BLOCK),
+            households: config.first_firm,
         }
     }
 
@@ -343,20 +382,42 @@ impl PriceTable {
             + self.blocks as usize * comptime!(FIRM_BLOCK as usize * FirmRow::WORDS)
     }
 
+    pub fn rows(&self) -> usize {
+        self.households as usize + (self.blocks * FIRM_BLOCK) as usize
+    }
+
     pub fn request_mask(&self) -> usize {
-        self.queue() + (self.blocks * FIRM_BLOCK) as usize
+        self.queue() + self.rows()
     }
 
     pub fn household_risk(&self, seller: u32) -> usize {
         self.request_mask() + (self.blocks * comptime!(FIRM_BLOCK / u32::BITS) + seller) as usize
     }
+
+    pub fn list_span(&self) -> usize {
+        self.rows() + comptime!(LIST_SLACK)
+    }
+
+    pub(super) fn list(&self, #[comptime] list: BrokerList) -> usize {
+        self.household_risk(self.households)
+            + comptime!(list as usize) * (comptime!(ListHeader::WORDS) + 2 * self.list_span())
+    }
+
+    pub(super) fn list_counts(&self, #[comptime] list: BrokerList) -> usize {
+        self.list(list) + comptime!(ListHeader::WORDS)
+    }
+
+    pub(super) fn list_entries(&self, #[comptime] list: BrokerList) -> usize {
+        self.list_counts(list) + self.list_span()
+    }
 }
 
 impl PriceTable {
-    pub(in crate::simulation) fn sized(radius: u32, firms: usize) -> Self {
+    pub(in crate::simulation) fn sized(radius: u32, firms: usize, households: usize) -> Self {
         Self {
             radius,
             blocks: firms.div_ceil(FIRM_BLOCK as usize) as u32,
+            households: households as u32,
         }
     }
 
@@ -364,12 +425,15 @@ impl PriceTable {
         Self::sized(
             config.search_radius,
             (config.actors - config.first_firm) as usize,
+            config.first_firm as usize,
         )
     }
 
     pub(in crate::simulation) fn exchange_words(firms: usize, households: usize) -> usize {
-        let table = Self::sized(0, firms);
-        table.household_risk(households as u32) - table.base()
+        let table = Self::sized(0, firms, households);
+        table.household_risk(households as u32)
+            + BrokerList::COUNT * (ListHeader::WORDS + 2 * table.list_span())
+            - table.base()
     }
 
     pub(in crate::simulation) fn first_row(self) -> usize {
@@ -407,16 +471,12 @@ impl BrokerTable {
         self.map + comptime!(REGIONS + 1)
     }
 
-    pub fn active(&self) -> usize {
+    pub fn ranks(&self) -> usize {
         self.directory() + self.brokers as usize
     }
 
-    pub fn ranks(&self) -> usize {
-        self.active() + self.words as usize
-    }
-
     pub fn region_offsets(&self) -> usize {
-        self.active() + 2 * self.words as usize
+        self.ranks() + self.words as usize
     }
 
     pub fn members(&self) -> usize {

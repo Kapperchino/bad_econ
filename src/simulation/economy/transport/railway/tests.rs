@@ -550,14 +550,14 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
 struct QuoteCheckInput {
     actors: Box<[u32]>,
     config: EconomySettings,
-    mismatches: Box<[Atomic<u32>]>,
+    mismatches: Box<[u32]>,
 }
 
 #[derive(CubeType)]
 struct QuoteCheckTiles {
     actors: ActorTable,
     config: EconomyConfig,
-    mismatches: Box<[Atomic<u32>]>,
+    mismatches: Words,
 }
 
 #[cube]
@@ -566,7 +566,7 @@ impl QuoteCheckTiles {
         QuoteCheckTiles {
             actors: ActorTable::buffer(&input.actors),
             config: EconomyConfig::of(input.config),
-            mismatches: input.mismatches,
+            mismatches: Words::buffer(&input.mismatches),
         }
     }
 }
@@ -578,7 +578,7 @@ impl Kernel for QuoteCheck {
     type Input = QuoteCheckInput;
 
     fn execute(input: QuoteCheckInput, space: &Partitioning) {
-        let input = QuoteCheckTiles::of(input);
+        let mut input = QuoteCheckTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -609,7 +609,7 @@ impl Kernel for QuoteCheck {
                             && input.config.railway.access.get(buyer * 2) == node
                             && input.config.railway.access.get(buyer * 2 + 1) == access;
                         if !equal {
-                            input.mismatches[0usize].fetch_add(1);
+                            input.mismatches.set(0, 1);
                         }
                     }
                 }

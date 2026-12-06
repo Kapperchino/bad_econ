@@ -123,7 +123,7 @@ struct MoveInput {
     actors: TileTensor<'static>,
     requests: TileTensor<'static>,
     accounts: TileTensor<'static>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     relocation: Relocation,
     count: u32,
 }
@@ -145,7 +145,7 @@ impl Kernel for MovePosting {
         );
         let requests = Words::of(&input.requests.tile(space), WORD);
         let accounts = input.accounts.tile(space);
-        let control: &[Atomic<u32>] = &input.control;
+        let control: &[u32] = &input.control;
         for group in space {
             for unit in &group {
                 if (unit.origin(ITEM) as u32) < input.count {

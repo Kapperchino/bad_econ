@@ -3,6 +3,7 @@ use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high,
 use crate::simulation::parallel::search::{
     Midpoint, SortedProbe, SortedProbeExpand, partition_point,
 };
+use crate::simulation::storage::scratch::block_slot;
 
 #[cube]
 fn buyer_at(input: &SearchTiles, priority: u32) -> u32 {
@@ -14,10 +15,17 @@ fn buyer_at(input: &SearchTiles, priority: u32) -> u32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum TileRanges {
+    Deferred,
+    InTile,
+}
+
 #[cube]
-pub(super) fn sort(input: &mut SearchTiles, members: &Members) {
+pub(super) fn sort(input: &mut SearchTiles, #[comptime] ranges: TileRanges, members: &Members) {
     let count = input.config.actors;
-    let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+    let orders = input.control[CONSTRUCTED_EVENTS_WORD];
+    let origin = input.control[orders::RANGE_SLOTS_WORD];
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let base = members.group * width;
     let items = min(max(orders, base) - base, width);
@@ -64,19 +72,74 @@ pub(super) fn sort(input: &mut SearchTiles, members: &Members) {
             let mut sorted = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
             sorted.set(ScratchRegion::AlternatePeers, i, seller);
             sorted.set(ScratchRegion::AlternateBuyers, i, buyer);
-            let first = i == 0 || pair_high(keys[sorting::preceding(i)]) != seller;
-            if first {
-                let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
-                let mut groups = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
-                groups.set(ScratchRegion::RangeStarts, group, i);
-                groups.set(
-                    ScratchRegion::RangeLengths,
-                    group,
-                    sorting::seller_range_length(&keys, i, orders, seller),
-                );
-            }
         }
         i += members.width;
+    }
+    match comptime!(ranges) {
+        TileRanges::InTile => {
+            if orders <= width {
+                tile_ranges(input, &keys, items, origin, members);
+            }
+        }
+        TileRanges::Deferred => {}
+    }
+}
+
+#[cube]
+fn range_head(keys: &Shared<[u64]>, i: u32) -> bool {
+    i == 0 || pair_high(keys[sorting::preceding(i)]) != pair_high(keys[i as usize])
+}
+
+#[cube]
+fn tile_ranges(
+    input: &mut SearchTiles,
+    keys: &Shared<[u64]>,
+    items: u32,
+    origin: u32,
+    members: &Members,
+) {
+    let count = input.parameters.count;
+    let chunk = ceildiv(items, members.width);
+    let first = min(members.unit * chunk, items);
+    let last = min(first + chunk, items);
+    let mut heads = 0u32;
+    for i in first..last {
+        heads += u32::cast_from(range_head(keys, i));
+    }
+    let plane_width = min(PLANE_DIM, members.width);
+    let plane = members.unit / plane_width;
+    let planes = ceildiv(members.width, plane_width);
+    let rank = plane_exclusive_sum(heads);
+    let plane_total = plane_sum(heads);
+    if members.unit % plane_width == 0 {
+        input
+            .scratch
+            .set(block_slot(0u32, count, plane), plane_total);
+    }
+    sync_storage();
+    sync_cube();
+    let mut slot = origin + rank;
+    for earlier in 0..plane {
+        slot += input.scratch.get(block_slot(0u32, count, earlier));
+    }
+    let mut total = origin;
+    for earlier in 0..planes {
+        total += input.scratch.get(block_slot(0u32, count, earlier));
+    }
+    for i in first..last {
+        if range_head(keys, i) {
+            input
+                .scratch
+                .set(scratch_slot(ScratchRegion::RangeStarts, count, slot), i);
+            input.scratch.set(
+                scratch_slot(ScratchRegion::RangeLengths, count, slot),
+                sorting::seller_range_length(keys, i, items, pair_high(keys[i as usize])),
+            );
+            slot += 1;
+        }
+    }
+    if members.unit == 0 && members.group == 0 {
+        input.control[orders::RANGE_SLOTS_WORD] = total;
     }
 }
 
@@ -113,7 +176,7 @@ fn lower_bound<'a>(scratch: &'a Words, count: u32, start: u32, end: u32, key: u6
 pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
     let i = members.item;
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
-    let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+    let orders = input.control[CONSTRUCTED_EVENTS_WORD];
     if i < orders && orders > width {
         let count = input.config.actors;
         let tiles = Columns::<ScratchRegion>::new(&input.scratch, count);
@@ -122,7 +185,6 @@ pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
         let key = pack_pair(seller, priority);
         let start = i / width * width;
         let mut rank = i - start;
-        let mut first = i == start || tiles.get(ScratchRegion::Peers, max(i, 1) - 1) != seller;
         let mut base = 0u32;
         while base < orders {
             if base != start {
@@ -134,11 +196,6 @@ pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
                     key,
                 );
                 rank += pos - base;
-                first = first
-                    && (pos == base
-                        || Columns::<ScratchRegion>::new(&input.scratch, count)
-                            .get(ScratchRegion::Peers, max(pos, 1) - 1)
-                            != seller);
             }
             base += width;
         }
@@ -153,23 +210,5 @@ pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
             rank,
             buyer,
         );
-        if first {
-            let mut past = 0u32;
-            let mut base = 0u32;
-            while base < orders {
-                past += lower_bound(
-                    &input.scratch,
-                    input.config.actors,
-                    base,
-                    min(base + width, orders),
-                    u64::cast_from(seller + 1) << 32,
-                ) - base;
-                base += width;
-            }
-            let group = input.control[orders::RANGE_SLOTS_WORD].fetch_add(1);
-            let mut groups = ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count);
-            groups.set(ScratchRegion::RangeStarts, group, rank);
-            groups.set(ScratchRegion::RangeLengths, group, past - rank);
-        }
     }
 }

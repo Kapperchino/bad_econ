@@ -103,20 +103,9 @@ impl Claim {
 }
 
 #[cube]
-pub(super) fn add_demand(words: &[Atomic<u32>], index: usize, overflow: usize, amount: Ticks) {
-    if AtomicBalance::at(words, index).overflowing_add(amount) {
-        words[overflow].fetch_or(1);
-    }
-}
-
-#[cube]
-pub(super) fn demand(words: &[Atomic<u32>], index: usize, overflow: usize) -> Ticks {
-    let amount = AtomicBalance::at(words, index).load();
-    select(
-        words[overflow].load() == 0,
-        amount,
-        ticks(u32::MAX, u32::MAX),
-    )
+pub(super) fn demand(words: &[u32], index: usize, overflow: usize) -> Ticks {
+    let amount = WordBalance::at(words, index).load();
+    select(words[overflow] == 0, amount, ticks(u32::MAX, u32::MAX))
 }
 
 #[cube]
@@ -214,11 +203,11 @@ fn first_claim_at<'a>(claims: &'a Words, source: ClaimTable, resource: u32, coun
 
 #[derive(CubeType, CubeLaunch)]
 struct SortInput {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
     claims: Box<[u32]>,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
     capacity: u32,
     source: u32,
     width: u32,
@@ -226,11 +215,11 @@ struct SortInput {
 
 #[derive(CubeType)]
 struct SortTiles {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
     claims: Words,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
     capacity: u32,
     source: u32,
     width: u32,
@@ -368,11 +357,11 @@ fn merge_passes(
 
 #[derive(CubeType, CubeLaunch)]
 struct BlockInput {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
     claims: Box<[u32]>,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
     capacity: u32,
     #[cube(comptime)]
     tile: usize,
@@ -380,11 +369,11 @@ struct BlockInput {
 
 #[derive(CubeType)]
 struct BlockTiles {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
     claims: Words,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
     capacity: u32,
     #[cube(comptime)]
     tile: usize,
@@ -415,7 +404,7 @@ impl Kernel for ClaimBlocks {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let count = input.progress[CLAIM_COUNT].load();
+                let count = input.progress[CLAIM_COUNT];
                 let start = members.group * comptime!(input.tile as u32);
                 if start < count
                     && execution_enabled(
@@ -475,7 +464,7 @@ impl Kernel for ClaimSort {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let invocation = members.item;
-                let count = input.progress[CLAIM_COUNT].load();
+                let count = input.progress[CLAIM_COUNT];
                 if invocation < count
                     && execution_enabled(
                         &input.progress,
@@ -507,16 +496,20 @@ enum PrefixState { Available = 0, Exceeded = 1 }
 impl FreightSettlementTiles {
     pub(super) fn contested(&self, resource: u32) -> bool {
         let base = resource as usize * RESOURCE_WORDS;
-        self.resources[base + ResourceWords::REQUEST_OVERFLOW].load() != 0
+        self.resources[base + ResourceWords::REQUEST_OVERFLOW] != 0
             || lt(
                 self.budget(resource),
-                AtomicBalance::at(&self.resources, base + ResourceWords::REQUESTED).load(),
+                WordBalance::at(&self.resources, base + ResourceWords::REQUESTED).load(),
             )
     }
 
-    fn emit_claim(&mut self, claim: Claim) {
-        if !equal(claim.amount, zero()) && self.contested(claim.resource) {
-            let index = self.progress[CLAIM_CURSOR].fetch_add(1);
+    fn emits(&self, claim: &Claim) -> bool {
+        !equal(claim.amount, zero()) && self.contested(claim.resource)
+    }
+
+    fn emit_claim(&mut self, claim: Claim, index: u32) -> u32 {
+        let emitted = self.emits(&claim);
+        if emitted {
             claim.store(&mut self.claims, index);
             let capacity = self.claim_offsets
                 / (FREIGHT_CLAIM_WORDS as u32
@@ -524,25 +517,45 @@ impl FreightSettlementTiles {
             self.claims
                 .set(ClaimTable::emitted(capacity).word(index), index);
         }
+        index + u32::cast_from(emitted)
     }
 
-    pub(super) fn emit_claims(&mut self, booking: &ReadyBooking) {
+    fn seller_claim(&self, booking: &ReadyBooking) -> Claim {
         let cost = times(booking.quantity, booking.path.fee).record(&self.control);
-        self.emit_claim(Claim {
+        Claim {
             resource: booking.seller,
             priority: booking.priority,
             buyer: booking.buyer,
             amount: positive(cost, booking.deposit),
-        });
+        }
+    }
+
+    fn region_claim(&self, booking: &ReadyBooking, record: u32) -> Claim {
+        Claim {
+            resource: self.config.actors + record,
+            priority: booking.priority,
+            buyer: booking.buyer,
+            amount: booking.quantity,
+        }
+    }
+
+    pub(super) fn claim_emissions(&self, booking: &ReadyBooking) -> u32 {
+        let mut emitted = u32::cast_from(self.emits(&self.seller_claim(booking)));
         let mut cursor = RegionCursor::new(&booking.path);
         let mut record = cursor.next(&self.config);
         while record < self.config.railway.region_count {
-            self.emit_claim(Claim {
-                resource: self.config.actors + record,
-                priority: booking.priority,
-                buyer: booking.buyer,
-                amount: booking.quantity,
-            });
+            emitted += u32::cast_from(self.emits(&self.region_claim(booking, record)));
+            record = cursor.next(&self.config);
+        }
+        emitted
+    }
+
+    pub(super) fn emit_claims(&mut self, booking: &ReadyBooking, start: u32) {
+        let mut index = self.emit_claim(self.seller_claim(booking), start);
+        let mut cursor = RegionCursor::new(&booking.path);
+        let mut record = cursor.next(&self.config);
+        while record < self.config.railway.region_count {
+            index = self.emit_claim(self.region_claim(booking, record), index);
             record = cursor.next(&self.config);
         }
     }
@@ -552,7 +565,7 @@ impl FreightSettlementTiles {
             &self.claims,
             ClaimTable::at(self.claim_source),
             resource,
-            self.progress[CLAIM_COUNT].load(),
+            self.progress[CLAIM_COUNT],
         )
     }
 
@@ -584,8 +597,8 @@ impl FreightSettlementTiles {
                 if state == code_word::<PrefixState>(PrefixState::Available) {
                     remaining = minus(remaining, claim.amount);
                 } else {
-                    self.accounts[claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED]
-                        .fetch_or(1);
+                    let denied = claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED;
+                    self.accounts[denied] = self.accounts[denied] | 1;
                 }
             }
         }

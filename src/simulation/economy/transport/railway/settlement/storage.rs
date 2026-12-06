@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS;
+use crate::domain::railway::{FREIGHT_CLAIM_SORT_WORDS, freight_share_chunks, freight_share_words};
+use crate::simulation::gpu::tensor::word_slice;
 
 const CLAIM_RECORD_WORDS: usize = FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS;
 
@@ -27,15 +28,42 @@ impl ClaimStorage {
         }
     }
 
-    pub fn stages(self) -> &'static [Stage] {
-        match self {
-            Self::Unallocated => &[Stage::AdmitClaims],
-            Self::Allocated => &[
+    pub fn stages(self, fusion: DispatchFusion) -> &'static [Stage] {
+        match (self, fusion) {
+            (Self::Unallocated, _) => &[Stage::AdmitClaims],
+            (Self::Allocated, DispatchFusion::Deferred) => &[
                 Stage::AdmitClaims,
                 Stage::EmitClaims,
                 Stage::SortClaims,
                 Stage::Resolve,
             ],
+            (Self::Allocated, DispatchFusion::Fused) => {
+                &[Stage::EmitClaims, Stage::SortClaims, Stage::Resolve]
+            }
+        }
+    }
+
+    pub fn booking_stages(fusion: DispatchFusion) -> &'static [Stage] {
+        match fusion {
+            DispatchFusion::Deferred => &[
+                Stage::Initialize,
+                Stage::Queue,
+                Stage::Propose,
+                Stage::CountClaims,
+            ],
+            DispatchFusion::Fused => &[Stage::Initialize, Stage::Propose, Stage::CountClaims],
+        }
+    }
+
+    pub fn retry_stages(fusion: DispatchFusion) -> &'static [Stage] {
+        match fusion {
+            DispatchFusion::Deferred => &[
+                Stage::Queue,
+                Stage::Reset,
+                Stage::Propose,
+                Stage::CountClaims,
+            ],
+            DispatchFusion::Fused => &[Stage::Reset, Stage::Propose, Stage::CountClaims],
         }
     }
 }
@@ -50,11 +78,29 @@ pub struct Buffers {
     pub(super) claim_capacity: usize,
     pub(super) progress: CubeTensor,
     pub(super) dispatches: CubeTensor,
+    pub(super) ledger: CubeTensor,
+    pub(super) share_chunks: usize,
 }
 
 impl Buffers {
     fn claim_words(capacity: usize, resources: usize) -> usize {
         capacity * CLAIM_RECORD_WORDS + resources + 1
+    }
+
+    fn queue_words(actors: usize, keys: usize) -> usize {
+        actors * FREIGHT_QUEUE_WORDS + freight_share_words(keys)
+    }
+
+    pub(super) fn admission_terms(&self, device: &Device) -> AdmissionTermsLaunch {
+        AdmissionTermsLaunch {
+            capacity: self.claim_capacity as u32,
+            tile: self.sorting.tile() as u32,
+            workgroup: device.workgroup,
+        }
+    }
+
+    pub(super) fn share_start(&self) -> usize {
+        self.accounts.meta.num_elements() / ACCOUNT_WORDS * FREIGHT_QUEUE_WORDS
     }
 
     #[cfg(test)]
@@ -70,24 +116,30 @@ impl Buffers {
         ]
     }
 
-    pub fn new(device: &Device, actors: usize, regions: usize) -> Self {
+    pub fn new(device: &Device, actors: usize, regions: usize, companies: usize) -> Self {
         let actors = match actors {
             0 => 0,
             _ => crate::simulation::registry::entries::state_capacity(actors),
         };
         let claim_capacity = 0;
+        let ledger = device.tensor(
+            &[0; FREIGHT_PROGRESS_WORDS
+                + FREIGHT_DISPATCH_WORDS
+                + FREIGHT_FUSED_WORDS
+                + FREIGHT_TALLY_WORDS],
+        );
         Self {
             sorting: claims::SortMethod::Block2048.for_device(device),
             resources: device.empty((actors + regions) * RESOURCE_WORDS),
             accounts: device.empty(actors * ACCOUNT_WORDS),
             bookings: device.empty(actors * FREIGHT_BOOKING_WORDS),
-            queue: device.empty(actors * FREIGHT_QUEUE_WORDS),
+            queue: device.empty(Self::queue_words(actors, regions + companies)),
             claims: device.empty(Self::claim_words(claim_capacity, actors + regions)),
             claim_capacity,
-            progress: device.tensor(&[0; FREIGHT_PROGRESS_WORDS]),
-            dispatches: device
-                .client
-                .memory_dedicated_allocation(FREIGHT_DISPATCH_WORDS, |words| device.empty(words)),
+            progress: word_slice(&ledger, 0, FREIGHT_PROGRESS_WORDS),
+            dispatches: word_slice(&ledger, FREIGHT_PROGRESS_WORDS, FREIGHT_DISPATCH_WORDS),
+            ledger,
+            share_chunks: freight_share_chunks(regions + companies),
         }
     }
 
@@ -100,7 +152,13 @@ impl Buffers {
         }
     }
 
-    pub fn updated(&self, device: &Device, actors: usize, regions: usize) -> Self {
+    pub fn updated(
+        &self,
+        device: &Device,
+        actors: usize,
+        regions: usize,
+        companies: usize,
+    ) -> Self {
         match self.capacity(actors, regions) {
             BufferCapacity::Sufficient { actors: capacity } => {
                 let required_claim_words = Self::claim_words(self.claim_capacity, actors + regions);
@@ -112,15 +170,23 @@ impl Buffers {
                     resources: self.resources.clone(),
                     accounts: self.accounts.clone(),
                     bookings: self.bookings.clone(),
-                    queue: self.queue.clone(),
+                    queue: retained(
+                        &self.queue,
+                        Self::queue_words(capacity, regions + companies),
+                    )
+                    .unwrap_or_else(|| {
+                        device.empty(Self::queue_words(capacity, regions + companies))
+                    }),
                     claims,
                     claim_capacity: self.claim_capacity,
                     progress: self.progress.clone(),
                     dispatches: self.dispatches.clone(),
+                    ledger: self.ledger.clone(),
+                    share_chunks: freight_share_chunks(regions + companies),
                 }
             }
             BufferCapacity::Exceeded => {
-                let mut updated = Self::new(device, actors, regions);
+                let mut updated = Self::new(device, actors, regions, companies);
                 updated.sorting = self.sorting;
                 if self.claim_capacity > updated.claim_capacity {
                     updated.claim_capacity = self.claim_capacity;
@@ -146,8 +212,8 @@ impl ClaimCount {
         Self(u64::from(words[0]) | (u64::from(words[1]) << 32))
     }
 
-    fn replayable(self, faults: u32) -> Option<u64> {
-        (self.0 > 0 && faults == 0).then_some(self.0)
+    fn replayable(self, faults: FaultFlags) -> Option<u64> {
+        (self.0 > 0 && faults.is_empty()).then_some(self.0)
     }
 }
 
@@ -265,10 +331,14 @@ pub fn reserve_market_claims(
 ) -> anyhow::Result<()> {
     let [claims, faults] = device.read_ranges([
         (&config.railway.freight.progress, CLAIM_COUNT, 2),
-        (control, crate::simulation::storage::flags::FAULT_WORD, 1),
+        (
+            control,
+            crate::simulation::storage::flags::FAULT_WORD,
+            crate::simulation::storage::flags::FAULT_KINDS,
+        ),
     ])?;
     ClaimCount::new(&claims)
-        .replayable(faults[0])
+        .replayable(FaultFlags::gather(&faults)?)
         .map_or(Ok(()), |count| {
             reserve_claims_for_replay(device, config, count)
         })
@@ -292,12 +362,16 @@ impl WaveBookings {
                 Wave::Initial.progress(),
                 2,
             ),
-            (control, crate::simulation::storage::flags::FAULT_WORD, 1),
+            (
+                control,
+                crate::simulation::storage::flags::FAULT_WORD,
+                crate::simulation::storage::flags::FAULT_KINDS,
+            ),
         ])?;
         Ok(Self {
             initial: bookings[0],
             retry: bookings[1],
-            faults: FaultFlags::new(faults[0])?,
+            faults: FaultFlags::gather(&faults)?,
         })
     }
 }
@@ -309,11 +383,15 @@ pub fn prepare_market_claims(
 ) -> anyhow::Result<ClaimPreparation> {
     let [claims, faults, searches] = device.read_ranges([
         (&config.railway.freight.progress, CLAIM_COUNT, 2),
-        (control, crate::simulation::storage::flags::FAULT_WORD, 1),
+        (
+            control,
+            crate::simulation::storage::flags::FAULT_WORD,
+            crate::simulation::storage::flags::FAULT_KINDS,
+        ),
         (control, orders::SEARCHES_WORD, 1),
     ])?;
     let ClaimCount(count) = ClaimCount::new(&claims);
-    FaultFlags::new(faults[0])?.into_result()?;
+    FaultFlags::gather(&faults)?.into_result()?;
     Ok(ClaimPreparation {
         claims: claim_work(device, config, count)?,
         searches: searches[0],

@@ -4,6 +4,7 @@ use super::tiles::Words;
 use super::words::{Ticks, equal, lt};
 use crate::domain::{Good, Market};
 use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
@@ -11,11 +12,16 @@ use enumflags2::BitFlags;
 use std::mem::offset_of;
 
 pub const CONTROL_WORDS: usize = size_of::<ControlLayout>() / size_of::<u32>();
+pub const FAULT_KINDS: usize = FaultFlags::all().bits().count_ones() as usize;
+pub type FaultWords = [u32; FAULT_KINDS];
+const _: () = assert!(FaultFlags::all().bits() == (1u32 << FAULT_KINDS) - 1);
 pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::<u32>();
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
 pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const DEPENDENCY_FLAGS_WORD: usize = PHASE_DATA_WORD;
+pub const DEPENDENCY_FLAGS_WORD: usize = offset_of!(ControlLayout, dependencies) / size_of::<u32>();
+pub const DEPENDENCY_KINDS: usize = 2;
+pub type DependencyWords = [u32; DEPENDENCY_KINDS];
 pub const CONSTRUCTED_EVENTS_WORD: usize = PHASE_DATA_WORD;
 
 word_layout!(
@@ -26,6 +32,7 @@ word_layout!(
         searches: u32 => SEARCHES,
         preparation_actors: u32 => PREPARATION_ACTORS,
         wide_orders: u32 => WIDE_ORDERS,
+        empty_orders: u32 => EMPTY_ORDERS,
         claim_capacity: TickLayout => CLAIM_CAPACITY,
         minimum_quote: u32 => MINIMUM_QUOTE,
         grain_firms: u32 => GRAIN_FIRMS,
@@ -40,6 +47,7 @@ pub(in crate::simulation) const PREPARATION_ACTORS_WORD: usize =
     MarketControlLayout::PREPARATION_ACTORS;
 pub(in crate::simulation) const WIDE_ORDERS_WORD: usize = MarketControlLayout::WIDE_ORDERS;
 pub(in crate::simulation) const INPUT_RAIL_WORD: usize = WIDE_ORDERS_WORD;
+pub(in crate::simulation) const EMPTY_ORDERS_WORD: usize = MarketControlLayout::EMPTY_ORDERS;
 pub(in crate::simulation) const CLAIM_CAPACITY_LOW_WORD: usize =
     MarketControlLayout::CLAIM_CAPACITY + TickLayout::LOW;
 pub(in crate::simulation) const CLAIM_CAPACITY_HIGH_WORD: usize =
@@ -58,25 +66,30 @@ const _: () = assert!(
 word_layout!(
     pub(in crate::simulation) struct FeedbackHeader {
         events: u32 => EVENTS,
-        faults: u32 => FAULTS,
+        faults: FaultWords => FAULTS,
         source: u32 => SOURCE,
         latched_faults: u32 => LATCHED_FAULTS,
+        reserved: DependencyWords => RESERVED,
     }
 );
 pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
 pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
 pub(in crate::simulation) const FEEDBACK_LATCHED_FAULTS_WORD: usize =
     FeedbackHeader::LATCHED_FAULTS;
-const _: () =
-    assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
+const _: () = assert!(
+    FeedbackHeader::FAULTS == FAULT_WORD
+        && FeedbackHeader::RESERVED == DEPENDENCY_FLAGS_WORD
+        && FeedbackHeader::WORDS == CONTROL_WORDS
+);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct ControlLayout {
     pub progress: u32,
-    pub faults: u32,
+    pub faults: FaultWords,
     pub completed: u32,
     pub phase_data: u32,
+    pub dependencies: DependencyWords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -143,11 +156,18 @@ impl FaultFlags {
     pub fn new(bits: u32) -> Result<Self> {
         Self::from_bits(bits).with_context(|| format!("unknown compute fault bits: {bits:#x}"))
     }
+    #[cfg(test)]
+    pub fn words(self) -> FaultWords {
+        std::array::from_fn(|kind| self.bits() & (1 << kind))
+    }
+    pub fn gather(words: &[u32]) -> Result<Self> {
+        Self::new(words.iter().fold(0, |bits, word| bits | word))
+    }
     pub fn read(words: &[u32]) -> Result<Self> {
-        Self::new(
-            *words
-                .get(FAULT_WORD)
-                .context("missing compute fault word")?,
+        Self::gather(
+            words
+                .get(FAULT_WORD..FAULT_WORD + FAULT_KINDS)
+                .context("missing compute fault words")?,
         )
     }
     pub fn into_result(self) -> Result<()> {
@@ -184,10 +204,12 @@ impl TryFrom<ControlLayout> for SchedulerControl {
     fn try_from(record: ControlLayout) -> Result<Self> {
         Ok(Self {
             progress: record.progress as usize,
-            faults: FaultFlags::new(record.faults)?,
+            faults: FaultFlags::gather(&record.faults)?,
             completed: record.completed as usize,
-            dependencies: BitFlags::from_bits(record.phase_data)
-                .context("unknown dependency flags")?,
+            dependencies: BitFlags::from_bits(
+                record.dependencies.iter().fold(0, |bits, word| bits | word),
+            )
+            .context("unknown dependency flags")?,
         })
     }
 }
@@ -299,10 +321,46 @@ impl KernelFaults {
     pub fn bits(&self) -> u32 {
         self.bits
     }
-    pub fn record(&self, control: &[Atomic<u32>]) {
+    pub fn record(&self, control: &[u32]) {
         if !self.is_empty() {
-            control[FAULT_WORD].fetch_or(self.bits());
+            self.store_kinds(control);
         }
+    }
+    fn store_kinds(&self, control: &[u32]) {
+        for kind in 0..FAULT_KINDS as u32 {
+            let bit = self.bits & (1u32 << kind);
+            if bit != 0 {
+                control.store_word((FAULT_WORD as u32 + kind) as usize, bit);
+            }
+        }
+    }
+    pub fn load(control: &[u32]) -> KernelFaults {
+        let mut bits = 0u32;
+        for kind in 0..FAULT_KINDS as u32 {
+            bits |= control[(FAULT_WORD as u32 + kind) as usize];
+        }
+        KernelFaults { bits }
+    }
+    pub fn gather(words: &Words) -> KernelFaults {
+        let mut bits = 0u32;
+        for kind in 0..FAULT_KINDS as u32 {
+            bits |= words.get(FAULT_WORD as u32 + kind);
+        }
+        KernelFaults { bits }
+    }
+    pub fn merge(target: &[u32], source: &[u32]) {
+        for kind in 0..FAULT_KINDS as u32 {
+            let word = (FAULT_WORD as u32 + kind) as usize;
+            target.store_word(word, target[word] | source[word]);
+        }
+    }
+    pub fn clear(control: &[u32]) {
+        for kind in 0..FAULT_KINDS as u32 {
+            control.store_word((FAULT_WORD as u32 + kind) as usize, 0);
+        }
+    }
+    pub fn of_bits(bits: u32) -> KernelFaults {
+        KernelFaults { bits }
     }
 }
 
@@ -333,13 +391,17 @@ impl KernelAuthorization {
 }
 
 #[cube]
-pub fn record_dependency(control: &[Atomic<u32>], #[comptime] flag: DependencyFlag) {
-    control[DEPENDENCY_FLAGS_WORD].fetch_or(comptime!(BitFlags::from_flag(flag).bits()));
+pub fn record_dependency(control: &[u32], #[comptime] flag: DependencyFlag) {
+    let bits = comptime!(BitFlags::from_flag(flag).bits());
+    control.store_word(
+        comptime!(DEPENDENCY_FLAGS_WORD + bits.trailing_zeros() as usize),
+        bits,
+    );
 }
 
 #[cube]
 impl KernelEventStatus {
-    pub fn decide(valid: bool, faults: KernelFaults, control: &[Atomic<u32>]) -> KernelEventStatus {
+    pub fn decide(valid: bool, faults: KernelFaults, control: &[u32]) -> KernelEventStatus {
         let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
         if valid {
             status.set(comptime!(EventStatus::Accepted));
@@ -355,7 +417,7 @@ impl KernelEventStatus {
         prior: &KernelEventStatus,
         valid: bool,
         faults: KernelFaults,
-        control: &[Atomic<u32>],
+        control: &[u32],
     ) -> KernelEventStatus {
         let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
         if valid {
@@ -384,7 +446,7 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct FlagInput {
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     struct ConcurrentFlags;
@@ -394,7 +456,7 @@ mod tests {
         type Input = FlagInput;
 
         fn execute(input: FlagInput, space: &Partitioning) {
-            let control: &[Atomic<u32>] = &input.control;
+            let control: &[u32] = &input.control;
             for group in space {
                 for unit in &group {
                     let id = unit.origin(FLAG) as u32;

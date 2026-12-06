@@ -223,7 +223,7 @@ pub(in crate::simulation) fn summary(
 struct SummaryInput {
     values: TileTensor<'static>,
     output: TileTensor<'static>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     groups: TileTensor<'static>,
 }
 
@@ -335,7 +335,7 @@ impl MetricSummary {
 struct MetricTree<'a> {
     values: Shared<[u64]>,
     operation: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
@@ -351,7 +351,7 @@ impl<'a> workgroup::TreeStorage for MetricTree<'a> {
 }
 
 #[cube]
-pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &[Atomic<u32>]) -> u64 {
+pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &[u32]) -> u64 {
     let sum = a + b;
     if sum < a {
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
@@ -364,7 +364,7 @@ pub(in crate::simulation) fn combine_metrics(
     a: u64,
     b: u64,
     operation: u32,
-    control: &[Atomic<u32>],
+    control: &[u32],
 ) -> u64 {
     match operation {
         1 => min(a, b),
@@ -377,7 +377,7 @@ pub(in crate::simulation) fn combine_metrics(
 pub(in crate::simulation) fn reduce_metric<'a>(
     total: u64,
     operation: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
     members: &Members,
 ) -> u64 {
     let mut tree = MetricTree::<'a> {
@@ -551,7 +551,7 @@ fn summary_operation(metric: u32) -> ReduceOperation {
 struct SumInput {
     sums: TileTensor<'static>,
     output: TileTensor<'static>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     count: u32,
 }
 

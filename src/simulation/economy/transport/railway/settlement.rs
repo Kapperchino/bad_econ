@@ -8,7 +8,8 @@ use crate::simulation::system::{Kernel, Partitioning};
 use crate::domain::codes::word_codes;
 use crate::domain::railway::{
     FREIGHT_ACCOUNT_WORDS, FREIGHT_BOOKING_WORDS, FREIGHT_CLAIM_WORDS, FREIGHT_DISPATCH_WORDS,
-    FREIGHT_PROGRESS_WORDS, FREIGHT_QUEUE_WORDS, FREIGHT_RESOURCE_WORDS,
+    FREIGHT_FUSED_WORDS, FREIGHT_PROGRESS_WORDS, FREIGHT_QUEUE_WORDS, FREIGHT_RESOURCE_WORDS,
+    FREIGHT_SHARE_WORDS, FREIGHT_TALLY_WORDS,
 };
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
@@ -42,6 +43,20 @@ word_layout!(pub(super) struct ClaimWords {
 word_layout!(pub(super) struct BookingWords {
     state: u32 => STATE,
     carrier: u32 => CARRIER,
+    preferred: u32 => PREFERRED,
+    claim: TickLayout => CLAIM,
+    committed: u32 => COMMITTED,
+    due: TickLayout => DUE,
+    refund: TickLayout => REFUND,
+    used: TickLayout => USED,
+});
+
+word_layout!(pub(super) struct ShareWords {
+    primary: TickLayout => PRIMARY,
+    primary_overflow: u32 => PRIMARY_OVERFLOW,
+    secondary: TickLayout => SECONDARY,
+    secondary_overflow: u32 => SECONDARY_OVERFLOW,
+    count: u32 => COUNT,
 });
 
 word_layout!(pub(super) struct ProgressWords {
@@ -52,6 +67,8 @@ word_layout!(pub(super) struct ProgressWords {
 });
 
 const RESOURCE_WORDS: usize = ResourceWords::WORDS;
+const LEDGER_DISPATCH: usize = FREIGHT_PROGRESS_WORDS;
+const LEDGER_TALLY: usize = LEDGER_DISPATCH + FREIGHT_DISPATCH_WORDS + FREIGHT_FUSED_WORDS;
 const ACCOUNT_WORDS: usize = AccountWords::WORDS;
 const CLAIM_COUNT: usize = ProgressWords::CLAIM_COUNT;
 const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
@@ -61,8 +78,12 @@ const _: () = assert!(
         && AccountWords::WORDS == FREIGHT_ACCOUNT_WORDS
         && ClaimWords::WORDS == FREIGHT_CLAIM_WORDS
         && BookingWords::WORDS == FREIGHT_BOOKING_WORDS
+        && ShareWords::WORDS == FREIGHT_SHARE_WORDS
+        && ShareWords::PRIMARY_OVERFLOW == ShareWords::PRIMARY + 2
+        && ShareWords::SECONDARY_OVERFLOW == ShareWords::SECONDARY + 2
         && ProgressWords::WORDS == FREIGHT_PROGRESS_WORDS
         && DispatchSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_DISPATCH_WORDS
+        && FusedSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_FUSED_WORDS
 );
 
 enumerated! {
@@ -87,6 +108,25 @@ impl DispatchSlot {
     }
 }
 
+enumerated! {
+    #[derive(Clone, Copy)]
+    enum FusedSlot {
+        ClaimTotal,
+        QueueScatter,
+        ShareChunks,
+    }
+}
+
+impl FusedSlot {
+    const fn word(self) -> usize {
+        FREIGHT_DISPATCH_WORDS + self as usize * DispatchSlot::WORDS
+    }
+}
+
+const CLAIM_TOTAL_DISPATCH: usize = FusedSlot::ClaimTotal.word();
+const QUEUE_SCATTER_DISPATCH: usize = FusedSlot::QueueScatter.word();
+const SHARE_DISPATCH: usize = FusedSlot::ShareChunks.word();
+
 const RESOURCE_DISPATCH: usize = DispatchSlot::Resource.word();
 const INITIALIZE_DISPATCH: usize = DispatchSlot::Initialize.word();
 const BOOKING_DISPATCH: usize = DispatchSlot::Booking.word();
@@ -99,7 +139,9 @@ const MERGE_SORT_DISPATCH: usize = DispatchSlot::MergeSort.word();
 mod booking;
 mod capacity;
 mod claims;
+mod compaction;
 mod dispatch;
+mod owners;
 mod storage;
 
 #[cfg(test)]
@@ -107,11 +149,14 @@ mod tests;
 
 use super::layout::{CompanyRecord, ROAD, RegionRecord, RouteCell};
 use crate::simulation::storage::codes::code_word;
-use capacity::{AtomicBalance, CapacityRequest, RegionCursor};
+use capacity::{CapacityRequest, RegionCursor, WordBalance};
 #[cfg(test)]
 pub use dispatch::launch;
+use dispatch::{
+    AdmissionTerms, AdmissionTermsLaunch, FreightParticipants, SettleFreight, admit_bookings,
+    admit_claims, queue_bookings,
+};
 pub use dispatch::{FreightLaunch, ResourceSelection, launch_buffered};
-use dispatch::{SettleFreight, admit_claims};
 #[cfg(test)]
 pub use storage::prepare_claims;
 pub use storage::{
@@ -147,6 +192,7 @@ enum KernelStage {
     Reset,
     Propose,
     CountClaims,
+    ClaimTotal,
     EmitClaims,
     #[cfg_attr(not(test), expect(dead_code))]
     ClaimOffsets,
@@ -154,6 +200,47 @@ enum KernelStage {
     Commit,
     Release,
     Accounts,
+    Queue(Wave),
+    Fold(SharePhase),
+    FoldQueue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DispatchFusion {
+    Deferred,
+    Fused,
+}
+
+impl DispatchFusion {
+    pub fn of(execution: Execution, storage: ClaimStorage) -> Self {
+        match (execution, storage) {
+            (Execution::Buffered(_), ClaimStorage::Allocated) => Self::Fused,
+            _ => Self::Deferred,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SharePhase {
+    Claims,
+    Commit,
+}
+
+impl KernelStage {
+    fn stages_retries(self, execution: Execution) -> bool {
+        self == Self::Commit && execution.wave() == Wave::Initial
+    }
+
+    fn followups(self, wave: Wave) -> &'static [KernelStage] {
+        match (self, wave) {
+            (Self::Initialize, _) => &[Self::Queue(Wave::Initial)],
+            (Self::Propose, _) => &[Self::Fold(SharePhase::Claims)],
+            (Self::Commit, Wave::Initial) => &[Self::FoldQueue],
+            (Self::Commit, Wave::Retry) => &[Self::Fold(SharePhase::Commit)],
+            (Self::CountClaims, _) => &[Self::ClaimTotal],
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -214,6 +301,13 @@ impl Wave {
         }
     }
 
+    pub(super) const fn origin(self) -> u32 {
+        match self {
+            Self::Initial => 32,
+            Self::Retry => 33,
+        }
+    }
+
     pub fn next(self, claims: ClaimWork) -> Option<Self> {
         match (self, claims) {
             (Self::Initial, ClaimWork::Ready) => Some(Self::Retry),
@@ -223,19 +317,13 @@ impl Wave {
 }
 
 #[cube]
-fn execution_enabled(
-    progress: &[Atomic<u32>],
-    control: &[Atomic<u32>],
-    #[comptime] execution: Execution,
-) -> bool {
+fn execution_enabled(progress: &[u32], control: &[u32], #[comptime] execution: Execution) -> bool {
     match comptime!(execution) {
         Execution::Immediate(_) => true,
-        Execution::Buffered(Wave::Initial) => {
-            control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
-        }
+        Execution::Buffered(Wave::Initial) => KernelFaults::load(control).is_empty(),
         Execution::Buffered(Wave::Retry) => {
-            progress[comptime!(Wave::Retry.progress())].load() > 0
-                && control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
+            progress[comptime!(Wave::Retry.progress())] > 0
+                && KernelFaults::load(control).is_empty()
         }
     }
 }
@@ -251,6 +339,8 @@ struct FreightParameters {
     clock: MarketClock,
     #[cube(comptime)]
     discovery: Discovery,
+    #[cube(comptime)]
+    scan: parallel::ScanMode,
     good: u32,
     day: u32,
     count: u32,
@@ -264,6 +354,7 @@ impl From<&EconomyParameters> for FreightParametersLaunch {
         Self {
             clock: parameters.clock,
             discovery: parameters.discovery,
+            scan: parameters.scan,
             good: parameters.good,
             day: parameters.day,
             count: parameters.count,
@@ -283,7 +374,7 @@ impl FreightParameters {
         }
     }
 
-    fn active(&self, control: &[Atomic<u32>]) -> u32 {
+    fn active(&self, control: &[u32]) -> u32 {
         orders::active_count(control, comptime!(self.discovery), self.sort_count)
     }
 }
@@ -296,18 +387,23 @@ struct FreightSettlementInput {
     config: EconomySettings,
     proposals: Box<[u32]>,
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
-    resources: Box<[Atomic<u32>]>,
-    accounts: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    resources: Box<[u32]>,
+    accounts: Box<[u32]>,
     bookings: Box<[u32]>,
     queue: Box<[u32]>,
     claims: Box<[u32]>,
     claim_source: u32,
     claim_offsets: u32,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
+    share_start: u32,
+    share_chunks: u32,
+    terms: AdmissionTerms,
     parameters: FreightParameters,
     #[cube(comptime)]
     stage: KernelStage,
+    #[cube(comptime)]
+    fusion: DispatchFusion,
     #[cube(comptime)]
     resource_selection: ResourceSelection,
     #[cube(comptime)]
@@ -322,18 +418,23 @@ struct FreightSettlementTiles {
     config: EconomyConfig,
     proposals: Words,
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
-    resources: Box<[Atomic<u32>]>,
-    accounts: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
+    resources: Box<[u32]>,
+    accounts: Box<[u32]>,
     bookings: Words,
     queue: Words,
     claims: Words,
     claim_source: u32,
     claim_offsets: u32,
-    progress: Box<[Atomic<u32>]>,
+    progress: Box<[u32]>,
+    share_start: u32,
+    share_chunks: u32,
+    terms: AdmissionTerms,
     parameters: FreightParameters,
     #[cube(comptime)]
     stage: KernelStage,
+    #[cube(comptime)]
+    fusion: DispatchFusion,
     #[cube(comptime)]
     resource_selection: ResourceSelection,
     #[cube(comptime)]
@@ -359,8 +460,12 @@ impl FreightSettlementTiles {
             claim_source: input.claim_source,
             claim_offsets: input.claim_offsets,
             progress: input.progress,
+            share_start: input.share_start,
+            share_chunks: input.share_chunks,
+            terms: input.terms,
             parameters: input.parameters,
             stage: comptime!(input.stage),
+            fusion: comptime!(input.fusion),
             resource_selection: comptime!(input.resource_selection),
             execution: comptime!(input.execution),
         }
@@ -378,8 +483,9 @@ impl Kernel for SettleFreight {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 if execution_enabled(&input.progress, &input.control, comptime!(input.execution)) {
-                    input.settle_freight(members.item);
+                    input.settle_freight(members.item, &members);
                 }
+                input.settle_fused(&members);
             }
         }
     }
@@ -387,18 +493,73 @@ impl Kernel for SettleFreight {
 
 #[cube]
 impl FreightSettlementTiles {
-    fn settle_freight(&mut self, invocation: u32) {
+    fn tally_claims(&mut self, invocation: u32, members: &Members) {
+        let shared = self.shared_bookings(members) > 0;
+        if shared && self.claims_counted() {
+            self.total_claims(members);
+        }
+        if shared {
+            self.count_emissions(invocation, members);
+        }
+    }
+
+    fn claims_counted(&self) -> bool {
+        match comptime!(self.fusion) {
+            DispatchFusion::Deferred => true.runtime(),
+            DispatchFusion::Fused => self.active_bookings() > 0,
+        }
+    }
+
+    fn settle_fused(&mut self, members: &Members) {
+        match comptime!((self.stage, self.fusion)) {
+            (KernelStage::ClaimTotal, DispatchFusion::Fused) => {
+                if members.item == 0 {
+                    admit_bookings(
+                        &self.progress,
+                        &self.control,
+                        &self.terms,
+                        comptime!(self.execution),
+                    );
+                }
+            }
+            (KernelStage::Queue(Wave::Initial), DispatchFusion::Fused) => {
+                if self.queue_writer(comptime!(Wave::Initial), members) {
+                    queue_bookings(
+                        &self.progress,
+                        &self.control,
+                        members.width,
+                        self.share_chunks,
+                        comptime!(self.execution),
+                    );
+                }
+            }
+            (KernelStage::FoldQueue, DispatchFusion::Fused) => {
+                if self.retry_writer(members) {
+                    queue_bookings(
+                        &self.progress,
+                        &self.control,
+                        members.width,
+                        self.share_chunks,
+                        comptime!(Execution::Buffered(Wave::Retry)),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn settle_freight(&mut self, invocation: u32, members: &Members) {
         match comptime!(self.stage) {
             KernelStage::Snapshot => {
                 let id = self.resource(invocation);
                 let actors = self.config.actors;
                 let base = id as usize * RESOURCE_WORDS + ResourceWords::BALANCE;
                 if invocation == 0 {
-                    self.progress[comptime!(Wave::Initial.progress())].store(0);
-                    self.progress[comptime!(Wave::Retry.progress())].store(0);
+                    self.progress[comptime!(Wave::Initial.progress())] = 0;
+                    self.progress[comptime!(Wave::Retry.progress())] = 0;
                 }
                 if id < actors {
-                    AtomicBalance::at(&self.resources, base)
+                    WordBalance::at(&self.resources, base)
                         .store(Ledger::new(&self.state, &self.config).value(Field::Cash, id));
                 }
             }
@@ -411,39 +572,44 @@ impl FreightSettlementTiles {
                 if id < actors {
                     let cash = Ledger::new(&self.state, &self.config).value(Field::Cash, id);
                     let available = minimum(cash, self.budget(id));
-                    AtomicBalance::at(&self.resources, base).store(available);
+                    WordBalance::at(&self.resources, base).store(available);
                     for field in 0..ACCOUNT_WORDS {
-                        self.accounts[id as usize * ACCOUNT_WORDS + field].store(0);
+                        self.accounts[id as usize * ACCOUNT_WORDS + field] = 0;
                     }
                 }
-                self.initialize_booking(invocation);
+                let queued = self.initialize_booking(invocation);
                 if id >= actors && id < resources {
                     let capacity = RegionalCapacity::new(&self.config.railway, id - actors);
                     let stock = capacity.value(
                         &Ledger::new(&self.state, &self.config),
                         comptime!(RailCapacityField::Available),
                     );
-                    AtomicBalance::at(&self.resources, base).store(stock);
+                    WordBalance::at(&self.resources, base).store(stock);
                 }
+                self.count_queue(comptime!(Wave::Initial), invocation, queued, members);
             }
             KernelStage::Reset => self.reset_resource(self.resource(invocation)),
-            KernelStage::Propose | KernelStage::EmitClaims | KernelStage::Commit => {
-                self.process_booking(invocation);
-            }
+            KernelStage::Propose => self.chunk_bookings(comptime!(SharePhase::Claims), members),
+            KernelStage::Commit => self.chunk_bookings(comptime!(SharePhase::Commit), members),
+            KernelStage::EmitClaims => self.emit_booking(invocation, members),
             KernelStage::CountClaims => {
                 let id = self.resource(invocation);
                 let resources = self.config.actors + self.config.railway.region_count;
                 let base = id as usize * RESOURCE_WORDS;
+                let mut count = 0u64;
                 if id < resources {
-                    let count = select(
+                    count = u64::cast_from(select(
                         self.contested(id),
-                        self.resources[base + ResourceWords::CLAIMS].load(),
+                        self.resources[base + ResourceWords::CLAIMS],
                         0,
-                    );
-                    AtomicBalance::at(&self.progress, CLAIM_COUNT)
-                        .add(ticks(count, 0), &self.control);
+                    ));
                 }
+                self.publish_claim_count(count, members);
             }
+            KernelStage::ClaimTotal => self.tally_claims(invocation, members),
+            KernelStage::Queue(wave) => self.queue_stage(wave, members),
+            KernelStage::Fold(phase) => self.fold_chunks(phase, members),
+            KernelStage::FoldQueue => self.fold_chunks(comptime!(SharePhase::Commit), members),
             KernelStage::ClaimOffsets => self.store_claim_offset(invocation),
             KernelStage::Resolve => {
                 let id = self.resource(invocation);

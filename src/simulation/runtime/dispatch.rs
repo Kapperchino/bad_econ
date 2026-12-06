@@ -117,15 +117,73 @@ impl Simulation {
         count: usize,
         parameters: &EconomyParameters,
     ) {
-        let spatial = match stage {
-            EconomyStage::RecordFeedback => &self.market.searches.requests,
-            _ => &self.economy.spatial,
+        match stage {
+            EconomyStage::RecordFeedback => self.record_feedback(
+                count,
+                parameters,
+                crate::simulation::orders::FeedbackOrigin::Header,
+            ),
+            _ => EconomyBuffers {
+                control: &self.market.work.feedback,
+                ..self.market_buffers()
+            }
+            .run(stage, count, parameters),
+        }
+    }
+
+    pub(in crate::simulation) fn record_feedback(
+        &self,
+        count: usize,
+        parameters: &EconomyParameters,
+        origin: crate::simulation::orders::FeedbackOrigin,
+    ) {
+        use crate::simulation::economy::market::feedback::{
+            FeedbackOrder, FeedbackTile, FoldFeedback, FoldFeedbackInputLaunch, RecordFeedback,
+            RecordFeedbackInputLaunch, staple_tracking,
         };
-        let buffers = EconomyBuffers {
-            spatial,
-            control: &self.market.work.feedback,
-            ..self.market_buffers()
+        use crate::simulation::system::{AsBufferArg, ITEMS, System, Tiling};
+        let device = &self.device;
+        let config = &self.economy.config;
+        let order = FeedbackOrder::of(parameters);
+        let tile = FeedbackTile::of(order, device.workgroup);
+        let tiles = tile.tiles(count);
+        let words = tile.words(count);
+        let journal = match self.market.work.journal.meta.num_elements() >= words {
+            true => self.market.work.journal.clone(),
+            false => device.empty(words),
         };
-        buffers.run(stage, count, parameters);
+        let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
+        RecordFeedback::launch_tiled(device, tiling(), |_| RecordFeedbackInputLaunch {
+            state: self.economy.state.buffer_arg(),
+            actors: self.economy.actors.buffer_arg(),
+            config: config.launch(),
+            requests: self.market.searches.requests.buffer_arg(),
+            proposals: self.market.work.proposals.buffer_arg(),
+            outcomes: self.market.work.scratch.buffer_arg(),
+            feedback: self.market.work.feedback.buffer_arg(),
+            control: self.economy.control.buffer_arg(),
+            journal: journal.buffer_arg(),
+            tiles: tiles as u32,
+            ids: count as u32,
+            parameters: parameters.launch(),
+            origin,
+            order,
+            tile,
+        });
+        FoldFeedback::launch_tiled(device, tiling(), |_| FoldFeedbackInputLaunch {
+            feedback: self.market.work.feedback.buffer_arg(),
+            journal: journal.buffer_arg(),
+            tiles: tiles as u32,
+            actors: config.actors,
+            origin,
+            order,
+            tile,
+            stores: config.separate_stores,
+            tracking: staple_tracking(
+                parameters.discovery,
+                config.separate_stores,
+                parameters.market,
+            ),
+        });
     }
 }

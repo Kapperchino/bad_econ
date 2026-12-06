@@ -23,7 +23,7 @@ pub struct KernelStarts {
 }
 
 #[cube]
-pub fn proposed_starts(request: KernelStarts, control: &[Atomic<u32>]) -> Ticks {
+pub fn proposed_starts(request: KernelStarts, control: &[u32]) -> Ticks {
     let target = times(request.demand, request.coverage);
     let available = plus(request.finished, request.pipeline);
     target.faults.union(available.faults).record(control);

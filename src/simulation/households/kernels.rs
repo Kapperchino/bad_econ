@@ -133,7 +133,7 @@ impl KernelObservation {
         }
     }
 
-    pub fn blend(&self, previous: Ticks, weight: u32, control: &[Atomic<u32>]) -> Ticks {
+    pub fn blend(&self, previous: Ticks, weight: u32, control: &[u32]) -> Ticks {
         let blended = self.blended(previous, weight);
         blended.faults.record(control);
         blended.value

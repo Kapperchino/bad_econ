@@ -97,7 +97,7 @@ impl ActorWords {
 
     pub fn increase(
         &mut self,
-        control: &[Atomic<u32>],
+        control: &[u32],
         #[comptime] field: Field,
         actor: u32,
         amount: Ticks,
@@ -117,7 +117,7 @@ pub(super) struct ResearchView<'a> {
     pub samples: Words,
     pub output: Words,
     pub shards: u32,
-    pub control: &'a [Atomic<u32>],
+    pub control: &'a [u32],
 }
 
 #[cube]
@@ -306,7 +306,7 @@ impl ResearchState {
         row: &RowIndex,
         #[comptime] field: usize,
         value: Ticks,
-        control: &[Atomic<u32>],
+        control: &[u32],
     ) {
         let sum = plus(self.amount(row, field), value).record(control);
         self.set_amount(row, field, sum);
@@ -320,7 +320,7 @@ impl ResearchState {
         self.words.amount(self.consumed_word(lab, good))
     }
 
-    pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &[Atomic<u32>]) {
+    pub fn consume(&mut self, lab: &RowIndex, good: usize, used: Ticks, control: &[u32]) {
         let word = self.consumed_word(lab, good);
         let sum = plus(self.words.amount(word), used).record(control);
         self.words.set_amount(word, sum);

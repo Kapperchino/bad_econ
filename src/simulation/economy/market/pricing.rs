@@ -116,7 +116,7 @@ impl PriceQuote {
     pub(in crate::simulation::economy) fn adjust(
         &self,
         ledger: &mut Ledger<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         multiplier: u32,
     ) {
         let actor = self.actor;
@@ -157,7 +157,7 @@ pub(in crate::simulation::economy) struct ProductOrders {
 
 #[cube]
 impl ProductOrders {
-    pub fn load(ledger: &Ledger<'_>, control: &[Atomic<u32>], firm: u32, primary: u32) -> Self {
+    pub fn load(ledger: &Ledger<'_>, control: &[u32], firm: u32, primary: u32) -> Self {
         let config = ledger.config;
         let mut unfilled = ledger.value(Field::Unfilled, firm);
         let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
@@ -232,16 +232,12 @@ impl MerchantCoverage {
 pub(in crate::simulation::economy) struct FirmPricing<'a> {
     firm: u32,
     good: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
 impl<'a> FirmPricing<'a> {
-    pub(in crate::simulation::economy) fn new(
-        firm: u32,
-        good: u32,
-        control: &'a [Atomic<u32>],
-    ) -> Self {
+    pub(in crate::simulation::economy) fn new(firm: u32, good: u32, control: &'a [u32]) -> Self {
         FirmPricing::<'a> {
             firm,
             good,
@@ -516,7 +512,7 @@ impl<'a> FirmPricing<'a> {
             FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
             FinishedStockPolicy::CLEARANCE_WORD => {
                 PRICE_SCALE
-                    - (PRICE_SCALE - config.price_table[0usize].load()) * config.price_response
+                    - (PRICE_SCALE - config.price_table[0usize]) * config.price_response
                         / POLICY_SCALE
             }
             _ => self.response(&*ledger, excess, orders, inventory_response),
@@ -837,7 +833,7 @@ pub(in crate::simulation::economy) fn replacement_field(input: u32) -> u32 {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
     spatial: &'a Words,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
     day: u32,
 }
 
@@ -845,7 +841,7 @@ pub(in crate::simulation::economy) struct ReplacementMarket<'a> {
 impl<'a> ReplacementMarket<'a> {
     pub(in crate::simulation::economy) fn new(
         spatial: &'a Words,
-        control: &'a [Atomic<u32>],
+        control: &'a [u32],
         day: u32,
     ) -> Self {
         ReplacementMarket::<'a> {

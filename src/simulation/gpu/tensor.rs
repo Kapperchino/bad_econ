@@ -2,7 +2,7 @@ use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
     storage::{
-        flags::FAULT_WORD,
+        flags::{FAULT_KINDS, FAULT_WORD},
         tiles::{CellMut, Words},
     },
     system::{Kernel, Partitioning, System, Tiling},
@@ -90,7 +90,9 @@ impl Kernel for ClearWords {
 fn cleared(index: u32, #[comptime] clearing: ClearScope) -> bool {
     match clearing {
         ClearScope::Everything => true,
-        ClearScope::ExceptFault => index != FAULT_WORD as u32,
+        ClearScope::ExceptFault => {
+            index < FAULT_WORD as u32 || index >= (FAULT_WORD + FAULT_KINDS) as u32
+        }
     }
 }
 

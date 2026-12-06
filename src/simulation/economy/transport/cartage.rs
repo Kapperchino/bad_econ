@@ -53,7 +53,7 @@ impl FreightPayment {
         }
     }
 
-    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &[Atomic<u32>]) -> Ticks {
+    pub fn buyer_cost(&self, quantity: Ticks, quote: u32, control: &[u32]) -> Ticks {
         plus(
             times(quantity, quote).record(control),
             times(quantity, self.buyer_rate).record(control),
@@ -135,7 +135,7 @@ impl TransportQuote {
 #[cube]
 pub(in crate::simulation::economy) fn road_price(
     config: &EconomyConfig,
-    control: &[Atomic<u32>],
+    control: &[u32],
     quote: Ticks,
     distance: u32,
     days: u32,
@@ -194,7 +194,7 @@ struct CartageInput {
     roster: Box<[u32]>,
     manifest: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     day: u32,
     offset: u32,
     round: u32,
@@ -213,7 +213,7 @@ struct CartageTiles {
     roster: Words,
     manifest: Words,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     day: u32,
     offset: u32,
     round: u32,
@@ -465,7 +465,7 @@ impl Kernel for IndexPickups {
 #[cube]
 fn collect(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
@@ -566,7 +566,7 @@ fn first_client(index: u32, offset: u32, round: u32, count: u32) -> u32 {
 #[cube]
 fn haul_plane(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     manifest: &Words,
     #[comptime] manifest_mode: Feature,
     driver: u32,
@@ -632,9 +632,7 @@ impl Kernel for Cartage {
                     CartageStage::Household => input.roster.get(roster.available()),
                     CartageStage::Pay => input.drivers.len(),
                 };
-                if index < count
-                    && input.control[crate::simulation::storage::flags::FAULT_WORD].load() == 0
-                {
+                if index < count && KernelFaults::load(&input.control).is_empty() {
                     let driver = match comptime!(input.stage) {
                         CartageStage::Fleet | CartageStage::FleetPlane | CartageStage::Pay => {
                             input.drivers.get(index)

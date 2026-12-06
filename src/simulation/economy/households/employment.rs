@@ -9,7 +9,7 @@ pub(in crate::simulation::economy) struct ShiftBudget {
 
 #[cube]
 impl ShiftBudget {
-    pub fn new(ledger: &Ledger<'_>, control: &[Atomic<u32>], firm: u32) -> Self {
+    pub fn new(ledger: &Ledger<'_>, control: &[u32], firm: u32) -> Self {
         let config = ledger.config;
         let cash = positive(
             ledger.value(Field::BusinessOpeningCash, firm),
@@ -55,11 +55,7 @@ impl StandingJob {
         }
     }
 
-    fn outside_work(
-        &self,
-        economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
-    ) -> Code<OutsideWork> {
+    fn outside_work(&self, economy: &EconomyView<'_>, control: &[u32]) -> Code<OutsideWork> {
         let config = economy.ledger.config;
         let firm = assigned_row(self.employer);
         let mut work = code_word::<OutsideWork>(OutsideWork::NewContract);
@@ -98,7 +94,7 @@ pub(in crate::simulation::economy) enum LaborRound {
 impl LaborSearch {
     pub fn new(
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         actor: u32,
         #[comptime] round: LaborRound,
@@ -145,7 +141,7 @@ impl LaborSearch {
 #[cube]
 pub(in crate::simulation::economy) fn finish_day(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     actor: u32,
 ) {
     let employer = economy.ledger.number(Field::Employer, actor);
@@ -238,7 +234,7 @@ word_codes! {
 }
 
 #[cube]
-fn spendable_cash(ledger: &Ledger<'_>, control: &[Atomic<u32>], firm: u32) -> Ticks {
+fn spendable_cash(ledger: &Ledger<'_>, control: &[u32], firm: u32) -> Ticks {
     positive(
         ledger.value(Field::Cash, firm),
         rent::obligation(ledger, control, firm),
@@ -265,7 +261,7 @@ fn offer_wage(ledger: &mut Ledger<'_>, firm: u32, rate: u32, cap: Ticks) {
 #[cube]
 pub(in crate::simulation::economy) fn post_wage(
     ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
 ) {
     let config = ledger.config;
@@ -281,7 +277,7 @@ pub(in crate::simulation::economy) fn post_wage(
 #[cube]
 pub(in crate::simulation::economy) fn bid_for_vacancies(
     ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
     good: u32,
     day: u32,
@@ -320,7 +316,7 @@ pub(in crate::simulation::economy) fn bid_for_vacancies(
 #[cube]
 pub(in crate::simulation::economy) fn adjust_wage(
     ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
     good: u32,
     day: u32,

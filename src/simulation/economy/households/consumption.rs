@@ -49,7 +49,7 @@ pub(in crate::simulation::economy) fn input_coverage(config: &EconomyConfig, out
 pub(in crate::simulation::economy) struct HouseholdPurchase<'a, 'b> {
     economy: &'a EconomyView<'b>,
     spatial: &'a Words,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
     parameters: &'a EconomyParameters,
     household: u32,
 }
@@ -59,7 +59,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     pub fn new(
         economy: &'a EconomyView<'b>,
         spatial: &'a Words,
-        control: &'a [Atomic<u32>],
+        control: &'a [u32],
         parameters: &'a EconomyParameters,
         household: u32,
     ) -> Self {
@@ -285,7 +285,7 @@ pub(in crate::simulation::economy) struct ConsumerFoodReserve {
 
 #[cube]
 impl ConsumerFoodReserve {
-    fn calculate(ledger: &Ledger<'_>, control: &[Atomic<u32>], actor: u32, day: u32) -> Self {
+    fn calculate(ledger: &Ledger<'_>, control: &[u32], actor: u32, day: u32) -> Self {
         let config = ledger.config;
         let ration = food::HouseholdRation::new(ledger, actor);
         let reserve = ticks(
@@ -322,7 +322,7 @@ impl ConsumerFoodReserve {
     pub(in crate::simulation::economy) fn capture(
         ledger: &Ledger<'_>,
         actors: &ActorTable,
-        control: &[Atomic<u32>],
+        control: &[u32],
         actor: u32,
         day: u32,
     ) -> Ticks {
@@ -378,14 +378,14 @@ impl HeatingDemand {
         }
     }
 
-    pub fn reserve(&self, ledger: &Ledger<'_>, control: &[Atomic<u32>], good: u32) -> Ticks {
+    pub fn reserve(&self, ledger: &Ledger<'_>, control: &[u32], good: u32) -> Ticks {
         self.stock_target(ledger, control, good, self.comfort)
     }
 
     fn purchase_target(
         &self,
         ledger: &Ledger<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         good: u32,
     ) -> Ticks {
@@ -399,13 +399,7 @@ impl HeatingDemand {
         self.stock_target(ledger, control, good, need)
     }
 
-    fn stock_target(
-        &self,
-        ledger: &Ledger<'_>,
-        control: &[Atomic<u32>],
-        good: u32,
-        need: u32,
-    ) -> Ticks {
+    fn stock_target(&self, ledger: &Ledger<'_>, control: &[u32], good: u32, need: u32) -> Ticks {
         let household = self.household;
         let config = ledger.config;
         let coal = good == good_word(Good::Coal);
@@ -421,7 +415,7 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
-    pub fn serve(&self, ledger: &mut Ledger<'_>, control: &[Atomic<u32>]) {
+    pub fn serve(&self, ledger: &mut Ledger<'_>, control: &[u32]) {
         let household = self.household;
         let config = ledger.config;
         let mut need = self.comfort;
@@ -495,7 +489,7 @@ impl HeatingDemand {
 pub(in crate::simulation::economy) fn cap_fuel_order(
     ledger: &Ledger<'_>,
     proposals: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     household: u32,
 ) {

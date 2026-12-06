@@ -349,6 +349,7 @@ impl Network {
             device,
             freight_actors(config.companies.len(), state.actors.len()),
             geography.regions.len(),
+            config.companies.len(),
         );
         let station_positions = device.tensor(
             &stations
@@ -421,6 +422,7 @@ impl Network {
                 device,
                 freight_actors(self.topology.company_count as usize, state.actors.len()),
                 self.topology.region_count as usize,
+                self.topology.company_count as usize,
             ),
             topology: self.topology.clone(),
         }

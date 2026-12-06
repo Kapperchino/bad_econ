@@ -777,7 +777,7 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
 struct SubmitProfiledQuoteInput {
     config: EconomySettings,
     parameters: EconomyParameters,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyer: u32,
     broker: u32,
 }
@@ -786,7 +786,7 @@ struct SubmitProfiledQuoteInput {
 struct SubmitProfiledQuoteTiles {
     config: EconomyConfig,
     parameters: EconomyParameters,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyer: u32,
     broker: u32,
 }
@@ -814,15 +814,22 @@ impl Kernel for SubmitProfiledQuote {
         let input = SubmitProfiledQuoteTiles::of(input);
         for group in space {
             for _unit in &group {
-                mark(
-                    &input.config,
-                    &input.parameters,
-                    &input.control,
-                    input.buyer,
-                    input.broker,
-                    comptime!(SearchBuyers::Prepared),
-                    comptime!(Feature::Disabled),
-                );
+                mark(&input.config, input.buyer, input.broker);
+                if input.parameters.matching_round == 0 {
+                    let work = RequestedWork::of(&input.config, input.buyer, input.broker);
+                    let mut units = Wide::zero();
+                    let mut fees = Wide::zero();
+                    units.add(native(work.units));
+                    fees.add(native(work.fee));
+                    post_requests(
+                        &input.config,
+                        &input.control,
+                        input.broker,
+                        &units,
+                        &fees,
+                        1u32,
+                    );
+                }
             }
         }
     }
@@ -1296,7 +1303,15 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
                     &[if index == heavy { u32::MAX } else { 2 }],
                 );
             }
-            profile_stage(&simulation, SearchStage::LocateBrokerCustomers)?;
+            locate_customers(
+                &simulation,
+                &simulation.parameters(
+                    Phase::ProvisionPurchase,
+                    Market::Input(Good::Tools),
+                    0,
+                    config.actors as usize,
+                )?,
+            );
             profile_stage(&simulation, SearchStage::ShareExchangeListings)?;
             let zones = device.read_range(
                 &config.broker_table,
@@ -1411,18 +1426,10 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     for broker in brokers {
         assert_eq!(reserved.get(Field::RetailOpen, broker as usize), 49);
     }
-    PostCommissions::launch_tiled(
-        &device,
-        Tiling::whole(
-            ITEMS,
-            simulation.economy.config.broker_directory.actors.len(),
-            device.workgroup,
-        ),
-        |_| PostCommissionsInputLaunch {
-            state: simulation.economy.state.buffer_arg(),
-            config: simulation.economy.config.commercial_launch(),
-            control: simulation.economy.control.buffer_arg(),
-        },
+    post_commissions(
+        &simulation,
+        crate::simulation::parallel::ScanMode::new(&device),
+        SellerRecovery::Scheduled,
     );
     let refunded = simulation.download()?;
     for broker in brokers {
@@ -1437,7 +1444,7 @@ struct CheckSellerInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     proposals: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     buyer: u32,
     seller: u32,
@@ -1450,7 +1457,7 @@ struct CheckSellerTiles {
     actors: ActorTable,
     config: EconomyConfig,
     proposals: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     buyer: u32,
     seller: u32,

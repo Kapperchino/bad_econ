@@ -120,7 +120,7 @@ impl QuantityBalances {
         &mut self,
         quantity: Ticks,
         prior: KernelEventStatus,
-        control: &[Atomic<u32>],
+        control: &[u32],
     ) -> KernelEventStatus {
         let cost = times(quantity, self.quote).record(control);
         let cash = plus(self.cash, cost);
@@ -272,7 +272,7 @@ impl Kernel for QuantitySettlement {
                             );
                         }
                         balances.store(&mut economy.ledger, peer, good);
-                        range.complete(&input.control);
+                        range.complete(&mut input.scratch, count, job);
                     }
                     sync_cube();
                 }

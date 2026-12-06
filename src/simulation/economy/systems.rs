@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
@@ -9,7 +10,7 @@ pub(in crate::simulation) struct EconomyInput {
     pub spatial: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub bundles: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub stage: EconomyStage,
@@ -23,7 +24,7 @@ pub(in crate::simulation) struct EconomyTiles {
     pub spatial: Words,
     pub proposals: Words,
     pub bundles: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub stage: EconomyStage,
@@ -73,7 +74,7 @@ impl EconomyTiles {
         let spatial = &mut self.spatial;
         let proposals = &mut self.proposals;
         let bundles = &mut self.bundles;
-        let control: &[Atomic<u32>] = &self.control;
+        let control: &[u32] = &self.control;
         let parameters = &self.parameters;
 
         let market = market::MarketControl::new(control);
@@ -140,7 +141,7 @@ impl EconomyTiles {
                 }
                 EconomyStage::MarketBoundary => {
                     if id == 0 {
-                        control[LATCH_WORD].store(control[FAULT_WORD].load());
+                        control.store_word(LATCH_WORD, KernelFaults::load(control).bits());
                     }
                 }
                 EconomyStage::ProposeCompact | EconomyStage::ProposeRetainedCompact => {
@@ -162,7 +163,7 @@ impl EconomyTiles {
                     orders::compact_proposal(peer, bundles, parameters, id, members);
                 }
                 EconomyStage::GroupCompactFill => {
-                    if control[FAULT_WORD].load() == 0 {
+                    if KernelFaults::load(control).is_empty() {
                         orders::compact_fill(proposals, bundles, control, parameters, id, members);
                     }
                 }
@@ -173,23 +174,123 @@ impl EconomyTiles {
                     orders::radix_scatter(bundles, control, parameters, id, members)
                 }
                 EconomyStage::SupplierRanges => {
-                    orders::OrderRanges::new(bundles, control, parameters)
-                        .record_supplier(&*spatial, config, id)
+                    orders::OrderRanges::new(bundles, control, parameters).count_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Suppliers),
+                        members,
+                    )
+                }
+                EconomyStage::ScanSupplierRanges => {
+                    orders::OrderRanges::new(bundles, control, parameters).scan_ranges(
+                        &*spatial,
+                        config,
+                        comptime!(orders::RangeTable::Suppliers),
+                        members,
+                    )
+                }
+                EconomyStage::SupplierRangesFill => {
+                    orders::OrderRanges::new(bundles, control, parameters).fill_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Suppliers),
+                        members,
+                    )
                 }
                 EconomyStage::GroupRanges => {
-                    if control[FAULT_WORD].load() == 0 {
-                        orders::OrderRanges::new(bundles, control, parameters)
-                            .record_order(config, id, members);
+                    if KernelFaults::load(control).is_empty() {
+                        orders::OrderRanges::new(bundles, control, parameters).count_ranges(
+                            &*spatial,
+                            config,
+                            id,
+                            comptime!(orders::RangeTable::Orders),
+                            members,
+                        );
                     }
+                }
+                EconomyStage::ScanOrderRanges => {
+                    if KernelFaults::load(control).is_empty() {
+                        orders::OrderRanges::new(bundles, control, parameters).scan_ranges(
+                            &*spatial,
+                            config,
+                            comptime!(orders::RangeTable::Orders),
+                            members,
+                        );
+                    }
+                }
+                EconomyStage::GroupRangesFill => {
+                    if KernelFaults::load(control).is_empty() {
+                        orders::OrderRanges::new(bundles, control, parameters).fill_ranges(
+                            &*spatial,
+                            config,
+                            id,
+                            comptime!(orders::RangeTable::Orders),
+                            members,
+                        );
+                    }
+                }
+                EconomyStage::SupplierRangesJoin => {
+                    orders::OrderRanges::new(bundles, control, parameters).join_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Suppliers),
+                        members,
+                    )
+                }
+                EconomyStage::GroupRangesJoin => {
+                    if KernelFaults::load(control).is_empty() {
+                        orders::OrderRanges::new(bundles, control, parameters).join_ranges(
+                            &*spatial,
+                            config,
+                            id,
+                            comptime!(orders::RangeTable::Orders),
+                            members,
+                        );
+                    }
+                }
+                EconomyStage::QueueRangesJoin => {
+                    orders::OrderRanges::new(bundles, control, parameters).join_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Queue),
+                        members,
+                    )
+                }
+                EconomyStage::QueueRanges => orders::OrderRanges::new(bundles, control, parameters)
+                    .count_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Queue),
+                        members,
+                    ),
+                EconomyStage::ScanQueueRanges => {
+                    orders::OrderRanges::new(bundles, control, parameters).scan_ranges(
+                        &*spatial,
+                        config,
+                        comptime!(orders::RangeTable::Queue),
+                        members,
+                    )
+                }
+                EconomyStage::QueueRangesFill => {
+                    orders::OrderRanges::new(bundles, control, parameters).fill_ranges(
+                        &*spatial,
+                        config,
+                        id,
+                        comptime!(orders::RangeTable::Queue),
+                        members,
+                    )
                 }
                 EconomyStage::ClearFeedback => {
                     if id < control.len() as u32 {
-                        control[id as usize].store(0);
+                        control.store_word(id as usize, 0);
                     }
                 }
-                EconomyStage::RecordFeedback => feedback::record_feedback(
-                    economy, &*spatial, proposals, bundles, control, parameters, id,
-                ),
+                EconomyStage::RecordFeedback => {}
                 EconomyStage::ApplyFeedback => {
                     feedback::apply_feedback(&mut economy.ledger, control, id)
                 }
@@ -229,24 +330,24 @@ impl EconomyTiles {
                     );
                 }
                 EconomyStage::MarketActivity => {
-                    market.record_activity(&*proposals, config.actors, id, members)
+                    market.record_activity(&*proposals, 0u32, config.actors, members)
                 }
+                EconomyStage::ConstructedCount => market.record_activity(
+                    &*proposals,
+                    parameters.offset,
+                    parameters.offset + parameters.count,
+                    members,
+                ),
                 EconomyStage::Construct => {
                     let mut event = LocalWords::new(EVENT_WORDS);
-                    construct(
-                        economy,
-                        proposals,
-                        &mut event,
-                        control,
-                        parameters,
-                        id,
-                        comptime!(EventStorage::Buffer),
-                    );
+                    construct(economy, proposals, &mut event, control, parameters, id);
                     if id < parameters.count {
                         events::store_event(&event, bundles, id);
                     }
                 }
                 EconomyStage::GroupInitialize
+                | EconomyStage::ScanInitialize
+                | EconomyStage::GroupInitializeFill
                 | EconomyStage::GroupSort
                 | EconomyStage::GroupMerge
                 | EconomyStage::SettleInputTile
@@ -306,6 +407,20 @@ impl EconomyTiles {
                         comptime!(Posting::ApplyActor),
                     );
                 }
+                EconomyStage::FoldRangeEvidence => settlement::fold_evidence(
+                    bundles,
+                    control,
+                    parameters.count,
+                    orders::job_count(control, RANGE_SLOTS_WORD),
+                    members,
+                ),
+                EconomyStage::FoldOrderEvidence => settlement::fold_evidence(
+                    bundles,
+                    control,
+                    parameters.count,
+                    orders::active(control, parameters),
+                    members,
+                ),
                 EconomyStage::CapFuelOrders => households::consumption::cap_fuel_order(
                     &economy.ledger,
                     proposals,

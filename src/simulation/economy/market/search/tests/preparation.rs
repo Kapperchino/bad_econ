@@ -1,6 +1,7 @@
 use super::market::MarketStart;
 use super::*;
 use crate::domain::StateColumn;
+use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
 use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
 
@@ -200,6 +201,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         program,
                     )
                 });
+                simulation.search_followups(parameters, StatusReset::Full, program);
                 assert_eq!(
                     device.read_range(&simulation.market.searches.successes, 0, resets)?,
                     vec![0; resets],
@@ -231,10 +233,10 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                         4 * count,
                         count,
                     )?,
-                    faults: control[FAULT_WORD],
+                    faults: FaultFlags::read(&control)?.bits(),
                 });
                 control[SEARCHES_WORD] = 0;
-                control[FAULT_WORD] = 0;
+                control[FAULT_WORD..FAULT_WORD + FAULT_KINDS].fill(0);
                 device.write(&simulation.economy.control, &control);
                 device.write(
                     &simulation.economy.state,

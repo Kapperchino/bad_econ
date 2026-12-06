@@ -209,7 +209,7 @@ struct PaymentInput {
     shares: TileTensor<'static>,
     beneficiaries: TileTensor<'static>,
     payments: TileTensor<'static>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     count: u32,
 }
 
@@ -221,7 +221,7 @@ struct DistributionInput {
     offsets: Box<[u32]>,
     entries: Box<[u32]>,
     payments: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
 }
 
 #[derive(CubeType, Clone)]
@@ -339,7 +339,7 @@ fn payment(
     firm: u32,
     units: u32,
     beneficiary: u32,
-    control: &[Atomic<u32>],
+    control: &[u32],
 ) -> Ticks {
     let config = ledger.config;
     let cash = ledger.value(Field::Cash, firm);
@@ -358,12 +358,7 @@ fn payment(
 }
 
 #[cube]
-fn distribute(
-    ledger: &mut StateWords<'_>,
-    accounts: &ShareAccounts,
-    actor: u32,
-    control: &[Atomic<u32>],
-) {
+fn distribute(ledger: &mut StateWords<'_>, accounts: &ShareAccounts, actor: u32, control: &[u32]) {
     let start = accounts.offsets.get(actor);
     let end = accounts.offsets.get(actor + 1);
     if actor < ledger.config.actors && start < end {
@@ -389,13 +384,7 @@ fn distribute(
 }
 
 #[cube]
-fn account_balance(
-    cash: Ticks,
-    total: Ticks,
-    firm: u32,
-    actor: u32,
-    control: &[Atomic<u32>],
-) -> Ticks {
+fn account_balance(cash: Ticks, total: Ticks, firm: u32, actor: u32, control: &[u32]) -> Ticks {
     let mut balance = minus(cash, total);
     if firm != actor {
         let credited = plus(cash, total);
@@ -412,7 +401,7 @@ struct OriginalDistributionInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     shares: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
 }
 
 #[cfg(test)]
@@ -447,7 +436,7 @@ fn serial_distribution(
     ledger: &mut StateWords<'_>,
     actors: &ActorKinds,
     shares: &Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
 ) {
     let config = ledger.config;
     let mut cursor = 1u32;

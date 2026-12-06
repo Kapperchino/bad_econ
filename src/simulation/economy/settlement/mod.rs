@@ -1,8 +1,11 @@
 use super::{ScratchRegion, SortedOrders, scratch_slot};
 use crate::domain::Field;
+use crate::simulation::parallel::{self, Reduction};
 use crate::simulation::storage::codes::field_word;
+use crate::simulation::storage::flags::{COMPLETED_WORD, PROGRESS_WORD};
 use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
 use crate::simulation::storage::tiles::Words;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -69,8 +72,76 @@ impl JobRange {
         self.start + self.length
     }
 
-    pub(in crate::simulation::economy) fn complete(&self, control: &[Atomic<u32>]) {
-        control[crate::simulation::storage::flags::PROGRESS_WORD].fetch_max(self.length);
-        control[crate::simulation::storage::flags::COMPLETED_WORD].fetch_add(self.length);
+    pub(in crate::simulation::economy) fn complete(
+        &self,
+        scratch: &mut Words,
+        count: u32,
+        job: u32,
+    ) {
+        record_evidence(scratch, count, job, self.length);
     }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn record_evidence(
+    scratch: &mut Words,
+    count: u32,
+    job: u32,
+    completed: u32,
+) {
+    scratch.set(scratch_slot(ScratchRegion::Evidence, count, job), completed);
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(in crate::simulation::economy) struct Evidence {
+    pub completed: u32,
+    pub progress: u32,
+}
+
+#[cube]
+impl Evidence {
+    pub(in crate::simulation::economy) fn empty() -> Evidence {
+        Evidence {
+            completed: 0u32,
+            progress: 0u32,
+        }
+    }
+
+    pub(in crate::simulation::economy) fn add(&mut self, completed: u32) {
+        self.completed += completed;
+        self.progress = max(self.progress, completed);
+    }
+
+    pub(in crate::simulation::economy) fn commit(
+        &self,
+        control: &[u32],
+        members: &crate::simulation::system::Members,
+    ) {
+        let completed = parallel::reduce::<u32>(self.completed, comptime!(Reduction::Sum), members);
+        let progress =
+            parallel::reduce::<u32>(self.progress, comptime!(Reduction::Maximum), members);
+        if members.unit == 0 {
+            control.store_word(COMPLETED_WORD, control[COMPLETED_WORD] + completed);
+            control.store_word(PROGRESS_WORD, max(control[PROGRESS_WORD], progress));
+        }
+    }
+}
+
+#[cube]
+pub(in crate::simulation::economy) fn fold_evidence(
+    scratch: &mut Words,
+    control: &[u32],
+    count: u32,
+    jobs: u32,
+    members: &crate::simulation::system::Members,
+) {
+    let mut evidence = Evidence::empty();
+    let mut job = members.unit;
+    while job < jobs {
+        let cell = scratch_slot(ScratchRegion::Evidence, count, job);
+        evidence.add(scratch.get(cell));
+        scratch.set(cell, 0u32);
+        job += members.width;
+    }
+    evidence.commit(control, members);
 }

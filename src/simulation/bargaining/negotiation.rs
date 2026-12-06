@@ -127,7 +127,7 @@ impl NetAmount {
         }
     }
 
-    fn accrued(gross: Ticks, slope: u32, denominator: u32, control: &[Atomic<u32>]) -> Self {
+    fn accrued(gross: Ticks, slope: u32, denominator: u32, control: &[u32]) -> Self {
         let units = divide(gross, PAYROLL_SCALE);
         let remainder = minus(gross, times(units, PAYROLL_SCALE).value).extract(LOW_WORD);
         let numerator = remainder * slope;
@@ -155,7 +155,7 @@ impl NetAmount {
         );
     }
 
-    fn gross(&self, slope: u32, denominator: u32, control: &[Atomic<u32>]) -> Ticks {
+    fn gross(&self, slope: u32, denominator: u32, control: &[u32]) -> Ticks {
         let coefficient = slope * (denominator / PAYROLL_SCALE);
         let units = divide(self.whole, coefficient);
         let remainder = minus(self.whole, times(units, coefficient).value).extract(LOW_WORD);
@@ -192,7 +192,7 @@ fn required_gross(
     mut need: NetAmount,
     denominator: u32,
     config: &EconomyConfig,
-    control: &[Atomic<u32>],
+    control: &[u32],
 ) -> Ticks {
     let mut result = zero();
     let mut lower = zero();
@@ -243,7 +243,7 @@ pub fn legal_grid_rate(config: &EconomyConfig) -> u32 {
 pub fn negotiate(
     request: NegotiationRequest,
     config: &EconomyConfig,
-    control: &[Atomic<u32>],
+    control: &[u32],
 ) -> NegotiationQuote {
     let cash_cost = config.bargaining.daily_cash_cost;
     let mut cover = u32::new(comptime!(MAXIMUM_COVER_MILLIDAYS as i64));
@@ -346,7 +346,7 @@ mod tests {
     };
     use crate::{
         ledger::TickLayout,
-        simulation::{Device, gpu::control::ControlBuffer, storage::flags::FAULT_WORD},
+        simulation::{Device, gpu::control::ControlBuffer, storage::flags::FaultFlags},
     };
     use anyhow::Result;
 
@@ -362,7 +362,7 @@ mod tests {
         input: Box<[u32]>,
         output: Box<[u32]>,
         config: EconomySettings,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[derive(CubeType)]
@@ -370,7 +370,7 @@ mod tests {
         input: Words,
         output: Words,
         config: EconomyConfig,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[cube]
@@ -514,7 +514,7 @@ mod tests {
             },
         );
         let actual = device.read(&output)?;
-        assert_eq!(control.read(&device)?.word(FAULT_WORD)?, 0);
+        assert_eq!(control.read(&device)?.fault_flags()?, FaultFlags::empty());
         for (case, words) in cases.iter().zip(actual.chunks_exact(2)) {
             let value = u64::from(words[0]) | (u64::from(words[1]) << 32);
             assert_eq!(value, fixture.expected(case), "{case:?}");

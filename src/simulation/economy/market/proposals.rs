@@ -38,7 +38,7 @@ impl MarketProposal {
 
     pub fn payment(
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         id: u32,
         #[comptime] market: MarketFlag,
     ) -> Self {
@@ -126,7 +126,7 @@ pub(in crate::simulation::economy) fn propose(
     economy: &mut EconomyView<'_>,
     spatial: &Words,
     proposals: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     invocation: u32,
     #[comptime] labor_round: employment::LaborRound,

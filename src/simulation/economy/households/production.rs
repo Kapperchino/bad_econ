@@ -161,14 +161,14 @@ const SEED_RETURN: u32 = crate::domain::food::WheatHusbandry::GROSS_PARTS;
 const SALES_WINDOW: u32 = 30;
 
 #[cube]
-fn seed_required(control: &[Atomic<u32>], work: Ticks, minutes: u32) -> Ticks {
+fn seed_required(control: &[u32], work: Ticks, minutes: u32) -> Ticks {
     divide_up(work, minutes * comptime!(SEED_RETURN), control)
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn seed_reserve(
     ledger: &Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     actor: u32,
 ) -> Ticks {
     let plots = ledger.number(Field::LandPlots, actor);
@@ -188,7 +188,7 @@ pub(in crate::simulation::economy) struct PaidWork {
 
 #[cube]
 impl PaidWork {
-    pub fn load(ledger: &Ledger<'_>, control: &[Atomic<u32>], actor: u32) -> Self {
+    pub fn load(ledger: &Ledger<'_>, control: &[u32], actor: u32) -> Self {
         let wages = positive(
             ledger.value(Field::GrossIncome, actor),
             ledger.value(Field::OpeningGrossIncome, actor),
@@ -210,7 +210,7 @@ struct GrainReview {
 
 #[cube]
 impl GrainReview {
-    fn observe(ledger: &Ledger<'_>, control: &[Atomic<u32>], actor: u32) -> Self {
+    fn observe(ledger: &Ledger<'_>, control: &[u32], actor: u32) -> Self {
         let work = PaidWork::load(ledger, control, actor);
         GrainReview {
             earnings: plus(
@@ -253,7 +253,7 @@ impl GrainReview {
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct HouseholdFarm<'a> {
     ledger: Ledger<'a>,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
     actor: u32,
     day: u32,
     date: farming::CropDay,
@@ -261,12 +261,7 @@ pub(in crate::simulation::economy) struct HouseholdFarm<'a> {
 
 #[cube]
 impl<'a> HouseholdFarm<'a> {
-    pub fn new(
-        ledger: &'a mut Ledger<'_>,
-        control: &'a [Atomic<u32>],
-        actor: u32,
-        day: u32,
-    ) -> Self {
+    pub fn new(ledger: &'a mut Ledger<'_>, control: &'a [u32], actor: u32, day: u32) -> Self {
         let date = farming::CropCalendar::new(ledger.config).on(day);
         HouseholdFarm::<'a> {
             ledger: Ledger::new(&ledger.words, ledger.config),

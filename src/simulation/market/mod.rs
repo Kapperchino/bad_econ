@@ -17,7 +17,7 @@ use crate::{
     simulation::{
         Device, Simulation, Trace,
         economy::{
-            EconomyStage, EconomySystem,
+            EconomyStage, EconomySystem, StageExtent,
             configuration::Feature,
             market::{
                 MarketStart, orders,
@@ -343,7 +343,7 @@ impl Simulation {
         counters: ControlLayout,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        self.fault_result(counters.faults)?;
+        self.fault_result(flags::FaultFlags::gather(&counters.faults)?)?;
         let execution = match self.clock.next_phase {
             Phase::ProvisionPurchase => MarketExecution::Grouped,
             _ => self.modes.market_execution,
@@ -655,9 +655,47 @@ impl<'a> MarketRound<'a> {
         let started = Instant::now();
         self.profile
             .measure(&simulation.device, "MARKET", stage, || {
-                self.dispatch_stage(simulation, stage, invocations)
+                self.dispatch_stage(simulation, stage, invocations);
+                stage.followups(invocations).iter().for_each(|&followup| {
+                    self.dispatch_stage(
+                        simulation,
+                        followup,
+                        match followup.extent() {
+                            StageExtent::Invocations => invocations,
+                            StageExtent::Workgroup => simulation.device.workgroup as usize,
+                        },
+                    )
+                });
             });
         self.report_stage(simulation, "MARKET", stage, started);
+    }
+
+    fn launch_boundary(
+        &self,
+        simulation: &Simulation,
+        evidence: settlement::RangeEvidence,
+    ) -> settlement::RangeEvidence {
+        match evidence {
+            settlement::RangeEvidence::Pending => {
+                let started = Instant::now();
+                self.profile
+                    .measure(&simulation.device, "MARKET", "FoldedBoundary", || {
+                        orders::prepare_folded_dispatch(
+                            &simulation.device,
+                            &simulation.economy.control,
+                            &simulation.market.searches.dispatches,
+                            self.count,
+                            &simulation.market.work.scratch,
+                            self.parameters.count,
+                        )
+                    });
+                self.report_stage(simulation, "MARKET", "FoldedBoundary", started);
+            }
+            settlement::RangeEvidence::Folded => {
+                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1)
+            }
+        }
+        settlement::RangeEvidence::Folded
     }
 
     fn dispatch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
@@ -670,7 +708,8 @@ impl<'a> MarketRound<'a> {
         };
         let dispatch = match stage {
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
-            | GroupRadixScatter | GroupRemainder | GroupRanges => orders::dispatch(
+            | GroupRadixScatter | GroupRemainder | GroupRanges | GroupRangesFill
+            | GroupRangesJoin => orders::dispatch(
                 &simulation.market.searches.dispatches,
                 offset,
                 Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
@@ -851,17 +890,11 @@ impl<'a> MarketRound<'a> {
             "MARKET",
             EconomyStage::RecordFeedback,
             || {
-                orders::feedback_boundary(
-                    &simulation.device,
-                    &simulation.economy.control,
-                    &simulation.market.work.feedback,
-                    source,
-                );
-                simulation.feedback_operation(
-                    EconomyStage::RecordFeedback,
+                simulation.record_feedback(
                     self.count,
                     &self.parameters,
-                );
+                    orders::FeedbackOrigin::Boundary(source),
+                )
             },
         );
     }

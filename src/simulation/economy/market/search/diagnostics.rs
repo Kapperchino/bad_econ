@@ -316,7 +316,7 @@ fn sampled_alternatives(choices: &[Alternative], stock: &[ClosingStock], actors:
 #[derive(CubeType, CubeLaunch)]
 struct DemandRecordInput {
     requests: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyers: Box<[u32]>,
     actors: u32,
 }
@@ -324,7 +324,7 @@ struct DemandRecordInput {
 #[derive(CubeType)]
 struct DemandRecordTiles {
     requests: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyers: Words,
     actors: u32,
 }
@@ -353,7 +353,7 @@ impl Kernel for RecordDemand {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let slot = members.item;
-                if slot < input.control[SEARCHES_WORD].load() {
+                if slot < input.control[SEARCHES_WORD] {
                     let actor = input.requests.get(slot);
                     let at = actor * 6;
                     let order = BuyerDemand::load(&input.requests, input.actors, actor);
@@ -375,7 +375,7 @@ impl Kernel for RecordDemand {
 struct DeliveryRecordInput {
     proposals: Box<[u32]>,
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyers: Box<[u32]>,
     count: u32,
     source: u32,
@@ -385,7 +385,7 @@ struct DeliveryRecordInput {
 struct DeliveryRecordTiles {
     proposals: Words,
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     buyers: Words,
     count: u32,
     source: u32,
@@ -417,7 +417,7 @@ impl Kernel for RecordDeliveries {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let slot = members.item;
-                if slot < input.control[CONSTRUCTED_EVENTS_WORD].load() {
+                if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
                     let buyer = input
                         .scratch
                         .get(SortedOrders::new(input.source, input.count).buyer(slot) as u32);
@@ -515,7 +515,7 @@ struct AlternativeProbeInput {
     config: EconomySettings,
     buyers: Box<[u32]>,
     sellers: Box<[u32]>,
-    faults: Box<[Atomic<u32>]>,
+    faults: Box<[u32]>,
     results: Box<[u32]>,
     parameters: EconomyParameters,
 }
@@ -527,7 +527,7 @@ struct AlternativeProbeTiles {
     config: EconomyConfig,
     buyers: Words,
     sellers: Words,
-    faults: Box<[Atomic<u32>]>,
+    faults: Box<[u32]>,
     results: Words,
     parameters: EconomyParameters,
 }

@@ -55,6 +55,9 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
             mask,
             crate::simulation::gpu::tensor::RingMaskState::Empty,
         );
+        let histograms = simulation
+            .device
+            .empty(count.div_ceil(workgroup as usize) * HISTOGRAM_BINS as usize);
         ActorValidation::launch_tiled(
             &simulation.device,
             dispatch(
@@ -68,7 +71,9 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
                 config: simulation.economy.config.launch(),
                 control: simulation.economy.control.buffer_arg(),
                 ring_mask: mask.buffer_arg(),
+                histograms: histograms.buffer_arg(),
                 ring_tracking: tracking,
+                ring_seeding: RingSeeding::Seeded,
             },
         );
         let coalesced = simulation.device.read(mask)?;
@@ -90,6 +95,7 @@ fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() ->
                 control: simulation.economy.control.buffer_arg(),
                 ring_mask: mask.buffer_arg(),
                 ring_tracking: RingTracking::Observed,
+                ring_seeding: RingSeeding::Seeded,
             },
         );
         assert_eq!(coalesced, simulation.device.read(mask)?);

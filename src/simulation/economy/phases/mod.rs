@@ -44,12 +44,12 @@ struct ProducerShifts {
 pub(super) struct ActorDay<'a> {
     actor: u32,
     day: u32,
-    control: &'a [Atomic<u32>],
+    control: &'a [u32],
 }
 
 #[cube]
 impl<'a> ActorDay<'a> {
-    pub(super) fn new(actor: u32, day: u32, control: &'a [Atomic<u32>]) -> Self {
+    pub(super) fn new(actor: u32, day: u32, control: &'a [u32]) -> Self {
         ActorDay::<'a> {
             actor,
             day,
@@ -623,7 +623,7 @@ impl<'a> ActorDay<'a> {
                 &mut economy.ledger,
                 excess,
                 &orders,
-                config.price_table[table_index as usize].load(),
+                config.price_table[table_index as usize],
             );
             if pricing::merchant(&economy.ledger, id) {
                 market::distribution::close(economy, control, id, day);

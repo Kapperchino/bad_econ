@@ -1,3 +1,4 @@
+use super::super::owners::{ShareTotal, accrue_demand};
 use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
 use crate::simulation::system::{Partitioning, System};
@@ -15,15 +16,17 @@ struct ClaimRecord {
 #[derive(CubeType, CubeLaunch)]
 struct TotalsInput {
     records: Box<[u32]>,
-    resources: Box<[Atomic<u32>]>,
+    resources: Box<[u32]>,
     count: u32,
+    owners: u32,
 }
 
 #[derive(CubeType)]
 struct TotalsTiles {
     records: Words,
-    resources: Box<[Atomic<u32>]>,
+    resources: Box<[u32]>,
     count: u32,
+    owners: u32,
 }
 
 #[cube]
@@ -33,6 +36,7 @@ impl TotalsTiles {
             records: Words::buffer(&input.records),
             resources: input.resources,
             count: input.count,
+            owners: input.owners,
         }
     }
 }
@@ -48,30 +52,33 @@ impl Kernel for RequestTotals {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                request_totals(&input.records, &input.resources, input.count, &members);
+                request_totals(&input, &members);
             }
         }
     }
 }
 
 #[cube]
-fn request_totals(records: &Words, resources: &[Atomic<u32>], count: u32, members: &Members) {
-    let index = members.item;
-    if index < count {
-        let claim = Claim::load(records, index);
-        let base = claim.resource as usize * RESOURCE_WORDS;
-        add_demand(
-            resources,
+fn request_totals(input: &TotalsTiles, members: &Members) {
+    let resource = members.item;
+    if resource < input.owners {
+        let mut total = ShareTotal::empty();
+        for index in 0..input.count {
+            let claim = Claim::load(&input.records, index);
+            total.add(select(claim.resource == resource, claim.amount, zero()));
+        }
+        let base = resource as usize * RESOURCE_WORDS;
+        accrue_demand(
+            &input.resources,
             base + ResourceWords::REQUESTED,
             base + ResourceWords::REQUEST_OVERFLOW,
-            claim.amount,
+            &total,
         );
     }
 }
 
 #[test]
-fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions_on_gpu()
--> Result<()> {
+fn owner_demand_totals_preserve_high_word_carry_overflow_and_zero_additions_on_gpu() -> Result<()> {
     struct DemandCase {
         opening: u64,
         overflow: u32,
@@ -147,6 +154,7 @@ fn concurrent_demand_totals_preserve_high_word_carry_overflow_and_zero_additions
                 records: claims.buffer_arg(),
                 resources: resources.buffer_arg(),
                 count: count as u32,
+                owners: cases.len() as u32,
             }
         });
         let actual = device.read(&resources)?;
@@ -201,8 +209,12 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         let actors = simulation.economy.config.actors;
         let regions = simulation.economy.config.railway.topology.region_count;
-        simulation.economy.config.railway.freight =
-            Buffers::new(&device, actors as usize, regions as usize);
+        simulation.economy.config.railway.freight = Buffers::new(
+            &device,
+            actors as usize,
+            regions as usize,
+            simulation.economy.config.railway.topology.company_count as usize,
+        );
         simulation.economy.config.railway.freight.sorting = sorting.for_device(&device);
         let initial_capacity = simulation.economy.config.railway.freight.claim_capacity;
         device.write(
@@ -369,11 +381,12 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         device.write(&buffers.progress, &[0, 0, records.len() as u32, 0, 0]);
         RequestTotals::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, records.len(), workgroup),
+            Tiling::whole(ITEMS, records.len().max(budgets.len()), workgroup),
             |_| TotalsInputLaunch {
                 records: buffers.claims.buffer_arg(),
                 resources: buffers.resources.buffer_arg(),
                 count: records.len() as u32,
+                owners: budgets.len() as u32,
             },
         );
         for stage in [Stage::SortClaims, Stage::ClaimOffsets, Stage::Resolve] {
@@ -431,7 +444,7 @@ struct ClaimSortProbe {
 
 impl ClaimSortProbe {
     fn new(device: &Device, capacity: usize, count: usize, sorting: SortMethod) -> Self {
-        let mut buffers = Buffers::new(device, 0, 0);
+        let mut buffers = Buffers::new(device, 0, 0, 0);
         buffers.sorting = sorting.for_device(device);
         buffers.claim_capacity = capacity;
         let mut initial = vec![0xa5a5a5a5; capacity * 7 + 3];
@@ -581,7 +594,10 @@ fn block_claim_sort_preserves_disabled_retries_and_prior_gpu_faults() -> Result<
             let probe = ClaimSortProbe::new(&device, 5000, 128, SortMethod::Block2048);
             probe.reset(&device);
             let mut control = vec![0; CONTROL_WORDS + 7];
-            control[crate::simulation::storage::flags::FAULT_WORD] = faults.bits();
+            control[crate::simulation::storage::flags::FAULT_WORD
+                ..crate::simulation::storage::flags::FAULT_WORD
+                    + crate::simulation::storage::flags::FAULT_KINDS]
+                .copy_from_slice(&faults.words());
             device.write(&probe.control, &control);
             probe.sort(&device, execution);
             match (execution, faults.is_empty()) {

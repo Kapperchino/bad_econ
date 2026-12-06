@@ -151,7 +151,7 @@ struct RetailTerms {
 
 #[cube]
 impl RetailTerms {
-    fn new(economy: &EconomyView<'_>, control: &[Atomic<u32>], firm: u32) -> Self {
+    fn new(economy: &EconomyView<'_>, control: &[u32], firm: u32) -> Self {
         let ledger = &economy.ledger;
         let payroll = pricing::batch_pay(ledger, firm);
         RetailTerms {
@@ -171,7 +171,7 @@ impl RetailTerms {
     fn quote(
         &self,
         ledger: &Ledger<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         good: u32,
         #[comptime] basis: QuoteBasis,
     ) -> u32 {
@@ -194,12 +194,7 @@ impl RetailTerms {
         .extract(LOW_WORD)
     }
 
-    fn pass_through_replacement_cost(
-        &self,
-        ledger: &mut Ledger<'_>,
-        control: &[Atomic<u32>],
-        good: u32,
-    ) {
+    fn pass_through_replacement_cost(&self, ledger: &mut Ledger<'_>, control: &[u32], good: u32) {
         let config = ledger.config;
         let incoming = ledger.good_value(GoodAccount::Transit, good, self.firm);
         if !equal(incoming, zero()) {
@@ -219,7 +214,7 @@ impl RetailTerms {
     fn reprice(
         &self,
         ledger: &mut Ledger<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         good: u32,
         orders: Ticks,
         target: Ticks,
@@ -337,7 +332,7 @@ fn delivery_to_store(economy: &EconomyView<'_>, stores: &Words, warehouse: u32) 
 pub(in crate::simulation::economy) fn open(
     economy: &mut EconomyView<'_>,
     stores: &Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
 ) {
     let mut terms = RetailTerms::new(&*economy, control, firm);
@@ -389,7 +384,7 @@ pub(in crate::simulation::economy) fn open(
 #[cube]
 pub(in crate::simulation::economy) fn record(
     economy: &mut EconomyView<'_>,
-    feedback: &[Atomic<u32>],
+    feedback: &[u32],
     good: u32,
     firm: u32,
 ) {
@@ -459,7 +454,7 @@ pub(in crate::simulation::economy) fn daily_handling_capacity(
 #[cube]
 pub(in crate::simulation::economy) fn plan_shifts(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
     day: u32,
 ) -> Ticks {
@@ -500,7 +495,7 @@ pub(in crate::simulation::economy) fn plan_shifts(
 #[cube]
 pub(in crate::simulation::economy) fn handling_demand(
     economy: &EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
 ) -> Ticks {
     let ledger = &economy.ledger;
@@ -535,7 +530,7 @@ pub(in crate::simulation::economy) fn handling_demand(
 #[cube]
 pub(in crate::simulation::economy) fn close(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
     day: u32,
 ) {

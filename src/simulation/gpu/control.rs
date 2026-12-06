@@ -1,7 +1,7 @@
 use super::device::Device;
 use crate::simulation::storage::flags::{
-    COMPLETED_WORD, CONTROL_WORDS, ControlLayout, FAULT_WORD, FaultFlags, PHASE_DATA_WORD,
-    PROGRESS_WORD, SchedulerControl,
+    COMPLETED_WORD, CONTROL_WORDS, ControlLayout, DEPENDENCY_FLAGS_WORD, DEPENDENCY_KINDS,
+    FAULT_KINDS, FAULT_WORD, FaultFlags, PHASE_DATA_WORD, PROGRESS_WORD, SchedulerControl,
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -78,9 +78,10 @@ impl ControlWords {
     pub fn layout(&self) -> Result<ControlLayout> {
         Ok(ControlLayout {
             progress: self.word(PROGRESS_WORD)?,
-            faults: self.word(FAULT_WORD)?,
+            faults: self.words::<FAULT_KINDS>(FAULT_WORD)?,
             completed: self.word(COMPLETED_WORD)?,
             phase_data: self.word(PHASE_DATA_WORD)?,
+            dependencies: self.words::<DEPENDENCY_KINDS>(DEPENDENCY_FLAGS_WORD)?,
         })
     }
 
@@ -88,8 +89,15 @@ impl ControlWords {
         SchedulerControl::try_from(self.layout()?)
     }
 
+    fn words<const N: usize>(&self, first: usize) -> Result<[u32; N]> {
+        (0..N).try_fold([0; N], |mut words, offset| {
+            words[offset] = self.word(first + offset)?;
+            Ok(words)
+        })
+    }
+
     pub fn fault_flags(&self) -> Result<FaultFlags> {
-        FaultFlags::new(self.word(FAULT_WORD)?)
+        FaultFlags::gather(&self.words::<FAULT_KINDS>(FAULT_WORD)?)
     }
 
     pub fn faults(&self) -> Result<()> {

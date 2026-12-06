@@ -4,8 +4,8 @@ use crate::simulation::{
     economy::transport::railway::{
         RouteAvailability,
         settlement::{
-            self, ClaimPreparation, ClaimStorage, ClaimWork, Execution, ResourceSelection, Stage,
-            Wave,
+            self, ClaimPreparation, ClaimStorage, ClaimWork, DispatchFusion, Execution,
+            ResourceSelection, Stage, Wave,
         },
     },
 };
@@ -107,12 +107,8 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         execution: Execution,
     ) -> Result<()> {
-        for stage in [
-            Stage::Initialize,
-            Stage::Queue,
-            Stage::Propose,
-            Stage::CountClaims,
-        ] {
+        let fusion = DispatchFusion::of(execution, ClaimStorage::new(&simulation.economy.config));
+        for &stage in ClaimStorage::booking_stages(fusion) {
             self.launch_freight(simulation, stage, execution);
         }
         if let Execution::Buffered(_) = execution {
@@ -146,7 +142,8 @@ impl MarketRound<'_> {
     }
 
     fn finish_buffered_freight(&self, simulation: &mut Simulation) -> Result<()> {
-        if let ClaimStorage::Unallocated = ClaimStorage::new(&simulation.economy.config) {
+        let counted = ClaimStorage::new(&simulation.economy.config);
+        if let ClaimStorage::Unallocated = counted {
             settlement::reserve_market_claims(
                 &simulation.device,
                 &mut simulation.economy.config,
@@ -156,7 +153,11 @@ impl MarketRound<'_> {
         let storage = ClaimStorage::new(&simulation.economy.config);
         for &execution in storage.executions() {
             self.prepare_freight_retry(simulation, execution);
-            for &stage in storage.stages() {
+            let fusion = match execution.wave() {
+                Wave::Initial => DispatchFusion::of(execution, counted),
+                Wave::Retry => DispatchFusion::of(execution, storage),
+            };
+            for &stage in storage.stages(fusion) {
                 self.launch_freight(simulation, stage, execution);
             }
             self.commit_freight(simulation, execution);
@@ -192,12 +193,9 @@ impl MarketRound<'_> {
 
     fn prepare_freight_retry(&self, simulation: &Simulation, execution: Execution) {
         if let Wave::Retry = execution.wave() {
-            for stage in [
-                Stage::Queue,
-                Stage::Reset,
-                Stage::Propose,
-                Stage::CountClaims,
-            ] {
+            let fusion =
+                DispatchFusion::of(execution, ClaimStorage::new(&simulation.economy.config));
+            for &stage in ClaimStorage::retry_stages(fusion) {
                 self.launch_freight(simulation, stage, execution);
             }
         }

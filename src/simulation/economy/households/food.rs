@@ -119,7 +119,7 @@ impl HomeKitchen {
         }
     }
 
-    pub fn flour_for_bread(&self, control: &[Atomic<u32>], bread: Ticks) -> Ticks {
+    pub fn flour_for_bread(&self, control: &[u32], bread: Ticks) -> Ticks {
         let missing = positive(
             times(bread, self.flour_units).record(control),
             ticks(self.remainder, 0),
@@ -140,7 +140,7 @@ impl HomeKitchen {
 
     pub(in crate::simulation::economy) fn bake(
         &self,
-        control: &[Atomic<u32>],
+        control: &[u32],
         flour: Ticks,
     ) -> ConvertedFood {
         let total = self.scaled_bread(flour).record(control);

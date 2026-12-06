@@ -20,7 +20,7 @@ pub(in crate::simulation) fn household_quote(ledger: &Ledger<'_>, actor: u32) ->
 #[cube]
 pub(in crate::simulation::economy) fn obligation(
     ledger: &Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
 ) -> Ticks {
     let config = ledger.config;
@@ -41,7 +41,7 @@ pub(in crate::simulation::economy) fn obligation(
 #[cube]
 pub(in crate::simulation::economy) fn collect(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     actor: u32,
     #[comptime] tenants: Tenants,
 ) {
@@ -214,7 +214,7 @@ mod tests {
         state: Box<[u32]>,
         actors: Box<[u32]>,
         config: EconomySettings,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[derive(CubeType)]
@@ -222,7 +222,7 @@ mod tests {
         state: Words,
         actors: ActorTable,
         config: EconomyConfig,
-        control: Box<[Atomic<u32>]>,
+        control: Box<[u32]>,
     }
 
     #[cube]
@@ -248,7 +248,7 @@ mod tests {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);
-                    let control: &[Atomic<u32>] = &input.control;
+                    let control: &[u32] = &input.control;
                     let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
                     collect(&mut economy, control, members.item, Tenants::Firms);
                     collect(&mut economy, control, members.item, Tenants::Households);

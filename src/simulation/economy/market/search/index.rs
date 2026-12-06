@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use spatial::Bounds;
 
 const FIELDS: u32 = 10;
@@ -273,14 +274,43 @@ impl SearchTiles {
         }
     }
 
+    pub(super) fn fold_quotes(&mut self, members: &Members) {
+        let good = self.parameters.traded_good();
+        if comptime!(matches!(
+            self.parameters.market,
+            MarketFlag::Input(_) | MarketFlag::Household
+        )) && good == good_word(Good::Bread)
+        {
+            let count = SpatialView::new(&self.spatial, &self.config).seller_count();
+            let groups = ceildiv(count, DISCOVERY_BLOCK);
+            let mut lowest = max_word();
+            let mut group = members.unit;
+            while group < groups {
+                lowest = min(
+                    lowest,
+                    self.scratch
+                        .get(crate::simulation::storage::scratch::block_slot(
+                            0u32,
+                            self.config.actors,
+                            group,
+                        )),
+                );
+                group += members.width;
+            }
+            let lowest = parallel::reduce::<u32>(lowest, comptime!(Reduction::Minimum), members);
+            if members.unit == 0 {
+                self.control[MINIMUM_QUOTE_WORD] = min(self.control[MINIMUM_QUOTE_WORD], lowest);
+            }
+        }
+    }
+
     pub(super) fn build_supplier_index(&mut self, members: &Members) {
         let view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &view;
         let spatial = &mut self.spatial;
         let scratch = &mut self.scratch;
         let searches = &mut self.searches;
-        let successes: &[Atomic<u32>] = &self.successes;
-        let control: &[Atomic<u32>] = &self.control;
+        let successes: &[u32] = &self.successes;
         let parameters = &self.parameters;
         let collection = comptime!(self.program.collection);
         let config = economy.ledger.config;
@@ -319,11 +349,11 @@ impl SearchTiles {
                     parameters.empty_orders == EmptyOrderMode::FeedbackOnly
                         && matches!(parameters.market, MarketFlag::Consumer(_))
                 ) {
-                    successes[orders::filtered_count(config.actors, actor) as usize].store(0);
+                    successes.store_word(orders::filtered_count(config.actors, actor) as usize, 0);
                     if comptime!(collection == OrderCollection::ConsumerMask) {
                         let slot = filter::prefix_slot(successes, config.actors, actor);
-                        successes[slot].store(0);
-                        successes[slot + 1].store(0);
+                        successes.store_word(slot, 0);
+                        successes.store_word(slot + 1, 0);
                     }
                 }
                 let supply = Supply::new(economy, actor, good);
@@ -389,8 +419,15 @@ impl SearchTiles {
         {
             let minimum =
                 parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum), members);
-            if members.unit == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
-                control[MINIMUM_QUOTE_WORD].fetch_min(minimum);
+            if members.unit == 0 {
+                scratch.set(
+                    crate::simulation::storage::scratch::block_slot(
+                        0u32,
+                        config.actors,
+                        members.group,
+                    ),
+                    minimum,
+                );
             }
         }
         if good == good_word(Good::Bread) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::storage::flags::FaultFlags;
 use crate::simulation::system::Tiling;
 
 pub(super) const SUPPLIERS: u32 = 385;
@@ -350,6 +351,11 @@ impl SearchProbe {
                     )
                 },
             );
+            simulation.search_followups(
+                parameters,
+                StatusReset::Full,
+                SearchStage::Index.program(config),
+            );
             if matches!(parameters.market, MarketFlag::Consumer(_)) {
                 for stage in [SearchStage::EmptySort, SearchStage::EmptyBounds] {
                     let invocations = match stage {
@@ -385,6 +391,11 @@ impl SearchProbe {
                         SearchStage::GrainFirms.program(config),
                     )
                 },
+            );
+            simulation.search_followups(
+                parameters,
+                StatusReset::Full,
+                SearchStage::GrainFirms.program(config),
             );
         }
         let stage = match execution {
@@ -432,6 +443,7 @@ impl SearchProbe {
                 },
             ),
         }
+        simulation.search_followups(parameters, StatusReset::Full, stage.program(config));
         let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
@@ -442,7 +454,7 @@ impl SearchProbe {
         Ok(SearchOutcome {
             proposal,
             state: device.read(&simulation.economy.state)?,
-            faults: device.read(&simulation.economy.control)?[FAULT_WORD],
+            faults: FaultFlags::read(&device.read(&simulation.economy.control)?)?.bits(),
         })
     }
 }
@@ -506,6 +518,11 @@ impl SearchProbe {
                 stage.program(&simulation.economy.config),
             )
         });
+        simulation.search_followups(
+            self.parameters,
+            StatusReset::Active,
+            stage.program(&simulation.economy.config),
+        );
         orders::prepare_dispatch(
             device,
             &simulation.economy.control,
@@ -520,12 +537,53 @@ impl SearchProbe {
             queue,
             payload: requests[count..5 * count].to_vec(),
             statuses: device.read_range(&simulation.market.work.scratch, 4 * count, count)?,
-            faults: control[FAULT_WORD],
+            faults: FaultFlags::read(&control)?.bits(),
         })
     }
 }
 
 impl Simulation {
+    pub(in crate::simulation) fn search_followups(
+        &self,
+        parameters: EconomyParameters,
+        status_reset: StatusReset,
+        program: SearchProgram,
+    ) {
+        let device = &self.device;
+        let config = &self.economy.config;
+        program
+            .stage
+            .followups(program.collection, program.buyers)
+            .into_iter()
+            .chain(match program.stage {
+                SearchStage::Index => vec![SearchStage::FoldQuotes],
+                _ => Vec::new(),
+            })
+            .for_each(|stage| {
+                let tiling = match stage {
+                    SearchStage::FoldQuotes => {
+                        Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup)
+                    }
+                    _ => Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
+                };
+                MarketSearch::launch_tiled(device, tiling, |_| {
+                    self.search_input(
+                        config.launch(),
+                        parameters,
+                        status_reset,
+                        stage.configured(
+                            config,
+                            ProgramOptions {
+                                collection: program.collection,
+                                buyers: program.buyers,
+                                ..ProgramOptions::default()
+                            },
+                        ),
+                    )
+                });
+            });
+    }
+
     pub(in crate::simulation) fn search_input(
         &self,
         config: crate::simulation::economy::configuration::EconomySettingsLaunch,

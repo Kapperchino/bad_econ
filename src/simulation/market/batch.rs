@@ -50,8 +50,8 @@ const STAGED_COLLECTIONS: [OrderCollection; 3] = [
 
 #[derive(CubeType, CubeLaunch)]
 struct ControlTransfer {
-    target: Box<[Atomic<u32>]>,
-    source: Box<[Atomic<u32>]>,
+    target: Box<[u32]>,
+    source: Box<[u32]>,
 }
 
 struct InstallControl;
@@ -60,12 +60,11 @@ struct InstallControl;
 impl Kernel for InstallControl {
     type Input = ControlTransfer;
 
-    fn execute(input: ControlTransfer, space: &Partitioning) {
+    fn execute(mut input: ControlTransfer, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 if Members::of(space, &unit).item == 0 {
-                    input.target[flags::FAULT_WORD]
-                        .fetch_or(input.source[flags::FAULT_WORD].load());
+                    flags::KernelFaults::merge(&input.target, &input.source);
                     for word in comptime!([
                         flags::CONSTRUCTED_EVENTS_WORD,
                         flags::LATCH_WORD,
@@ -73,12 +72,13 @@ impl Kernel for InstallControl {
                         flags::SEARCHES_WORD,
                         flags::PREPARATION_ACTORS_WORD,
                         flags::WIDE_ORDERS_WORD,
+                        flags::EMPTY_ORDERS_WORD,
                         flags::MINIMUM_QUOTE_WORD,
                         flags::GRAIN_FIRMS_WORD,
                         flags::UNMATCHED_WORD,
                         flags::BREAD_FILLED_WORD
                     ]) {
-                        input.target[word].store(input.source[word].load());
+                        input.target[word] = input.source[word];
                     }
                 }
             }

@@ -98,7 +98,7 @@ pub(super) struct ResearchInput {
     pub table: TileTensor<'static>,
     pub samples: TileTensor<'static>,
     pub output: TileTensor<'static>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub shards: u32,
     #[cube(comptime)]
     pub stage: ResearchStage,

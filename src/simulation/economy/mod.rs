@@ -35,8 +35,8 @@ use super::{
         },
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
-            FAULT_WORD, FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus,
-            KernelFaults, MarketFlag, PROGRESS_WORD,
+            FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults,
+            MarketFlag, PROGRESS_WORD,
         },
         layout::*,
         movements::{fixed_good_column, indexed_good_column},
@@ -61,7 +61,7 @@ use crate::{
 use clearing::{PeerBalances, PeerOffer, actor_settlement};
 use configuration::{EconomyConfig, EconomySettings, Feature};
 use cubecl::prelude::*;
-use events::{EventStorage, construct};
+use events::construct;
 use market::demand::{PurchaseRequest, trial_packet};
 use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 use parameters::{Discovery, EconomyParameters};
@@ -70,6 +70,12 @@ use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
 use settlement::scheduler::{Posting, apply};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::simulation) enum StageExtent {
+    Invocations,
+    Workgroup,
+}
 
 #[enumflags2::bitflags]
 #[repr(u64)]
@@ -112,9 +118,53 @@ pub enum EconomyStage {
     IndexStores,
     RetailOrders,
     CapFuelOrders,
+    FoldRangeEvidence,
+    FoldOrderEvidence,
+    ConstructedCount,
+    ScanSupplierRanges,
+    SupplierRangesFill,
+    ScanOrderRanges,
+    GroupRangesFill,
+    QueueRanges,
+    ScanQueueRanges,
+    QueueRangesFill,
+    ScanInitialize,
+    GroupInitializeFill,
+    SupplierRangesJoin,
+    GroupRangesJoin,
+    QueueRangesJoin,
 }
 
 impl EconomyStage {
+    pub(in crate::simulation) fn followups(self, invocations: usize) -> &'static [EconomyStage] {
+        let joined = invocations <= market::orders::RANGE_JOIN_LIMIT;
+        match (self, joined) {
+            (EconomyStage::SupplierRanges, true) => &[EconomyStage::SupplierRangesJoin],
+            (EconomyStage::SupplierRanges, false) => &[
+                EconomyStage::ScanSupplierRanges,
+                EconomyStage::SupplierRangesFill,
+            ],
+            (EconomyStage::GroupRanges, true) => &[EconomyStage::GroupRangesJoin],
+            (EconomyStage::GroupRanges, false) => {
+                &[EconomyStage::ScanOrderRanges, EconomyStage::GroupRangesFill]
+            }
+            (EconomyStage::QueueRanges, true) => &[EconomyStage::QueueRangesJoin],
+            (EconomyStage::QueueRanges, false) => {
+                &[EconomyStage::ScanQueueRanges, EconomyStage::QueueRangesFill]
+            }
+            _ => &[],
+        }
+    }
+
+    pub(in crate::simulation) fn extent(self) -> StageExtent {
+        match self {
+            EconomyStage::ScanSupplierRanges
+            | EconomyStage::ScanOrderRanges
+            | EconomyStage::ScanQueueRanges => StageExtent::Workgroup,
+            _ => StageExtent::Invocations,
+        }
+    }
+
     fn requires_open_market(self) -> bool {
         matches!(
             self,
@@ -128,7 +178,19 @@ impl EconomyStage {
                 | EconomyStage::GroupSort
                 | EconomyStage::GroupMerge
                 | EconomyStage::SupplierRanges
+                | EconomyStage::ScanSupplierRanges
+                | EconomyStage::SupplierRangesFill
                 | EconomyStage::GroupRanges
+                | EconomyStage::ScanOrderRanges
+                | EconomyStage::GroupRangesFill
+                | EconomyStage::QueueRanges
+                | EconomyStage::ScanQueueRanges
+                | EconomyStage::QueueRangesFill
+                | EconomyStage::ScanInitialize
+                | EconomyStage::GroupInitializeFill
+                | EconomyStage::SupplierRangesJoin
+                | EconomyStage::GroupRangesJoin
+                | EconomyStage::QueueRangesJoin
                 | EconomyStage::ProposeCompact
                 | EconomyStage::ProposeRetainedCompact
                 | EconomyStage::GroupCompactFill

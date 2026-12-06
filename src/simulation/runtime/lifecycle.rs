@@ -133,13 +133,13 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn fault_check(&mut self) -> Result<()> {
-        let faults = self
-            .device
-            .read_range(&self.economy.control, flags::FAULT_WORD, 1)?;
-        self.fault_result(faults[0])
+        let faults =
+            self.device
+                .read_range(&self.economy.control, flags::FAULT_WORD, flags::FAULT_KINDS)?;
+        self.fault_result(FaultFlags::gather(&faults)?)
     }
-    pub(in crate::simulation) fn fault_result(&mut self, bits: u32) -> Result<()> {
-        let mut faults = FaultFlags::new(bits)?;
+    pub(in crate::simulation) fn fault_result(&mut self, faults: FaultFlags) -> Result<()> {
+        let mut faults = faults;
         let capacity = faults.contains(FaultFlags::CLAIM_CAPACITY);
         faults.remove(FaultFlags::CLAIM_CAPACITY);
         faults.into_result()?;

@@ -1,5 +1,9 @@
 use super::*;
+use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
+use crate::simulation::storage::rows::word_layout;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
+use crate::simulation::system::{Kernel, Partitioning};
 
 const EPOCH_DAYS: u32 = 30;
 
@@ -62,35 +66,338 @@ impl Sample {
 }
 
 #[cube]
-pub(super) fn record(input: &SearchTiles, broker: u32, buyer: u32, zone: u32, demand: u32) {
-    let shard = buyer % comptime!(CUSTOMER_SHARDS as u32);
-    let at = CustomerZones::of(broker_row(&input.config, broker))
-        .zone(zone as usize + shard as usize * comptime!(CUSTOMER_ZONES));
-    let customers = &input.config.commercial().brokers;
-    let low = customers[at].fetch_add(demand);
-    if low > u32::MAX - demand {
-        customers[at + comptime!(CustomerZone::DEMAND + 1)].fetch_add(1);
+fn customer_zone(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
+    let cell = observation::histogram_region(actors, config, actor);
+    let side = comptime!(crate::domain::wholesale::SIDE as u32);
+    (cell % side) / (side / 2) + 2 * ((cell / side) / (side / 2))
+}
+
+pub(super) const LOCATE_LANES: u32 = 256;
+pub(super) const LOCATE_GROUPS: u32 = 64;
+const LOCATE_ENTRIES: u32 = 1024;
+const ABSENT_KEY: u32 = u32::MAX;
+
+word_layout!(struct CustomerTally {
+    total: TickLayout => TOTAL,
+    buyer: u32 => BUYER,
+    weight: u32 => WEIGHT,
+    log: u32 => LOG,
+});
+
+pub(super) fn tally_words(keys: usize, groups: usize) -> usize {
+    groups.max(1) * keys.max(1) * CustomerTally::WORDS
+}
+
+pub(super) fn tally_groups(words: usize, keys: usize) -> usize {
+    (words / (keys.max(1) * CustomerTally::WORDS)).clamp(1, LOCATE_GROUPS as usize)
+}
+
+#[cube]
+fn locate_chunk(count: u32, groups: u32) -> u32 {
+    ceildiv(ceildiv(count, groups), comptime!(LOCATE_LANES)) * comptime!(LOCATE_LANES)
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct CustomerTallies {
+    keys: u32,
+}
+
+#[cube]
+impl CustomerTallies {
+    fn offset(&self, table: u32, key: u32) -> u32 {
+        (table * self.keys + key) * comptime!(CustomerTally::WORDS as u32)
     }
-    let salt = salt(
-        broker,
-        input.parameters.traded_good(),
-        input.config.checkout_seed,
-        input.parameters.day,
-    );
-    let candidate = Sample::new(buyer, demand, salt);
-    let mut selecting = true;
-    while selecting {
-        let previous = customers[at + comptime!(CustomerZone::BUYER)].load();
-        selecting = previous == NO_ACTOR;
-        if previous < input.config.actors {
-            selecting = candidate.precedes(&Sample::new(
-                previous,
-                weight(&input.searches, input.config.actors, previous),
-                salt,
-            ));
+
+    fn clear(&self, words: &mut Words, table: u32, key: u32) {
+        let at = self.offset(table, key);
+        words.set(
+            at + comptime!((CustomerTally::TOTAL + TickLayout::LOW) as u32),
+            0u32,
+        );
+        words.set(
+            at + comptime!((CustomerTally::TOTAL + TickLayout::HIGH) as u32),
+            0u32,
+        );
+        words.set(at + comptime!(CustomerTally::BUYER as u32), NO_ACTOR);
+        words.set(at + comptime!(CustomerTally::WEIGHT as u32), 0u32);
+        words.set(at + comptime!(CustomerTally::LOG as u32), 1u32);
+    }
+
+    fn total(&self, words: &Words, table: u32, key: u32) -> u64 {
+        let at = self.offset(table, key);
+        u64::cast_from(words.get(at + comptime!((CustomerTally::TOTAL + TickLayout::LOW) as u32)))
+            | (u64::cast_from(
+                words.get(at + comptime!((CustomerTally::TOTAL + TickLayout::HIGH) as u32)),
+            ) << 32)
+    }
+
+    fn best(&self, words: &Words, table: u32, key: u32) -> Sample {
+        let at = self.offset(table, key);
+        Sample {
+            buyer: words.get(at + comptime!(CustomerTally::BUYER as u32)),
+            weight: words.get(at + comptime!(CustomerTally::WEIGHT as u32)),
+            log: words.get(at + comptime!(CustomerTally::LOG as u32)),
         }
-        if selecting {
-            customers[at + comptime!(CustomerZone::BUYER)].compare_exchange_weak(previous, buyer);
+    }
+
+    fn record(&self, words: &mut Words, table: u32, key: u32, candidate: &Sample) {
+        let at = self.offset(table, key);
+        let total = self.total(words, table, key) + u64::cast_from(candidate.weight);
+        words.set(
+            at + comptime!((CustomerTally::TOTAL + TickLayout::LOW) as u32),
+            total as u32,
+        );
+        words.set(
+            at + comptime!((CustomerTally::TOTAL + TickLayout::HIGH) as u32),
+            (total >> 32) as u32,
+        );
+        if candidate.precedes(&self.best(words, table, key)) {
+            words.set(at + comptime!(CustomerTally::BUYER as u32), candidate.buyer);
+            words.set(
+                at + comptime!(CustomerTally::WEIGHT as u32),
+                candidate.weight,
+            );
+            words.set(at + comptime!(CustomerTally::LOG as u32), candidate.log);
+        }
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct Customer {
+    buyer: u32,
+    zone: u32,
+    weight: u32,
+    brokers: u32,
+}
+
+#[cube]
+impl Customer {
+    fn locate(
+        actors: &ActorTable,
+        config: &EconomyConfig,
+        searches: &Words,
+        parameters: &EconomyParameters,
+        slot: u32,
+        end: u32,
+    ) -> Customer {
+        let good = parameters.traded_good();
+        let code = relationships::code(good, comptime!(Connection::Broker));
+        let mut customer = Customer {
+            buyer: NO_ACTOR,
+            zone: 0u32,
+            weight: 0u32,
+            brokers: 0u32,
+        };
+        if slot < end {
+            let actor = queued_buyer(searches, config.actors, slot, JobQueue::Searches);
+            if actor >= config.first_firm && actor < config.actors {
+                refresh_topology(config, actor);
+                let mut mask = topology(config, actor, code);
+                customer.buyer = actor;
+                customer.zone = customer_zone(actors, config, actor);
+                customer.weight = weight(searches, config.actors, actor);
+                while customer.weight > 0 && mask != 0 {
+                    let index = mask.trailing_zeros();
+                    mask &= mask - 1;
+                    let member = Relationship::at(config, actor, parameters.day, index, good);
+                    if member.code == code
+                        && member.peer >= config.first_firm
+                        && broker_slot(config, member.peer) < config.brokers
+                        && topology(config, member.peer, code) != 0
+                        && broker_value(config, member.peer, comptime!(BrokerField::QuotedUnits))
+                            > 0
+                    {
+                        customer.brokers |= 1u32 << index;
+                    }
+                }
+            }
+        }
+        customer
+    }
+
+    fn next_key(
+        &mut self,
+        config: &EconomyConfig,
+        parameters: &EconomyParameters,
+        keys: u32,
+    ) -> u32 {
+        let mut key = ABSENT_KEY.runtime();
+        if self.brokers != 0 {
+            let index = self.brokers.trailing_zeros();
+            self.brokers &= self.brokers - 1;
+            let member = Relationship::at(
+                config,
+                self.buyer,
+                parameters.day,
+                index,
+                parameters.traded_good(),
+            );
+            let slot =
+                broker_slot(config, member.peer) * comptime!(CUSTOMER_ZONES as u32) + self.zone;
+            key = select(slot < keys, slot, ABSENT_KEY.runtime());
+        }
+        key
+    }
+}
+
+#[cube]
+fn owns(key: u32, members: &Members) -> bool {
+    key != ABSENT_KEY && key % members.width == members.unit
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct LocateInput {
+    pub actors: Box<[u32]>,
+    pub config: EconomySettings,
+    pub searches: Box<[u32]>,
+    pub control: Box<[u32]>,
+    pub tallies: Box<[u32]>,
+    pub keys: u32,
+    pub groups: u32,
+    pub parameters: EconomyParameters,
+}
+
+pub(super) struct LocateCustomers;
+
+#[cube]
+impl Kernel for LocateCustomers {
+    type Input = LocateInput;
+
+    fn execute(input: LocateInput, space: &Partitioning) {
+        let mut config = EconomyConfig::of(input.config);
+        let mut parameters = input.parameters;
+        parameters.refresh(&mut config);
+        let actors = ActorTable::buffer(&input.actors);
+        let searches = Words::buffer(&input.searches);
+        let mut tallies = Words::buffer(&input.tallies);
+        let table = CustomerTallies { keys: input.keys };
+        let good = parameters.traded_good();
+        for group in space {
+            for unit in &group {
+                let members = Members::of(space, &unit);
+                let count = input.control[SEARCHES_WORD];
+                let chunk = locate_chunk(count, input.groups);
+                let start = min(members.group * chunk, count);
+                let end = min(start + chunk, count);
+                let mut key = select(start < end, members.unit, input.keys);
+                while key < input.keys {
+                    table.clear(&mut tallies, members.group, key);
+                    key += members.width;
+                }
+                let mut offered = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
+                let mut owners = Shared::<[u32]>::new_slice(comptime!(LOCATE_ENTRIES as usize));
+                let mut buyers = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
+                let mut weights = Shared::<[u32]>::new_slice(comptime!(LOCATE_LANES as usize));
+                let mut block = start;
+                while block < end {
+                    let customer = Customer::locate(
+                        &actors,
+                        &config,
+                        &searches,
+                        &parameters,
+                        block + members.unit,
+                        end,
+                    );
+                    let entries = customer.brokers.count_ones();
+                    let placed = parallel::prefix_sum::<u32>(entries, &members);
+                    buyers[members.unit as usize] = customer.buyer;
+                    weights[members.unit as usize] = customer.weight;
+                    let mut begin = 0u32;
+                    while begin < placed.total {
+                        let stop = min(begin + comptime!(LOCATE_ENTRIES), placed.total);
+                        let mut walker = Customer {
+                            buyer: customer.buyer,
+                            zone: customer.zone,
+                            weight: customer.weight,
+                            brokers: customer.brokers,
+                        };
+                        let mut position = placed.inclusive - entries;
+                        while walker.brokers != 0 {
+                            let key = walker.next_key(&config, &parameters, input.keys);
+                            if position >= begin && position < stop {
+                                offered[(position - begin) as usize] = key;
+                                owners[(position - begin) as usize] = members.unit;
+                            }
+                            position += 1;
+                        }
+                        sync_cube();
+                        for entry in 0..stop - begin {
+                            let owned = offered[entry as usize];
+                            if owns(owned, &members) {
+                                let lane = owners[entry as usize] as usize;
+                                let broker =
+                                    broker_at(&config, owned / comptime!(CUSTOMER_ZONES as u32));
+                                let candidate = Sample::new(
+                                    buyers[lane],
+                                    weights[lane],
+                                    salt(broker, good, config.checkout_seed, parameters.day),
+                                );
+                                table.record(&mut tallies, members.group, owned, &candidate);
+                            }
+                        }
+                        sync_cube();
+                        begin = stop;
+                    }
+                    block += members.width;
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct FoldCustomersInput {
+    pub config: EconomySettings,
+    pub control: Box<[u32]>,
+    pub tallies: Box<[u32]>,
+    pub keys: u32,
+    pub groups: u32,
+    pub parameters: EconomyParameters,
+}
+
+pub(super) struct FoldCustomers;
+
+#[cube]
+impl Kernel for FoldCustomers {
+    type Input = FoldCustomersInput;
+
+    fn execute(input: FoldCustomersInput, space: &Partitioning) {
+        let mut config = EconomyConfig::of(input.config);
+        let mut parameters = input.parameters;
+        parameters.refresh(&mut config);
+        let tallies = Words::buffer(&input.tallies);
+        let table = CustomerTallies { keys: input.keys };
+        for group in space {
+            for unit in &group {
+                let key = Members::of(space, &unit).item;
+                if key < input.keys {
+                    let count = input.control[SEARCHES_WORD];
+                    let active = ceildiv(count, locate_chunk(count, input.groups));
+                    let mut total = 0u64;
+                    let mut best = Sample::empty();
+                    for tally in 0..active {
+                        total += table.total(&tallies, tally, key);
+                        let candidate = table.best(&tallies, tally, key);
+                        if candidate.precedes(&best) {
+                            best.buyer = candidate.buyer;
+                            best.log = candidate.log;
+                            best.weight = candidate.weight;
+                        }
+                    }
+                    if best.buyer != NO_ACTOR {
+                        let broker = broker_at(&config, key / comptime!(CUSTOMER_ZONES as u32));
+                        let at = CustomerZones::of(broker_row(&config, broker))
+                            .zone((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
+                        let customers = &config.commercial().brokers;
+                        customers.store_word(at, total as u32);
+                        customers.store_word(
+                            at + comptime!(CustomerZone::DEMAND + 1),
+                            (total >> 32) as u32,
+                        );
+                        customers.store_word(at + comptime!(CustomerZone::BUYER), best.buyer);
+                    }
+                }
+            }
         }
     }
 }
@@ -129,7 +436,7 @@ fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) 
     let mut best = Sample::empty();
     for shard in 0..comptime!(CUSTOMER_SHARDS) {
         let from = at + shard * comptime!(CustomerZone::WORDS * CUSTOMER_ZONES);
-        let buyer = customers[from + comptime!(CustomerZone::BUYER)].load();
+        let buyer = customers[from + comptime!(CustomerZone::BUYER)];
         if buyer < config.actors {
             total += native(load_tick_pair(
                 customers,
@@ -144,9 +451,12 @@ fn merge_shards(config: &EconomyConfig, searches: &Words, at: usize, salt: u32) 
             }
         }
     }
-    customers[at].store(total as u32);
-    customers[at + comptime!(CustomerZone::DEMAND + 1)].store((total >> 32) as u32);
-    customers[at + comptime!(CustomerZone::BUYER)].store(best.buyer);
+    customers.store_word(at, total as u32);
+    customers.store_word(
+        at + comptime!(CustomerZone::DEMAND + 1),
+        (total >> 32) as u32,
+    );
+    customers.store_word(at + comptime!(CustomerZone::BUYER), best.buyer);
 }
 
 #[cfg(test)]

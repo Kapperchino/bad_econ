@@ -9,11 +9,13 @@ use crate::domain::{
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 use crate::simulation::{
     orders::{LATCH_WORD, SEARCHES_WORD},
     storage::flags::InputMarket,
 };
+mod append;
 mod bread;
 mod candidates;
 mod demand;
@@ -25,6 +27,10 @@ mod queue;
 mod ranking;
 mod spatial;
 pub(in crate::simulation) mod wholesale;
+use append::{ABSENT, AppendBlock, AppendList, open_purchases, stage_purchase};
+pub(in crate::simulation) use append::{
+    APPEND_RUN, AppendBoundary, AppendSet, BoundaryInputLaunch, BoundarySet,
+};
 use candidates::*;
 pub(in crate::simulation::economy) use candidates::{
     OfferRequest, accepts_input_quote, input_counterparty, supplier_samples, supplier_start,
@@ -37,7 +43,9 @@ pub(in crate::simulation) mod exchange;
 mod layout;
 mod scan;
 mod success;
+pub(in crate::simulation) use filter::{FilteredBoundary, FilteredBoundaryInputLaunch};
 pub(in crate::simulation::economy) use scan::{CellScan, CursorWrap, SkipBound};
+pub(in crate::simulation) use success::assemble_successes;
 use success::{SettlementRotation, SuccessBitmap};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
@@ -94,9 +102,9 @@ pub(in crate::simulation) struct SearchInput {
     pub spatial: Box<[u32]>,
     pub proposals: Box<[u32]>,
     pub searches: Box<[u32]>,
-    pub successes: Box<[Atomic<u32>]>,
+    pub successes: Box<[u32]>,
     pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub status_reset: StatusReset,
@@ -112,9 +120,9 @@ pub(in crate::simulation) struct SearchTiles {
     pub spatial: Words,
     pub proposals: Words,
     pub searches: Words,
-    pub successes: Box<[Atomic<u32>]>,
+    pub successes: Box<[u32]>,
     pub scratch: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub status_reset: StatusReset,
@@ -182,7 +190,10 @@ impl Kernel for MarketSearch {
         for group in active_walk(space, active) {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                if input.control[LATCH_WORD].load() == 0 {
+                if comptime!(input.program.stage == SearchStage::PostBreadOrders) {
+                    input.fold_range_evidence(&members);
+                }
+                if input.control[LATCH_WORD] == 0 {
                     match comptime!(input.program.step()) {
                         SearchStep::Supply(step) => input.index_supply(step, &members),
                         SearchStep::Prepare(plan) => input.prepare_buyers(plan, &members),
@@ -202,6 +213,7 @@ impl Kernel for MarketSearch {
                         SearchStep::Exchange(step) => input.exchange_step(step, &members),
                         SearchStep::Filter(step) => input.filter_orders(step, &members),
                         SearchStep::Compact => input.compact_orders(&members),
+                        SearchStep::Append(set) => input.append_step(set, &members),
                     }
                 }
             }
@@ -222,7 +234,7 @@ impl SearchTiles {
     fn active_groups(&self, space: &Partitioning) -> u32 {
         let work = comptime!(space.levels()[0].dimensions()[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
-        let searches = self.control[SEARCHES_WORD].load();
+        let searches = self.control[SEARCHES_WORD];
         match comptime!((
             self.program.step(),
             self.config.lane_mode,
@@ -242,10 +254,7 @@ impl SearchTiles {
             ) => searches,
             (
                 SearchStep::Exchange(
-                    ExchangeStep::LocateCustomers
-                    | ExchangeStep::Request
-                    | ExchangeStep::QueueShortfalls
-                    | ExchangeStep::Publish,
+                    ExchangeStep::Request | ExchangeStep::QueueShortfalls | ExchangeStep::Publish,
                 ),
                 LaneMode::Single,
                 _,
@@ -263,7 +272,7 @@ impl SearchTiles {
                     let clear = ceildiv(self.config.actors, 32)
                         + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
                     ceildiv(
-                        max(clear, self.control[orders::PREPARATION_ACTORS_WORD].load()),
+                        max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
                         width,
                     )
                 }
@@ -271,6 +280,19 @@ impl SearchTiles {
             },
             (SearchStep::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
             _ => u32::MAX.runtime(),
+        }
+    }
+
+    fn fold_range_evidence(&mut self, members: &Members) {
+        if members.group == 0 {
+            let jobs = orders::job_count(&self.control, orders::RANGE_SLOTS_WORD);
+            settlement::fold_evidence(
+                &mut self.scratch,
+                &self.control,
+                self.parameters.count,
+                jobs,
+                members,
+            );
         }
     }
 
@@ -309,14 +331,24 @@ impl SearchTiles {
                 &mut self.scratch,
                 members,
             ),
-            SupplyStep::GrainFirms => grain::collect_firms(
-                &EconomyView::new(&self.state, &self.actors, &self.config),
-                &self.spatial,
-                &mut self.searches,
-                &mut self.scratch,
-                &self.control,
-                members,
-            ),
+            SupplyStep::GrainFirms => {
+                let seller = grain::collect_firms(
+                    &EconomyView::new(&self.state, &self.actors, &self.config),
+                    &self.spatial,
+                    &mut self.scratch,
+                    members,
+                );
+                let sellers = SpatialView::single_cell(&self.spatial, &self.config).seller_count();
+                self.append_item(
+                    comptime!(AppendList::GrainFirms),
+                    comptime!(AppendBlock::Group),
+                    members.item,
+                    sellers,
+                    seller.firm,
+                    members,
+                );
+                self.append_quote(seller.quote, members);
+            }
             SupplyStep::ListInputOffers => {
                 wholesale::refresh_offers(self, members);
                 self.list_input_offers(members);
@@ -326,6 +358,7 @@ impl SearchTiles {
                 wholesale::refresh_offers(self, members);
                 local::index_staple_shops(self, members);
             }
+            SupplyStep::FoldQuotes => self.fold_quotes(members),
             SupplyStep::RoadCandidates => road::prepare(
                 &self.actors.clone(),
                 &self.config,
@@ -344,14 +377,42 @@ impl SearchTiles {
                 let clear = ceildiv(self.config.actors, 32)
                     + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
                 let groups = ceildiv(
-                    max(clear, self.control[orders::PREPARATION_ACTORS_WORD].load()),
+                    max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
                     members.width,
                 );
                 if members.group < groups {
-                    self.prepare_buyer(members.item, plan, members);
+                    self.prepare_appended(plan, groups * members.width, members);
                 }
             }
-            _ => self.prepare_buyer(members.item, plan, members),
+            _ => self.prepare_appended(plan, self.config.actors, members),
+        }
+    }
+
+    fn prepare_appended(
+        &mut self,
+        #[comptime] plan: PreparationPlan,
+        span: u32,
+        members: &Members,
+    ) {
+        let prepared = self.prepare_buyer(members.item, span, plan);
+        let actors = self.config.actors;
+        self.append_item(
+            comptime!(AppendList::Jobs),
+            comptime!(plan.round.append_block()),
+            members.item,
+            actors,
+            prepared.job,
+            members,
+        );
+        if comptime!(plan.round == PreparationRound::Capture) {
+            self.append_item(
+                comptime!(AppendList::Candidates),
+                comptime!(AppendBlock::Group),
+                members.item,
+                actors,
+                prepared.candidate,
+                members,
+            );
         }
     }
 
@@ -363,7 +424,12 @@ impl SearchTiles {
                 bread::list_offers(self, comptime!(OfferListing::Indexed), members)
             }
             CheckoutStep::Place => bread::place(self, members),
-            CheckoutStep::SortTiles => queue::sort(self, members),
+            CheckoutStep::SortTiles => {
+                queue::sort(self, comptime!(queue::TileRanges::Deferred), members)
+            }
+            CheckoutStep::SortRanged => {
+                queue::sort(self, comptime!(queue::TileRanges::InTile), members)
+            }
             CheckoutStep::MergeTiles => queue::merge(self, members),
             CheckoutStep::Fill => bread::fill(self, members),
             CheckoutStep::Post => bread::post(self, members),
@@ -384,7 +450,6 @@ impl SearchTiles {
             ExchangeStep::SharePlane(propagation) => {
                 exchange::share_plane(self, propagation, members)
             }
-            ExchangeStep::LocateCustomers => exchange::locate_customers(&*self, members),
             ExchangeStep::Request => exchange::request(self, members),
             ExchangeStep::Enqueue => exchange::enqueue(self, members),
             ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(&*self, members),
@@ -425,9 +490,18 @@ impl SearchTiles {
                 &self.config,
                 &self.spatial,
                 &self.successes,
+                &mut self.scratch,
                 &self.control,
                 &self.parameters,
                 comptime!(self.program.collection),
+                members,
+            ),
+            FilterStep::Fold => filter::fold_finished(
+                &self.config,
+                &self.spatial,
+                &self.scratch,
+                &self.control,
+                &self.parameters,
                 members,
             ),
         }
@@ -435,7 +509,7 @@ impl SearchTiles {
 
     fn compact_orders(&mut self, members: &Members) {
         let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
-        if self.control[FAULT_WORD].load() == 0 {
+        if KernelFaults::load(&self.control).is_empty() {
             compact(
                 &self.proposals,
                 &self.searches,
@@ -450,7 +524,7 @@ impl SearchTiles {
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
                 let job = members.item;
-                if job < self.control[SEARCHES_WORD].load() {
+                if job < self.control[SEARCHES_WORD] {
                     let actor = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
                         .get(SearchColumn::Jobs, job);
                     let peer = self.proposals.get(
@@ -473,8 +547,12 @@ impl SearchTiles {
                                 self.parameters.count,
                             )
                             .position(actor);
-                            let kept = SuccessBitmap::new(&self.successes, self.parameters.count)
-                                .flag(position);
+                            let kept = SuccessBitmap::new(
+                                &self.successes,
+                                self.parameters.count,
+                                self.config.actors,
+                            )
+                            .flag(position);
                             if kept == 0 {
                                 status.replace(clearing::empty_seller_settlement(
                                     &mut economy,
@@ -513,29 +591,29 @@ fn order_position(requests: &Words, parameters: &EconomyParameters, actor: u32) 
 
 #[cube]
 pub(in crate::simulation::economy) fn record_success(
+    actors: u32,
     requests: &Words,
-    successes: &[Atomic<u32>],
+    successes: &[u32],
     parameters: &EconomyParameters,
     actor: u32,
 ) {
     let position = order_position(requests, parameters, actor);
-    SuccessBitmap::new(successes, parameters.count).mark(position);
+    SuccessBitmap::new(successes, parameters.count, actors).mark(position);
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn record_wide_order(
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     quantity: Ticks,
 ) {
-    if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
-        && (quantity.extract(HIGH_WORD) > 0 || equal(quantity, zero()))
-    {
-        control[orders::WIDE_ORDERS_WORD].fetch_or(select(
-            quantity.extract(HIGH_WORD) > 0,
-            1u32,
-            2u32,
-        ));
+    if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
+        if quantity.extract(HIGH_WORD) > 0 {
+            control.store_word(orders::WIDE_ORDERS_WORD, 1u32);
+        }
+        if equal(quantity, zero()) {
+            control.store_word(orders::EMPTY_ORDERS_WORD, 2u32);
+        }
     }
 }
 
@@ -543,19 +621,19 @@ pub(in crate::simulation::economy) fn record_wide_order(
 pub(in crate::simulation::economy) fn compact(
     proposals: &Words,
     searches: &Words,
-    successes: &[Atomic<u32>],
+    successes: &[u32],
     scratch: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     job: u32,
 ) {
     let count = parameters.count;
-    let bitmap = SuccessBitmap::new(successes, count);
+    let bitmap = SuccessBitmap::new(successes, count, count);
     let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
     if job == 0 {
-        control[CONSTRUCTED_EVENTS_WORD].store(bitmap.block_total(blocks - 1));
+        control.store_word(CONSTRUCTED_EVENTS_WORD, bitmap.block_total(blocks - 1));
     }
-    if job < control[SEARCHES_WORD].load() {
+    if job < control[SEARCHES_WORD] {
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
         let peer = proposals.get(
             actor * comptime!(ProposalLayout::WORDS as u32)

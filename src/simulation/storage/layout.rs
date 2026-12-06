@@ -373,13 +373,17 @@ impl ScratchLayout {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct LinkLayout {
     first_predecessor: u32,
-    last_predecessor: u32,
     successor: u32,
+    completed_tally: u32,
+    progress_tally: u32,
+    successors: [u32; MAX_LEGS],
 }
 impl LinkLayout {
     pub const FIRST_PREDECESSOR: usize = offset_of!(Self, first_predecessor) / WORD_BYTES;
-    pub const LAST_PREDECESSOR: usize = offset_of!(Self, last_predecessor) / WORD_BYTES;
     pub const SUCCESSOR: usize = offset_of!(Self, successor) / WORD_BYTES;
+    pub const COMPLETED_TALLY: usize = offset_of!(Self, completed_tally) / WORD_BYTES;
+    pub const PROGRESS_TALLY: usize = offset_of!(Self, progress_tally) / WORD_BYTES;
+    pub const SUCCESSORS: usize = offset_of!(Self, successors) / WORD_BYTES;
     pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
 }
 

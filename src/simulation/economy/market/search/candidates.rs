@@ -46,7 +46,7 @@ pub(super) struct CandidateTile {
     pub score: Shared<[Ticks]>,
     pub trip: Shared<[u32]>,
     pub firm: Shared<[u32]>,
-    faults: Shared<[Atomic<u32>]>,
+    faults: Shared<[u32]>,
     visited: Shared<u32>,
     saw_supply: Shared<u32>,
 }
@@ -62,7 +62,7 @@ impl CandidateTile {
             score: Shared::<[Ticks]>::new_slice(lanes),
             trip: Shared::<[u32]>::new_slice(lanes),
             firm: Shared::<[u32]>::new_slice(lanes),
-            faults: Shared::<[Atomic<u32>]>::new_slice(comptime!(match market {
+            faults: Shared::<[u32]>::new_slice(comptime!(match market {
                 MarketFlag::Labor => lanes * CONTROL_WORDS,
                 _ => 1usize,
             })),
@@ -83,12 +83,12 @@ impl CandidateTile {
 
     pub(super) fn clear_faults(&self, lane: usize, #[comptime] market: MarketFlag) {
         if comptime!(market == MarketFlag::Labor) {
-            self.faults[lane * CONTROL_WORDS + FAULT_WORD].store(0);
+            KernelFaults::clear(&self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]);
         }
     }
 
     pub(super) fn faults(&self, lane: usize) -> u32 {
-        self.faults[lane * CONTROL_WORDS + FAULT_WORD].load()
+        KernelFaults::load(&self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]).bits()
     }
 
     pub(super) fn publish_search(&mut self, considered: u32, saw_supply: u32) {
@@ -400,7 +400,7 @@ pub(in crate::simulation::economy) fn input_counterparty(
 #[cube]
 pub(in crate::simulation::economy) fn accepts_input_quote(
     economy: &EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     buyer: u32,
     price: u32,
@@ -585,7 +585,7 @@ impl OfferRequest {
     pub(in crate::simulation::economy) fn evaluate(
         &self,
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
     ) -> Candidate {
         let supply = index::Supply::new(economy, self.seller, parameters.traded_good());
@@ -595,7 +595,7 @@ impl OfferRequest {
     pub(super) fn with_supply(
         &self,
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
     ) -> Candidate {
@@ -614,7 +614,7 @@ impl OfferRequest {
     fn with_scored_supply(
         &self,
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         target: ScoringTarget,
@@ -666,7 +666,7 @@ impl OfferRequest {
     pub(super) fn with_broker_price(
         &self,
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         price: &OfferPrice,
@@ -688,7 +688,7 @@ impl OfferRequest {
     fn with_price(
         &self,
         economy: &EconomyView<'_>,
-        control: &[Atomic<u32>],
+        control: &[u32],
         parameters: &EconomyParameters,
         supply: &index::Supply,
         price: &OfferPrice,

@@ -5,7 +5,7 @@ use crate::simulation::{
     encode,
     gpu::control::ControlWords,
     parallel::sort::MergePasses,
-    scheduler::SchedulerStage,
+    scheduler::{SchedulerStage, Tally},
     storage::{
         buffers::SchedulerBuffers,
         flags::{CONTROL_WORDS, ControlLayout, DependencyShape, EventStatus, SchedulerControl},
@@ -60,8 +60,16 @@ impl SchedulerLaunch<'_> {
         read_counters(self.device, self.buffers.control)
     }
 
+    fn tally(&self, tally: Tally) -> Result<SchedulerControl> {
+        self.launch(
+            SchedulerStage::Fold(tally),
+            self.device.workgroup as usize,
+            self.parameters,
+        );
+        self.counters()
+    }
+
     fn advance(&self, frontier: Frontier) -> Result<FrontierRun> {
-        self.launch(SchedulerStage::Clear, 1, self.parameters);
         self.launch(
             SchedulerStage::Frontier,
             self.count,
@@ -75,7 +83,7 @@ impl SchedulerLaunch<'_> {
             events: frontier.events,
             status_offset: self.count - frontier.status_offset,
         };
-        let counters = self.counters()?;
+        let counters = self.tally(Tally::Frontier)?;
         let reached = Frontier {
             events: counters.completed,
             ..next
@@ -99,7 +107,7 @@ impl SchedulerLaunch<'_> {
 
     fn chains(&self) -> Result<Frontier> {
         self.launch(SchedulerStage::Chains, self.count, self.parameters);
-        let counters = self.counters()?;
+        let counters = self.tally(Tally::Chains)?;
         Ok(Frontier {
             depth: counters.progress,
             events: counters.completed,

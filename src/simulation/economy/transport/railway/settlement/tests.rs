@@ -1,5 +1,8 @@
 use super::*;
 use crate::domain::{Market, Scenario};
+use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD};
+
+const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
 use crate::simulation::Simulation;
 use crate::simulation::system::Partitioning;
 use anyhow::Result;
@@ -9,7 +12,8 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
     let device = crate::simulation::tests::device(64)?;
     let actors = 17;
     let regions = 3;
-    let mut buffers = Buffers::new(&device, actors, regions);
+    let companies = 2;
+    let mut buffers = Buffers::new(&device, actors, regions, companies);
     let capacity = buffers.accounts.meta.num_elements() / ACCOUNT_WORDS;
     assert_eq!(buffers.claim_capacity, 0);
     assert_eq!(buffers.claims.meta.num_elements(), capacity + regions + 1);
@@ -17,7 +21,7 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
     let claim_words = buffers.claim_capacity
         * (FREIGHT_CLAIM_WORDS + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS);
     buffers.claims = device.empty(claim_words + actors + regions + 1);
-    let updated = buffers.updated(&device, actors + 1, regions);
+    let updated = buffers.updated(&device, actors + 1, regions, companies);
     assert!(crate::simulation::gpu::tensor::same_buffer(
         &buffers.resources,
         &updated.resources
@@ -31,12 +35,12 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
         &updated.claims
     ));
     assert!(updated.claims.meta.num_elements() >= claim_words + capacity + regions + 1);
-    let retained = updated.updated(&device, capacity, regions);
+    let retained = updated.updated(&device, capacity, regions, companies);
     assert!(crate::simulation::gpu::tensor::same_buffer(
         &updated.claims,
         &retained.claims
     ));
-    let grown = retained.updated(&device, capacity + 1, regions);
+    let grown = retained.updated(&device, capacity + 1, regions, companies);
     assert!(!crate::simulation::gpu::tensor::same_buffer(
         &retained.accounts,
         &grown.accounts
@@ -279,7 +283,7 @@ enum GeometryCheck {
 #[derive(CubeType, CubeLaunch)]
 struct GeometryInput {
     config: EconomySettings,
-    failures: Box<[Atomic<u32>]>,
+    failures: Box<[u32]>,
     #[cube(comptime)]
     check: GeometryCheck,
 }
@@ -287,7 +291,7 @@ struct GeometryInput {
 #[derive(CubeType)]
 struct GeometryTiles {
     config: EconomyConfig,
-    failures: Box<[Atomic<u32>]>,
+    failures: Words,
     #[cube(comptime)]
     check: GeometryCheck,
 }
@@ -297,7 +301,7 @@ impl GeometryTiles {
     fn of(input: GeometryInput) -> GeometryTiles {
         GeometryTiles {
             config: EconomyConfig::of(input.config),
-            failures: input.failures,
+            failures: Words::buffer(&input.failures),
             check: comptime!(input.check),
         }
     }
@@ -310,7 +314,7 @@ impl Kernel for RouteGeometry {
     type Input = GeometryInput;
 
     fn execute(input: GeometryInput, space: &Partitioning) {
-        let input = GeometryTiles::of(input);
+        let mut input = GeometryTiles::of(input);
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -331,12 +335,12 @@ impl Kernel for RouteGeometry {
                                     .get(record * RegionRecord::WORDS as u32)
                                     != owner
                                 {
-                                    input.failures[0usize].fetch_add(1);
+                                    input.failures.set(0, 1);
                                 }
                                 for earlier in 0..position {
                                     if config.railway.segment_regions.get(start + earlier) == record
                                     {
-                                        input.failures[0usize].fetch_add(1);
+                                        input.failures.set(0, 1);
                                     }
                                 }
                             }
@@ -372,7 +376,7 @@ impl Kernel for RouteGeometry {
                                     || traversal.visits != count
                                     || traversal.segments < multiplicity
                                 {
-                                    input.failures[0usize].fetch_add(1);
+                                    input.failures.set(0, 1);
                                 }
                             }
                         }
@@ -470,8 +474,12 @@ impl FitFixture {
                     claim_source: claims::settlement_source(buffers),
                     claim_offsets: claims::offsets_start(buffers.claim_capacity),
                     progress: buffers.progress.buffer_arg(),
+                    share_start: buffers.share_start() as u32,
+                    share_chunks: buffers.share_chunks as u32,
+                    terms: buffers.admission_terms(device),
                     parameters: (&self.parameters).into(),
                     stage: KernelStage::Propose,
+                    fusion: DispatchFusion::Deferred,
                     resource_selection: ResourceSelection::AllFirms,
                     execution: Execution::Immediate(Wave::Initial),
                 },
@@ -578,8 +586,7 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
                     _ => assert_eq!(values[2], 2),
                 }
                 values.push(
-                    device.read(&fixture.simulation.economy.control)?
-                        [crate::simulation::storage::flags::FAULT_WORD],
+                    FaultFlags::read(&device.read(&fixture.simulation.economy.control)?)?.bits(),
                 );
                 observations.push(values);
             }
@@ -724,10 +731,7 @@ fn route_visit_bounds_follow_cached_service_and_preserve_zero_region_fits_on_gpu
             fixture.launch(quantity, method);
             let mut values = device.read_range(&fixture.output, 0, 4)?;
             assert_eq!(values[1..], [0, 1, 0]);
-            values.push(
-                device.read(&simulation.economy.control)?
-                    [crate::simulation::storage::flags::FAULT_WORD],
-            );
+            values.push(FaultFlags::read(&device.read(&simulation.economy.control)?)?.bits());
             observations.push(values);
         }
         assert_eq!(observations[0], observations[1], "quantity {quantity}");
@@ -1129,8 +1133,8 @@ fn freight_execution(
         _ => assert_eq!(waves, 1),
     }
     assert_eq!(
-        device.read(&simulation.economy.control)?[crate::simulation::storage::flags::FAULT_WORD],
-        0
+        FaultFlags::read(&device.read(&simulation.economy.control)?)?,
+        FaultFlags::empty()
     );
     let mut actual = state.clone();
     actual.values = decode(&device.read(&simulation.economy.state)?);
@@ -1332,7 +1336,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         },
     ] {
         let mut control = vec![0; crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
-        control[crate::simulation::storage::flags::FAULT_WORD] = case.faults.bits();
+        control[FAULT_WORDS].copy_from_slice(&case.faults.words());
         let progress = [7, 11, case.count as u32, (case.count >> 32) as u32, 13];
         let mut dispatches = vec![37; FREIGHT_DISPATCH_WORDS];
         dispatches[..3].copy_from_slice(&[3, 2, 1]);
@@ -1356,8 +1360,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         match case.faults.is_empty() {
             true => {
                 if case.count > capacity {
-                    control[crate::simulation::storage::flags::FAULT_WORD] =
-                        FaultFlags::CLAIM_CAPACITY.bits();
+                    control[FAULT_WORDS].copy_from_slice(&FaultFlags::CLAIM_CAPACITY.words());
                     control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] =
                         case.count as u32;
                     control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
@@ -1445,7 +1448,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         (1, FaultFlags::ARITHMETIC_OVERFLOW),
     ] {
         let mut control = vec![0; crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
-        control[crate::simulation::storage::flags::FAULT_WORD] = faults.bits();
+        control[FAULT_WORDS].copy_from_slice(&faults.words());
         let progress = [7, retry_bookings, 17, 0, 13];
         let mut stale_dispatches = initial_dispatches.clone();
         stale_dispatches[CLAIM_ACTIVE_DISPATCH..CLAIM_ACTIVE_DISPATCH + 3]

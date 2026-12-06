@@ -14,6 +14,10 @@ pub(in crate::simulation) enum ScratchRegion {
     RangeLengths = 6,
     Totals = 7,
     BoundsTree = 8,
+    Evidence = 9,
+    StagingA = 10,
+    StagingB = 11,
+    Blocks = 12,
 }
 
 impl ScratchRegion {
@@ -23,7 +27,7 @@ impl ScratchRegion {
     pub(in crate::simulation) const BLOCK_STATS: Self = Self::RangeLengths;
     pub(in crate::simulation) const INDEX_RANKS: Self = Self::Peers;
     pub(in crate::simulation) const INDEX_BLOCKS: Self = Self::Buyers;
-    const REGIONS: usize = Self::BoundsTree as usize + 1;
+    const REGIONS: usize = Self::Blocks as usize + 1;
     const TAIL_WORDS: usize = 512;
 
     pub(in crate::simulation) const fn start(self, count: usize) -> usize {
@@ -48,6 +52,20 @@ pub(in crate::simulation) fn scratch_slot(
     row: u32,
 ) -> u32 {
     comptime!(region as u32) * count + row
+}
+
+#[cube]
+pub(in crate::simulation) fn block_slot(#[comptime] list: u32, count: u32, block: u32) -> u32 {
+    scratch_slot(
+        ScratchRegion::Blocks,
+        count,
+        list * ((count + 1) / 2) + block,
+    )
+}
+
+#[cube]
+pub(in crate::simulation) fn tail_slot(actors: u32, #[comptime] word: u32) -> u32 {
+    comptime!(ScratchRegion::REGIONS as u32) * actors + word
 }
 
 #[cube]

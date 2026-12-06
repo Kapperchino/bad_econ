@@ -13,6 +13,9 @@ impl OrderSearch<'_> {
     pub(super) fn compare_allocators(&self, simulation: &Simulation) -> Result<()> {
         let device = &simulation.device;
         let config = &simulation.economy.config;
+        config
+            .commercial_orders
+            .request_mask(simulation.gpu(), &self.round.parameters);
         let prices = device.empty(config.price_table.meta.num_elements());
         let brokers = device.empty(config.broker_table.meta.num_elements());
         copy(device, &config.price_table, &prices);

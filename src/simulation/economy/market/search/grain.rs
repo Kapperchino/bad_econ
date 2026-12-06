@@ -1,48 +1,37 @@
 use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
+#[derive(CubeType)]
+pub(super) struct GrainSeller {
+    pub(super) firm: u32,
+    pub(super) quote: u32,
+}
+
 #[cube]
 pub(super) fn collect_firms(
     economy: &EconomyView<'_>,
     spatial: &Words,
-    searches: &mut Words,
     cache: &mut Words,
-    control: &[Atomic<u32>],
     members: &Members,
-) {
-    let config = economy.ledger.config;
+) -> GrainSeller {
     let member = members.item;
-    let mut firm = no_actor();
-    let mut household_quote = max_word();
-    let sellers = SpatialView::single_cell(spatial, config);
+    let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
+    let mut seller = GrainSeller {
+        firm: ABSENT,
+        quote: max_word(),
+    };
     if member < sellers.seller_count() {
         let actor = sellers.seller(member);
         index::Supply::new(economy, actor, good_word(Good::Grain)).store(cache, member);
-        if !economy.actors.kind(actor).is_household() {
-            firm = actor;
-        } else {
-            household_quote = economy.ledger.number(Field::GrainQuote, actor);
-        }
-    }
-    let minimum = plane_min(household_quote);
-    if UNIT_POS_PLANE == 0 && minimum < control[MINIMUM_QUOTE_WORD].load() {
-        control[MINIMUM_QUOTE_WORD].fetch_min(minimum);
-    }
-    let active = u32::cast_from(firm != u32::MAX);
-    let prefix = plane_exclusive_sum(active);
-    let total = plane_sum(active);
-    let mut base = 0u32;
-    if UNIT_POS_PLANE == 0 && total > 0 {
-        base = control[GRAIN_FIRMS_WORD].fetch_add(total);
-    }
-    let slot = plane_broadcast(base, 0u32) + prefix;
-    if active > 0 {
-        ColumnsMut::<InputColumn>::new(searches, config.actors).set(
-            InputColumn::GrainFirms,
-            slot,
-            member,
+        let household = economy.actors.kind(actor).is_household();
+        seller.firm = select(household, ABSENT, member);
+        seller.quote = select(
+            household,
+            economy.ledger.number(Field::GrainQuote, actor),
+            max_word(),
         );
     }
+    seller
 }
 
 #[cube]
@@ -96,7 +85,7 @@ pub(super) fn search(
     spatial: &Words,
     searches: &Words,
     cache: &Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     buyer: &MatchingBuyer,
 ) -> Trade {
@@ -114,7 +103,7 @@ pub(super) fn search(
     let mut partial = u64::cast_from(-1i64);
     let mut partial_rank = max_word();
     let mut empty = u64::cast_from(-1i64);
-    let count = control[GRAIN_FIRMS_WORD].load();
+    let count = control[GRAIN_FIRMS_WORD];
     let mut slot = UNIT_POS_PLANE;
     while slot < count {
         let member =

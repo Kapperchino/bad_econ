@@ -5,7 +5,7 @@ use crate::simulation::system::{Kernel, Partitioning};
 pub(in crate::simulation) struct OpeningReferenceInput {
     pub state: Box<[u32]>,
     pub config: EconomySettings,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub day: u32,
 }
 
@@ -13,7 +13,7 @@ pub(in crate::simulation) struct OpeningReferenceInput {
 pub(in crate::simulation) struct OpeningReferenceTiles {
     pub state: Words,
     pub config: EconomyConfig,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub day: u32,
 }
 
@@ -51,7 +51,7 @@ impl Kernel for OpeningReference {
 }
 
 #[cube]
-fn open_day(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], id: u32, day: u32) {
+fn open_day(ledger: &mut Ledger<'_>, control: &[u32], id: u32, day: u32) {
     let config = ledger.config;
     for good in 1u32..Good::COUNT as u32 + 1 {
         let slot = ledger.delivery_slot(good - 1, day % config.ring);

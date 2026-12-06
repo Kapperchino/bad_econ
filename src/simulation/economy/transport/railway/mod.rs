@@ -67,7 +67,7 @@ struct RailInput {
     state: Box<[u32]>,
     actors: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     stage: RailPass,
 }
@@ -77,7 +77,7 @@ struct RailTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     #[cube(comptime)]
     stage: RailPass,
 }

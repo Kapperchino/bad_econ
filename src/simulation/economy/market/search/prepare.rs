@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -20,14 +21,20 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
     rank + 1
 }
 
+#[derive(CubeType)]
+pub(super) struct PreparedBuyer {
+    pub(super) job: u32,
+    pub(super) candidate: u32,
+}
+
 #[cube]
 impl SearchTiles {
     pub(super) fn prepare_buyer(
         &mut self,
         invocation: u32,
+        span: u32,
         #[comptime] plan: PreparationPlan,
-        members: &Members,
-    ) {
+    ) -> PreparedBuyer {
         let round = comptime!(plan.round);
         let reserves = comptime!(self.program.consumer_reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
@@ -51,9 +58,9 @@ impl SearchTiles {
         let spatial = &self.spatial;
         let proposals = &mut self.proposals;
         let searches = &mut self.searches;
-        let successes: &[Atomic<u32>] = &self.successes;
+        let successes: &[u32] = &self.successes;
         let scratch = &mut self.scratch;
-        let control: &[Atomic<u32>] = &self.control;
+        let control: &[u32] = &self.control;
         let status_reset = comptime!(self.status_reset);
         let config = economy.ledger.config;
         let mut id = invocation;
@@ -61,10 +68,17 @@ impl SearchTiles {
         let mut eligible = false;
         let masks = ceildiv(config.actors, 32);
         if invocation < masks + ceildiv(config.actors, orders::COMPACTION_BLOCK) {
-            successes[invocation as usize].store(0);
+            successes.store_word(invocation as usize, 0);
+        }
+        let flags = orders::success_flag(config.actors, 0u32);
+        let cleared = config.actors + min(comptime!(orders::PREFIX_BUYERS), config.actors);
+        let mut word = select(invocation < span, invocation, cleared);
+        while word < cleared {
+            successes.store_word((flags + word) as usize, 0);
+            word += span;
         }
         let count = match comptime!(round) {
-            PreparationRound::Selected => control[orders::PREPARATION_ACTORS_WORD].load(),
+            PreparationRound::Selected => control[orders::PREPARATION_ACTORS_WORD],
             _ => config.actors,
         };
         if invocation < count {
@@ -308,46 +322,9 @@ impl SearchTiles {
                 .store(proposals, id);
             }
         }
-        let mut packed = u32::cast_from(searching);
-        if comptime!(round == PreparationRound::Capture) {
-            packed |= u32::cast_from(eligible) << 16;
-        }
-        let prefix = parallel::scan_prefix(packed, comptime!(parameters.scan), members);
-        let mut searching_total = prefix.total;
-        let mut searching_prefix = prefix.inclusive;
-        if comptime!(round == PreparationRound::Capture) {
-            searching_total &= 0xffff;
-            searching_prefix &= 0xffff;
-        }
-        let mut base = Shared::<u32>::new();
-        let mut eligible_base = Shared::<u32>::new();
-        if members.unit == 0 {
-            *base = match searching_total {
-                0 => 0u32,
-                _ => control[SEARCHES_WORD].fetch_add(searching_total),
-            };
-            if comptime!(round == PreparationRound::Capture) {
-                let total = prefix.total >> 16;
-                *eligible_base = match total {
-                    0 => 0u32,
-                    _ => control[orders::PREPARATION_ACTORS_WORD].fetch_add(total),
-                };
-            }
-        }
-        sync_cube();
-        if searching {
-            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
-                SearchColumn::Jobs,
-                *base + searching_prefix - 1,
-                id,
-            );
-        }
-        if comptime!(round == PreparationRound::Capture) && eligible {
-            ColumnsMut::<SearchColumn>::new(searches, config.actors).set(
-                SearchColumn::Prepared,
-                *eligible_base + (prefix.inclusive >> 16) - 1,
-                id,
-            );
+        PreparedBuyer {
+            job: select(searching, id, ABSENT),
+            candidate: select(eligible, id, ABSENT),
         }
     }
 }

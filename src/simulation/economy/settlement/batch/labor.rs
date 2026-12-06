@@ -166,7 +166,7 @@ pub(in crate::simulation) struct LaborInput {
     pub config: EconomySettings,
     pub proposals: Box<[u32]>,
     pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub execution: LaborExecution,
@@ -178,7 +178,7 @@ pub(in crate::simulation) struct LaborTiles {
     pub config: EconomyConfig,
     pub proposals: Words,
     pub scratch: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
     #[cube(comptime)]
     pub execution: LaborExecution,
@@ -233,7 +233,7 @@ fn settle_labor(
     ledger: &mut Ledger<'_>,
     proposals: &mut Words,
     scratch: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     #[comptime] execution: LaborExecution,
     members: &Members,
@@ -311,7 +311,7 @@ fn settle_labor(
             }
             balances.faults.record(control);
             balances.store(ledger, peer, accepted);
-            range.complete(control);
+            range.complete(scratch, count, job);
         }
         sync_cube();
     }
@@ -493,6 +493,21 @@ mod tests {
                         stage: EconomyStage::GroupExecute,
                     },
                 );
+                EconomySystem::launch_tiled(
+                    &device,
+                    Tiling::whole(ITEMS, workgroup as usize, workgroup),
+                    |_| EconomyInputLaunch {
+                        state: expected.economy.state.buffer_arg(),
+                        actors: expected.economy.actors.buffer_arg(),
+                        config: expected.economy.config.launch(),
+                        spatial: expected.economy.spatial.buffer_arg(),
+                        proposals: expected.market.work.proposals.buffer_arg(),
+                        bundles: expected.market.work.scratch.buffer_arg(),
+                        control: expected.economy.control.buffer_arg(),
+                        parameters: original.launch(),
+                        stage: EconomyStage::FoldOrderEvidence,
+                    },
+                );
                 let mut parameters =
                     actual.parameters(Phase::Commitment, Market::Labor, 0, count)?;
                 parameters.scan = mode;
@@ -511,6 +526,21 @@ mod tests {
                         control: actual.economy.control.buffer_arg(),
                         parameters: parameters.launch(),
                         execution: LaborExecution::Complete,
+                    },
+                );
+                EconomySystem::launch_tiled(
+                    &device,
+                    Tiling::whole(ITEMS, workgroup as usize, workgroup),
+                    |_| EconomyInputLaunch {
+                        state: actual.economy.state.buffer_arg(),
+                        actors: actual.economy.actors.buffer_arg(),
+                        config: actual.economy.config.launch(),
+                        spatial: actual.economy.spatial.buffer_arg(),
+                        proposals: actual.market.work.proposals.buffer_arg(),
+                        bundles: actual.market.work.scratch.buffer_arg(),
+                        control: actual.economy.control.buffer_arg(),
+                        parameters: parameters.launch(),
+                        stage: EconomyStage::FoldRangeEvidence,
                     },
                 );
                 for (name, actual, expected) in [

@@ -7,7 +7,7 @@ pub(in crate::simulation) struct IndexInput {
     pub config: EconomySettings,
     pub spatial: Box<[u32]>,
     pub scratch: Box<[u32]>,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 
@@ -16,7 +16,7 @@ pub(in crate::simulation) struct IndexTiles {
     pub config: EconomyConfig,
     pub spatial: Words,
     pub scratch: Words,
-    pub control: Box<[Atomic<u32>]>,
+    pub control: Box<[u32]>,
     pub parameters: EconomyParameters,
 }
 
@@ -49,7 +49,7 @@ impl GpuPass<IndexInput> for StoreOffsets {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                if input.control[LATCH_WORD].load() == 0 {
+                if input.control[LATCH_WORD] == 0 {
                     index_offsets(
                         &input.config,
                         &mut input.spatial,
@@ -73,7 +73,7 @@ impl GpuPass<IndexTiles> for StoreMembers {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                if input.control[LATCH_WORD].load() == 0 {
+                if input.control[LATCH_WORD] == 0 {
                     index_fill(
                         &input.config,
                         &mut input.spatial,

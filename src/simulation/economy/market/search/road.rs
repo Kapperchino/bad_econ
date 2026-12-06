@@ -51,7 +51,7 @@ pub(super) fn prepare(
     spatial: &Words,
     scratch: &Words,
     searches: &mut Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     members: &Members,
 ) {
     let tile = members.group;
@@ -60,7 +60,7 @@ pub(super) fn prepare(
     let record = RoadTile::at(base(config, tile));
     let active = count > 0
         && count <= empty::LIMIT
-        && control[SEARCHES_WORD].load() > config.actors / 16
+        && control[SEARCHES_WORD] > config.actors / 16
         && empty::EmptySuppliers::new(config, spatial, scratch, count).stocked_count() <= 8;
     if members.unit == 0 {
         searches.set(record.count(), u32::MAX);

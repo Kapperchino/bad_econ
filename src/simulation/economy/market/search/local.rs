@@ -47,7 +47,7 @@ pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
 pub(in crate::simulation::economy) fn staple(
     economy: &EconomyView<'_>,
     spatial: &Words,
-    control: &[Atomic<u32>],
+    control: &[u32],
     parameters: &EconomyParameters,
     buyer: u32,
     wanted: Ticks,
@@ -239,7 +239,7 @@ impl SearchTiles {
         #[comptime] collection: LocalCollection,
         members: &Members,
     ) {
-        let count = self.control[SEARCHES_WORD].load();
+        let count = self.control[SEARCHES_WORD];
         let group = members.group;
         if group < ceildiv(count, members.width) {
             let job = group * members.width + members.unit;
@@ -267,7 +267,7 @@ impl SearchTiles {
                         .get(start + comptime!(ProposalLayout::DISTANCE as u32));
                     if !household
                         && self.config.railway.has_routes()
-                        && self.control[INPUT_RAIL_WORD].load() == 0
+                        && self.control[INPUT_RAIL_WORD] == 0
                     {
                         let delivery = railway::DeliveryRequest {
                             buyer,
@@ -276,62 +276,43 @@ impl SearchTiles {
                             buyer_access: rail_access(&self.config, buyer),
                         };
                         if delivery.may_book(&self.config) {
-                            self.control[INPUT_RAIL_WORD].store(1);
+                            self.control[INPUT_RAIL_WORD] = 1;
                         }
                     }
                     if comptime!(self.program.collection != OrderCollection::InputQueue) {
-                        record_success(&self.searches, &self.successes, &self.parameters, buyer);
+                        record_success(
+                            self.config.actors,
+                            &self.searches,
+                            &self.successes,
+                            &self.parameters,
+                            buyer,
+                        );
                     }
                 } else if !pickup {
                     unmatched = 1;
                 }
             }
-            let prefix = parallel::scan_prefix(
-                unmatched | (matched << 16),
-                comptime!(self.parameters.scan),
+            self.append_item(
+                comptime!(AppendList::Unmatched),
+                comptime!(AppendBlock::Plane),
+                job,
+                count,
+                select(unmatched != 0, buyer, ABSENT),
                 members,
             );
-            let mut missing = Shared::<u32>::new();
-            let mut found = Shared::<u32>::new();
-            if members.unit == 0 {
-                let total = prefix.total & 0xffff;
-                if total > 0 {
-                    *missing = self.control[UNMATCHED_WORD].fetch_add(total);
-                }
-                if comptime!(matches!(
-                    self.program.collection,
-                    OrderCollection::InputTile | OrderCollection::InputQueue
-                )) && prefix.total >> 16 > 0
-                {
-                    *found = self.control[CONSTRUCTED_EVENTS_WORD].fetch_add(prefix.total >> 16);
-                }
-            }
-            sync_cube();
-            if unmatched != 0 {
-                let slot = *missing + (prefix.inclusive & 0xffff) - 1;
-                ColumnsMut::<InputColumn>::new(&mut self.searches, self.config.actors).set(
-                    InputColumn::Unmatched,
-                    slot,
-                    buyer,
-                );
-            }
             if comptime!(matches!(
                 self.program.collection,
                 OrderCollection::InputTile | OrderCollection::InputQueue
-            )) && matched != 0
-            {
-                let slot = *found + (prefix.inclusive >> 16) - 1;
-                if comptime!(self.program.collection == OrderCollection::InputQueue)
-                    || slot < comptime!(sorting::INPUT_TILE as u32)
-                {
-                    ColumnsMut::<InputColumn>::new(&mut self.searches, self.config.actors).set(
-                        InputColumn::InputBuyers,
-                        slot,
-                        buyer,
-                    );
-                }
+            )) {
+                self.append_item(
+                    comptime!(AppendList::InputBuyers),
+                    comptime!(AppendBlock::Plane),
+                    job,
+                    count,
+                    select(matched != 0, buyer, ABSENT),
+                    members,
+                );
             }
-            sync_cube();
         }
     }
 }

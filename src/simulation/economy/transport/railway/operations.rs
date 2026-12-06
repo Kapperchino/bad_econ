@@ -49,7 +49,7 @@ fn supplied(ledger: &Ledger<'_>, firm: u32, units: u32, #[comptime] plan: Materi
 #[cube]
 fn consume(
     ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
     units: u32,
     #[comptime] plan: MaterialPlan,
@@ -68,7 +68,7 @@ fn consume(
 #[cube]
 pub(in crate::simulation::economy) fn offer_crew_jobs(
     economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     firm: u32,
 ) {
     let config = economy.ledger.config;
@@ -102,11 +102,7 @@ pub(in crate::simulation::economy) fn offer_crew_jobs(
 }
 
 #[cube]
-pub(super) fn infrastructure(
-    economy: &mut EconomyView<'_>,
-    control: &[Atomic<u32>],
-    members: &Members,
-) {
+pub(super) fn infrastructure(economy: &mut EconomyView<'_>, control: &[u32], members: &Members) {
     let config = economy.ledger.config;
     let company = members.group;
     if company < config.railway.company_count {
@@ -372,12 +368,7 @@ pub(super) fn dormant_demand(ledger: &mut Ledger<'_>, members: &Members) {
 }
 
 #[cube]
-pub(super) fn record_use(
-    ledger: &mut Ledger<'_>,
-    control: &[Atomic<u32>],
-    actor: u32,
-    units: Ticks,
-) {
+pub(super) fn record_use(ledger: &mut Ledger<'_>, control: &[u32], actor: u32, units: Ticks) {
     ledger.increase_good(
         control,
         GoodAccount::Used,
@@ -389,7 +380,7 @@ pub(super) fn record_use(
 }
 
 #[cube]
-pub(super) fn close(ledger: &mut Ledger<'_>, control: &[Atomic<u32>], members: &Members) {
+pub(super) fn close(ledger: &mut Ledger<'_>, control: &[u32], members: &Members) {
     let config = ledger.config;
     let company = members.item;
     if company < config.railway.company_count {

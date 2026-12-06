@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::{
     CommercialAccount, RetailAccount, commerce::*, enterprise::CommercialNetworks,
 };
+use crate::simulation::storage::tiles::{SharedWords, SharedWordsExpand};
 
 pub(super) const DESK_MINUTES: u64 = 15;
 
@@ -21,7 +22,7 @@ pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
 
 #[cube]
 pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
-    let rate = config.commercial().portfolios[portfolio(config, broker)].load();
+    let rate = config.commercial().portfolios[portfolio(config, broker)];
     if comptime!(config.commercial_networks == CommercialNetworks::Information) {
         u32::new(0)
     } else {
@@ -34,11 +35,15 @@ pub(super) fn commission_rate(config: &EconomyConfig, broker: u32) -> u32 {
 }
 
 #[cube]
+fn take(config: &EconomyConfig, at: usize) -> u32 {
+    let value = config.commercial().portfolios[at];
+    config.commercial().portfolios.store_word(at, 0);
+    value
+}
+
+#[cube]
 fn take_daily(config: &EconomyConfig, at: usize) -> Ticks {
-    ticks(
-        config.commercial().portfolios[at].exchange(0),
-        config.commercial().portfolios[at + 1].exchange(0),
-    )
+    ticks(take(config, at), take(config, at + 1))
 }
 
 #[cube]
@@ -64,14 +69,14 @@ fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
 pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units: Ticks) {
     let config = ledger.config;
     let row = portfolio(config, broker);
-    let previous = config.commercial().portfolios[row + 1].load();
-    let orders = config.commercial().portfolios[row + 2].exchange(0);
-    let returning = config.commercial().portfolios[row + 3].exchange(0);
+    let previous = config.commercial().portfolios[row + 1];
+    let orders = take(config, row + 2);
+    let returning = take(config, row + 3);
     let turnover = take_daily(config, row + comptime!(TURNOVER));
     let referrals = take_daily(config, row + comptime!(REFERRAL_EXPENSE));
     let rate = commission_rate(config, broker);
     let mut next = rate;
-    let quiet = config.commercial().portfolios[row + comptime!(QUIET_DAYS)].load();
+    let quiet = config.commercial().portfolios[row + comptime!(QUIET_DAYS)];
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
         let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
@@ -102,27 +107,29 @@ pub(super) fn adjust_rate(ledger: &Ledger<'_>, broker: u32, pressure: u32, units
     let experienced = quiet > 0
         || previous > 0
         || orders > 0
-        || config.commercial().portfolios[row + comptime!(FORECAST_ORDERS)].load() > 0;
+        || config.commercial().portfolios[row + comptime!(FORECAST_ORDERS)] > 0;
     let days = select(stalled && experienced, min(quiet, 65534) + 1, 0);
     if equal(turnover, zero()) && days > 0 && days % 7 == 0 {
         next = max(rate - max(rate / 10, 1), 5);
     }
-    config.commercial().portfolios[row + comptime!(QUIET_DAYS)].store(days);
-    config.commercial().portfolios[row].store(next);
-    config.commercial().portfolios[row + 1].store(orders);
+    config
+        .commercial()
+        .portfolios
+        .store_word(row + comptime!(QUIET_DAYS), days);
+    config.commercial().portfolios.store_word(row, next);
+    config.commercial().portfolios.store_word(row + 1, orders);
 }
 
 #[cube]
 pub(super) fn open_desk(config: &EconomyConfig, broker: u32, day: u32) -> bool {
-    let quiet =
-        config.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)].load();
+    let quiet = config.commercial().portfolios[portfolio(config, broker) + comptime!(QUIET_DAYS)];
     quiet < 14 || day % 7 == broker % 7
 }
 
 #[cube]
 pub(in crate::simulation::economy) fn staffing(
     ledger: &Ledger<'_>,
-    control: &[Atomic<u32>],
+    control: &[u32],
     broker: u32,
     day: u32,
 ) -> Ticks {
@@ -136,7 +143,7 @@ pub(in crate::simulation::economy) fn staffing(
         field(config, comptime!(CommercialAccount::BrokerageUnits)),
         broker,
     );
-    let orders = history[row + 2].load();
+    let orders = history[row + 2];
     let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
     let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
     let wage = max(ledger.number(Field::Wage, broker), 1);
@@ -160,16 +167,16 @@ pub(in crate::simulation::economy) fn staffing(
             select(i == 0, observed_units, observed_orders),
             zero(),
         );
-        let old = history[row + comptime!(FORECAST_UNITS) + i].load();
+        let old = history[row + comptime!(FORECAST_UNITS) + i];
         let recent = min(native(observed), u64::cast_from(u32::MAX)) as u32;
         let forecast = max(
             recent,
             ((3 * u64::cast_from(old) + u64::cast_from(recent)) / 4) as u32,
         );
-        history[row + comptime!(FORECAST_UNITS) + i].store(forecast);
+        history.store_word(row + comptime!(FORECAST_UNITS) + i, forecast);
         forecasts[i] = forecast;
     }
-    let quiet = history[row + comptime!(QUIET_DAYS)].load();
+    let quiet = history[row + comptime!(QUIET_DAYS)];
     if quiet >= 14 {
         forecasts[0usize] = max(forecasts[0usize], 1);
         forecasts[1usize] = max(forecasts[1usize], 1);
@@ -201,16 +208,15 @@ pub(super) fn fulfillment_age(
     let book = portfolio(config, owner);
     let history = &config.commercial().portfolios;
     let mut last = 0u32;
-    if history[book + comptime!(FAILED_GOOD)].load() == good
-        && history[book + comptime!(FAILED_PEER)].load() == peer
+    if history[book + comptime!(FAILED_GOOD)] == good
+        && history[book + comptime!(FAILED_PEER)] == peer
     {
-        last = history[book + comptime!(FAILED_DAY)].load();
+        last = history[book + comptime!(FAILED_DAY)];
     }
     if peer >= config.first_firm {
         last = max(
             last,
-            history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1]
-                .load(),
+            history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1],
         );
     }
     select(
@@ -224,19 +230,25 @@ pub(super) fn fulfillment_age(
 pub(super) fn missed(config: &EconomyConfig, owner: u32, peer: u32, good: u32, day: u32) {
     let book = portfolio(config, owner);
     let history = &config.commercial().portfolios;
-    history[book + comptime!(FAILED_GOOD)].store(good);
-    history[book + comptime!(FAILED_PEER)].store(peer);
-    history[book + comptime!(FAILED_DAY)].store(day + 1);
+    history.store_word(book + comptime!(FAILED_GOOD), good);
+    history.store_word(book + comptime!(FAILED_PEER), peer);
+    history.store_word(book + comptime!(FAILED_DAY), day + 1);
     if peer >= config.first_firm {
-        history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1]
-            .fetch_max(day + 1);
+        history.store_word(
+            portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1,
+            day + 1,
+        );
     }
 }
 
 #[cube]
 pub(super) fn count_customers(config: &EconomyConfig, broker: u32, customers: u32) {
     if customers > 0 {
-        config.commercial().portfolios[portfolio(config, broker) + 2].fetch_add(customers);
+        let at = portfolio(config, broker) + 2;
+        config
+            .commercial()
+            .portfolios
+            .store_word(at, config.commercial().portfolios[at] + customers);
     }
 }
 
@@ -282,7 +294,7 @@ impl Relationship {
         let at = portfolio(config, buyer)
             + comptime!(PORTFOLIO_HEADER)
             + slot as usize * comptime!(RELATIONSHIP_WORDS);
-        let key = config.commercial().portfolios[at].load();
+        let key = config.commercial().portfolios[at];
         let mut relationship = Relationship {
             peer: NO_ACTOR,
             code: 0,
@@ -295,14 +307,14 @@ impl Relationship {
             PortfolioUse::Eviction => key > 0,
         };
         if relevant {
-            let peer = config.commercial().portfolios[at + 1].load();
-            let last_trade = config.commercial().portfolios[at + 2].load();
+            let peer = config.commercial().portfolios[at + 1];
+            let last_trade = config.commercial().portfolios[at + 2];
             let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
             let age = day - min(day, last_trade);
             if peer < config.actors && peer != buyer && last_trade <= day && age < days {
                 let volume = ticks(
-                    config.commercial().portfolios[at + 3].load(),
-                    config.commercial().portfolios[at + 4].load(),
+                    config.commercial().portfolios[at + 3],
+                    config.commercial().portfolios[at + 4],
                 );
                 let decayed = ratio_fixed(
                     volume,
@@ -317,8 +329,8 @@ impl Relationship {
                     relationship.last_trade = last_trade;
                     if comptime!(purpose == PortfolioUse::Eviction) {
                         let weight = ticks(
-                            config.commercial().portfolios[at + 5].load(),
-                            config.commercial().portfolios[at + 6].load(),
+                            config.commercial().portfolios[at + 5],
+                            config.commercial().portfolios[at + 6],
                         );
                         let importance = if equal(weight, zero()) {
                             let good = (key - 1) % comptime!(Good::COUNT as u32);
@@ -374,9 +386,8 @@ impl Relationship {
         while members != 0 {
             let slot = members.trailing_zeros();
             members &= members - 1;
-            let tag = config.commercial().portfolios
-                [row + slot as usize * comptime!(RELATIONSHIP_WORDS)]
-            .load();
+            let tag =
+                config.commercial().portfolios[row + slot as usize * comptime!(RELATIONSHIP_WORDS)];
             if tag == key {
                 let relation = Self::load(
                     config,
@@ -472,13 +483,25 @@ impl Relationship {
             if !full {
                 exchange::invalidate_topology(config, buyer);
             }
-            config.commercial().portfolios[at + 5].store(importance.extract(LOW_WORD));
-            config.commercial().portfolios[at + 6].store(importance.extract(HIGH_WORD));
-            config.commercial().portfolios[at].store(key);
-            config.commercial().portfolios[at + 1].store(peer);
-            config.commercial().portfolios[at + 2].store(day);
-            config.commercial().portfolios[at + 3].store(volume.extract(LOW_WORD));
-            config.commercial().portfolios[at + 4].store(volume.extract(HIGH_WORD));
+            config
+                .commercial()
+                .portfolios
+                .store_word(at + 5, importance.extract(LOW_WORD));
+            config
+                .commercial()
+                .portfolios
+                .store_word(at + 6, importance.extract(HIGH_WORD));
+            config.commercial().portfolios.store_word(at, key);
+            config.commercial().portfolios.store_word(at + 1, peer);
+            config.commercial().portfolios.store_word(at + 2, day);
+            config
+                .commercial()
+                .portfolios
+                .store_word(at + 3, volume.extract(LOW_WORD));
+            config
+                .commercial()
+                .portfolios
+                .store_word(at + 4, volume.extract(HIGH_WORD));
         }
         returning
     }
@@ -494,12 +517,8 @@ pub(super) fn record_broker(
     quantity: Ticks,
     value: Ticks,
     #[comptime] lanes: pricing::SearchLanes,
-) {
-    let mut writer = true;
-    if comptime!(lanes == pricing::SearchLanes::Plane) {
-        writer = UNIT_POS_PLANE == 0;
-    }
-    if Relationship::record(
+) -> bool {
+    Relationship::record(
         config,
         buyer,
         broker,
@@ -508,9 +527,5 @@ pub(super) fn record_broker(
         quantity,
         value,
         comptime!(lanes),
-    ) && comptime!(config.commercial_networks == CommercialNetworks::Enabled)
-        && writer
-    {
-        config.commercial().portfolios[portfolio(config, broker) + 3].fetch_add(1);
-    }
+    )
 }

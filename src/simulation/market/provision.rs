@@ -20,7 +20,7 @@ use crate::simulation::{
     gpu::{control::ControlWords, tensor::word_slice},
     runtime::lifecycle::StapleCapacityDemand,
     settlement,
-    storage::flags::{CONTROL_WORDS, FAULT_WORD, FaultFlags},
+    storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -163,22 +163,43 @@ impl Simulation {
     }
 
     fn publish_staple_observations(&self) {
+        use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
+        use crate::simulation::parallel::group::KeyGroups;
         use crate::simulation::system::{AsBufferArg, ITEMS, System, Tiling, word_count};
         use economy::market::staple_feedback::{
-            ObservationInputLaunch, PublishStapleObservations, record_capacity,
+            FoldObservations, FoldObservationsInputLaunch, ObservationInputLaunch, ObservationPass,
+            PublishStapleObservations, record_capacity,
         };
-        let records = record_capacity(
-            word_count(&self.market.work.feedback),
-            self.economy.config.actors as usize,
-        );
+        let device = &self.device;
+        let actors = self.economy.config.actors;
+        let records = record_capacity(word_count(&self.market.work.feedback), actors as usize);
+        let observations = KeyGroups::reusing(device, &self.market.work.journal, records);
         PublishStapleObservations::launch_tiled(
-            &self.device,
-            Tiling::whole(ITEMS, records, self.device.workgroup),
+            device,
+            Tiling::whole(ITEMS, records, device.workgroup),
             |_| ObservationInputLaunch {
                 feedback: self.market.work.feedback.buffer_arg(),
-                actors: self.economy.config.actors,
+                keys: observations.keys.buffer_arg(),
+                actors,
             },
         );
+        let order = observations.sort(device, u32::BITS - actors.leading_zeros());
+        [ObservationPass::Partials, ObservationPass::Totals]
+            .into_iter()
+            .for_each(|pass| {
+                FoldObservations::launch_tiled(
+                    device,
+                    Tiling::whole(ITEMS, records, MAX_WORKGROUP_SIZE),
+                    |_| FoldObservationsInputLaunch {
+                        feedback: self.market.work.feedback.buffer_arg(),
+                        groups: observations.buffer.buffer_arg(),
+                        items: order.items,
+                        region: order.region,
+                        actors,
+                        pass,
+                    },
+                )
+            });
     }
 
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
@@ -340,7 +361,7 @@ impl Simulation {
             &self.market.work.proposals,
         );
         let [feedback, cartage] = self.device.read_prefixes([
-            (&self.market.work.feedback, FAULT_WORD + 1),
+            (&self.market.work.feedback, FAULT_WORD + FAULT_KINDS),
             (&self.economy.control, CONTROL_WORDS),
         ])?;
         self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;

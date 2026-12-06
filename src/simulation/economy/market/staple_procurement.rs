@@ -97,7 +97,7 @@ struct FlourDemandInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     spatial: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     output: Box<[u32]>,
 }
@@ -108,7 +108,7 @@ struct FlourDemandTiles {
     actors: ActorTable,
     config: EconomyConfig,
     spatial: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     output: Words,
 }

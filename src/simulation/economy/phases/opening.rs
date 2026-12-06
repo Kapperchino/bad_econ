@@ -59,7 +59,7 @@ fn coordinate(config: &EconomyConfig, field: u32, actor: u32) -> u32 {
 struct OpeningInput {
     state: Box<[u32]>,
     config: EconomySettings,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     day: u32,
     #[cube(comptime)]
     stage: OpeningStage,
@@ -69,7 +69,7 @@ struct OpeningInput {
 struct OpeningTiles {
     state: Words,
     config: EconomyConfig,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     day: u32,
     #[cube(comptime)]
     stage: OpeningStage,
@@ -116,7 +116,7 @@ impl Kernel for OpeningSystem {
 fn opening(
     state: &mut Words,
     config: &EconomyConfig,
-    control: &[Atomic<u32>],
+    control: &[u32],
     day: u32,
     #[comptime] stage: OpeningStage,
     members: &Members,

@@ -254,7 +254,7 @@ struct InputTileInput {
     searches: Box<[u32]>,
     proposals: Box<[u32]>,
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     clock: Box<[u32]>,
     count: u32,
 }
@@ -264,7 +264,7 @@ struct InputTileTiles {
     searches: Words,
     proposals: Words,
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     clock: Words,
     count: u32,
 }
@@ -294,7 +294,7 @@ impl Kernel for InputTile {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+                let orders = input.control[CONSTRUCTED_EVENTS_WORD];
                 let tile = InputTileOrders::new(
                     &input.searches,
                     &input.proposals,
@@ -309,7 +309,7 @@ impl Kernel for InputTile {
                     &members,
                 );
                 if members.unit == 0 {
-                    input.control[orders::RANGE_SLOTS_WORD].store(orders);
+                    input.control[orders::RANGE_SLOTS_WORD] = orders;
                 }
             }
         }
@@ -364,14 +364,14 @@ impl TileOrders for CheckoutTileOrders {
 #[derive(CubeType, CubeLaunch)]
 struct CheckoutTileInput {
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     count: u32,
 }
 
 #[derive(CubeType)]
 struct CheckoutTileTiles {
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     count: u32,
 }
 
@@ -397,7 +397,7 @@ impl Kernel for CheckoutTile {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let orders = input.control[CONSTRUCTED_EVENTS_WORD].load();
+                let orders = input.control[CONSTRUCTED_EVENTS_WORD];
                 let tile = CheckoutTileOrders { count: input.count };
                 sort_tile::<CheckoutTileOrders>(
                     &tile,
@@ -437,11 +437,7 @@ pub(in crate::simulation::economy) fn seller_range_length<'a>(
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn sort_pairs(
-    keys: &mut Shared<[u64]>,
-    length: u32,
-    members: &Members,
-) {
+pub(in crate::simulation) fn sort_pairs(keys: &mut Shared<[u64]>, length: u32, members: &Members) {
     let hardware = comptime::hardware_properties().comptime();
     let shuffle = comptime!(
         cfg!(all(target_os = "macos", target_arch = "aarch64"))
@@ -653,7 +649,7 @@ fn encode_keys(
 
 #[derive(CubeType, CubeLaunch)]
 struct SortDispatchInput {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     dispatches: Box<[u32]>,
     bins: u32,
     #[cube(comptime)]
@@ -664,7 +660,7 @@ struct SortDispatchInput {
 
 #[derive(CubeType)]
 struct SortDispatchTiles {
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     dispatches: Words,
     bins: u32,
     #[cube(comptime)]
@@ -696,7 +692,7 @@ impl Kernel for SortDispatch {
         let mut input = SortDispatchTiles::of(input);
         for group in space {
             for _unit in &group {
-                let active = input.control[CONSTRUCTED_EVENTS_WORD].load();
+                let active = input.control[CONSTRUCTED_EVENTS_WORD];
                 let groups = ceildiv(active, comptime!(input.source_workgroup));
                 orders::store_dispatch(
                     &mut input.dispatches,
@@ -740,7 +736,7 @@ enum SortStage {
 #[derive(CubeType, CubeLaunch)]
 struct SortInput {
     scratch: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
     stage: SortStage,
@@ -758,7 +754,7 @@ struct SortInput {
 #[derive(CubeType)]
 struct SortTiles {
     scratch: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
     stage: SortStage,

@@ -401,7 +401,7 @@ struct SummaryInput {
     metrics: Box<[u32]>,
     ids: Box<[u32]>,
     output: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     groups: u32,
     #[cube(comptime)]
     population: MetricPopulation,
@@ -418,7 +418,7 @@ struct SummaryTiles {
     metrics: Words,
     ids: Words,
     output: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     groups: u32,
     #[cube(comptime)]
     population: MetricPopulation,
@@ -517,7 +517,7 @@ impl Metric {
         &self,
         ledger: &TickLedger<'_>,
         actors: &ActorTable,
-        control: &[Atomic<u32>],
+        control: &[u32],
         actor: u32,
         actor_kind: u32,
     ) -> u64 {
@@ -684,7 +684,7 @@ impl SummaryTiles {
     fn measure(&self, metric: u32, group: u32, members: &Members) -> u64 {
         let ledger = TickLedger::new(&self.state, &self.config);
         let actors = self.actors.clone();
-        let control: &[Atomic<u32>] = &self.control;
+        let control: &[u32] = &self.control;
         let definition = Metric::of(&self.metrics, metric);
         let mut total = definition.identity();
         let firms = self.firm_index_offset();
@@ -776,7 +776,7 @@ fn sum_plane_word(word: u32) -> u64 {
 }
 
 #[cube]
-fn reduce_actor_sum(value: u64, control: &[Atomic<u32>], members: &Members) -> u64 {
+fn reduce_actor_sum(value: u64, control: &[u32], members: &Members) -> u64 {
     let low = sum_plane_word(u32::cast_from(value));
     let high = sum_plane_word(u32::cast_from(value >> 32)) + (low >> 32);
     let mut subtotals = WorkgroupTree::planes::<u64>();

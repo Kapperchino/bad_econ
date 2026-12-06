@@ -31,7 +31,7 @@ struct BuyerProbeInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     proposals: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     statuses: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
@@ -46,7 +46,7 @@ struct BuyerProbeTiles {
     actors: ActorTable,
     config: EconomyConfig,
     proposals: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     statuses: Words,
     parameters: EconomyParameters,
     #[cube(comptime)]
@@ -248,7 +248,7 @@ struct EmptySellerProbeInput {
     actors: Box<[u32]>,
     config: EconomySettings,
     proposals: Box<[u32]>,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     statuses: Box<[u32]>,
     parameters: EconomyParameters,
     #[cube(comptime)]
@@ -261,7 +261,7 @@ struct EmptySellerProbeTiles {
     actors: ActorTable,
     config: EconomyConfig,
     proposals: Words,
-    control: Box<[Atomic<u32>]>,
+    control: Box<[u32]>,
     statuses: Words,
     parameters: EconomyParameters,
     #[cube(comptime)]
@@ -568,8 +568,8 @@ fn compacted_goods_buyers_match_event_checks_rejections_and_faults_on_gpu() -> R
             );
             let control = device.read(&simulation.economy.control)?;
             assert_eq!(
-                control[crate::simulation::storage::flags::FAULT_WORD],
-                device.read(&expected_control)?[crate::simulation::storage::flags::FAULT_WORD]
+                FaultFlags::read(&control)?,
+                FaultFlags::read(&device.read(&expected_control)?)?
             );
             assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 1);
             assert_eq!(

@@ -223,22 +223,6 @@ impl RecordViewMut {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-pub struct WordOffset {
-    start: u32,
-}
-
-#[cube]
-impl WordOffset {
-    pub fn new(start: u32) -> WordOffset {
-        WordOffset { start }
-    }
-
-    pub fn word(&self, index: u32) -> usize {
-        (self.start + index) as usize
-    }
-}
-
 #[cube]
 pub fn offset_word(base: u32, #[comptime] offset: usize) -> u32 {
     match offset {
