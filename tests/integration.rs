@@ -14,6 +14,7 @@ mod finance;
 pub(crate) mod fixtures;
 mod food;
 mod golden;
+mod gpu;
 mod heating;
 mod households;
 mod industry;

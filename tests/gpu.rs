@@ -1,5 +1,4 @@
-mod support;
-
+use super::support;
 use anyhow::{Context, Result};
 use bad_econ::{
     domain::*,
