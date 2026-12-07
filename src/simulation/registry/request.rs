@@ -191,7 +191,7 @@ impl RequestWord {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType, CubeTypeMut, Clone, Copy)]
 pub(crate) struct KernelRequest {
     bits: u32,
 }
@@ -224,6 +224,28 @@ impl KernelRequest {
 
     pub fn load(bits: u32) -> KernelRequest {
         KernelRequest { bits }
+    }
+
+    pub fn none() -> KernelRequest {
+        KernelRequest { bits: 0u32 }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.bits == 0
+    }
+
+    pub fn produces_good(&self) -> bool {
+        self.bits > 0 && self.bits <= comptime!(Good::COUNT as u32)
+    }
+
+    pub fn is_sourced_entry(&self) -> bool {
+        self.is(RequestKind::ProducerEntry)
+            || self.is(RequestKind::DistributorEntry)
+            || self.is(RequestKind::StoreEntry)
+    }
+
+    pub fn enters_enterprise(&self) -> bool {
+        self.produces_good() || self.is_sourced_entry()
     }
 
     pub fn bits(&self) -> u32 {
