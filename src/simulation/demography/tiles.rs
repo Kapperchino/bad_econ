@@ -1,5 +1,6 @@
 use super::{
-    DemographyParameters, DemographyPolicy, HouseholdRange, PERSON_DRAWS, PersonLayout as P,
+    DemographyParameters, DemographyPolicy, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS,
+    PersonLayout as P,
 };
 use crate::domain::{Field, Good, GoodAccount, codes::StateCode};
 use crate::simulation::capabilities::PlaneWidth;
@@ -10,7 +11,7 @@ use crate::simulation::{
         codes::Code,
         layout::{LOW_WORD, TICK_WORDS},
         state::{ReadLedger, ReadLedgerExpand, good_column, read_ledger},
-        tiles::{Words, coordinates},
+        tiles::{Row, Words, coordinates},
         words::*,
     },
     system::{Members, Partitioning},
@@ -88,6 +89,46 @@ impl People {
 
     pub fn identity(&self, person: u32) -> Ticks {
         self.at(person).amount(P::IDENTITY)
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct MemberSpan {
+    pub start: u32,
+    pub count: u32,
+}
+
+#[cube]
+impl MemberSpan {
+    pub fn of(range: &Row) -> MemberSpan {
+        MemberSpan {
+            start: range.number(HouseholdRange::START),
+            count: range.number(HouseholdRange::COUNT),
+        }
+    }
+
+    pub fn holds(&self, person: u32) -> bool {
+        self.count > 0 && person >= self.start && person - self.start < self.count
+    }
+
+    pub fn find(&self, people: &People, identity: Ticks) -> u32 {
+        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        for offset in 0..self.count {
+            let person = self.start + offset;
+            worker = select(equal(people.identity(person), identity), person, worker);
+        }
+        worker
+    }
+
+    pub fn first_eligible(&self, people: &People, parameters: &DemographyParameters) -> u32 {
+        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        for offset in 0..self.count {
+            let person = people.at(self.start + offset);
+            let age = person.number(P::AGE);
+            let eligible = parameters.is_working_age(age) && person.number(P::CAUSE) == LIVING;
+            worker = select(eligible && worker == NO_WORKER, self.start + offset, worker);
+        }
+        worker
     }
 }
 

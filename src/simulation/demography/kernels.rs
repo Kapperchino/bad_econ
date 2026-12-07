@@ -1,3 +1,4 @@
+use super::cohorts;
 use super::tiles::*;
 use super::{
     DemographyParameters, DemographyParametersExpand, LIVING, NO_WORKER, PersonLayout as P,
@@ -363,8 +364,7 @@ struct HouseholdDay<'a> {
     samples: Samples,
     day: u32,
     household: u32,
-    first: u32,
-    count: u32,
+    members: MemberSpan,
 }
 
 #[derive(CubeType)]
@@ -380,8 +380,7 @@ impl<'a> HouseholdDay<'a> {
         tiles: &HouseholdTiles,
         day: u32,
         household: u32,
-        first: u32,
-        count: u32,
+        members: MemberSpan,
     ) -> Self {
         HouseholdDay::<'a> {
             ledger: Ledger::new(&tiles.state, config),
@@ -392,8 +391,7 @@ impl<'a> HouseholdDay<'a> {
             samples: tiles.samples.clone(),
             day,
             household,
-            first,
-            count,
+            members,
         }
     }
 
@@ -456,8 +454,9 @@ impl<'a> HouseholdDay<'a> {
             profile.worker = select(profile.workers > 0, self.household, NO_WORKER);
             profile.workers = select(profile.shortest_day > 0, profile.workers, 0);
         }
-        for offset in 0..self.count {
-            let index = self.first + (offset + self.day % max(self.count, 1)) % max(self.count, 1);
+        for offset in 0..self.members.count {
+            let index = self.members.start
+                + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
             let mut person = self.people.at(index);
             if comptime!(stage == Stage::Observation) {
                 person.set_number(P::EMPLOYER, 0);
@@ -622,9 +621,10 @@ impl<'a> HouseholdDay<'a> {
         let mut paid_workers = self.number(Field::Employed);
         let shift = minutes / max(paid_workers, 1);
         let mut delegate = zero();
-        for offset in 0..self.count {
-            let first = select(selected == NO_WORKER, self.first, selected + 1);
-            let index = self.first + (first - self.first + offset) % max(self.count, 1);
+        for offset in 0..self.members.count {
+            let first = select(selected == NO_WORKER, self.members.start, selected + 1);
+            let index = self.members.start
+                + (first - self.members.start + offset) % max(self.members.count, 1);
             let mut person = self.people.at(index);
             if person.number(P::CAUSE) == LIVING {
                 let age = person.number(P::AGE);
@@ -762,26 +762,24 @@ impl<'a> HouseholdDay<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cube]
 pub(super) fn advance(
     config: &EconomyConfig,
     tiles: &HouseholdTiles,
     today: u32,
     household: u32,
-    first: u32,
-    count: u32,
+    members: MemberSpan,
     #[comptime] stage: Stage,
     #[comptime] model: PopulationModel,
 ) {
-    let mut day = HouseholdDay::new(config, tiles, today, household, first, count);
+    let mut day = HouseholdDay::new(config, tiles, today, household, members);
     let profile = day.profile(stage, model);
     match stage {
         Stage::Observation => day.observe(&profile),
         Stage::Diet => day.after_labor(&profile),
         Stage::Requirements => day.requirements(&profile),
         Stage::Mortality => match model {
-            PopulationModel::Cohorts => crate::simulation::demography::cohorts::advance(
+            PopulationModel::Cohorts => cohorts::advance(
                 &mut day.ledger,
                 &day.actors,
                 &day.policy,

@@ -826,8 +826,7 @@ impl DemographyRuntime {
                     ranges: self.bind_ranges(binder),
                     stride,
                     count: households as u32,
-                    minimum_age: self.policy.parameters.minimum_age,
-                    retirement_age: self.policy.parameters.retirement_age,
+                    parameters: self.policy.parameters.launch(),
                     remapping,
                 },
             );
