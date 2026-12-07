@@ -22,8 +22,6 @@ pub const HIGH_WORD: usize = TickLayout::HIGH;
 pub const MIN_BUFFER_WORDS: usize = 4;
 pub const EVENT_WORDS: usize = MAX_LEGS * LEG_WORDS;
 pub const NO_ACTOR: u32 = u32::MAX;
-pub const NO_PREDECESSOR: u32 = u32::MAX;
-pub const NO_SUCCESSOR: u32 = u32::MAX;
 pub const DISCOVERY_BLOCK: u32 = 128;
 
 pub const QUERY_GRID: u32 = 128;
@@ -355,38 +353,6 @@ pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
     actor * comptime!(ProposalLayout::WORDS as u32) + comptime!(field as u32)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ScratchLayout {
-    sort_first: [u32; MAX_LEGS],
-    sort_second: [u32; MAX_LEGS],
-    predecessors: [u32; MAX_LEGS],
-    statuses: [u32; 2],
-}
-impl ScratchLayout {
-    pub const PREDECESSORS: usize = offset_of!(Self, predecessors) / size_of::<[u32; MAX_LEGS]>();
-    pub const STATUSES: usize = offset_of!(Self, statuses) / size_of::<[u32; MAX_LEGS]>();
-    pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct LinkLayout {
-    first_predecessor: u32,
-    successor: u32,
-    completed_tally: u32,
-    progress_tally: u32,
-    successors: [u32; MAX_LEGS],
-}
-impl LinkLayout {
-    pub const FIRST_PREDECESSOR: usize = offset_of!(Self, first_predecessor) / WORD_BYTES;
-    pub const SUCCESSOR: usize = offset_of!(Self, successor) / WORD_BYTES;
-    pub const COMPLETED_TALLY: usize = offset_of!(Self, completed_tally) / WORD_BYTES;
-    pub const PROGRESS_TALLY: usize = offset_of!(Self, progress_tally) / WORD_BYTES;
-    pub const SUCCESSORS: usize = offset_of!(Self, successors) / WORD_BYTES;
-    pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
-}
-
 tick_layout!(
     pub struct SummaryLayout {
         cash: TickLayout => CASH,
@@ -441,7 +407,6 @@ tick_layout!(
 );
 impl SummaryLayout {
     pub const METRICS: usize = Self::TICKS;
-    pub const ACTORS_PER_GROUP: u32 = 64;
     pub const WEALTH_BINS: usize = u64::BITS as usize;
     pub const REGION_SIDE: usize = crate::domain::wholesale::SIDE;
     pub const REGIONS: usize = Self::REGION_SIDE * Self::REGION_SIDE;

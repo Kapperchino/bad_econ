@@ -12,7 +12,7 @@ use crate::{
                 orders,
                 sorting::{self, INPUT_TILE, SortKeys},
             },
-            parameters::{Discovery, EconomyParameters, MarketClock},
+            parameters::{EconomyParameters, MarketClock},
             settlement::batch::{
                 SettlementInputLaunch,
                 labor::{LaborExecution, LaborInputLaunch, LaborSettlement},
@@ -46,15 +46,12 @@ enum SupplierJoin {
 }
 
 impl SupplierJoin {
-    fn new(simulation: &Simulation, parameters: &EconomyParameters, firms: usize) -> Self {
+    fn new(simulation: &Simulation, firms: usize) -> Self {
         match (
             simulation.economy.config.lanes.mode,
-            parameters.discovery,
             firms <= orders::RANGE_JOIN_LIMIT,
         ) {
-            (crate::simulation::gpu::lanes::LaneMode::Single, Discovery::Indexed, true) => {
-                Self::Fused
-            }
+            (crate::simulation::gpu::lanes::LaneMode::Single, true) => Self::Fused,
             _ => Self::Separate,
         }
     }
@@ -101,7 +98,7 @@ impl MarketRound {
         }
         match orders {
             SettlementOrders::InputQueue(_) => {
-                self.launch_stage(simulation, MarketBoundary, 1);
+                self.launch_market_boundary(simulation);
                 self.launch_stage(simulation, GroupPrepare, limit);
             }
             _ => self.prepare_ranges(simulation, observed, limit),
@@ -115,9 +112,7 @@ impl MarketRound {
             (true, Backend::Metal, PlaneWidth::Fixed(32)) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
-        if let (Market::Household, _) | (Market::Input(Good::Flour), Discovery::Indexed) =
-            (self.market, self.parameters.discovery)
-        {
+        if let Market::Household | Market::Input(Good::Flour) = self.market {
             self.launch_stage(simulation, GroupRemainder, limit);
         }
         let evidence = self.finalize_orders(simulation, batch, limit, RangeEvidence::Pending);
@@ -196,14 +191,14 @@ impl MarketRound {
     }
 
     fn launch_supplier_ranges(&self, simulation: &Simulation, firms: usize) {
-        match SupplierJoin::new(simulation, &self.parameters, firms) {
+        match SupplierJoin::new(simulation, firms) {
             SupplierJoin::Fused => {
                 self.dispatch_stage(simulation, EconomyStage::SupplierRanges, firms);
                 self.dispatch_range_boundary(simulation, firms);
             }
             SupplierJoin::Separate => {
                 self.launch_stage(simulation, EconomyStage::SupplierRanges, firms);
-                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1);
+                self.launch_market_boundary(simulation);
             }
         }
     }
@@ -222,11 +217,7 @@ impl MarketRound {
                 dispatches: simulation.market.searches.dispatches.buffer_arg(),
                 parameters: self.parameters.launch(),
                 preparation_resets: orders::preparation_resets(self.count),
-                shape: orders::DispatchShape::new(
-                    device,
-                    self.count,
-                    orders::PreparationWorkgroup::Native,
-                ),
+                shape: orders::DispatchShape::new(device, self.count),
             },
         );
     }
@@ -234,13 +225,13 @@ impl MarketRound {
     fn prepare_ranges(&self, simulation: &Simulation, observed: Option<usize>, limit: usize) {
         use EconomyStage::*;
         match (self.market, observed) {
-            (_, Some(1..=INPUT_TILE)) => self.launch_stage(simulation, MarketBoundary, 1),
+            (_, Some(1..=INPUT_TILE)) => self.launch_market_boundary(simulation),
             (Market::Consumer(good), _) if !matches!(good, Good::Bread | Good::Grain) => {
                 self.launch_supplier_ranges(simulation, simulation.metadata.actors.firms())
             }
             _ => {
                 self.launch_stage(simulation, GroupRanges, limit);
-                self.launch_stage(simulation, MarketBoundary, 1);
+                self.launch_market_boundary(simulation);
             }
         }
         if let Market::Labor | Market::Input(_) = self.market {

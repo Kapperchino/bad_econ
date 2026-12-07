@@ -17,19 +17,15 @@ pub(super) enum SupplyCase {
     HighCash,
     DistantStock,
     DistantEmpty,
-    LaborPrefix(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SearchExecution {
-    Serial,
     Prepare,
     Shared,
     Plane,
     Cached,
     Grain,
-    ScalarFuel,
-    ScalarHousehold,
     SpatialFuel,
 }
 
@@ -117,23 +113,6 @@ impl SearchProbe {
                 })
                 .collect(),
         });
-        if let SupplyCase::LaborPrefix(_) = case {
-            config.bargaining = Some(crate::domain::bargaining::BargainingPolicy {
-                legal_minimum: 1,
-                quantum: 1,
-                daily_cash_cost: 1_000_000,
-                funded_other: 0,
-                participating_adults: 1,
-                normal_day_minutes: 1440,
-                work_cost_per_minute: 0,
-                desired_wage: 1000,
-                mandate: crate::domain::PerMille::literal(500),
-                withdrawal: crate::domain::PerMille::ZERO,
-                alternatives: crate::domain::PerMille::ZERO,
-                concentration: crate::domain::PerMille::ZERO,
-                replacements: crate::domain::PerMille::ZERO,
-            });
-        }
         let scenario = Scenario::new(config)?;
         let mut state = scenario.initial()?;
         state.set(Field::FoodNeed, 0, 3);
@@ -190,9 +169,7 @@ impl SearchProbe {
                 SupplyCase::Retail | SupplyCase::RetailSold => 1 + (firm % 3) as u64,
                 SupplyCase::Free => 0,
                 SupplyCase::HighCash => 5001,
-                SupplyCase::LaborPrefix(_)
-                | SupplyCase::DistantStock
-                | SupplyCase::DistantEmpty => 1,
+                SupplyCase::DistantStock | SupplyCase::DistantEmpty => 1,
             };
             state.set(Field::inventory(good), firm, supply);
             state.set(Field::Price, firm, price);
@@ -208,25 +185,10 @@ impl SearchProbe {
                 };
                 state.set(Field::Sales, firm, sales);
             }
-            if let SupplyCase::LaborPrefix(available) = case {
-                state.set(
-                    Field::Slots,
-                    firm,
-                    u64::from(firm <= available as usize || firm == 9 || firm == 10),
-                );
-            }
         }
-        if let SupplyCase::LaborPrefix(_) = case {
-            state.set(Field::LaborMinutes, 10, u64::from(u32::MAX));
-            state.set(Field::EquipmentCondition, 10, u64::from(u32::MAX));
-        }
-        let market = match case {
-            SupplyCase::LaborPrefix(_) => Market::Labor,
-            _ => market,
-        };
         let simulation = Simulation::new(scenario, device(64)?)?;
         let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, market, 0, state.actors.len())?;
+            simulation.parameters(Phase::ProvisionPurchase, market, state.actors.len())?;
         parameters.day = match market {
             Market::Consumer(_) => 0,
             _ => day,
@@ -400,50 +362,30 @@ impl SearchProbe {
         }
         let stage = match execution {
             SearchExecution::Prepare => SearchStage::Prepare,
-            SearchExecution::ScalarFuel => SearchStage::SearchFuel,
-            SearchExecution::ScalarHousehold => SearchStage::SearchHousehold,
             SearchExecution::SpatialFuel => SearchStage::SearchSpatialFuel,
             SearchExecution::Cached => SearchStage::SearchIndexed,
             SearchExecution::Grain => SearchStage::SearchGrain,
             _ => SearchStage::Search,
         };
-        match execution {
-            SearchExecution::Serial => {
-                EconomySystem::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-                    EconomyInputLaunch {
-                        state: simulation.economy.state.buffer_arg(),
-                        actors: simulation.economy.actors.buffer_arg(),
-                        config: config.launch(),
-                        tables: config.tables(),
-                        spatial: simulation.economy.spatial.buffer_arg(),
-                        proposals: simulation.market.work.proposals.buffer_arg(),
-                        bundles: simulation.market.work.scratch.buffer_arg(),
-                        control: simulation.economy.control.buffer_arg(),
-                        parameters: parameters.launch(),
-                        stage: EconomyStage::Propose,
-                    }
-                })
-            }
-            _ => MarketSearch::launch_tiled(
-                device,
-                match execution {
-                    SearchExecution::SpatialFuel => Tiling::whole(
-                        ITEMS,
-                        count.div_ceil(workgroup as usize) * workgroup as usize,
-                        workgroup,
-                    ),
-                    _ => Tiling::whole(ITEMS, workgroup as usize, workgroup),
-                },
-                |_| {
-                    simulation.search_input(
-                        config.commercial_tables(),
-                        parameters,
-                        StatusReset::Full,
-                        stage.program(config),
-                    )
-                },
-            ),
-        }
+        MarketSearch::launch_tiled(
+            device,
+            match execution {
+                SearchExecution::SpatialFuel => Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(workgroup as usize) * workgroup as usize,
+                    workgroup,
+                ),
+                _ => Tiling::whole(ITEMS, workgroup as usize, workgroup),
+            },
+            |_| {
+                simulation.search_input(
+                    config.commercial_tables(),
+                    parameters,
+                    StatusReset::Full,
+                    stage.program(config),
+                )
+            },
+        );
         simulation.search_followups(parameters, StatusReset::Full, stage.program(config));
         let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =

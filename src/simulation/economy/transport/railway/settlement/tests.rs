@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Market, Scenario};
+use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD};
 
 const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
@@ -121,7 +122,6 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
 enum FitMethod {
     Tracked,
     Exhaustive,
-    Unconstrained,
     Bounded,
 }
 
@@ -181,15 +181,6 @@ impl Kernel for FitCheck {
                             zero(),
                         )
                         .fits(&mut freight.control),
-                        FitMethod::Unconstrained => CapacityRequest::new(
-                            &freight.config,
-                            &freight.resources,
-                            &path,
-                            quantity,
-                            seller,
-                            zero(),
-                        )
-                        .fits_unconstrained(&mut freight.control),
                     };
                     freight.bookings.set(4 * worker, u32::cast_from(allowed));
                     let mut cursor = RegionCursor::new(&path);
@@ -441,7 +432,6 @@ impl FitFixture {
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
-            0,
             state.actors.len(),
         )?;
         Ok(Self {
@@ -493,7 +483,7 @@ impl FitFixture {
                     queue: buffers.queue.buffer_arg(),
                     claims: buffers.claims.buffer_arg(),
                     claim_source: claims::settlement_source(buffers),
-                    claim_offsets: claims::offsets_start(buffers.claim_capacity),
+                    claim_capacity: buffers.claim_capacity as u32,
                     progress: buffers.progress.buffer_arg(),
                     share_start: buffers.share_start() as u32,
                     share_chunks: buffers.share_chunks as u32,
@@ -587,7 +577,6 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
             for method in [
                 FitMethod::Tracked,
                 FitMethod::Exhaustive,
-                FitMethod::Unconstrained,
                 FitMethod::Bounded,
             ] {
                 fixture.budgets(case);
@@ -617,10 +606,6 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
             );
             assert_eq!(
                 observations[0], observations[2],
-                "{route:?}, workgroup {workgroup}, {case:?}"
-            );
-            assert_eq!(
-                observations[0], observations[3],
                 "bounded {route:?}, workgroup {workgroup}, {case:?}"
             );
         }
@@ -922,8 +907,7 @@ impl FreightFixture {
             }
         }
         let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), 0, count)?;
-        parameters.discovery = Discovery::Indexed;
+            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), count)?;
         parameters.sort_count = shipments as u32;
         let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
         let mut scratch = vec![0; orders::scratch_words(count)];
@@ -1098,7 +1082,7 @@ fn freight_execution(
                     count,
                 )?;
                 for priority in queued {
-                    let buyer = (buyers[priority as usize] + parameters.offset) as usize;
+                    let buyer = buyers[priority as usize] as usize;
                     let booking = buyer * FREIGHT_BOOKING_WORDS;
                     assert_eq!(fresh[booking], BookingState::Pending as u32);
                     fresh[booking] = BookingState::Ready as u32;
@@ -1118,7 +1102,6 @@ fn freight_execution(
             Stage::AdmitClaims,
             Stage::EmitClaims,
             Stage::SortClaims,
-            Stage::ClaimOffsets,
             Stage::Resolve,
         ] {
             advance(stage);
@@ -1188,7 +1171,6 @@ fn freight_execution(
             Stage::AdmitClaims,
             Stage::EmitClaims,
             Stage::SortClaims,
-            Stage::ClaimOffsets,
             Stage::Resolve,
             Stage::Commit,
             Stage::Release,
@@ -1445,7 +1427,6 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
-        0,
         simulation.economy.config.actors as usize,
     )?;
     for case in [
@@ -1566,7 +1547,6 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
-        0,
         simulation.economy.config.actors as usize,
     )?;
     launch(
@@ -1614,7 +1594,6 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
             Stage::AdmitClaims,
             Stage::EmitClaims,
             Stage::SortClaims,
-            Stage::ClaimOffsets,
             Stage::Resolve,
             Stage::Commit,
             Stage::Release,

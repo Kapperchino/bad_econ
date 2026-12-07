@@ -25,9 +25,6 @@ impl SupplyRead {
     const fn of(source: SupplySource, market: MarketFlag) -> Self {
         match (source, market) {
             (SupplySource::Exchange, _) => Self::Congestion,
-            (SupplySource::State, MarketFlag::Consumer(_) | MarketFlag::Household) => {
-                Self::Recorded
-            }
             (SupplySource::State, _) => Self::Ledger,
             _ => Self::Recorded,
         }

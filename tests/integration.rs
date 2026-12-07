@@ -1,6 +1,5 @@
 mod analytics;
 mod calendar;
-mod contracts;
 mod demography;
 mod diagnostics;
 mod distributors;

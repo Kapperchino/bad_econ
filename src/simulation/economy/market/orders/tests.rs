@@ -19,6 +19,20 @@ use crate::{
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 
+pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
+
+pub(in crate::simulation::economy) fn search_control<const N: usize>(
+    words: [(usize, u32); N],
+) -> Vec<u32> {
+    words.into_iter().fold(
+        vec![0; SEARCH_CONTROL_WORDS],
+        |mut control, (word, value)| {
+            control[word] = value;
+            control
+        },
+    )
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct DispatchProbeInput {
     executed: Box<[u32]>,
@@ -86,7 +100,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
     let count = simulation.metadata.actors.len();
     let mut parameters =
-        simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), 0, count)?;
+        simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
     parameters.settlement_rotation = 0;
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
@@ -139,9 +153,9 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
 }
 
 #[test]
-fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -> Result<()> {
+fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     use crate::{
-        domain::{Experiment, Field, Market, Scenario},
+        domain::{Experiment, Market, Scenario},
         simulation::{Simulation, encode, storage::layout::TICK_WORDS},
     };
     #[derive(Clone, Copy)]
@@ -151,18 +165,13 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         Faulted,
         Overflow,
     }
-    #[derive(Debug, PartialEq, Eq)]
-    struct FeedbackSnapshot {
-        feedback: Vec<u32>,
-        access: Vec<u32>,
-    }
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let initial = scenario.initial()?;
     let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
     let count = initial.actors.len();
     let firm = 97;
     let mut parameters =
-        simulation.parameters(Phase::ProvisionPurchase, Market::Household, 0, count)?;
+        simulation.parameters(Phase::ProvisionPurchase, Market::Household, count)?;
     parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
     parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
     let mut proposals = vec![0; simulation.market.work.proposals.meta.num_elements()];
@@ -200,45 +209,26 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         }
         let buyers = ScratchRegion::AlternateBuyers.start(count);
         let statuses = ScratchRegion::Statuses.start(count);
-        let mut indexed = vec![0; simulation.market.work.scratch.meta.num_elements()];
-        indexed[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
-        indexed[statuses..statuses + count].fill(EventStatus::Rejected as u32);
-        indexed[statuses + 37] = EventStatus::Accepted as u32;
-        let mut dense = indexed.clone();
-        dense[statuses..statuses + count].fill(EventStatus::Inactive as u32);
-        for actor in [64, 37, 3].into_iter().take(active as usize) {
-            dense[statuses + actor] = indexed[statuses + actor];
-        }
-        let capture = |discovery, outcomes: &[u32]| -> Result<FeedbackSnapshot> {
-            simulation.device.write(
-                &simulation.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
-            simulation
-                .device
-                .write(&simulation.market.work.feedback, &feedback);
-            simulation
-                .device
-                .write(&simulation.market.work.scratch, outcomes);
-            simulation.record_feedback(
-                count,
-                &EconomyParameters {
-                    discovery,
-                    ..parameters
-                },
-                FeedbackOrigin::Boundary(FeedbackSource::Constructed),
-            );
-            Ok(FeedbackSnapshot {
-                feedback: simulation.device.read(&simulation.market.work.feedback)?,
-                access: simulation.device.read_range(
-                    &simulation.economy.state,
-                    Field::FoodAccess as usize * count * TICK_WORDS,
-                    count * TICK_WORDS,
-                )?,
-            })
-        };
-        let actual = capture(Discovery::Indexed, &indexed)?;
-        assert_eq!(actual, capture(Discovery::Original, &dense)?);
+        let mut scratch = vec![0; simulation.market.work.scratch.meta.num_elements()];
+        scratch[buyers..buyers + 3].copy_from_slice(&[64, 37, 3]);
+        scratch[statuses..statuses + count].fill(EventStatus::Rejected as u32);
+        scratch[statuses + 37] = EventStatus::Accepted as u32;
+        simulation.device.write(
+            &simulation.economy.state,
+            bytemuck::cast_slice(&encode(&initial.values)),
+        );
+        simulation
+            .device
+            .write(&simulation.market.work.feedback, &feedback);
+        simulation
+            .device
+            .write(&simulation.market.work.scratch, &scratch);
+        simulation.record_feedback(
+            count,
+            &parameters,
+            FeedbackOrigin::Boundary(FeedbackSource::Constructed),
+        );
+        let actual = simulation.device.read(&simulation.market.work.feedback)?;
         let expected = match case {
             FeedbackCase::Active => [16, 0, 0],
             FeedbackCase::Empty | FeedbackCase::Faulted => [0, 0, 0],
@@ -246,9 +236,9 @@ fn indexed_feedback_ignores_stale_statuses_and_matches_dense_feedback_on_gpu() -
         };
         assert_eq!(
             [
-                actual.feedback[base],
-                actual.feedback[base + 1],
-                FaultFlags::read(&actual.feedback)?.bits()
+                actual[base],
+                actual[base + 1],
+                FaultFlags::read(&actual)?.bits()
             ],
             expected
         );
@@ -432,7 +422,6 @@ impl ProposalCase {
             phase: Phase::Opening,
             market: MarketFlag::Labor,
             good: 0,
-            discovery: Discovery::Indexed,
             offset: 0,
             count: count as u32,
             status_start: 0,

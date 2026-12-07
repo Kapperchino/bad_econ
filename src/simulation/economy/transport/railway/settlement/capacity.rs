@@ -47,13 +47,6 @@ impl RegionStep {
     const SEGMENT: u32 = Self::Segment as u32;
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RegionCheck {
-    Bounded,
-    #[cfg_attr(not(test), expect(dead_code))]
-    Unconstrained,
-}
-
 #[derive(CubeType)]
 pub(super) struct RegionCursor {
     route: RouteCursor,
@@ -169,7 +162,7 @@ impl<'a> CapacityRequest<'a> {
         )
     }
 
-    fn walk_regions(&self, initial: u32, upper: Ticks, #[comptime] check: RegionCheck) -> u32 {
+    fn walk_regions(&self, initial: u32, upper: Ticks) -> u32 {
         let mut state = initial;
         let mut cursor = RegionCursor::new(self.path);
         let mut record = u32::new(comptime!(i64::from(u32::MAX)));
@@ -180,26 +173,15 @@ impl<'a> CapacityRequest<'a> {
             && state == code_word::<FreightFit>(FreightFit::Tracking)
         {
             let stock = self.available(self.config.actors + record);
-            state = match comptime!(check) {
-                RegionCheck::Bounded => select(
-                    lt(stock, self.quantity),
-                    code_word::<FreightFit>(FreightFit::Denied),
-                    select(
-                        lt(stock, upper),
-                        code_word::<FreightFit>(FreightFit::Exhaustive),
-                        code_word::<FreightFit>(FreightFit::Tracking),
-                    ),
-                ),
-                RegionCheck::Unconstrained => select(
+            state = select(
+                lt(stock, self.quantity),
+                code_word::<FreightFit>(FreightFit::Denied),
+                select(
                     lt(stock, upper),
-                    select(
-                        lt(stock, self.quantity),
-                        code_word::<FreightFit>(FreightFit::Denied),
-                        code_word::<FreightFit>(FreightFit::Exhaustive),
-                    ),
+                    code_word::<FreightFit>(FreightFit::Exhaustive),
                     code_word::<FreightFit>(FreightFit::Tracking),
                 ),
-            };
+            );
             record = cursor.next(self.config);
         }
         state
@@ -300,36 +282,11 @@ impl<'a> CapacityRequest<'a> {
                     code_word::<FreightFit>(FreightFit::Denied),
                 ),
                 upper,
-                comptime!(RegionCheck::Bounded),
             );
         }
         let mut allowed = state == code_word::<FreightFit>(FreightFit::Tracking);
         if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
             allowed = self.fits_tracked(control);
-        }
-        allowed
-    }
-
-    #[cfg(test)]
-    pub(super) fn fits_unconstrained(&self, control: &mut [u32]) -> bool {
-        let funded = self.funded(control);
-        let upper = times(self.quantity, self.config.railway.nodes).record(control);
-        let state = self.walk_regions(
-            select(
-                funded,
-                select(
-                    self.quantity.extract(HIGH_WORD) == 0,
-                    code_word::<FreightFit>(FreightFit::Tracking),
-                    code_word::<FreightFit>(FreightFit::Exhaustive),
-                ),
-                code_word::<FreightFit>(FreightFit::Denied),
-            ),
-            upper,
-            comptime!(RegionCheck::Unconstrained),
-        );
-        let mut allowed = state == code_word::<FreightFit>(FreightFit::Tracking);
-        if state == code_word::<FreightFit>(FreightFit::Exhaustive) {
-            allowed = self.fits_exhaustive(control);
         }
         allowed
     }

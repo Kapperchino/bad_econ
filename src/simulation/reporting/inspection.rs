@@ -1,5 +1,9 @@
 use crate::domain::*;
-use crate::simulation::{Simulation, decode, economy::EconomyStage, storage::layout::TICK_WORDS};
+use crate::simulation::{
+    Simulation, decode,
+    economy::{EconomyStage, parameters::EconomyParameters},
+    storage::layout::TICK_WORDS,
+};
 use anyhow::Result;
 
 impl Simulation {
@@ -17,7 +21,10 @@ impl Simulation {
 
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let index = request.row(&self.metadata.actors)?;
-        let parameters = self.parameters(Phase::Audit, Market::Labor, index, 1)?;
+        let parameters = EconomyParameters {
+            offset: index as u32,
+            ..self.parameters(Phase::Audit, Market::Labor, 1)?
+        };
         self.run_stage(
             EconomyStage::Inspect,
             self.scenario.fields(),

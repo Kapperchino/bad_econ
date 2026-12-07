@@ -80,9 +80,7 @@ impl EconomyTiles {
         let control: &mut [u32] = &mut self.control;
         let parameters = &self.parameters;
 
-        let guarded = comptime!(
-            self.parameters.discovery == Discovery::Indexed && self.stage.requires_open_market()
-        );
+        let guarded = comptime!(self.stage.requires_open_market());
         if !guarded || market::is_open(&*control) {
             match comptime!(self.stage) {
                 EconomyStage::RetailOrders => market::distribution::record(
@@ -144,11 +142,6 @@ impl EconomyTiles {
                         }
                     }
                 }
-                EconomyStage::MarketBoundary => {
-                    if id == 0 {
-                        control[LATCH_WORD] = KernelFaults::load(&*control).bits();
-                    }
-                }
                 EconomyStage::ProposeCompact | EconomyStage::ProposeRetainedCompact => {
                     let actor = (id + parameters.settlement_rotation) % max(parameters.count, 1);
                     let peer = proposals::propose(
@@ -164,7 +157,6 @@ impl EconomyTiles {
                                 employment::LaborRound::Retained,
                             _ => employment::LaborRound::Vacancies,
                         }),
-                        members,
                     );
                     orders::compact_proposal(peer, bundles, parameters, id, members);
                 }
@@ -172,12 +164,6 @@ impl EconomyTiles {
                     if KernelFaults::load(&*control).is_empty() {
                         orders::compact_fill(proposals, bundles, control, parameters, id, members);
                     }
-                }
-                EconomyStage::GroupRadixLocal => {
-                    orders::radix_local(bundles, &*control, parameters, id, members)
-                }
-                EconomyStage::GroupRadixScatter => {
-                    orders::radix_scatter(bundles, &*control, parameters, id, members)
                 }
                 EconomyStage::SupplierRanges => orders::OrderRanges::new(bundles, parameters)
                     .count_ranges(
@@ -301,22 +287,12 @@ impl EconomyTiles {
                         control[id as usize] = 0;
                     }
                 }
-                EconomyStage::RecordFeedback => {}
                 EconomyStage::ApplyFeedback => {
                     feedback::apply_feedback(&mut economy.ledger, &*control, id)
                 }
                 EconomyStage::IndexCount => indexing::index_count(
                     tables, &*economy, spatial, bundles, parameters, id, members,
                 ),
-                EconomyStage::IndexOffsets => {
-                    indexing::index_offsets(config, spatial, bundles, parameters, id, members)
-                }
-                EconomyStage::IndexFill => {
-                    indexing::index_fill(config, spatial, bundles, parameters, id, members)
-                }
-                EconomyStage::IndexPrices => {
-                    indexing::index_prices(&*economy, spatial, parameters.traded_good(), members)
-                }
                 EconomyStage::FirmRent => rent::collect(economy, control, id, rent::Tenants::Firms),
                 EconomyStage::HouseholdRent => {
                     rent::collect(economy, control, id, rent::Tenants::Households)
@@ -328,44 +304,7 @@ impl EconomyTiles {
                     &*bundles,
                     comptime!(parameters.phase),
                 ),
-                EconomyStage::Propose => {
-                    proposals::propose(
-                        tables,
-                        economy,
-                        &*spatial,
-                        proposals,
-                        control,
-                        parameters,
-                        id,
-                        comptime!(employment::LaborRound::FromClock),
-                        members,
-                    );
-                }
-                EconomyStage::MarketActivity => {
-                    market::record_activity(control, &*proposals, 0u32, config.actors, members)
-                }
-                EconomyStage::ConstructedCount => market::record_activity(
-                    control,
-                    &*proposals,
-                    parameters.offset,
-                    parameters.offset + parameters.count,
-                    members,
-                ),
-                EconomyStage::Construct => {
-                    let mut event = LocalWords::new(EVENT_WORDS);
-                    construct(
-                        tables, economy, proposals, &mut event, control, parameters, id,
-                    );
-                    if id < parameters.count {
-                        events::store_event(&event, bundles, id);
-                    }
-                }
-                EconomyStage::GroupInitialize
-                | EconomyStage::ScanInitialize
-                | EconomyStage::GroupInitializeFill
-                | EconomyStage::GroupSort
-                | EconomyStage::GroupMerge
-                | EconomyStage::SettleInputTile
+                EconomyStage::SettleInputTile
                 | EconomyStage::GroupExecute
                 | EconomyStage::GroupRemainder => {
                     let mut orders = groups::GroupedOrders::new(proposals, bundles, parameters);
@@ -383,7 +322,7 @@ impl EconomyTiles {
                 ),
                 EconomyStage::GroupFinalize | EconomyStage::FinalizeFixedWages => {
                     if comptime!(self.stage == EconomyStage::FinalizeFixedWages)
-                        && id < orders::active(&*control, parameters)
+                        && id < orders::active(&*control)
                     {
                         let count = self.parameters.count;
                         let peer = WordWindow::at(&*bundles, parameters.sort_source).get(id);
@@ -405,8 +344,7 @@ impl EconomyTiles {
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                             proposals.set(
-                                (actor + parameters.offset)
-                                    * comptime!(ProposalLayout::WORDS as u32)
+                                actor * comptime!(ProposalLayout::WORDS as u32)
                                     + comptime!(ProposalLayout::QUANTITY_HIGH as u32),
                                 0,
                             );
@@ -422,14 +360,6 @@ impl EconomyTiles {
                         id,
                         comptime!(Posting::ApplyActor),
                     );
-                }
-                EconomyStage::FoldRangeEvidence => {
-                    let jobs = orders::job_count(&*control, RANGE_SLOTS_WORD);
-                    settlement::fold_evidence(bundles, control, parameters.count, jobs, members)
-                }
-                EconomyStage::FoldOrderEvidence => {
-                    let active = orders::active(&*control, parameters);
-                    settlement::fold_evidence(bundles, control, parameters.count, active, members)
                 }
                 EconomyStage::CapFuelOrders => households::consumption::cap_fuel_order(
                     &economy.ledger,

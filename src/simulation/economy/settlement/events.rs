@@ -1,4 +1,4 @@
-use super::{INPUT_SLOTS, input_cost_field, input_good_field};
+use super::{INPUT_SLOTS, input_good_field};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::state::good_column;
@@ -107,30 +107,16 @@ impl<'a> EventBuilder<'a> {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn store_event(
-    event: &LocalWords,
-    bundles: &mut Words,
-    id: u32,
-) {
-    let base = id * comptime!(EVENT_WORDS as u32);
-    for word in 0..comptime!(EVENT_WORDS as u32) {
-        bundles.set(base + word, event.word(word));
-    }
-}
-
-#[cube]
 pub(in crate::simulation::economy) fn construct(
-    tables: &mut MarketTables,
     economy: &mut EconomyView<'_>,
     proposals: &mut Words,
     bundles: &mut LocalWords,
     control: &mut [u32],
     parameters: &EconomyParameters,
-    id: u32,
+    actor: u32,
 ) {
     let config = economy.ledger.config;
-    if id < parameters.count {
-        let actor = id + parameters.offset;
+    if actor < parameters.count {
         let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let mut event = EventBuilder::new(bundles, config, 0u32);
         let quantity = ticks(
@@ -290,134 +276,100 @@ pub(in crate::simulation::economy) fn construct(
                         );
                     }
                 }
-                _ => {
-                    let good = parameters.traded_good();
-                    let terms = household_production::TradeFields::new(
-                        &economy.actors,
-                        config,
-                        other,
-                        good,
-                    );
-                    let price = economy.ledger.value_at(terms.price, other);
-                    let cost = times(quantity, price.extract(LOW_WORD)).record(control);
-                    let retained = household_production::reserve(tables, &*economy, other, good);
-                    event.guarded(
-                        good,
-                        other,
-                        quantity,
-                        zero,
-                        plus(retained, quantity).record(control),
-                        comptime!(AuthorizationFlags::AT_LEAST),
-                    );
-                    if market_is_purchase_for_household(
-                        &economy.actors,
-                        actor,
-                        comptime!(parameters.market),
-                    ) {
-                        event.transfer(field_word(Field::Cash), actor, cost, zero);
-                        event.transfer(field_word(Field::Cash), other, zero, cost);
-                        event.transfer(good, actor, zero, quantity);
-                        if good == good_word(Good::Bread) {
-                            event.transfer(
-                                field_word(Field::FoodPrice),
-                                actor,
-                                economy.ledger.value(Field::FoodPrice, actor),
-                                price,
-                            );
-                        }
-                    } else {
-                        let trip = economy.actors.distance(actor, other);
-                        let payment = cartage::FreightPayment::new(&*economy, actor, other, trip);
-                        let freight = times(quantity, payment.seller_rate).record(control);
-                        let payment_due =
-                            plus(cost, times(quantity, payment.buyer_rate).record(control))
-                                .record(control);
-                        let route =
-                            railway::FreightRoute::by_road(&economy.actors, config, actor, other);
-                        let slot =
-                            cartage::booking_field(config, good, parameters.day, route.days, trip);
-                        if trip > 0 {
-                            event.transfer(
-                                payment.account,
-                                actor,
-                                zero,
-                                times(quantity, cartage::rate(config, route.days)).record(control),
-                            );
-                            event.transfer(field_word(Field::RoadFreight), actor, zero, quantity);
-                        }
-                        if payment.seller_rate > 0 {
-                            event.transfer(
-                                field_word(Field::OutboundFreight),
-                                other,
-                                zero,
-                                freight,
-                            );
-                        }
-                        event.transfer(field_word(Field::Cash), actor, payment_due, zero);
-                        event.transfer(
-                            field_word(Field::Cash),
-                            other,
-                            positive(freight, cost),
-                            positive(cost, freight),
-                        );
-                        tables.mark_ring_occupancy(actor, good - 1);
-                        event.transfer(slot, actor, zero, quantity);
-                        let delivered = cartage::road_price(
-                            config,
-                            control,
-                            economy.ledger.value_at(terms.price, other),
-                            trip,
-                            route.days,
-                        );
-                        let delivered = select(
-                            payment.seller_rate > 0,
-                            economy.ledger.value_at(terms.price, other),
-                            delivered,
-                        );
-                        for input in 0u32..INPUT_SLOTS {
-                            if economy.ledger.number_at(input_good_field(input), actor) == good {
-                                let cost_field = input_cost_field(input);
-                                event.transfer(
-                                    cost_field,
-                                    actor,
-                                    economy.ledger.value_at(cost_field, actor),
-                                    delivered,
-                                );
-                            }
-                        }
-                        if pricing::merchant(&economy.ledger, actor) {
-                            let cost_field = pricing::cost_field(
-                                config,
-                                economy.actors.kind(actor).bits(),
-                                good,
-                            );
-                            event.transfer(
-                                cost_field,
-                                actor,
-                                economy.ledger.value_at(cost_field, actor),
-                                delivered,
-                            );
-                        }
-                        event.transfer(
-                            good_column(GoodAccount::Transit, good),
-                            actor,
-                            zero,
-                            quantity,
-                        );
-                        event.transfer(field_word(Field::Transit), actor, zero, quantity);
-                    }
-                    event.transfer(terms.sales, other, zero, quantity);
-                    event.transfer(field_word(Field::Purchased), actor, zero, quantity);
-                    event.guarded(
-                        terms.price,
-                        other,
-                        zero,
-                        zero,
-                        economy.ledger.value_at(terms.price, other),
-                        comptime!(AuthorizationFlags::EQUAL),
-                    );
-                }
+                _ => (),
             }
         }
     }
+}
+
+#[cube]
+fn leg_word(slot: u32) -> u32 {
+    slot * LEG_WORDS as u32
+}
+
+#[cube]
+pub(in crate::simulation) fn apply(
+    balances: &mut Words,
+    event: &LocalWords,
+    control: &mut [u32],
+) -> KernelEventStatus {
+    settle(balances, event, control, 0, 1, comptime!(Posting::All))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::simulation) enum Posting {
+    All,
+    CheckActor,
+    ApplyActor,
+}
+
+#[cube]
+pub(in crate::simulation) fn settle(
+    balances: &mut Words,
+    event: &LocalWords,
+    control: &mut [u32],
+    actor: u32,
+    actors: u32,
+    #[comptime] posting: Posting,
+) -> KernelEventStatus {
+    let mut valid = true;
+    let mut faults = KernelFaults::none();
+    let mut after = Array::<u32>::new(MAX_LEGS * TICK_WORDS);
+    for slot in 0..MAX_LEGS as u32 {
+        let base = leg_word(slot);
+        let cell = event.word(base + comptime!(LegLayout::COORDINATE as u32));
+        let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+        if cell != EMPTY && relevant {
+            if cell < balances.len() as u32 / TICK_WORDS as u32 {
+                let balance = read_ticks(balances, cell);
+                let debit = ticks(
+                    event.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::DEBIT_HIGH as u32)),
+                );
+                let credit = ticks(
+                    event.word(base + comptime!(LegLayout::CREDIT_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::CREDIT_HIGH as u32)),
+                );
+                let guard = ticks(
+                    event.word(base + comptime!(LegLayout::GUARD_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::GUARD_HIGH as u32)),
+                );
+                let funded = !lt(balance, debit);
+                valid = valid && funded;
+                let authorization = KernelAuthorization::load(
+                    event.word(base + comptime!(LegLayout::AUTHORIZATION as u32)),
+                );
+                valid = valid && authorization.permits(balance, guard);
+                if funded {
+                    let proposed = plus(minus(balance, debit), credit);
+                    after[(slot * TICK_WORDS as u32) as usize] = proposed.value.extract(LOW_WORD);
+                    after[(slot * TICK_WORDS as u32 + 1) as usize] =
+                        proposed.value.extract(HIGH_WORD);
+                    faults.insert(proposed.faults);
+                }
+            } else {
+                faults.insert(KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)));
+            }
+        }
+    }
+    let status = KernelEventStatus::decide(valid, faults, control);
+    if comptime!(posting != Posting::CheckActor)
+        && status.contains(comptime!(EventStatus::Accepted))
+    {
+        for slot in 0..MAX_LEGS as u32 {
+            let cell = event.word(leg_word(slot) + comptime!(LegLayout::COORDINATE as u32));
+            let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+            if cell != EMPTY && relevant {
+                store(
+                    balances,
+                    cell,
+                    ticks(
+                        after[(slot * TICK_WORDS as u32) as usize],
+                        after[(slot * TICK_WORDS as u32 + 1) as usize],
+                    ),
+                );
+            }
+        }
+    }
+    status
 }

@@ -5,6 +5,7 @@ use crate::domain::{
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
+use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::Partitioning;
 
 #[derive(CubeType, CubeLaunch)]
@@ -851,7 +852,6 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         let params = sim.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
-            0,
             sim.economy.config.actors as usize,
         )?;
         SubmitProfiledQuote::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
@@ -943,7 +943,6 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
         let parameters = simulation.parameters(
             Phase::Proposal,
             Market::Labor,
-            0,
             simulation.economy.config.actors as usize,
         )?;
         simulation.run_stage(
@@ -1148,7 +1147,6 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(good),
-        0,
         config.actors as usize,
     )?;
     let program = stage.program(config);
@@ -1289,7 +1287,6 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
                 &simulation.parameters(
                     Phase::ProvisionPurchase,
                     Market::Input(Good::Tools),
-                    0,
                     config.actors as usize,
                 )?,
             );

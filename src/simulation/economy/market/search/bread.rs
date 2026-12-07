@@ -347,7 +347,7 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
                     &input.parameters,
                     buyer,
                     proposal.peer,
-                    comptime!(scheduler::Posting::CheckActor),
+                    comptime!(Posting::CheckActor),
                 );
                 status.store(
                     &mut input.scratch,
@@ -515,7 +515,7 @@ pub(super) fn post(input: &mut SearchTiles, members: &Members) {
             &mut input.control,
             &input.parameters,
             slot,
-            comptime!(scheduler::Posting::ApplyActor),
+            comptime!(Posting::ApplyActor),
         );
     }
 }

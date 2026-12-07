@@ -74,7 +74,7 @@ impl FreightSettlementTiles {
 
     pub(super) fn booking_buyer(&self, priority: u32) -> u32 {
         let sorted = SortedOrders::new(self.parameters.sort_source, self.parameters.count);
-        self.scratch.get(sorted.buyer(priority)) + self.parameters.offset
+        self.scratch.get(sorted.buyer(priority))
     }
 
     pub(super) fn process_booking(&mut self, invocation: u32) -> u32 {
@@ -371,8 +371,7 @@ impl FreightSettlementTiles {
             let buyer = self.booking_buyer(invocation);
             let status = KernelEventStatus::load(
                 &self.scratch,
-                scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer)
-                    - self.parameters.offset,
+                scratch_slot(ScratchRegion::Statuses, self.parameters.count, buyer),
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))
                 && !self.actors.kind(buyer).is_household();

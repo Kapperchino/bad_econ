@@ -1,6 +1,7 @@
 use super::super::owners::{ShareTotal, accrue_demand};
 use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
+use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Partitioning, System};
 use crate::simulation::{Market, Simulation};
 use anyhow::Result;
@@ -251,7 +252,6 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let parameters = simulation.parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Steel),
-            0,
             actors as usize,
         )?;
         let advance = |stage| {
@@ -359,7 +359,14 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         }
         records.reverse();
         records.rotate_left(17);
-        let mut words = vec![0; offsets_start(buffers.claim_capacity) as usize + budgets.len() + 1];
+        let mut words = vec![
+            0;
+            buffers.claim_capacity
+                * (FREIGHT_CLAIM_WORDS
+                    + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS)
+                + budgets.len()
+                + 1
+        ];
         for (index, claim) in records.iter().enumerate() {
             words[index * FREIGHT_CLAIM_WORDS..(index + 1) * FREIGHT_CLAIM_WORDS].copy_from_slice(
                 &[
@@ -389,7 +396,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
                 owners: budgets.len() as u32,
             },
         );
-        for stage in [Stage::SortClaims, Stage::ClaimOffsets, Stage::Resolve] {
+        for stage in [Stage::SortClaims, Stage::Resolve] {
             advance(stage);
         }
         let actual = device.read(&buffers.claims)?;
@@ -399,14 +406,6 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             .map(|&index| records[index as usize].clone())
             .collect::<Vec<_>>();
         assert_eq!(sorted, expected);
-        let offsets = &actual[offsets_start(buffers.claim_capacity) as usize..];
-        for resource in 0..budgets.len() {
-            assert_eq!(
-                offsets[resource] as usize,
-                expected.partition_point(|claim| (claim.resource as usize) < resource)
-            );
-        }
-        assert_eq!(offsets[budgets.len()] as usize, records.len());
         let accounts = device.read(&buffers.accounts)?;
         denied.resize(accounts.len() / ACCOUNT_WORDS, 0);
         assert_eq!(

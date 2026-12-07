@@ -3,10 +3,10 @@ use crate::simulation::{
     DeviceEconomy, Simulation,
     economy::{
         EconomyStage,
-        parameters::{self, Discovery, EconomyParameters},
+        parameters::{self, EconomyParameters},
         policy::MATCHING_ROUNDS,
     },
-    market::{MarketExecution, Provisioning},
+    market::Provisioning,
     parallel,
     storage::buffers::EconomyBuffers,
 };
@@ -22,7 +22,6 @@ impl Simulation {
         &self,
         phase: Phase,
         market: Market,
-        offset: usize,
         count: usize,
     ) -> Result<EconomyParameters> {
         let day = u32::try_from(self.clock.day).context("day identity capacity exhausted")?;
@@ -70,14 +69,7 @@ impl Simulation {
                 Market::Household => Good::Bread as u32,
                 _ => 0,
             },
-            discovery: match self.modes.market_execution {
-                MarketExecution::Grouped => Discovery::Indexed,
-                #[cfg(test)]
-                MarketExecution::Original => Discovery::Original,
-                #[cfg(test)]
-                MarketExecution::Reference => Discovery::Linear,
-            },
-            offset: offset as u32,
+            offset: 0,
             count: count as u32,
             status_start: 0,
             sort_source: 0,
@@ -116,18 +108,11 @@ impl Simulation {
         count: usize,
         parameters: &EconomyParameters,
     ) {
-        match stage {
-            EconomyStage::RecordFeedback => self.record_feedback(
-                count,
-                parameters,
-                crate::simulation::orders::FeedbackOrigin::Header,
-            ),
-            _ => EconomyBuffers {
-                control: &self.market.work.feedback,
-                ..self.market_buffers()
-            }
-            .run(stage, count, parameters),
+        EconomyBuffers {
+            control: &self.market.work.feedback,
+            ..self.market_buffers()
         }
+        .run(stage, count, parameters)
     }
 
     pub(in crate::simulation) fn record_feedback(
@@ -179,11 +164,7 @@ impl Simulation {
             order,
             tile,
             stores: config.separate_stores,
-            tracking: staple_tracking(
-                parameters.discovery,
-                config.separate_stores,
-                parameters.market,
-            ),
+            tracking: staple_tracking(config.separate_stores, parameters.market),
         });
     }
 }

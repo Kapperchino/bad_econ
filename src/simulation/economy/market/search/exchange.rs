@@ -3285,7 +3285,6 @@ pub(in crate::simulation::economy) fn commercial_input(
     let mut active = false;
     if comptime!(
         !config.commercial_networks.is_disabled()
-            && parameters.discovery.indexed()
             && matches!(
                 parameters.market,
                 MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)

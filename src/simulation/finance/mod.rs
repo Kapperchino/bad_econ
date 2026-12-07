@@ -1,6 +1,5 @@
 mod bank;
 mod credit;
-mod payments;
 mod scan;
 mod support;
 mod systems;
@@ -20,15 +19,11 @@ use crate::{
     domain::{codes::word_codes, finance::*},
     ledger::Coordinate,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::BTreeMap;
 use systems::*;
-
-pub use payments::{
-    BankAccount, BankPayment, BankPaymentResult, bank_payments, post_bank_payments,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinancialActorKind {

@@ -1,8 +1,8 @@
 use super::batch::{BatchAction, Batches};
 use super::submission::MarketBuyers;
 use super::{
-    CheckoutQueue, FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketRound,
-    MatchingState, ProvisionMarket, Provisioning,
+    CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MatchingState,
+    ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
 use crate::simulation::{
@@ -60,10 +60,6 @@ impl ProvisionMarket {
                 &parameters,
                 &simulation.market.work.proposals,
             );
-            #[cfg(test)]
-            if !matches!(simulation.modes.market_execution, MarketExecution::Grouped) {
-                simulation.fault_check()?;
-            }
         }
         Ok(())
     }
@@ -95,9 +91,7 @@ impl ProvisionMarket {
                 _ => Ok(MatchingState::Exhausted),
             }
         })?;
-        if let (Provisioning::Standard, MarketExecution::Grouped) =
-            (self.provisioning, simulation.modes.market_execution)
-        {
+        if let Provisioning::Standard = self.provisioning {
             let recovery = SellerRecovery::for_market(
                 simulation.economy.config.commercial_networks,
                 market,
@@ -214,7 +208,7 @@ impl Simulation {
         };
         for rotation in &mut clock.rotations {
             *rotation = self
-                .parameters(Phase::ProvisionPurchase, Market::Household, 0, round.count)?
+                .parameters(Phase::ProvisionPurchase, Market::Household, round.count)?
                 .settlement_rotation;
             self.clock.matching_round += 1;
         }
@@ -245,11 +239,7 @@ impl Simulation {
         exchange::begin_day(self);
         self.refresh_freight_quotes();
         economy::market::search::wholesale::publish(self.gpu());
-        self.modes.freight_activity = match self.modes.freight_activity {
-            #[cfg(test)]
-            FreightActivity::Unconditional => FreightActivity::Unconditional,
-            _ => self.measure_freight_activity()?,
-        };
+        self.modes.freight_activity = self.measure_freight_activity()?;
         if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
             self.modes.freight_activity,
             self.modes.freight_execution,
@@ -290,7 +280,7 @@ impl Simulation {
             .railway
             .replace_route_availability(routing);
         result?;
-        let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0, 0)?;
+        let parameters = self.parameters(Phase::ProvisionPurchase, Market::Household, 0)?;
         self.feedback_operation(
             EconomyStage::ApplyFeedback,
             self.metadata.actors.len(),
@@ -1073,34 +1063,27 @@ mod continuation {
     }
 
     #[test]
-    fn dormant_rail_markets_match_full_freight_searches_and_accounts_on_gpu() -> Result<()> {
+    fn dormant_rail_markets_restore_route_availability_on_gpu() -> Result<()> {
         let device = crate::simulation::tests::device(64)?;
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
-        let mut actual = Simulation::new(scenario.clone(), device.clone())?;
-        let mut expected = Simulation::new(scenario, device)?;
-        expected.modes.freight_activity = FreightActivity::Unconditional;
+        let mut simulation = Simulation::new(scenario, device)?;
         for _ in 0..2 {
             for phase in Phase::ALL {
                 if let Phase::ProvisionPurchase = phase {
-                    for simulation in [&mut actual, &mut expected] {
-                        let mut state = simulation.download()?;
-                        let firms = state.actors.firm_indices().collect::<Vec<_>>();
-                        for firm in firms {
-                            state.set(Field::RailOperating, firm, 0);
-                        }
-                        super::tests::upload(simulation, &state);
+                    let mut state = simulation.download()?;
+                    let firms = state.actors.firm_indices().collect::<Vec<_>>();
+                    for firm in firms {
+                        state.set(Field::RailOperating, firm, 0);
                     }
+                    super::tests::upload(&mut simulation, &state);
                 }
-                actual.phase(phase, Trace::Discard)?;
-                expected.phase(phase, Trace::Discard)?;
+                simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    actual.economy.config.railway.route_availability(),
+                    simulation.economy.config.railway.route_availability(),
                     RouteAvailability::Available,
                 );
-                assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
             }
-            assert_eq!(actual.modes.freight_activity, FreightActivity::Dormant);
-            assert_eq!(actual.snapshot, expected.snapshot);
+            assert_eq!(simulation.modes.freight_activity, FreightActivity::Dormant);
         }
         Ok(())
     }

@@ -69,10 +69,6 @@ pub(in crate::simulation) enum SearchStage {
     GrainFirms,
     RefreshGrainSupply,
     SearchGrain,
-    #[cfg_attr(not(test), allow(dead_code))]
-    SearchFuel,
-    #[cfg_attr(not(test), allow(dead_code))]
-    SearchHousehold,
     SearchSpatialFuel,
     SearchBreadPool,
     RefreshBreadOffers,
@@ -212,8 +208,6 @@ impl SearchStage {
             | Self::SearchStapleFirms
             | Self::SearchGrain
             | Self::SearchIndexed
-            | Self::SearchFuel
-            | Self::SearchHousehold
             | Self::SearchBreadOffers
             | Self::SearchBreadPool
             | Self::SearchSpatialFuel => match config.spatial_side {
@@ -232,8 +226,8 @@ pub(super) enum SearchStep {
     Supply(SupplyStep),
     Prepare(PreparationPlan),
     Match(MatchPlan),
-    Fuel(FuelPlan),
-    BreadOffers(FuelPlan),
+    Fuel,
+    BreadOffers,
     Collect(LocalCollection),
     Checkout(CheckoutStep),
     Exchange(ExchangeStep),
@@ -300,24 +294,6 @@ pub(super) struct MatchPlan {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum SearchOrder {
-    Compact,
-    Spatial,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum Pooling {
-    Sampled,
-    Pooled,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct FuelPlan {
-    pub(super) order: SearchOrder,
-    pub(super) pooling: Pooling,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) enum LocalCollection {
     Staple,
     Local,
@@ -370,14 +346,6 @@ pub(super) enum FilterStep {
 impl SearchProgram {
     pub(super) fn step(self) -> SearchStep {
         use SearchStage::*;
-        let spatial = FuelPlan {
-            order: SearchOrder::Spatial,
-            pooling: Pooling::Sampled,
-        };
-        let pooled = FuelPlan {
-            pooling: Pooling::Pooled,
-            ..spatial
-        };
         let matched =
             |source: SupplySource, queue: JobQueue| SearchStep::Match(MatchPlan { source, queue });
         let prepared = |round: PreparationRound, priority: BreadPriority| {
@@ -406,13 +374,8 @@ impl SearchProgram {
             SearchStapleFirms => matched(SupplySource::Listed, JobQueue::Unmatched),
             SearchGrain => matched(SupplySource::Grain, JobQueue::Searches),
             SearchIndexed => matched(SupplySource::Index, JobQueue::Searches),
-            SearchFuel | SearchHousehold => SearchStep::Fuel(FuelPlan {
-                order: SearchOrder::Compact,
-                ..spatial
-            }),
-            SearchSpatialFuel => SearchStep::Fuel(spatial),
-            SearchBreadPool => SearchStep::Fuel(pooled),
-            SearchBreadOffers => SearchStep::BreadOffers(pooled),
+            SearchSpatialFuel | SearchBreadPool => SearchStep::Fuel,
+            SearchBreadOffers => SearchStep::BreadOffers,
             CollectStaple => SearchStep::Collect(LocalCollection::Staple),
             CollectLocal => SearchStep::Collect(LocalCollection::Local),
             OrderShopsByPrice => SearchStep::Checkout(CheckoutStep::OrderShops),
@@ -694,9 +657,7 @@ impl SearchStage {
                 | SearchIndexed,
                 _,
             ) => Grid::Jobs,
-            (SearchFuel | SearchHousehold | Compact, _) => {
-                Grid::Queued(orders::SEARCH_COMPACT_DISPATCH)
-            }
+            (Compact, _) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
         }
     }
 }

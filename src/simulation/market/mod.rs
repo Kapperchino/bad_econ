@@ -3,8 +3,6 @@ pub(in crate::simulation) use batch::LaneStore;
 mod freight;
 mod preparation;
 mod provision;
-#[cfg(test)]
-mod reference;
 mod settlement;
 mod submission;
 
@@ -22,7 +20,7 @@ use crate::{
                 MarketStart, orders,
                 search::{self, ConsumerReserves},
             },
-            parameters::{Discovery, EconomyParameters, EmptyOrderMode, MarketClock},
+            parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
             transport::railway::{RouteAvailability, settlement::ResourceSelection},
         },
@@ -58,25 +56,15 @@ impl MarketWork {
         device: &Device,
         rows: &ActorRows,
         actors: usize,
-        batch_limit: u32,
         stores: Feature,
     ) -> Self {
         let searches = self.searches.resized(device, rows);
         Self {
-            work: self.work.resized(device, actors, batch_limit, stores),
+            work: self.work.resized(device, actors, stores),
             searches,
             lanes: std::mem::take(&mut self.lanes),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum MarketExecution {
-    Grouped,
-    #[cfg(test)]
-    Original,
-    #[cfg(test)]
-    Reference,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,12 +226,7 @@ pub(super) enum BidRequest {
 
 impl Simulation {
     pub(super) fn provision_parameters(&self, market: Market) -> Result<EconomyParameters> {
-        self.parameters(
-            Phase::ProvisionPurchase,
-            market,
-            0,
-            self.metadata.actors.len(),
-        )
+        self.parameters(Phase::ProvisionPurchase, market, self.metadata.actors.len())
     }
 
     pub(super) fn retail_feedback(&self, market: Market) -> Result<()> {
@@ -265,7 +248,7 @@ impl Simulation {
         .map_or(Ok(()), |sellers| {
             let (parameters, round) = match request {
                 BidRequest::Open(phase) => (
-                    self.parameters(phase, market, 0, self.metadata.actors.len())?,
+                    self.parameters(phase, market, self.metadata.actors.len())?,
                     BidRound::Open,
                 ),
                 BidRequest::Continue(parameters) => (parameters, BidRound::Continue),
@@ -293,18 +276,8 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         self.fault_result(flags::FaultFlags::gather(&counters.faults)?)?;
-        let execution = match self.clock.next_phase {
-            Phase::ProvisionPurchase => MarketExecution::Grouped,
-            _ => self.modes.market_execution,
-        };
-        match execution {
-            MarketExecution::Grouped => {
-                evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
-                evidence.events += counters.completed as usize;
-            }
-            #[cfg(test)]
-            _ => (),
-        }
+        evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
+        evidence.events += counters.completed as usize;
         Ok(())
     }
 
@@ -316,16 +289,7 @@ impl Simulation {
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
         self.collect_producer_bids(market, BidRequest::Open(phase))?;
-        match self.modes.market_execution {
-            _ if self.market_has_freight(market) => {
-                self.device_market(market, phase, trace, evidence)
-            }
-            MarketExecution::Grouped => self.device_market(market, phase, trace, evidence),
-            #[cfg(test)]
-            _ => self
-                .original_market(market, phase, trace, evidence)
-                .map(|_| MatchingState::Searching),
-        }
+        self.device_market(market, phase, trace, evidence)
     }
 
     pub(super) fn device_market(
@@ -449,26 +413,16 @@ impl Simulation {
 
 impl MarketRound {
     fn consumer_reserves(&self, simulation: &Simulation) -> ConsumerReserves {
-        match (
-            simulation.modes.market_execution,
-            simulation.modes.provisioning,
-            self.trace,
-            self.index,
-        ) {
-            (MarketExecution::Grouped, Provisioning::Nonfuel { reserves }, Trace::Discard, 0) => {
-                reserves
-            }
-            (MarketExecution::Grouped, Provisioning::Nonfuel { .. }, Trace::Discard, _) => {
-                ConsumerReserves::Cached
-            }
+        match (simulation.modes.provisioning, self.trace, self.index) {
+            (Provisioning::Nonfuel { reserves }, Trace::Discard, 0) => reserves,
+            (Provisioning::Nonfuel { .. }, Trace::Discard, _) => ConsumerReserves::Cached,
             _ => ConsumerReserves::Ledger,
         }
     }
 
     fn new(simulation: &Simulation, market: Market, phase: Phase, trace: Trace) -> Result<Self> {
         let count = simulation.metadata.actors.len();
-        let mut parameters = simulation.parameters(phase, market, 0, count)?;
-        parameters.discovery = Discovery::Indexed;
+        let mut parameters = simulation.parameters(phase, market, count)?;
         if market == Market::Household {
             parameters.sort_count = count as u32;
         }
@@ -578,11 +532,18 @@ impl MarketRound {
                 &simulation.market.work.scratch,
                 self.parameters.count,
             ),
-            settlement::RangeEvidence::Folded => {
-                self.launch_stage(simulation, EconomyStage::MarketBoundary, 1)
-            }
+            settlement::RangeEvidence::Folded => self.launch_market_boundary(simulation),
         }
         settlement::RangeEvidence::Folded
+    }
+
+    fn launch_market_boundary(&self, simulation: &Simulation) {
+        orders::prepare_dispatch(
+            &simulation.device,
+            &simulation.economy.control,
+            &simulation.market.searches.dispatches,
+            self.count,
+        );
     }
 
     fn dispatch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
@@ -594,28 +555,19 @@ impl MarketRound {
             _ => orders::SORT_DISPATCH,
         };
         let dispatch = match stage {
-            GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRadixLocal
-            | GroupRadixScatter | GroupRemainder | GroupRanges | GroupRangesFill
-            | GroupRangesJoin => orders::dispatch(
+            GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
+            | GroupRanges | GroupRangesFill | GroupRangesJoin => orders::dispatch(
                 &simulation.market.searches.dispatches,
                 offset,
                 Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
             ),
             _ => Tiling::whole(ITEMS, invocations, device.workgroup),
         };
-        match stage {
-            MarketBoundary => orders::prepare_dispatch(
-                device,
-                &simulation.economy.control,
-                &simulation.market.searches.dispatches,
-                self.count,
-            ),
-            _ => EconomySystem::launch_tiled(device, dispatch, |_| {
-                simulation
-                    .market_buffers()
-                    .launch_input(stage, &self.parameters)
-            }),
-        }
+        EconomySystem::launch_tiled(device, dispatch, |_| {
+            simulation
+                .market_buffers()
+                .launch_input(stage, &self.parameters)
+        });
     }
 
     fn complete_matching(
@@ -695,9 +647,7 @@ impl MarketRound {
 
     fn finish_commercial(self, simulation: &Simulation) {
         use crate::simulation::economy::market::search::exchange;
-        if exchange::applies(simulation.economy.config.commercial_networks, self.market)
-            && self.parameters.discovery.indexed()
-        {
+        if exchange::applies(simulation.economy.config.commercial_networks, self.market) {
             let recovery = match (self.index, simulation.modes.provisioning) {
                 (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
                     simulation.economy.config.commercial_networks,

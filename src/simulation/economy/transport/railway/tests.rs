@@ -681,12 +681,8 @@ fn repeated_input_initialization_resets_prior_suppliers_and_preserves_faults_on_
         initial.set(Field::Bread, 0, 0);
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = initial.actors.len();
-        let parameters = simulation.parameters(
-            Phase::ProvisionPurchase,
-            Market::Input(Good::Bread),
-            0,
-            count,
-        )?;
+        let parameters =
+            simulation.parameters(Phase::ProvisionPurchase, Market::Input(Good::Bread), count)?;
         device.write(
             &simulation.economy.state,
             bytemuck::cast_slice(&encode(&initial.values)),

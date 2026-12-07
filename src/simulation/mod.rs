@@ -20,18 +20,12 @@ use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
 use burn_wgpu::CubeTensor;
-#[cfg(test)]
-use economy::settlement::ledger::Execution;
-use economy::settlement::ledger::execute;
-pub use economy::settlement::ledger::{LedgerResult, ledger};
-use economy::{market::orders, settlement::scheduler, transport::railway::settlement};
+use economy::{market::orders, transport::railway::settlement};
 use enterprise::{management, ownership};
 #[cfg(test)]
 use gpu::tensor;
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget, pass, system};
-use market::{
-    FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketWork, Provisioning,
-};
+use market::{FreightActivity, FreightExecution, MarketReplay, MarketWork, Provisioning};
 use parallel::reduction;
 use reporting::observation::ObservationBuffers;
 use runtime::checkpoint::{CopyDirection, Recovery};
@@ -78,7 +72,6 @@ pub(in crate::simulation) struct ExecutionModes {
     pub(in crate::simulation) market_replay: MarketReplay,
     pub(in crate::simulation) freight_activity: FreightActivity,
     pub(in crate::simulation) freight_execution: FreightExecution,
-    pub(in crate::simulation) market_execution: MarketExecution,
     pub(in crate::simulation) provisioning: Provisioning,
 }
 
@@ -88,7 +81,6 @@ impl ExecutionModes {
             market_replay: MarketReplay::Reusable,
             freight_activity: FreightActivity::Active,
             freight_execution: FreightExecution::Synchronous,
-            market_execution: MarketExecution::Grouped,
             provisioning: Provisioning::Standard,
         }
     }

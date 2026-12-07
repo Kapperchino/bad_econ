@@ -115,24 +115,18 @@ pub(super) struct MatchSelection {
     pub fallback_score: Ticks,
     pub considered: u32,
     pub limit: u32,
-    pub seen_supply: bool,
 }
 
 #[cube]
 impl MatchSelection {
-    pub(super) fn new(#[comptime] market: MarketFlag, limit: u32) -> Self {
-        let mut score = ticks(u32::MAX, u32::MAX);
-        if comptime!(market == MarketFlag::Labor) {
-            score = zero();
-        }
+    pub(super) fn new(limit: u32) -> Self {
         MatchSelection {
             proposal: MarketProposal::none(),
-            score,
+            score: ticks(u32::MAX, u32::MAX),
             fallback: MarketProposal::none(),
             fallback_score: ticks(u32::MAX, u32::MAX),
             considered: 0,
             limit,
-            seen_supply: false,
         }
     }
 
@@ -160,11 +154,7 @@ impl MatchSelection {
     ) {
         let eligible = u32::cast_from(offer.eligible);
         let score = offer.score;
-        let counted = eligible
-            * u32::cast_from(
-                comptime!(!matches!(parameters.market, MarketFlag::Input(_)))
-                    || score.extract(HIGH_WORD) == 0,
-            );
+        let counted = eligible * u32::cast_from(score.extract(HIGH_WORD) == 0);
         let improving =
             eligible * u32::cast_from(self.proposal.peer == NO_ACTOR || lt(score, self.score));
         let prefix = parallel::scan_prefix(
@@ -176,14 +166,6 @@ impl MatchSelection {
         let included = u32::cast_from(
             window.includes_lane(members) && (prefix.inclusive & 0xffff) - counted < remaining,
         );
-        if comptime!(parameters.market == MarketFlag::Household) {
-            self.seen_supply = self.seen_supply
-                || parallel::reduce::<u32>(
-                    u32::cast_from(offer.seen_supply) * included,
-                    comptime!(Reduction::Sum),
-                    members,
-                ) > 0;
-        }
         if prefix.total >> 16 > 0 {
             let winner = group_winner(
                 CandidateRank {
@@ -220,41 +202,22 @@ impl MatchSelection {
 
     pub(super) fn rank_plane(
         &mut self,
-        candidates: &CandidateTile,
         offer: &Candidate,
         firm: u32,
-        parameters: &EconomyParameters,
-        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
         let eligible = u32::cast_from(offer.eligible);
-        let counted = eligible
-            * u32::cast_from(
-                comptime!(!matches!(parameters.market, MarketFlag::Input(_)))
-                    || offer.score.extract(HIGH_WORD) == 0,
-            );
+        let counted = eligible * u32::cast_from(offer.score.extract(HIGH_WORD) == 0);
         let preceding = plane_exclusive_sum(counted);
         let visited = window.includes_lane(members) && preceding < self.limit - self.considered;
         let included = u32::cast_from(visited);
         let total = plane_sum(counted * included);
-        self.seen_supply =
-            self.seen_supply || plane_sum(u32::cast_from(offer.seen_supply) * included) > 0;
-        if comptime!(parameters.market == MarketFlag::Labor) {
-            let faults = candidates.faults(members.unit as usize);
-            if visited {
-                KernelFaults::of_bits(faults).record(control);
-            }
-        }
         let score = offer.score;
-        let mut order = score;
-        if comptime!(parameters.market == MarketFlag::Labor) {
-            order = ticks(!score.extract(LOW_WORD), !score.extract(HIGH_WORD));
-        }
         let winner = plane_winner(
             CandidateRank {
                 active: eligible * included,
-                score: order,
+                score,
             },
             members,
         );
@@ -266,16 +229,9 @@ impl MatchSelection {
             members,
         );
         if winner.lane != NO_ACTOR {
-            let mut value = winner.score;
-            if comptime!(parameters.market == MarketFlag::Labor) {
-                value = !value;
-            }
+            let value = winner.score;
             let score = ticks(value as u32, (value >> 32) as u32);
-            let mut improves = lt(score, self.score);
-            if comptime!(parameters.market == MarketFlag::Labor) {
-                improves = lt(self.score, score);
-            }
-            if improves || self.proposal.peer == NO_ACTOR {
+            if lt(score, self.score) || self.proposal.peer == NO_ACTOR {
                 select_plane_proposal(&mut self.proposal, offer, firm, winner.lane);
                 self.score = score;
             }
@@ -293,41 +249,26 @@ impl MatchSelection {
     pub(super) fn rank_serial(
         &mut self,
         candidates: &mut CandidateTile,
-        parameters: &EconomyParameters,
-        control: &mut [u32],
         window: &CandidateWindow,
         members: &Members,
     ) {
         if members.unit == 0 {
             let mut slot = 0usize;
             while slot < window.slots() && self.considered < self.limit {
-                if comptime!(parameters.market == MarketFlag::Labor) {
-                    KernelFaults::of_bits(candidates.faults(slot)).record(control);
-                }
-                self.seen_supply = self.seen_supply || candidates.seen_supply[slot] != 0;
                 let score = candidates.score[slot];
                 if candidates.empty[slot] != 0 && lt(score, self.fallback_score) {
                     self.remember_empty(&*candidates, slot);
                 }
                 let eligible = candidates.eligible[slot] != 0;
-                let mut improves = lt(score, self.score);
-                if comptime!(parameters.market == MarketFlag::Labor) {
-                    improves = lt(self.score, score);
-                }
-                if eligible && (improves || self.proposal.peer == NO_ACTOR) {
+                if eligible && (lt(score, self.score) || self.proposal.peer == NO_ACTOR) {
                     self.choose(&*candidates, slot);
                 }
-                self.considered += u32::cast_from(
-                    eligible
-                        && (comptime!(!matches!(parameters.market, MarketFlag::Input(_)))
-                            || score.extract(HIGH_WORD) == 0),
-                );
+                self.considered += u32::cast_from(eligible && score.extract(HIGH_WORD) == 0);
                 slot += 1;
             }
-            candidates.publish_search(self.considered, u32::cast_from(self.seen_supply));
+            candidates.publish_search(self.considered);
         }
         sync_cube();
         self.considered = candidates.considered();
-        self.seen_supply = candidates.saw_supply();
     }
 }

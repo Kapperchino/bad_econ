@@ -60,14 +60,13 @@ impl SearchTiles {
                 access: buyer_access,
                 maximum_delivery_cost,
             };
-            let mut selection =
-                MatchSelection::new(comptime!(parameters.market), parameters.supplier_limit());
+            let mut selection = MatchSelection::new(parameters.supplier_limit());
             let lanes = comptime!(match source {
                 index::SupplySource::Index =>
                     crate::simulation::gpu::device::MAX_WORKGROUP_SIZE as usize,
                 _ => 32usize,
             });
-            let mut candidates = CandidateTile::new(lanes, comptime!(parameters.market));
+            let mut candidates = CandidateTile::new(lanes);
             let mut y = rows.first;
             let slot = id * comptime!(ProposalLayout::WORDS as u32);
             if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
@@ -156,7 +155,6 @@ impl SearchTiles {
                     purchasing_power,
                     &mut selection.proposal,
                     &mut selection.score,
-                    comptime!(wholesale::RegionSearch::Workgroup),
                     members,
                 );
                 if complete && !compare_market {
@@ -214,13 +212,7 @@ impl SearchTiles {
                     while j < limit && selection.considered < selection.limit {
                         let previous = j;
                         let mut skipped = 0u32;
-                        if comptime!(
-                            matches!(
-                                parameters.market,
-                                MarketFlag::Consumer(_) | MarketFlag::Household
-                            ) || source == index::SupplySource::Index
-                        ) && stride == 1
-                        {
+                        if comptime!(source == index::SupplySource::Index) && stride == 1 {
                             let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let unavailable = index::SupplierBlock::new(scratch, config, block)
@@ -229,12 +221,7 @@ impl SearchTiles {
                                     purchasing_power,
                                     selection.proposal.peer,
                                     selection.fallback_score,
-                                    u32::cast_from(
-                                        selection.seen_supply
-                                            || comptime!(
-                                                parameters.market != MarketFlag::Household
-                                            ),
-                                    ),
+                                    1u32,
                                 );
                             skipped = select(
                                 unavailable,
@@ -285,36 +272,7 @@ impl SearchTiles {
                                 scan.block_tail(rotated, block, j, DISCOVERY_BLOCK, SkipBound::End),
                                 0,
                             );
-                            let visibility = select(unaffordable > skipped, unaffordable, 0);
                             skipped = max(skipped, unaffordable);
-                            let mut offset = 0u32;
-                            while offset < visibility && !selection.seen_supply {
-                                let mut offered = 0u32;
-                                if offset + members.unit < visibility {
-                                    let seller = sellers.seller(rotated + offset + members.unit);
-                                    let supply = index::Supply::for_search(
-                                        &self.tables,
-                                        &*economy,
-                                        scratch,
-                                        parameters,
-                                        rotated + offset + members.unit,
-                                        seller,
-                                        source,
-                                    );
-                                    offered = u32::cast_from(
-                                        economy.actors.distance(id, seller) <= radius
-                                            && supply.offered,
-                                    );
-                                }
-                                let visible = parallel::reduce::<u32>(
-                                    offered,
-                                    comptime!(Reduction::Sum),
-                                    members,
-                                );
-                                sync_cube();
-                                selection.seen_supply = visible > 0;
-                                offset += members.width;
-                            }
                         }
                         if skipped == 0 {
                             let initial_width = select(
@@ -325,7 +283,6 @@ impl SearchTiles {
                             );
                             let width = select(j == begin, initial_width, members.width);
                             let lane = members.unit as usize;
-                            candidates.clear_faults(lane, comptime!(parameters.market));
                             let window = CandidateWindow {
                                 width,
                                 start: j,
@@ -354,7 +311,6 @@ impl SearchTiles {
                                     firm,
                                     &supply,
                                     source,
-                                    members,
                                 ));
                             }
                             candidates.store(lane, &offer, firm);
@@ -383,25 +339,11 @@ impl SearchTiles {
                             ) {
                                 cooperative = members.width <= PLANE_DIM;
                                 if cooperative {
-                                    selection.rank_plane(
-                                        &candidates,
-                                        &offer,
-                                        firm,
-                                        parameters,
-                                        control,
-                                        &window,
-                                        members,
-                                    );
+                                    selection.rank_plane(&offer, firm, &window, members);
                                 }
                             }
                             if !cooperative {
-                                selection.rank_serial(
-                                    &mut candidates,
-                                    parameters,
-                                    control,
-                                    &window,
-                                    members,
-                                );
+                                selection.rank_serial(&mut candidates, &window, members);
                             }
                             sync_cube();
                             j += width;
@@ -418,31 +360,6 @@ impl SearchTiles {
                 if selection.proposal.peer == NO_ACTOR && selection.fallback.peer != NO_ACTOR {
                     selection.proposal.assign(&selection.fallback);
                     missing_supply = true;
-                }
-                if comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
-                    && selection.proposal.peer != NO_ACTOR
-                {
-                    let supply = index::Supply::new(
-                        &self.tables,
-                        &*economy,
-                        selection.proposal.peer,
-                        parameters.traded_good(),
-                    );
-                    let affordable =
-                        minimum(wanted, divide(purchasing_power, max(supply.quote, 1)));
-                    selection.proposal.quantity = select(
-                        missing_supply,
-                        affordable,
-                        minimum(affordable, supply.available),
-                    );
-                }
-                if comptime!(parameters.market == MarketFlag::Household) {
-                    let result = FoodSearchResult {
-                        seller: selection.proposal.peer,
-                        seen_supply: selection.seen_supply,
-                        used_fallback: missing_supply,
-                    };
-                    result.record(&mut economy.ledger, id, wanted, purchasing_power);
                 }
                 let deferred = broker < config.actors
                     && (selection.proposal.peer == NO_ACTOR

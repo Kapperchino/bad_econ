@@ -18,7 +18,7 @@ use households::{
 use market::{feedback, indexing, orders, pricing, proposals, search, sorting};
 use production::{enterprises, farming, milling};
 use property::{landlords, rent};
-use settlement::{batch, clearing, events, groups, scheduler};
+use settlement::{batch, clearing, events, groups};
 use transport::{cartage, railway};
 
 use super::gpu::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
@@ -35,14 +35,14 @@ use super::{
             no_actor,
         },
         flags::{
-            COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, ConsumerMarket, EventStatus,
-            FaultFlags, InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults,
-            MarketFlag, PROGRESS_WORD,
+            COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, ConsumerMarket, EventStatus, FaultFlags,
+            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, MarketFlag,
+            PROGRESS_WORD,
         },
         layout::*,
         movements::indexed_good_column,
         rows::{WordWindow, offset_word},
-        scratch::{ScratchRegion, SortedOrders, alternate_source, scratch_slot},
+        scratch::{ScratchRegion, SortedOrders, scratch_slot},
         spatial::{QueryTiles, SegmentCells, SpatialView},
         state::*,
         tiles::{LocalWords, Words},
@@ -50,8 +50,6 @@ use super::{
     },
     system::{AsBufferArg, ITEMS, LANES, Members, System, Tiling, gpu_passes},
 };
-#[cfg(test)]
-use crate::domain::USED_FIELDS;
 use crate::{
     domain::{
         ActorKind, BASE_FIELDS, Field, Good, GoodAccount, PRODUCTION_FIELDS, Phase, TRANSIT_FIELDS,
@@ -62,14 +60,13 @@ use crate::{
 use clearing::{PeerBalances, PeerOffer, actor_settlement};
 use configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 use cubecl::prelude::*;
-use events::construct;
+use events::{Posting, apply, construct, settle};
 use market::demand::{PurchaseRequest, trial_packet};
 use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
-use parameters::{Discovery, EconomyParameters};
+use parameters::EconomyParameters;
 use policy::*;
 use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
-use settlement::scheduler::{Posting, apply};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,50 +75,32 @@ pub(in crate::simulation) enum StageExtent {
     Workgroup,
 }
 
-#[enumflags2::bitflags]
-#[repr(u64)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum EconomyStage {
     ClearFeedback,
-    RecordFeedback,
     ApplyFeedback,
     IndexCount,
-    IndexOffsets,
-    IndexFill,
-    IndexPrices,
     Local,
     FirmRent,
     HouseholdRent,
-    Propose,
-    MarketActivity,
-    Construct,
     Inspect,
-    GroupInitialize,
-    GroupSort,
-    GroupMerge,
     GroupExecute,
     GroupRemainder,
     GroupPrepare,
     GroupFinalize,
     FinalizeFixedWages,
     SettleInputTile,
-    MarketBoundary,
     GroupRanges,
     SupplierRanges,
     ProposeCompact,
     ProposeRetainedCompact,
     GroupCompactFill,
-    GroupRadixLocal,
-    GroupRadixScatter,
     InputQuotes,
     InputQuotePlanes,
     ApplyInputQuotes,
     IndexStores,
     RetailOrders,
     CapFuelOrders,
-    FoldRangeEvidence,
-    FoldOrderEvidence,
-    ConstructedCount,
     ScanSupplierRanges,
     SupplierRangesFill,
     ScanOrderRanges,
@@ -129,8 +108,6 @@ pub enum EconomyStage {
     QueueRanges,
     ScanQueueRanges,
     QueueRangesFill,
-    ScanInitialize,
-    GroupInitializeFill,
     SupplierRangesJoin,
     GroupRangesJoin,
     QueueRangesJoin,
@@ -170,14 +147,7 @@ impl EconomyStage {
         matches!(
             self,
             EconomyStage::IndexCount
-                | EconomyStage::IndexOffsets
-                | EconomyStage::IndexFill
-                | EconomyStage::IndexPrices
-                | EconomyStage::Propose
-                | EconomyStage::GroupInitialize
                 | EconomyStage::GroupPrepare
-                | EconomyStage::GroupSort
-                | EconomyStage::GroupMerge
                 | EconomyStage::SupplierRanges
                 | EconomyStage::ScanSupplierRanges
                 | EconomyStage::SupplierRangesFill
@@ -187,16 +157,12 @@ impl EconomyStage {
                 | EconomyStage::QueueRanges
                 | EconomyStage::ScanQueueRanges
                 | EconomyStage::QueueRangesFill
-                | EconomyStage::ScanInitialize
-                | EconomyStage::GroupInitializeFill
                 | EconomyStage::SupplierRangesJoin
                 | EconomyStage::GroupRangesJoin
                 | EconomyStage::QueueRangesJoin
                 | EconomyStage::ProposeCompact
                 | EconomyStage::ProposeRetainedCompact
                 | EconomyStage::GroupCompactFill
-                | EconomyStage::GroupRadixLocal
-                | EconomyStage::GroupRadixScatter
                 | EconomyStage::GroupExecute
                 | EconomyStage::GroupRemainder
                 | EconomyStage::GroupFinalize

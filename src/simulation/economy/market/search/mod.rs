@@ -31,8 +31,7 @@ pub(in crate::simulation) use append::{
 };
 use candidates::*;
 pub(in crate::simulation::economy) use candidates::{
-    OfferRequest, accepts_input_quote, input_counterparty, supplier_samples, supplier_start,
-    supplier_stride, supply_score,
+    OfferRequest, supplier_samples, supplier_start, supplier_stride, supply_score,
 };
 use demand::BuyerDemand;
 pub(super) use spatial::SearchAxis;
@@ -200,12 +199,12 @@ impl Kernel for MarketSearch {
                         SearchStep::Supply(step) => input.index_supply(step, &members),
                         SearchStep::Prepare(plan) => input.prepare_buyers(plan, &members),
                         SearchStep::Match(plan) => input.match_suppliers(plan, &members),
-                        SearchStep::Fuel(plan) => input.match_fuel(plan, &members),
-                        SearchStep::BreadOffers(plan) => {
+                        SearchStep::Fuel => input.match_fuel(&members),
+                        SearchStep::BreadOffers => {
                             if bread::indexed(&input) {
                                 bread::search(&mut input, &members);
                             } else {
-                                input.match_fuel(plan, &members);
+                                input.match_fuel(&members);
                             }
                         }
                         SearchStep::Collect(collection) => {
@@ -544,7 +543,7 @@ impl SearchTiles {
                             &self.parameters,
                             actor,
                             peer,
-                            comptime!(scheduler::Posting::CheckActor),
+                            comptime!(Posting::CheckActor),
                         );
                         if comptime!(self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
                             let position = SettlementRotation::new(

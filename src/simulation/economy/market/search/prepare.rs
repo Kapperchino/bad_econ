@@ -110,9 +110,6 @@ impl SearchTiles {
                 demand.set(SearchColumn::WantedHigh, id, 0);
             }
             let k = economy.actors.kind(id);
-            let mut chosen = no_actor();
-            let mut quantity = ticks(0u32, 0u32);
-            let mut trip = 0u32;
             let good = parameters.traded_good();
             let mut wanted = ticks(0u32, 0u32);
             let household_demand = match comptime!(parameters.market) {
@@ -150,20 +147,6 @@ impl SearchTiles {
                 Preparation::DEMAND_WORD => {
                     let mut purchasing_power = economy.ledger.value(Field::Cash, id);
                     match market {
-                        MarketFlag::Labor => {
-                            let labor = employment::LaborSearch::new(
-                                &self.tables,
-                                &*economy,
-                                control,
-                                parameters,
-                                id,
-                                comptime!(employment::LaborRound::FromClock),
-                            );
-                            chosen = labor.peer;
-                            quantity = labor.quantity;
-                            trip = labor.trip;
-                            searching = labor.vacancies;
-                        }
                         MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
                             let order = PurchaseRequest::with_reserves(
                                 &self.tables,
@@ -205,12 +188,7 @@ impl SearchTiles {
                             wanted = order.wanted;
                             purchasing_power = order.purchasing_power;
                         }
-                        MarketFlag::Payroll | MarketFlag::Distribution => {
-                            let payment =
-                                MarketProposal::payment(&*economy, control, id, comptime!(market));
-                            chosen = payment.peer;
-                            quantity = payment.quantity;
-                        }
+                        _ => (),
                     }
 
                     if comptime!(
@@ -311,17 +289,6 @@ impl SearchTiles {
                         }
                     }
                 }
-            }
-            if comptime!(matches!(
-                market,
-                MarketFlag::Labor | MarketFlag::Payroll | MarketFlag::Distribution
-            )) {
-                MarketProposal {
-                    peer: chosen,
-                    quantity,
-                    trip,
-                }
-                .store(proposals, id);
             }
         }
         PreparedBuyer {

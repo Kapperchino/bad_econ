@@ -32,7 +32,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::simulation::economy) mod tests;
 
 pub(in crate::simulation) use crate::simulation::storage::scratch::{
     ScratchRegion, alternate_source, scratch_slot, scratch_words,
@@ -77,22 +77,6 @@ pub(in crate::simulation) const DISCOVERY_DISPATCH: usize = DispatchLayout::DISC
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
-
-#[cfg(test)]
-pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
-
-#[cfg(test)]
-pub(in crate::simulation::economy) fn search_control<const N: usize>(
-    words: [(usize, u32); N],
-) -> Vec<u32> {
-    words.into_iter().fold(
-        vec![0; SEARCH_CONTROL_WORDS],
-        |mut control, (word, value)| {
-            control[word] = value;
-            control
-        },
-    )
-}
 
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -239,46 +223,13 @@ pub(in crate::simulation) fn job_count(control: &[u32], #[comptime] word: usize)
     select(control[LATCH_WORD] == 0, control[word], 0)
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::simulation) enum PreparationWorkgroup {
-    Native,
-    #[cfg(test)]
-    Wide,
-}
-
-impl PreparationWorkgroup {
-    pub(in crate::simulation) fn width(self, device: &Device) -> u32 {
-        match self {
-            Self::Native => device.workgroup,
-            #[cfg(test)]
-            Self::Wide => 256,
-        }
-    }
-}
-
 pub(in crate::simulation) fn prepare_dispatch(
     device: &Device,
     control: &CubeTensor,
     dispatches: &CubeTensor,
     capacity: usize,
 ) {
-    prepare_dispatch_for(
-        device,
-        control,
-        dispatches,
-        capacity,
-        PreparationWorkgroup::Native,
-    );
-}
-
-pub(in crate::simulation) fn prepare_dispatch_for(
-    device: &Device,
-    control: &CubeTensor,
-    dispatches: &CubeTensor,
-    capacity: usize,
-    preparation: PreparationWorkgroup,
-) {
-    let shape = DispatchShape::new(device, capacity, preparation);
+    let shape = DispatchShape::new(device, capacity);
     DispatchPreparation::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
         DispatchInputLaunch {
             control: control.buffer_arg(),
@@ -286,7 +237,6 @@ pub(in crate::simulation) fn prepare_dispatch_for(
             workgroup: shape.workgroup,
             histogram_span: shape.histogram_span,
             preparation_resets: preparation_resets(capacity),
-            preparation_workgroup: shape.preparation_workgroup,
         }
     });
 }
@@ -295,15 +245,10 @@ pub(in crate::simulation) fn prepare_dispatch_for(
 pub(in crate::simulation) struct DispatchShape {
     pub workgroup: u32,
     pub histogram_span: u32,
-    pub preparation_workgroup: u32,
 }
 
 impl DispatchShape {
-    pub(in crate::simulation) fn new(
-        device: &Device,
-        capacity: usize,
-        preparation: PreparationWorkgroup,
-    ) -> Self {
+    pub(in crate::simulation) fn new(device: &Device, capacity: usize) -> Self {
         Self {
             workgroup: device.workgroup,
             histogram_span: device.workgroup
@@ -312,7 +257,6 @@ impl DispatchShape {
                     16 * capacity.div_ceil(device.workgroup as usize),
                 )
                 .items(),
-            preparation_workgroup: preparation.width(device),
         }
     }
 }
@@ -330,8 +274,6 @@ struct DispatchInput {
     #[cube(comptime)]
     histogram_span: u32,
     preparation_resets: u32,
-    #[cube(comptime)]
-    preparation_workgroup: u32,
 }
 
 #[derive(CubeType)]
@@ -343,8 +285,6 @@ pub(in crate::simulation) struct DispatchTiles {
     #[cube(comptime)]
     histogram_span: u32,
     preparation_resets: u32,
-    #[cube(comptime)]
-    preparation_workgroup: u32,
 }
 
 #[cube]
@@ -361,7 +301,6 @@ impl DispatchTiles {
             workgroup: comptime!(shape.workgroup),
             histogram_span: comptime!(shape.histogram_span),
             preparation_resets,
-            preparation_workgroup: comptime!(shape.preparation_workgroup),
         }
     }
 
@@ -372,7 +311,6 @@ impl DispatchTiles {
             workgroup: comptime!(input.workgroup),
             histogram_span: comptime!(input.histogram_span),
             preparation_resets: input.preparation_resets,
-            preparation_workgroup: comptime!(input.preparation_workgroup),
         }
     }
 }
@@ -417,7 +355,6 @@ pub(in crate::simulation) fn prepare_folded_dispatch(
                 )
                 .items(),
             preparation_resets: (search_counts_offset(capacity) + search_blocks(capacity)) as u32,
-            preparation_workgroup: device.workgroup,
         },
     );
 }
@@ -433,8 +370,6 @@ struct FoldedDispatchInput {
     #[cube(comptime)]
     histogram_span: u32,
     preparation_resets: u32,
-    #[cube(comptime)]
-    preparation_workgroup: u32,
 }
 
 struct FoldedDispatch;
@@ -452,7 +387,6 @@ impl Kernel for FoldedDispatch {
             workgroup: comptime!(input.workgroup),
             histogram_span: comptime!(input.histogram_span),
             preparation_resets: input.preparation_resets,
-            preparation_workgroup: comptime!(input.preparation_workgroup),
         };
         for group in space {
             for unit in &group {
@@ -511,10 +445,7 @@ impl DispatchTiles {
         store_dispatch(
             dispatches,
             PREPARATION_DISPATCH,
-            ceildiv(
-                max(preparation_actors, self.preparation_resets),
-                comptime!(self.preparation_workgroup),
-            ),
+            ceildiv(max(preparation_actors, self.preparation_resets), workgroup),
         );
     }
 }
@@ -550,25 +481,8 @@ pub(in crate::simulation) fn store_dispatch(dispatches: &mut Words, offset: usiz
 }
 
 #[cube]
-pub(in crate::simulation) fn active(control: &[u32], parameters: &EconomyParameters) -> u32 {
-    active_count(
-        control,
-        comptime!(parameters.discovery),
-        parameters.sort_count,
-    )
-}
-
-#[cube]
-pub(in crate::simulation::economy) fn active_count(
-    control: &[u32],
-    #[comptime] discovery: Discovery,
-    _sort_count: u32,
-) -> u32 {
-    match comptime!(discovery) {
-        Discovery::Indexed => control[CONSTRUCTED_EVENTS_WORD],
-        #[cfg(test)]
-        _ => _sort_count,
-    }
+pub(in crate::simulation) fn active(control: &[u32]) -> u32 {
+    control[CONSTRUCTED_EVENTS_WORD]
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -668,7 +582,7 @@ impl<'a> OrderRanges<'a> {
         member: u32,
     ) -> RangeRun {
         let sellers = SpatialView::new(spatial, config);
-        let orders = active(control, self.parameters);
+        let orders = active(control);
         let mut run = RangeRun::empty();
         if orders > 0 && member < sellers.seller_count() {
             let peer = sellers.seller(member);
@@ -698,7 +612,7 @@ impl<'a> OrderRanges<'a> {
         #[comptime] table: RangeTable,
     ) -> RangeRun {
         let parameters = self.parameters;
-        let active = active(control, parameters);
+        let active = active(control);
         let mut first = false;
         if id < active {
             first = id == 0;
@@ -833,7 +747,7 @@ impl<'a> OrderRanges<'a> {
     ) -> u32 {
         match comptime!(table) {
             RangeTable::Suppliers => SpatialView::new(spatial, config).seller_count(),
-            _ => active(control, self.parameters),
+            _ => active(control),
         }
     }
 
@@ -1053,18 +967,6 @@ pub(in crate::simulation) fn compact_fill(
 }
 
 #[cube]
-pub(in crate::simulation) fn radix_local(
-    scratch: &mut Words,
-    control: &[u32],
-    parameters: &EconomyParameters,
-    id: u32,
-    members: &Members,
-) {
-    let size = RadixPassSize::new(control, parameters, members);
-    radix_local_digits(scratch, &size, parameters, id, 0, 4u32, 16u32, members);
-}
-
-#[cube]
 fn radix_key(key: u32, base: u32) -> u32 {
     select(key == u32::MAX, key, key - base)
 }
@@ -1077,8 +979,8 @@ pub(in crate::simulation) struct RadixPassSize {
 
 #[cube]
 impl RadixPassSize {
-    pub fn new(control: &[u32], parameters: &EconomyParameters, members: &Members) -> Self {
-        let active = active(control, parameters);
+    pub fn new(control: &[u32], members: &Members) -> Self {
+        let active = active(control);
         RadixPassSize {
             active,
             blocks: ceildiv(active, members.width),
@@ -1178,36 +1080,12 @@ pub(in crate::simulation) fn radix_local_digits(
 }
 
 #[cube]
-pub(in crate::simulation) fn radix_scatter(
-    scratch: &mut Words,
-    control: &[u32],
-    parameters: &EconomyParameters,
-    id: u32,
-    members: &Members,
-) {
-    let size = RadixPassSize::new(control, parameters, members);
-    radix_scatter_digits(
-        scratch,
-        &size,
-        parameters,
-        id,
-        0,
-        comptime!(parallel::HistogramScan::Complete),
-        4u32,
-        members.width,
-        16 * ceildiv(parameters.count, members.width),
-        members,
-    );
-}
-
-#[cube]
 pub(in crate::simulation) fn radix_scatter_digits(
     scratch: &mut Words,
     size: &RadixPassSize,
     parameters: &EconomyParameters,
     id: u32,
     key_base: u32,
-    #[comptime] output: parallel::HistogramScan,
     #[comptime] bits: u32,
     histogram_span: u32,
     histogram_bound: u32,
@@ -1225,14 +1103,8 @@ pub(in crate::simulation) fn radix_scatter_digits(
         if histogram > 0 {
             target += scratch.get(scratch_slot(ScratchRegion::Totals, count, histogram - 1));
         }
-        target += radix_histogram_offset(
-            scratch,
-            count,
-            histogram,
-            output,
-            histogram_span,
-            histogram_bound,
-        );
+        target +=
+            radix_histogram_offset(scratch, count, histogram, histogram_span, histogram_bound);
         scratch.set(destination.peer(target), key);
         scratch.set(destination.buyer(target), scratch.get(source.buyer(id)));
     }
@@ -1243,25 +1115,19 @@ fn radix_histogram_offset(
     scratch: &mut Words,
     count: u32,
     histogram: u32,
-    #[comptime] output: parallel::HistogramScan,
     histogram_span: u32,
     histogram_bound: u32,
 ) -> u32 {
-    match comptime!(output) {
-        parallel::HistogramScan::Complete => 0u32,
-        parallel::HistogramScan::BlockLocal => {
-            let tile = (max(histogram, 1) - 1) / histogram_span;
-            let mut offset = 0u32;
-            if tile > 0 {
-                offset = scratch.get(scratch_slot(
-                    ScratchRegion::Totals,
-                    count,
-                    histogram_bound + tile - 1,
-                ));
-            }
-            offset
-        }
+    let tile = (max(histogram, 1) - 1) / histogram_span;
+    let mut offset = 0u32;
+    if tile > 0 {
+        offset = scratch.get(scratch_slot(
+            ScratchRegion::Totals,
+            count,
+            histogram_bound + tile - 1,
+        ));
     }
+    offset
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

@@ -1,6 +1,7 @@
 use super::market::MarketStart;
 use super::*;
 use crate::domain::StateColumn;
+use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
 use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
@@ -61,11 +62,10 @@ fn inactive_household_input_preparation_preserves_inventory_faults_on_gpu() -> R
         for inventory in [0, u64::MAX] {
             probe.state.set(Field::inventory(good), 0, inventory);
             probe.state.set(StateColumn::Transit(good), 0, 1);
-            let expected = probe.outcome(SearchExecution::Serial)?;
-            assert_eq!(expected.faults == 0, inventory == 0, "{good:?}");
+            let outcome = probe.outcome(SearchExecution::Prepare)?;
             assert_eq!(
-                probe.outcome(SearchExecution::Prepare)?,
-                expected,
+                outcome.faults == 0,
+                inventory == 0,
                 "{good:?}, inventory {inventory}"
             );
         }
@@ -120,36 +120,10 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             }
         }
         let mut expected = Vec::new();
-        let cached = (good.consumption_interval() > 1).then_some((
-            Discovery::Indexed,
-            orders::PreparationWorkgroup::Wide,
-            ConsumerReserves::Capture,
-        ));
-        let variants = [
-            (
-                Discovery::Linear,
-                orders::PreparationWorkgroup::Native,
-                ConsumerReserves::Ledger,
-            ),
-            (
-                Discovery::Indexed,
-                orders::PreparationWorkgroup::Native,
-                ConsumerReserves::Ledger,
-            ),
-            (
-                Discovery::Indexed,
-                orders::PreparationWorkgroup::Wide,
-                ConsumerReserves::Ledger,
-            ),
-        ];
-        for (discovery, preparation, reserves) in variants.into_iter().chain(cached) {
-            let mut parameters = simulation.parameters(
-                Phase::ProvisionPurchase,
-                Market::Consumer(good),
-                0,
-                count,
-            )?;
-            parameters.discovery = discovery;
+        let cached = (good.consumption_interval() > 1).then_some(ConsumerReserves::Capture);
+        for reserves in [ConsumerReserves::Ledger].into_iter().chain(cached) {
+            let parameters =
+                simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), count)?;
             device.write(
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
@@ -162,15 +136,14 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             );
             let mut observations = Vec::new();
             for stage in [SearchStage::PrepareCandidates, SearchStage::PrepareSelected] {
-                let workgroup = preparation.width(&device);
+                let workgroup = device.workgroup;
                 let dispatch = match stage {
                     SearchStage::PrepareSelected => {
-                        orders::prepare_dispatch_for(
+                        orders::prepare_dispatch(
                             &device,
                             &simulation.economy.control,
                             &simulation.market.searches.dispatches,
                             count,
-                            preparation,
                         );
                         orders::dispatch(
                             &simulation.market.searches.dispatches,
@@ -243,8 +216,8 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                     bytemuck::cast_slice(&encode(&remaining.values)),
                 );
             }
-            match discovery {
-                Discovery::Linear => expected = observations,
+            match reserves {
+                ConsumerReserves::Ledger => expected = observations,
                 _ => assert_eq!(observations, expected, "{good:?}, reserves {reserves:?}"),
             }
         }
@@ -592,7 +565,6 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             let parameters = simulation.parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
-                0,
                 state.actors.len(),
             )?;
             let probe = SearchProbe {

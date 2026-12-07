@@ -5,9 +5,8 @@ use crate::simulation::{
         self, EconomyStage,
         configuration::{Configuration, Feature},
         market::{feedback, orders, staple_feedback},
-        parameters::{EconomyParameters, SchedulerParameters},
+        parameters::EconomyParameters,
     },
-    scheduler::{self, SchedulerStage},
     system::{AsBufferArg, ITEMS, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -45,8 +44,6 @@ pub(in crate::simulation) struct PhaseBuffers {
     pub scratch: CubeTensor,
     pub feedback: CubeTensor,
     pub journal: CubeTensor,
-    #[cfg(test)]
-    pub links: CubeTensor,
 }
 
 struct BufferSizes {
@@ -55,14 +52,11 @@ struct BufferSizes {
     scratch: usize,
     feedback: usize,
     journal: usize,
-    #[cfg(test)]
-    links: usize,
 }
 
 impl BufferSizes {
-    fn for_actors(actors: usize, batch_limit: u32, stores: Feature) -> Self {
-        let batch = actors.min(batch_limit as usize);
-        let mut sizes = Self {
+    fn for_actors(actors: usize, stores: Feature) -> Self {
+        Self {
             proposals: actors * ProposalLayout::WORDS,
             events: (actors.div_ceil(economy::accounting::audit::TILE_ACTORS)
                 * SummaryLayout::WORDS)
@@ -73,32 +67,16 @@ impl BufferSizes {
                 Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
             },
             journal: feedback::journal_capacity(actors),
-            #[cfg(test)]
-            links: batch * LinkLayout::WORDS_PER_EVENT,
-        };
-        if cfg!(test) {
-            sizes.events = sizes.events.max(batch * EVENT_WORDS).max(
-                actors.div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize) * SummaryLayout::WORDS,
-            );
-            sizes.scratch = sizes.scratch.max(batch * ScratchLayout::WORDS_PER_EVENT);
         }
-        sizes
     }
 }
 
 impl PhaseBuffers {
-    pub(in crate::simulation) fn new(
-        device: &Device,
-        actors: usize,
-        batch_limit: u32,
-        stores: Feature,
-    ) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
+    pub(in crate::simulation) fn new(device: &Device, actors: usize, stores: Feature) -> Self {
+        let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             events: device.empty(sizes.events),
             scratch: device.empty(sizes.scratch),
-            #[cfg(test)]
-            links: device.empty(sizes.links),
             proposals: device.empty(sizes.proposals),
             feedback: device.tensor(&vec![0; sizes.feedback]),
             journal: device.empty(sizes.journal),
@@ -109,16 +87,13 @@ impl PhaseBuffers {
         &self,
         device: &Device,
         actors: usize,
-        batch_limit: u32,
         stores: Feature,
     ) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
+        let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
             events: device.resize_scratch(&self.events, sizes.events),
             scratch: device.resize_scratch(&self.scratch, sizes.scratch),
-            #[cfg(test)]
-            links: device.empty(sizes.links),
             feedback: device.resize_scratch(
                 &self.feedback,
                 sizes.feedback.max(self.feedback.meta.num_elements()),
@@ -134,15 +109,6 @@ pub(in crate::simulation) struct EconomyBuffers<'a> {
     pub proposals: &'a CubeTensor,
     pub events: &'a CubeTensor,
     pub control: &'a CubeTensor,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::simulation) struct SchedulerBuffers<'a> {
-    pub state: &'a CubeTensor,
-    pub events: &'a CubeTensor,
-    pub scratch: &'a CubeTensor,
-    pub control: &'a CubeTensor,
-    pub links: &'a CubeTensor,
 }
 
 impl EconomyBuffers<'_> {
@@ -215,29 +181,5 @@ impl EconomyBuffers<'_> {
                 |_| self.launch_input(stage, parameters),
             ),
         }
-    }
-}
-
-impl SchedulerBuffers<'_> {
-    pub(in crate::simulation) fn schedule(
-        &self,
-        device: &Device,
-        stage: SchedulerStage,
-        count: usize,
-        parameters: SchedulerParameters,
-    ) {
-        scheduler::EventScheduling::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, count, device.workgroup),
-            |_| scheduler::ScheduleInputLaunch {
-                balances: self.state.buffer_arg(),
-                events: self.events.buffer_arg(),
-                scratch: self.scratch.buffer_arg(),
-                control: self.control.buffer_arg(),
-                links: self.links.buffer_arg(),
-                params: parameters.launch(),
-                stage,
-            },
-        );
     }
 }

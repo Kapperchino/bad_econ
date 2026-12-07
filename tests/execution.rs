@@ -2,105 +2,10 @@ use super::support;
 use anyhow::Result;
 use bad_econ::domain::ActorKind;
 use bad_econ::{
-    arithmetic::DrawKey,
     domain::*,
-    ledger::*,
     runtime::*,
-    simulation::{self, Simulation, Trace},
+    simulation::{Simulation, Trace},
 };
-
-fn event(identity: u64, legs: Vec<Leg>) -> Result<Bundle> {
-    Bundle::new(
-        EventKey {
-            day: 0,
-            phase: 0,
-            subphase: 0,
-            priority: 0,
-            identity,
-        },
-        legs,
-    )
-}
-
-#[test]
-fn authorization_flags_preserve_wide_guards_and_empty_events() -> Result<()> {
-    let wide = (1u64 << 32) + 9;
-    let balances = [0, 9, wide, u64::MAX, 0];
-    let mut events = vec![event(0, Vec::new())?];
-    for authorization in [
-        Authorization::Any,
-        Authorization::Equal(9),
-        Authorization::Equal(wide),
-        Authorization::AtLeast(9),
-        Authorization::AtLeast(wide),
-        Authorization::AtLeast(u64::MAX),
-    ] {
-        for coordinate in 0..4 {
-            events.push(event(
-                events.len() as u64,
-                vec![
-                    Leg {
-                        coordinate: Coordinate(coordinate),
-                        debit: 0,
-                        credit: 0,
-                        authorization,
-                    },
-                    Leg::transfer(Coordinate(4), 0, 1),
-                ],
-            )?);
-        }
-    }
-    events.push(event(events.len() as u64, Vec::new())?);
-    let mut expected = balances;
-    let decisions = serial(&mut expected, &events)?;
-    let actual = simulation::ledger(&support::device(64)?, &balances, &events)?;
-    assert_eq!(actual.decisions, decisions);
-    assert_eq!(actual.state, expected);
-    assert_eq!(actual.state[4], 12);
-    Ok(())
-}
-
-#[test]
-fn branched_graph_and_grouped_debits_match_serial_ledger() -> Result<()> {
-    let mut expected = vec![1000; 12];
-    let events = (0..256u64)
-        .map(|id| {
-            let draw = DrawKey {
-                seed: 91,
-                day: 0,
-                phase: 0,
-                actor: id,
-                purpose: 0,
-                index: 0,
-            }
-            .draw();
-            let from = (draw % 12) as u32;
-            let to = ((draw >> 8) % 12) as u32;
-            let guard = ((draw >> 16) % 12) as u32;
-            let amount = (draw >> 24) % 1200;
-            event(
-                id,
-                vec![
-                    Leg::transfer(Coordinate(from), amount, 0),
-                    Leg::transfer(Coordinate(to), 0, amount),
-                    Leg {
-                        coordinate: Coordinate(guard),
-                        debit: 0,
-                        credit: 0,
-                        authorization: Authorization::AtLeast(10),
-                    },
-                ],
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let decisions = serial(&mut expected, &events)?;
-    let actual = simulation::ledger(&support::device(64)?, &[1000; 12], &events)?;
-    assert_eq!(actual.state, expected);
-    assert_eq!(actual.decisions, decisions);
-    assert_eq!(actual.state.iter().sum::<u64>(), 12_000);
-    assert!(actual.frontier_depth > 1);
-    Ok(())
-}
 
 #[test]
 fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> {

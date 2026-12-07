@@ -717,7 +717,6 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
     let mut parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Tools),
-        0,
         first + firms,
     )?;
     for (active_end, group) in [
