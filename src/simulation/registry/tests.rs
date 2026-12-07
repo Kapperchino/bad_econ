@@ -267,6 +267,44 @@ fn gpu_unfunded_dense_migration_records_an_overflow_fault() -> Result<()> {
 }
 
 #[test]
+fn gpu_moves_without_a_valid_destination_count_no_arrival_and_stay_put() -> Result<()> {
+    let scenario = Scenario::baseline(4, 42, Experiment::Concentrated)?;
+    let mut gpu = Simulation::from_state(scenario.clone(), scenario.initial()?, device(64)?)?;
+    let actors = gpu.actors().len();
+    for request in [
+        RequestWord::targeting(RequestKind::Move, actors),
+        RequestWord::bare(RequestKind::Move),
+    ] {
+        let before = gpu.download()?;
+        let mut requests = vec![RequestWord::NONE; actors];
+        requests[1] = request;
+        gpu.device.write(
+            &gpu.runtimes.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
+        let incoming = gpu.device.tensor(&vec![0u32; 2 * actors]);
+        registry::apply(
+            gpu.gpu(),
+            &gpu.runtimes.enterprise_requests,
+            &incoming,
+            &gpu.economy.control,
+            1,
+        );
+        assert_eq!(
+            gpu.device.read(&incoming)?,
+            vec![0; 2 * actors],
+            "{request:?}"
+        );
+        assert_eq!(gpu.download()?, before, "{request:?}");
+        assert_eq!(
+            FaultFlags::read(&gpu.device.read(&gpu.economy.control)?)?,
+            FaultFlags::empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn gpu_food_migration_pays_living_suppliers_and_skips_estates() -> Result<()> {
     use crate::domain::enterprise::{FoodAccess, HouseholdProduction};
     let mut config = Scenario::baseline(4, 42, Experiment::Concentrated)?

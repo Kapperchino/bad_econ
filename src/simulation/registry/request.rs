@@ -1,4 +1,5 @@
 use crate::domain::Good;
+use crate::simulation::storage::layout::NO_ACTOR;
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 
@@ -257,7 +258,17 @@ impl KernelRequest {
     }
 
     pub fn target(&self) -> u32 {
-        self.payload() - 1
+        let payload = self.payload();
+        select(payload > 0, max(payload, 1) - 1, NO_ACTOR)
+    }
+
+    pub fn destination(&self, actors: u32) -> u32 {
+        let target = self.target();
+        select(
+            self.is(RequestKind::Move) && target < actors,
+            target,
+            NO_ACTOR,
+        )
     }
 
     pub fn is(&self, #[comptime] kind: RequestKind) -> bool {

@@ -246,8 +246,10 @@ fn requests(
         let people = founder_shares(&*economy, actor);
         let interest = FoundingInterest::new(&*economy, actor, day, entrepreneurship);
         let capital = divide(cash, people);
+        let investment = KernelRequest::load(target.extract(0usize));
         let pending_investment = comptime!(config.household_members == HouseholdMembers::Multiple)
-            && KernelRequest::load(target.extract(0usize)).is(RequestKind::Invest);
+            && investment.is(RequestKind::Invest)
+            && investment.target() < config.actors;
         let eligible = !pending_investment
             && comptime!(config.home_production == HomeProduction::Available)
             && household
@@ -268,9 +270,13 @@ fn requests(
                 discovered.target(),
                 actor,
             );
-            if !crate::simulation::economy::property::PropertySite::new(source)
-                .authorized(&economy.ledger, actor)
-            {
+            let located = source < config.actors;
+            let authorized = located
+                && crate::simulation::economy::property::PropertySite::new(select(
+                    located, source, actor,
+                ))
+                .authorized(&economy.ledger, actor);
+            if !authorized {
                 proposal = 0;
             }
             action = KernelRequest::load(proposal);
@@ -340,7 +346,7 @@ fn requests(
             for sample in 0..samples {
                 let candidate = select(
                     pending_investment,
-                    KernelRequest::load(target.extract(0usize)).target(),
+                    investment.target(),
                     actor + day * 17 + sample * 31,
                 ) % config.actors;
                 let candidate_kind = economy.actors.kind(candidate);

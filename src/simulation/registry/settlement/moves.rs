@@ -1,6 +1,6 @@
 use super::super::{
     PendingRecord, Relocation, move_actor,
-    request::{KernelRequest, Request, RequestKind},
+    request::{KernelRequest, Request},
     views::{ActorColumns, StateWords},
 };
 use crate::domain::{Field, MOVING_FARE};
@@ -10,6 +10,7 @@ use crate::simulation::{
     economy::buffers::DeviceEconomy,
     storage::{
         flags::{FaultFlags, KernelFaults},
+        layout::NO_ACTOR,
         rows::word_layout,
         tiles::{Row, Words},
         words::*,
@@ -183,7 +184,9 @@ impl Kernel for MovePosting {
                     .accumulate(&mut faults);
                     let cost = ticks(
                         select(
-                            KernelRequest::load(requests.get(actor)).is(RequestKind::Move),
+                            KernelRequest::load(requests.get(actor))
+                                .destination(input.relocation.actors)
+                                != NO_ACTOR,
                             MOVING_FARE,
                             0u32,
                         ),

@@ -19,7 +19,7 @@ use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
 use crate::simulation::{
     Device,
     economy::layout::ActorLayout as A,
-    storage::{tiles::Words, words::*},
+    storage::{layout::NO_ACTOR, tiles::Words, words::*},
     system::{AsBufferArg, System, Tiling},
 };
 use anyhow::{Context, Result};
@@ -264,6 +264,7 @@ impl LandReset {
 
 #[derive(CubeType, CubeLaunch)]
 struct Relocation {
+    actors: u32,
     state_stride: u32,
     actor_stride: u32,
     shipment_speed: u32,
@@ -275,6 +276,7 @@ struct Relocation {
 impl Relocation {
     fn of(gpu: &DeviceEconomy<'_>, day: u32) -> RelocationLaunch {
         RelocationLaunch {
+            actors: gpu.config.actors,
             state_stride: gpu.config.state_stride,
             actor_stride: (gpu.actors.meta.num_elements() / A::WORDS) as u32,
             shipment_speed: gpu.config.shipment_speed,
@@ -293,8 +295,8 @@ fn move_actor(
     relocation: &Relocation,
 ) {
     let request = KernelRequest::load(requests.get(actor));
-    if request.is(RequestKind::Move) {
-        let destination = request.target();
+    let destination = request.destination(relocation.actors);
+    if destination != NO_ACTOR {
         let x = actors.x(actor);
         let y = actors.y(actor);
         let arrived = KernelRequest::load(requests.get(destination)).is(RequestKind::Arrive)
