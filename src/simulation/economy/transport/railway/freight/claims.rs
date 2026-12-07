@@ -1,3 +1,4 @@
+use super::super::routing::RouteWalk;
 use super::booking::ReadyBooking;
 use super::*;
 use crate::simulation::parallel::{
@@ -38,6 +39,12 @@ impl SortMethod {
             _ => Self::Merge,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum ClaimPass {
+    Count,
+    Emit,
 }
 
 #[derive(CubeType)]
@@ -283,7 +290,7 @@ fn sort_blocks(device: &Device, buffers: &Buffers, control: &CubeTensor, executi
             ClaimBlocks::launch_tiled(
                 device,
                 Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256)
-                    .indirect(&buffers.dispatches, BLOCK_SORT_DISPATCH),
+                    .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
                 |_| BlockInputLaunch {
                     claims: buffers.claims.buffer_arg(),
                     progress: buffers.progress.buffer_arg(),
@@ -308,7 +315,7 @@ fn merge_passes(device: &Device, buffers: &Buffers, control: &CubeTensor, execut
                     * device.workgroup as usize,
                 device.workgroup,
             )
-            .indirect(&buffers.dispatches, MERGE_SORT_DISPATCH),
+            .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
             |_| SortInputLaunch {
                 claims: buffers.claims.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
@@ -474,9 +481,9 @@ impl FreightSettlementTiles {
         !equal(claim.amount, zero()) && self.contested(claim.resource)
     }
 
-    fn emit_claim(&mut self, claim: Claim, index: u32) -> u32 {
+    fn place_claim(&mut self, claim: Claim, index: u32, #[comptime] pass: ClaimPass) -> u32 {
         let emitted = self.emits(&claim);
-        if emitted {
+        if comptime!(pass == ClaimPass::Emit) && emitted {
             claim.store(&mut self.claims, index);
             self.claims
                 .set(ClaimTable::emitted(self.claim_capacity).word(index), index);
@@ -503,29 +510,22 @@ impl FreightSettlementTiles {
         }
     }
 
-    pub(super) fn claim_emissions(&mut self, booking: &ReadyBooking) -> u32 {
+    pub(super) fn walk_claims(
+        &mut self,
+        booking: &ReadyBooking,
+        start: u32,
+        #[comptime] pass: ClaimPass,
+    ) -> u32 {
         let seller = self.seller_claim(booking);
-        let mut emitted = u32::cast_from(self.emits(&seller));
-        let mut cursor = RegionCursor::new(&booking.path);
-        let mut record = cursor.next(&self.config);
+        let mut index = self.place_claim(seller, start, pass);
+        let mut walk = RouteWalk::new(&booking.path);
+        let mut record = walk.next_region(&self.config.railway);
         while record < self.config.railway.region_count {
             let region = self.region_claim(booking, record);
-            emitted += u32::cast_from(self.emits(&region));
-            record = cursor.next(&self.config);
+            index = self.place_claim(region, index, pass);
+            record = walk.next_region(&self.config.railway);
         }
-        emitted
-    }
-
-    pub(super) fn emit_claims(&mut self, booking: &ReadyBooking, start: u32) {
-        let seller = self.seller_claim(booking);
-        let mut index = self.emit_claim(seller, start);
-        let mut cursor = RegionCursor::new(&booking.path);
-        let mut record = cursor.next(&self.config);
-        while record < self.config.railway.region_count {
-            let region = self.region_claim(booking, record);
-            index = self.emit_claim(region, index);
-            record = cursor.next(&self.config);
-        }
+        index - start
     }
 
     fn first_claim(&self, resource: u32) -> u32 {
@@ -557,7 +557,7 @@ impl FreightSettlementTiles {
                     remaining = minus(remaining, claim.amount);
                 } else {
                     let denied = claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED;
-                    self.accounts[denied] = self.accounts[denied] | 1;
+                    self.accounts[denied] |= 1;
                 }
             }
         }

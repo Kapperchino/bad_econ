@@ -154,7 +154,7 @@ impl Kernel for EmptySellerProbe {
                     let peer = input
                         .proposals
                         .get(proposal_word(actor, ProposalLayout::ACTOR));
-                    let prior = KernelEventStatus::load(&mut input.statuses, actor);
+                    let prior = KernelEventStatus::load(&input.statuses, actor);
                     let status = match comptime!(input.execution) {
                         EmptySellerExecution::Direct => empty_seller_settlement(
                             &mut economy,
@@ -276,7 +276,7 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
                 }
             }
             let state = device.tensor(bytemuck::cast_slice(&encode(&state.values)));
-            let control = device.tensor(&vec![0; CONTROL_WORDS]);
+            let control = device.tensor(&[0; CONTROL_WORDS]);
             let statuses = device.tensor(&priors);
             let proposals = device.tensor(&requests);
             EmptySellerProbe::launch_tiled(
@@ -394,7 +394,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
                     program: search::SearchStage::Compact.program(&simulation.economy.config),
                 },
             );
-            let expected_control = device.tensor(&vec![0; CONTROL_WORDS]);
+            let expected_control = device.tensor(&[0; CONTROL_WORDS]);
             let expected_status = device.empty(1);
             BuyerProbe::launch_tiled(&device, Tiling::whole(ITEMS, 1, device.workgroup), |_| {
                 BuyerProbeInputLaunch {

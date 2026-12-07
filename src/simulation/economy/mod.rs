@@ -10,7 +10,10 @@ pub(super) mod production;
 pub(super) mod property;
 pub(super) mod settlement;
 mod systems;
-pub(super) mod transport;
+pub(super) mod transport {
+    pub(in crate::simulation) mod cartage;
+    pub(in crate::simulation) mod railway;
+}
 use accounting::observation;
 use households::{
     KernelFatigue, blend, consumption, employment, food, production as household_production,
@@ -65,7 +68,7 @@ use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 use parameters::EconomyParameters;
 use policy::*;
 use proposals::MarketProposal;
-use settlement::payroll::PayrollAccrual;
+use settlement::withholding::PayrollAccrual;
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

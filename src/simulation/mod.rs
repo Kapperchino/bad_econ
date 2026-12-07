@@ -20,7 +20,7 @@ use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
 use burn_wgpu::CubeTensor;
-use economy::{market::orders, transport::railway::settlement};
+use economy::{market::orders, transport::railway::freight};
 use enterprise::{management, ownership};
 #[cfg(test)]
 use gpu::tensor;

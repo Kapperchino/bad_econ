@@ -34,6 +34,7 @@ pub(crate) fn freight_share_words(keys: usize) -> usize {
     freight_share_chunks(keys) * keys.max(1) * FREIGHT_SHARE_WORDS
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum RouteStorage {
     Dense,
     Indexed,

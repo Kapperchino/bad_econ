@@ -1,10 +1,10 @@
+use super::claims::ClaimPass;
 use super::owners::ShareTotal;
 use super::*;
 use crate::simulation::storage::layout::TICK_WORDS;
-use crate::simulation::storage::scratch::{block_slot, tail_slot};
+use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 
 const QUEUE_RUN: u32 = 16;
-const CLAIM_ORIGIN: u32 = 34;
 
 #[cube]
 impl FreightSettlementTiles {
@@ -60,7 +60,7 @@ impl FreightSettlementTiles {
         match comptime!(self.fusion) {
             DispatchFusion::Deferred => u32::MAX.runtime(),
             DispatchFusion::Fused => {
-                let base = comptime!((LEDGER_DISPATCH + INITIALIZE_DISPATCH) as u32);
+                let base = comptime!(DispatchSlot::Initialize.progress_word() as u32);
                 self.progress[(base + comptime!(orders::DispatchGroups::X as u32)) as usize]
                     * self.progress[(base + comptime!(orders::DispatchGroups::Y as u32)) as usize]
             }
@@ -194,7 +194,7 @@ impl FreightSettlementTiles {
     pub(super) fn publish_claim_count(&mut self, count: u64, members: &Members) {
         let total = parallel::reduce::<u64>(count, comptime!(Reduction::Sum), members);
         if members.unit == 0 {
-            let slot = LEDGER_CLAIM_TALLIES + members.group as usize * TICK_WORDS;
+            let slot = CLAIM_TALLIES + members.group as usize * TICK_WORDS;
             self.progress[slot] = u32::cast_from(total);
             self.progress[slot + 1] = u32::cast_from(total >> 32);
         }
@@ -215,7 +215,7 @@ impl FreightSettlementTiles {
             let mut total = 0u64;
             let mut group = members.unit;
             while group < groups {
-                let slot = LEDGER_CLAIM_TALLIES + group as usize * TICK_WORDS;
+                let slot = CLAIM_TALLIES + group as usize * TICK_WORDS;
                 total += u64::cast_from(self.progress[slot])
                     | (u64::cast_from(self.progress[slot + 1]) << 32);
                 group += members.width;
@@ -234,10 +234,9 @@ impl FreightSettlementTiles {
         if invocation < self.active_bookings() {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
-            let state = self.booking_state(buyer);
-            if state == code_word::<BookingState>(BookingState::Ready) {
+            if self.booking(buyer).is(BookingState::Ready) {
                 let booking = self.ready_booking(buyer, priority);
-                emitted = self.claim_emissions(&booking);
+                emitted = self.walk_claims(&booking, 0u32, comptime!(ClaimPass::Count));
             }
         }
         emitted
@@ -246,7 +245,7 @@ impl FreightSettlementTiles {
     pub(super) fn count_emissions(&mut self, invocation: u32, members: &Members) {
         if members.item == 0 {
             self.scratch.set(
-                tail_slot(self.config.actors, CLAIM_ORIGIN),
+                tail_slot(self.config.actors, TailSlot::Claims),
                 self.progress[CLAIM_CURSOR],
             );
         }
@@ -271,7 +270,7 @@ impl FreightSettlementTiles {
         }
         let origin = self
             .scratch
-            .get(tail_slot(self.config.actors, CLAIM_ORIGIN));
+            .get(tail_slot(self.config.actors, TailSlot::Claims));
         let base = origin + self.group_sum(before, members);
         let emitted = self.booking_emissions(invocation);
         let prefix = parallel::scan_prefix(emitted, comptime!(self.parameters.scan), members);
@@ -279,7 +278,11 @@ impl FreightSettlementTiles {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
             let booking = self.ready_booking(buyer, priority);
-            self.emit_claims(&booking, base + prefix.inclusive - emitted);
+            self.walk_claims(
+                &booking,
+                base + prefix.inclusive - emitted,
+                comptime!(ClaimPass::Emit),
+            );
         }
         let last = ceildiv(self.active_bookings(), members.width);
         if members.unit == 0 && members.group + 1 == last {

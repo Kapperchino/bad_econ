@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{Evidence, record_evidence};
+use super::batch::{Evidence, record_evidence};
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {

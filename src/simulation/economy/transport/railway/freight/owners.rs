@@ -1,5 +1,5 @@
-use super::super::routing::{RouteCursor, TrackAccess};
-use super::capacity::{RegionCursor, WordBalance};
+use super::super::routing::{RouteEvent, RouteWalk, TrackAccess};
+use super::capacity::WordBalance;
 use super::*;
 
 const SHARE_SPAN: u32 = 8;
@@ -12,18 +12,6 @@ fn share_span(active: u32, chunks: u32) -> u32 {
 #[cube]
 pub(super) fn used_share_chunks(active: u32, chunks: u32) -> u32 {
     ceildiv(active, share_span(active, chunks))
-}
-
-#[cube]
-pub(super) fn units(config: &EconomyConfig, path: &FreightRoute) -> u32 {
-    let mut cursor = RegionCursor::new(path);
-    let mut record = cursor.next(config);
-    let mut total = 0u32;
-    while record < config.railway.region_count {
-        total += 1;
-        record = cursor.next(config);
-    }
-    total
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -104,12 +92,22 @@ struct SellerCommit {
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShareKey { Region = 0, Company = 1, Idle = 2 }
+enum ShareKey { Region = 0 => REGION, Company = 1 => COMPANY, Idle = 2 }
 }
 
-impl ShareKey {
-    const REGION: u32 = Self::Region as u32;
-    const COMPANY: u32 = Self::Company as u32;
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum RegionShare {
+    Preferred,
+    Claimed,
+}
+
+impl RegionShare {
+    const fn word(self) -> usize {
+        match self {
+            Self::Preferred => ShareWords::PRIMARY,
+            Self::Claimed => ShareWords::SECONDARY,
+        }
+    }
 }
 
 #[cube]
@@ -161,14 +159,17 @@ impl FreightSettlementTiles {
         &mut self,
         lane: &ShareLane,
         path: &FreightRoute,
-        #[comptime] word: usize,
         amount: Ticks,
+        #[comptime] share: RegionShare,
     ) {
-        let mut cursor = RegionCursor::new(path);
-        let mut record = cursor.next(&self.config);
+        let mut walk = RouteWalk::new(path);
+        let mut record = walk.next_region(&self.config.railway);
         while record < self.config.railway.region_count {
-            self.share(lane, record, word, amount);
-            record = cursor.next(&self.config);
+            self.share(lane, record, comptime!(share.word()), amount);
+            if comptime!(share == RegionShare::Claimed) {
+                self.count_share(lane, record);
+            }
+            record = walk.next_region(&self.config.railway);
         }
     }
 
@@ -178,20 +179,13 @@ impl FreightSettlementTiles {
         let preferred = self.record_word(buyer, BookingWords::PREFERRED);
         if preferred < self.config.railway.company_count {
             let path = request.candidate(&self.config, preferred);
-            self.region_shares(lane, &path, ShareWords::PRIMARY, amount);
+            self.region_shares(lane, &path, amount, comptime!(RegionShare::Preferred));
         }
-        let claimed = self.booking_state(buyer) == code_word::<BookingState>(BookingState::Ready)
-            && !equal(amount, zero());
+        let claimed = self.booking(buyer).is(BookingState::Ready) && !equal(amount, zero());
         if claimed {
             let path =
                 request.candidate(&self.config, self.record_word(buyer, BookingWords::CARRIER));
-            let mut cursor = RegionCursor::new(&path);
-            let mut record = cursor.next(&self.config);
-            while record < self.config.railway.region_count {
-                self.share(lane, record, ShareWords::SECONDARY, amount);
-                self.count_share(lane, record);
-                record = cursor.next(&self.config);
-            }
+            self.region_shares(lane, &path, amount, comptime!(RegionShare::Claimed));
         }
     }
 
@@ -203,32 +197,11 @@ impl FreightSettlementTiles {
         quantity: Ticks,
     ) {
         let key = self.config.railway.region_count + access.owner;
-        let fee = self
-            .config
-            .railway
-            .access_fare(access.owner, carrier, access.units);
+        let fee = access.fare(&self.config.railway, carrier);
         if fee > 0 && lane.owns(key) {
             let toll = times(quantity, fee).record(&mut self.control);
             self.share(lane, key, ShareWords::SECONDARY, toll);
         }
-    }
-
-    fn toll_shares(&mut self, lane: &ShareLane, path: &FreightRoute, quantity: Ticks) {
-        let mut cursor = RouteCursor::new(path);
-        let mut access = TrackAccess::new();
-        while cursor.has_next(&self.config.railway) {
-            if cursor.advance(&self.config.railway) {
-                if cursor.owner != access.owner {
-                    self.toll_share(lane, path.carrier, &access, quantity);
-                    access.start_on(cursor.owner);
-                }
-                for entry in 0..cursor.length {
-                    let record = cursor.record(&self.config.railway, entry);
-                    access.visit(self.config.railway.region(record, RegionRecord::REGION));
-                }
-            }
-        }
-        self.toll_share(lane, path.carrier, &access, quantity);
     }
 
     fn commit_shares(&mut self, lane: &ShareLane, buyer: u32) {
@@ -239,17 +212,25 @@ impl FreightSettlementTiles {
                 request.candidate(&self.config, self.record_word(buyer, BookingWords::CARRIER));
             let amount = self.quantity(buyer);
             let regions = self.config.railway.region_count;
-            let mut cursor = RegionCursor::new(&path);
-            let mut record = cursor.next(&self.config);
-            while record < regions {
-                self.share(lane, record, ShareWords::PRIMARY, amount);
-                let owner = self.config.railway.region(record, RegionRecord::COMPANY);
-                self.share(lane, regions + owner, ShareWords::PRIMARY, amount);
-                record = cursor.next(&self.config);
+            let mut units = 0u32;
+            let mut walk = RouteWalk::new(&path);
+            let mut event = walk.step(&self.config.railway);
+            while event != RouteEvent::DONE {
+                if event == RouteEvent::REGION {
+                    let record = walk.record;
+                    self.share(lane, record, ShareWords::PRIMARY, amount);
+                    let owner = self.config.railway.region(record, RegionRecord::COMPANY);
+                    self.share(lane, regions + owner, ShareWords::PRIMARY, amount);
+                    units += 1;
+                }
+                if event == RouteEvent::TOLL {
+                    self.toll_share(lane, path.carrier, &walk.closed, amount);
+                }
+                event = walk.step(&self.config.railway);
             }
             let carrier = regions + path.carrier;
             if lane.owns(carrier) {
-                let total = times(amount, units(&self.config, &path)).value;
+                let total = times(amount, units).value;
                 let rate = self
                     .config
                     .railway
@@ -257,7 +238,6 @@ impl FreightSettlementTiles {
                 let revenue = times(total, rate).record(&mut self.control);
                 self.share(lane, carrier, ShareWords::SECONDARY, revenue);
             }
-            self.toll_shares(lane, &path, amount);
         }
     }
 
@@ -310,14 +290,14 @@ impl FreightSettlementTiles {
         match comptime!(phase) {
             SharePhase::Claims => {
                 self.record_word(buyer, BookingWords::PREFERRED) < self.config.railway.company_count
-                    || self.booking_state(buyer) == code_word::<BookingState>(BookingState::Ready)
+                    || self.booking(buyer).is(BookingState::Ready)
             }
             SharePhase::Commit => self.record_word(buyer, BookingWords::COMMITTED) == 1,
         }
     }
 
     fn tally_word(&self, chunk: u32) -> usize {
-        (comptime!(LEDGER_TALLY as u32) + chunk) as usize
+        (comptime!(FreightProgress::TALLIES as u32) + chunk) as usize
     }
 
     fn chunk_tally(&self, chunk: u32) -> u32 {

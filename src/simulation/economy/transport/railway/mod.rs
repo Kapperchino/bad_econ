@@ -15,7 +15,7 @@ fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
     (tensor.meta.num_elements() >= words).then(|| tensor.clone())
 }
 
-pub(in crate::simulation) mod settlement;
+pub(in crate::simulation) mod freight;
 
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
@@ -174,12 +174,12 @@ pub fn launch(
             RailStage::Access => &[RailPass::Access],
             RailStage::Routes => &planned,
             RailStage::Quotes => match topology.indexing {
-                RouteIndexing::Indexed => &[
+                RouteStorage::Indexed => &[
                     RailPass::Quotes,
                     RailPass::Inbound,
                     RailPass::CompleteQuotes,
                 ],
-                RouteIndexing::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
+                RouteStorage::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
             },
             RailStage::Close => &[RailPass::Close],
         };

@@ -1,7 +1,8 @@
 use super::flags::ControlLayout;
 
 use super::rows::{row_layout, tick_layout, word_layout};
-use super::words::ceildiv;
+use super::tiles::Words;
+use super::words::{Ticks, ceildiv, ticks};
 use crate::{
     domain::{Actor, ActorRows, Good, Position, Scenario, ScenarioConfig, State},
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
@@ -351,6 +352,26 @@ impl ProposalLayout {
 #[cube]
 pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
     actor * comptime!(ProposalLayout::WORDS as u32) + comptime!(field as u32)
+}
+
+#[cube]
+pub fn proposal_quantity(proposals: &Words, actor: u32) -> Ticks {
+    ticks(
+        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
+        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
+    )
+}
+
+#[cube]
+pub fn set_proposal_quantity(proposals: &mut Words, actor: u32, quantity: Ticks) {
+    proposals.set(
+        proposal_word(actor, ProposalLayout::QUANTITY_LOW),
+        quantity.extract(LOW_WORD),
+    );
+    proposals.set(
+        proposal_word(actor, ProposalLayout::QUANTITY_HIGH),
+        quantity.extract(HIGH_WORD),
+    );
 }
 
 tick_layout!(

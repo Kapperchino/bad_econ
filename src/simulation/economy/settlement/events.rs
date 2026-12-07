@@ -119,10 +119,7 @@ pub(in crate::simulation::economy) fn construct(
     if actor < parameters.count {
         let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let mut event = EventBuilder::new(bundles, config, 0u32);
-        let quantity = ticks(
-            proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
-            proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
-        );
+        let quantity = proposal_quantity(proposals, actor);
         let trip = proposals.get(proposal_word(actor, ProposalLayout::DISTANCE));
         let zero = ticks(0u32, 0u32);
         if other != NO_ACTOR {
@@ -320,7 +317,7 @@ pub(in crate::simulation) fn settle(
         let cell = event.word(base + comptime!(LegLayout::COORDINATE as u32));
         let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
         if cell != EMPTY && relevant {
-            if cell < balances.len() as u32 / TICK_WORDS as u32 {
+            if cell < balances.len() / TICK_WORDS as u32 {
                 let balance = read_ticks(balances, cell);
                 let debit = ticks(
                     event.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),

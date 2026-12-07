@@ -1,7 +1,6 @@
 use super::super::layout::StationAccess;
-use super::owners::units;
 use super::*;
-use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
+use crate::simulation::economy::settlement::InputGoods;
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> u32 {
@@ -21,20 +20,13 @@ pub(super) struct ReadyBooking {
 
 #[cube]
 impl FreightSettlementTiles {
-    fn proposal_word(&self, buyer: u32, #[comptime] word: usize) -> u32 {
-        self.proposals
-            .get(buyer * ProposalLayout::WORDS as u32 + word as u32)
-    }
-
     pub(super) fn quantity(&self, buyer: u32) -> Ticks {
-        ticks(
-            self.proposal_word(buyer, ProposalLayout::QUANTITY_LOW),
-            self.proposal_word(buyer, ProposalLayout::QUANTITY_HIGH),
-        )
+        proposal_quantity(&self.proposals, buyer)
     }
 
     pub(super) fn seller(&self, buyer: u32) -> u32 {
-        self.proposal_word(buyer, ProposalLayout::ACTOR)
+        self.proposals
+            .get(proposal_word(buyer, ProposalLayout::ACTOR))
     }
 
     fn deposit(&mut self, buyer: u32, seller: u32, quantity: Ticks) -> Ticks {
@@ -51,8 +43,13 @@ impl FreightSettlementTiles {
         )
     }
 
-    pub(super) fn booking_state(&self, buyer: u32) -> u32 {
-        self.bookings.get(booking_word(buyer, BookingWords::STATE))
+    pub(super) fn booking(&self, buyer: u32) -> Code<BookingState> {
+        Code::<BookingState>::load(self.bookings.get(booking_word(buyer, BookingWords::STATE)))
+    }
+
+    fn set_booking(&mut self, buyer: u32, state: Code<BookingState>) {
+        self.bookings
+            .set(booking_word(buyer, BookingWords::STATE), state.bits());
     }
 
     pub(super) fn active_bookings(&self) -> u32 {
@@ -82,15 +79,14 @@ impl FreightSettlementTiles {
         if invocation < self.active_bookings() {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
-            let state = self.booking_state(buyer);
+            let state = self.booking(buyer);
             self.clear_records(buyer);
             match comptime!(self.stage) {
                 KernelStage::Propose => self.propose(buyer, state),
                 _ => {
                     self.settle_ready(buyer, priority, state);
                     queued = select(
-                        self.booking_state(buyer)
-                            == code_word::<BookingState>(BookingState::Retrying),
+                        self.booking(buyer).is(BookingState::Retrying),
                         priority,
                         u32::MAX,
                     );
@@ -100,8 +96,8 @@ impl FreightSettlementTiles {
         queued
     }
 
-    fn settle_ready(&mut self, buyer: u32, priority: u32, state: u32) {
-        if state == code_word::<BookingState>(BookingState::Ready) {
+    fn settle_ready(&mut self, buyer: u32, priority: u32, state: Code<BookingState>) {
+        if state.is(BookingState::Ready) {
             let booking = self.ready_booking(buyer, priority);
             self.commit(&booking);
         }
@@ -127,8 +123,8 @@ impl FreightSettlementTiles {
         }
     }
 
-    fn propose(&mut self, buyer: u32, booking: u32) {
-        if booking != code_word::<BookingState>(BookingState::Complete) {
+    fn propose(&mut self, buyer: u32, booking: Code<BookingState>) {
+        if booking.is_not(BookingState::Complete) {
             self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] = 0;
             let seller = self.seller(buyer);
             let amount = self.quantity(buyer);
@@ -159,7 +155,7 @@ impl FreightSettlementTiles {
                 start = carriers.start;
                 end = carriers.end;
             }
-            if booking == code_word::<BookingState>(BookingState::Retrying) {
+            if booking.is(BookingState::Retrying) {
                 let previous = request.candidate(
                     &self.config,
                     self.bookings
@@ -180,7 +176,7 @@ impl FreightSettlementTiles {
                 }
             }
             let tested_carrier = select(
-                booking == code_word::<BookingState>(BookingState::Pending)
+                booking.is(BookingState::Pending)
                     && amount.extract(HIGH_WORD) == 0
                     && request.animal_days <= self.config.ring
                     && preferred.carrier < self.config.railway.company_count,
@@ -220,15 +216,9 @@ impl FreightSettlementTiles {
                     selected.replace(&path);
                 }
             }
-            self.bookings.set(
-                booking_word(buyer, BookingWords::STATE),
-                code_word::<BookingState>(BookingState::Complete),
-            );
+            self.set_booking(buyer, Code::of(BookingState::Complete));
             if selected.carrier < self.config.railway.company_count {
-                self.bookings.set(
-                    booking_word(buyer, BookingWords::STATE),
-                    code_word::<BookingState>(BookingState::Ready),
-                );
+                self.set_booking(buyer, Code::of(BookingState::Ready));
                 self.bookings
                     .set(booking_word(buyer, BookingWords::CARRIER), selected.carrier);
                 let cost = times(amount, selected.fee).record(&mut self.control);
@@ -278,10 +268,7 @@ impl FreightSettlementTiles {
         let path = &booking.path;
         let amount = booking.quantity;
         let allowed = self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] == 0;
-        self.bookings.set(
-            booking_word(buyer, BookingWords::STATE),
-            code_word::<BookingState>(BookingState::Retrying),
-        );
+        self.set_booking(buyer, Code::of(BookingState::Retrying));
         if allowed {
             let good = self.parameters.good;
             let old_field = cartage::waiting_field(&self.config, good, booking.road_days);
@@ -298,15 +285,7 @@ impl FreightSettlementTiles {
                 ticks(allocation.buyer_rate, 0),
             )
             .record(&mut self.control);
-            for input in 0u32..INPUT_SLOTS {
-                if ledger.number_at(input_good_field(input), buyer) == good {
-                    ledger.set_at(input_cost_field(input), buyer, price);
-                }
-            }
-            if pricing::merchant(&ledger, buyer) {
-                let field = pricing::cost_field(&self.config, actors.kind(buyer).bits(), good);
-                ledger.set_at(field, buyer, price);
-            }
+            InputGoods::record_cost(&mut ledger, actors, buyer, good, price);
             let payable = ledger.value(Field::CartagePayable, buyer);
             let waived = times(amount, cartage::rate(&self.config, booking.road_days))
                 .record(&mut self.control);
@@ -334,11 +313,9 @@ impl FreightSettlementTiles {
             let cost = times(amount, path.fee).record(&mut self.control);
             let due = positive(cost, booking.deposit);
             let refund = positive(booking.deposit, cost);
+            let total = times(amount, path.units(&self.config.railway)).record(&mut self.control);
             if pickup {
                 ledger.increase(&mut self.control, Field::Cash, buyer, refund);
-            }
-            let total = times(amount, units(&self.config, path)).record(&mut self.control);
-            if pickup {
                 record_use(
                     &mut Ledger::new(&self.state, &self.config),
                     &mut self.control,
@@ -351,17 +328,9 @@ impl FreightSettlementTiles {
             self.set_record(buyer, BookingWords::DUE, due);
             self.set_record(buyer, BookingWords::REFUND, select(pickup, zero(), refund));
             self.set_record(buyer, BookingWords::USED, select(pickup, zero(), total));
-            self.bookings.set(
-                booking_word(buyer, BookingWords::STATE),
-                code_word::<BookingState>(BookingState::Complete),
-            );
-        } else {
-            if comptime!(self.execution.wave() == Wave::Retry) {
-                self.bookings.set(
-                    booking_word(buyer, BookingWords::STATE),
-                    code_word::<BookingState>(BookingState::Complete),
-                );
-            }
+            self.set_booking(buyer, Code::of(BookingState::Complete));
+        } else if comptime!(self.execution.wave() == Wave::Retry) {
+            self.set_booking(buyer, Code::of(BookingState::Complete));
         }
     }
 
@@ -375,12 +344,12 @@ impl FreightSettlementTiles {
             );
             let shipment = status.contains(comptime!(EventStatus::Accepted))
                 && !self.actors.kind(buyer).is_household();
-            self.bookings.set(
-                booking_word(buyer, BookingWords::STATE),
-                select(
+            self.set_booking(
+                buyer,
+                Code::select(
                     shipment,
-                    code_word::<BookingState>(BookingState::Pending),
-                    code_word::<BookingState>(BookingState::Complete),
+                    Code::of(BookingState::Pending),
+                    Code::of(BookingState::Complete),
                 ),
             );
             queued = select(shipment, invocation, u32::MAX);

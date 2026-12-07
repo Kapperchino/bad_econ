@@ -219,7 +219,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         simulation.economy.config.railway.freight.sorting = sorting.for_device(&device);
         let initial_capacity = simulation.economy.config.railway.freight.claim_capacity;
         device.write(
-            &simulation.economy.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.counters,
             &[0, 0, actors * 16 + 1, 0, 0],
         );
         assert!(matches!(
@@ -229,7 +229,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let grown_capacity = simulation.economy.config.railway.freight.claim_capacity;
         assert!(grown_capacity > initial_capacity);
         device.write(
-            &simulation.economy.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.counters,
             &[0, 0, 1, 0, 0],
         );
         assert!(matches!(
@@ -241,7 +241,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             grown_capacity
         );
         device.write(
-            &simulation.economy.config.railway.freight.progress,
+            &simulation.economy.config.railway.freight.counters,
             &[0, 0, 0, 0, 0],
         );
         assert!(matches!(
@@ -385,7 +385,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
             &buffers.accounts,
             &vec![0; buffers.accounts.meta.num_elements()],
         );
-        device.write(&buffers.progress, &[0, 0, records.len() as u32, 0, 0]);
+        device.write(&buffers.counters, &[0, 0, records.len() as u32, 0, 0]);
         RequestTotals::launch_tiled(
             &device,
             Tiling::whole(ITEMS, records.len().max(budgets.len()), workgroup),
@@ -470,7 +470,7 @@ impl ClaimSortProbe {
         buffers.claims = device.tensor(&initial);
         Self {
             buffers,
-            control: device.tensor(&vec![0; CONTROL_WORDS + 7]),
+            control: device.tensor(&[0; CONTROL_WORDS + 7]),
             initial,
             count,
         }
@@ -478,8 +478,8 @@ impl ClaimSortProbe {
 
     fn reset(&self, device: &Device) {
         device.write(&self.buffers.claims, &self.initial);
-        device.write(&self.buffers.progress, &[0, 0, self.count as u32, 0, 0]);
-        device.write(&self.control, &vec![0; CONTROL_WORDS + 7]);
+        device.write(&self.buffers.counters, &[0, 0, self.count as u32, 0, 0]);
+        device.write(&self.control, &[0; CONTROL_WORDS + 7]);
     }
 
     fn sort(&self, device: &Device, execution: Execution) {
@@ -540,7 +540,7 @@ fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu
     let device = crate::simulation::tests::device(64)?;
     for sorting in [SortMethod::Merge, SortMethod::Block2048] {
         let probe = ClaimSortProbe::new(&device, 0, 0, sorting);
-        let dispatches = vec![0xa5a5a5a5; FREIGHT_DISPATCH_WORDS];
+        let dispatches = vec![0xa5a5a5a5; DISPATCH_WORDS];
         for execution in [
             Execution::Immediate(Wave::Initial),
             Execution::Buffered(Wave::Initial),
@@ -552,7 +552,7 @@ fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu
             assert_eq!(device.read(&probe.buffers.dispatches)?, dispatches);
             assert_eq!(device.read(&probe.buffers.claims)?, probe.initial);
             assert_eq!(
-                device.read(&probe.buffers.progress)?,
+                device.read(&probe.buffers.counters)?,
                 [0; FREIGHT_PROGRESS_WORDS]
             );
         }
@@ -563,11 +563,11 @@ fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu
         probe.sort(&device, Execution::Immediate(Wave::Initial));
         let dispatches = device.read(&probe.buffers.dispatches)?;
         assert_eq!(
-            dispatches[BLOCK_SORT_DISPATCH] as usize,
+            dispatches[DispatchSlot::BlockSort.word()] as usize,
             capacity.div_ceil(probe.buffers.sorting.tile())
         );
         assert_eq!(
-            dispatches[MERGE_SORT_DISPATCH] as usize,
+            dispatches[DispatchSlot::MergeSort.word()] as usize,
             capacity.div_ceil(device.workgroup as usize)
         );
         let expected = ClaimSortProbe::new(&device, capacity, capacity, SortMethod::Merge);

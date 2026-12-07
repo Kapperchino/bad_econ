@@ -72,9 +72,9 @@ pub struct Buffers {
     pub(super) queue: CubeTensor,
     pub(super) claims: CubeTensor,
     pub(super) claim_capacity: usize,
-    pub(super) progress: CubeTensor,
+    pub(super) counters: CubeTensor,
     pub(super) dispatches: CubeTensor,
-    pub(super) ledger: CubeTensor,
+    pub(super) progress: CubeTensor,
     pub(super) share_chunks: usize,
 }
 
@@ -87,13 +87,13 @@ impl Buffers {
         actors * FREIGHT_QUEUE_WORDS + freight_share_words(keys)
     }
 
-    fn ledger(device: &Device, actors: usize, regions: usize) -> CubeTensor {
+    fn progress(device: &Device, actors: usize, regions: usize) -> CubeTensor {
         let sellers = actors;
         let carriers = actors;
         let claim_groups = (sellers + carriers + regions)
             .div_ceil(device.workgroup as usize)
             .max(1);
-        device.tensor(&vec![0; LEDGER_CLAIM_TALLIES + claim_groups * TICK_WORDS])
+        device.tensor(&vec![0; CLAIM_TALLIES + claim_groups * TICK_WORDS])
     }
 
     pub(super) fn admission_terms(&self, device: &Device) -> AdmissionTermsLaunch {
@@ -116,7 +116,7 @@ impl Buffers {
             &self.bookings,
             &self.queue,
             &self.claims,
-            &self.progress,
+            &self.counters,
             &self.dispatches,
         ]
     }
@@ -127,7 +127,7 @@ impl Buffers {
             _ => crate::simulation::registry::entries::state_capacity(actors),
         };
         let claim_capacity = 0;
-        let ledger = Self::ledger(device, actors, regions);
+        let progress = Self::progress(device, actors, regions);
         Self {
             sorting: claims::SortMethod::Block2048.for_device(device),
             resources: device.empty((actors + regions) * RESOURCE_WORDS),
@@ -136,9 +136,9 @@ impl Buffers {
             queue: device.empty(Self::queue_words(actors, regions + companies)),
             claims: device.empty(Self::claim_words(claim_capacity, actors + regions)),
             claim_capacity,
-            progress: word_slice(&ledger, 0, FREIGHT_PROGRESS_WORDS),
-            dispatches: word_slice(&ledger, FREIGHT_PROGRESS_WORDS, FREIGHT_DISPATCH_WORDS),
-            ledger,
+            counters: word_slice(&progress, FreightProgress::COUNTERS, ProgressWords::WORDS),
+            dispatches: word_slice(&progress, FreightProgress::DISPATCHES, DISPATCH_WORDS),
+            progress,
             share_chunks: freight_share_chunks(regions + companies),
         }
     }
@@ -179,9 +179,9 @@ impl Buffers {
                     }),
                     claims,
                     claim_capacity: self.claim_capacity,
-                    progress: self.progress.clone(),
+                    counters: self.counters.clone(),
                     dispatches: self.dispatches.clone(),
-                    ledger: self.ledger.clone(),
+                    progress: self.progress.clone(),
                     share_chunks: freight_share_chunks(regions + companies),
                 }
             }
@@ -330,7 +330,7 @@ pub fn reserve_market_claims(
     control: &CubeTensor,
 ) -> anyhow::Result<()> {
     let [claims, faults] = device.read_ranges([
-        (&config.railway.freight.progress, CLAIM_COUNT, 2),
+        (&config.railway.freight.counters, CLAIM_COUNT, 2),
         (
             control,
             crate::simulation::storage::flags::FAULT_WORD,
@@ -350,7 +350,7 @@ pub fn prepare_market_claims(
     control: &CubeTensor,
 ) -> anyhow::Result<ClaimPreparation> {
     let [claims, faults, searches] = device.read_ranges([
-        (&config.railway.freight.progress, CLAIM_COUNT, 2),
+        (&config.railway.freight.counters, CLAIM_COUNT, 2),
         (
             control,
             crate::simulation::storage::flags::FAULT_WORD,
@@ -369,6 +369,6 @@ pub fn prepare_market_claims(
 #[cfg(test)]
 pub fn prepare_claims(device: &Device, config: &mut Configuration) -> anyhow::Result<ClaimWork> {
     let ClaimCount(count) =
-        ClaimCount::new(&device.read_range(&config.railway.freight.progress, CLAIM_COUNT, 2)?);
+        ClaimCount::new(&device.read_range(&config.railway.freight.counters, CLAIM_COUNT, 2)?);
     claim_work(device, config, count)
 }

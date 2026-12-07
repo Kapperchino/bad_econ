@@ -1,7 +1,7 @@
 use super::*;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::ScanMode;
-use crate::simulation::storage::scratch::{block_slot, tail_slot};
+use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::system::{Kernel, Partitioning};
 
 pub(super) const ABSENT: u32 = u32::MAX;
@@ -44,6 +44,8 @@ pub(super) enum AppendList {
     Unused,
 }
 
+const _: () = assert!((AppendList::Unused as u32) < TailSlot::APPEND_LISTS);
+
 impl AppendList {
     const fn staging(self) -> ScratchRegion {
         match self {
@@ -74,12 +76,12 @@ impl AppendList {
         }
     }
 
-    const fn origin(self) -> u32 {
-        2 * self as u32
+    const fn origin(self) -> TailSlot {
+        TailSlot::AppendOrigin(self as u32)
     }
 
-    const fn width(self) -> u32 {
-        2 * self as u32 + 1
+    const fn width(self) -> TailSlot {
+        TailSlot::AppendWidth(self as u32)
     }
 }
 

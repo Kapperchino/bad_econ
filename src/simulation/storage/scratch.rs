@@ -63,9 +63,34 @@ pub(in crate::simulation) fn block_slot(#[comptime] list: u32, count: u32, block
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::simulation) enum TailSlot {
+    AppendOrigin(u32),
+    AppendWidth(u32),
+    InitialQueue,
+    RetryQueue,
+    Claims,
+    Ranges,
+}
+
+impl TailSlot {
+    pub(in crate::simulation) const APPEND_LISTS: u32 = 16;
+
+    const fn word(self) -> u32 {
+        match self {
+            Self::AppendOrigin(list) => 2 * list,
+            Self::AppendWidth(list) => 2 * list + 1,
+            Self::InitialQueue => 2 * Self::APPEND_LISTS,
+            Self::RetryQueue => 2 * Self::APPEND_LISTS + 1,
+            Self::Claims => 2 * Self::APPEND_LISTS + 2,
+            Self::Ranges => 2 * Self::APPEND_LISTS + 8,
+        }
+    }
+}
+
 #[cube]
-pub(in crate::simulation) fn tail_slot(actors: u32, #[comptime] word: u32) -> u32 {
-    comptime!(ScratchRegion::REGIONS as u32) * actors + word
+pub(in crate::simulation) fn tail_slot(actors: u32, #[comptime] slot: TailSlot) -> u32 {
+    comptime!(ScratchRegion::REGIONS as u32) * actors + comptime!(slot.word())
 }
 
 #[cube]
