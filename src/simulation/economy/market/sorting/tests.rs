@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     domain::Phase,
     simulation::{
-        economy::parameters::{EmptyOrderMode, MarketClock},
         gpu::control::ControlWords,
         storage::flags::{FAULT_WORD, MarketFlag},
     },
@@ -210,21 +209,10 @@ fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
 impl SortCase {
     fn parameters(&self) -> EconomyParameters {
         EconomyParameters {
-            clock: MarketClock::Scalars,
-            scan: self.scan,
-            empty_orders: EmptyOrderMode::Settle,
             day: self.active as u32,
-            matching_round: 0,
             settlement_rotation: self.active as u32,
-            phase: Phase::Opening,
-            market: MarketFlag::Labor,
-            good: 0,
-            offset: 0,
             count: self.capacity as u32,
-            status_start: 0,
-            sort_source: 0,
-            sort_width: 0,
-            sort_count: 0,
+            ..EconomyParameters::new(self.scan, Phase::Opening, MarketFlag::Labor)
         }
     }
 

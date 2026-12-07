@@ -409,21 +409,9 @@ impl ProposalCase {
         let control = device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)]));
         let dispatches = SearchBuffers::dispatch_buffer(device);
         let parameters = EconomyParameters {
-            clock: MarketClock::Scalars,
-            scan: self.scan,
-            empty_orders: EmptyOrderMode::Settle,
-            day: 0,
-            matching_round: 0,
             settlement_rotation: self.rotation as u32,
-            phase: Phase::Opening,
-            market: MarketFlag::Labor,
-            good: 0,
-            offset: 0,
             count: count as u32,
-            status_start: 0,
-            sort_source: 0,
-            sort_width: 0,
-            sort_count: 0,
+            ..EconomyParameters::new(self.scan, Phase::Opening, MarketFlag::Labor)
         };
         let launch = |stage| {
             let dispatch = match stage {

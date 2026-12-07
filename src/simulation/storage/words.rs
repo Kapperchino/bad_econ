@@ -314,7 +314,7 @@ mod tests {
     use crate::simulation::storage::tiles::{Row, RowMut};
     use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
     use crate::{
-        arithmetic::DrawKey,
+        arithmetic::{DrawKey, DrawPurpose},
         ledger::TickLayout,
         simulation::{Device, gpu::device::TEST_WORKGROUP},
     };
@@ -441,7 +441,7 @@ mod tests {
                     day: 0,
                     phase: 0,
                     actor: index,
-                    purpose: 0,
+                    purpose: DrawPurpose::ActorPosition,
                     index: 0,
                 }
                 .draw();
@@ -595,7 +595,7 @@ mod tests {
                     day: 0,
                     phase: 0,
                     actor: index,
-                    purpose: 0,
+                    purpose: DrawPurpose::ActorPosition,
                     index: 0,
                 }
                 .draw();

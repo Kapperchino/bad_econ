@@ -1,7 +1,7 @@
 use crate::domain::enterprise::EnterpriseState;
 use crate::domain::railway::{RailCapacityField, RouteStorage};
 use crate::simulation::DeviceEconomy;
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::{Platform, SIMDGROUP_WIDTH};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
 use crate::simulation::system::{Kernel, Partitioning};
@@ -18,7 +18,7 @@ fn retained(tensor: &CubeTensor, words: usize) -> Option<CubeTensor> {
 pub(in crate::simulation) mod settlement;
 
 const UNREACHABLE: u32 = u32::MAX / 4;
-const ROUTE_PLANE: u32 = 32;
+const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
 
 mod layout;
 mod network;
@@ -163,12 +163,9 @@ pub fn launch(
 ) {
     let topology = &config.railway.topology;
     if topology.company_count > 0 {
-        let routes = match (
-            device.capabilities.backend,
-            device.capabilities.plane_width(),
-        ) {
-            (Backend::Metal, PlaneWidth::Fixed(ROUTE_PLANE)) => RailPass::RoutesPlane,
-            _ => RailPass::Routes,
+        let routes = match device.capabilities.platform {
+            Platform::MetalSimdgroups => RailPass::RoutesPlane,
+            Platform::Metal | Platform::Wgpu => RailPass::Routes,
         };
         let planned = [RailPass::DirtyCarriers, RailPass::PrepareRoutes, routes];
         let passes: &[RailPass] = match stage {

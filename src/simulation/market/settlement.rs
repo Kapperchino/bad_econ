@@ -1,5 +1,5 @@
 use super::{InputOrders, MarketRound};
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Good, Market},
@@ -106,10 +106,9 @@ impl MarketRound {
         let batch = self.settlement_batch(simulation);
         match (
             self.pools_checkout(simulation),
-            simulation.device.capabilities.backend,
-            simulation.device.capabilities.plane_width(),
+            simulation.device.capabilities.platform,
         ) {
-            (true, Backend::Metal, PlaneWidth::Fixed(32)) => self.fill_checkout(simulation),
+            (true, Platform::MetalSimdgroups) => self.fill_checkout(simulation),
             _ => self.execute_orders(simulation, batch, limit),
         }
         if let Market::Household | Market::Input(Good::Flour) = self.market {

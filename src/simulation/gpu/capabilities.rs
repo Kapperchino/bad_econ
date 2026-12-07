@@ -1,18 +1,26 @@
 use cubecl::{client::Client, features::Plane};
 
+pub const SIMDGROUP_WIDTH: u32 = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Metal,
     Wgpu,
-    Other,
 }
 
-impl Backend {
-    pub fn of(device: &cubecl::Device) -> Self {
-        match device {
-            cubecl::Device::Metal(_) => Self::Metal,
-            cubecl::Device::Wgpu(_) => Self::Wgpu,
-            _ => Self::Other,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    MetalSimdgroups,
+    Metal,
+    Wgpu,
+}
+
+impl Platform {
+    fn new(backend: Backend, planes: PlaneWidth) -> Self {
+        match (backend, planes) {
+            (Backend::Metal, PlaneWidth::Fixed(SIMDGROUP_WIDTH)) => Self::MetalSimdgroups,
+            (Backend::Metal, _) => Self::Metal,
+            (Backend::Wgpu, _) => Self::Wgpu,
         }
     }
 }
@@ -31,10 +39,9 @@ pub struct PlaneSizes {
 
 impl PlaneSizes {
     pub fn width(self) -> PlaneWidth {
-        if self.min == self.max {
-            PlaneWidth::Fixed(self.min)
-        } else {
-            PlaneWidth::Varying
+        match self.min == self.max {
+            true => PlaneWidth::Fixed(self.min),
+            false => PlaneWidth::Varying,
         }
     }
 }
@@ -58,41 +65,31 @@ impl PlaneProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub backend: Backend,
+    pub platform: Platform,
     pub planes: PlaneSizes,
     pub plane_ops: PlaneOps,
 }
 
 impl Capabilities {
-    pub fn new(cube: &cubecl::Device, client: &Client) -> Self {
+    pub fn new(backend: Backend, client: &Client) -> Self {
         let properties = client.properties();
+        let planes = PlaneSizes {
+            min: properties.hardware.plane_size_min,
+            max: properties.hardware.plane_size_max,
+        };
         Self {
-            backend: Backend::of(cube),
-            planes: PlaneSizes {
-                min: properties.hardware.plane_size_min,
-                max: properties.hardware.plane_size_max,
-            },
-            plane_ops: if properties.features.plane.contains(Plane::Ops) {
-                PlaneOps::Supported
-            } else {
-                PlaneOps::Unsupported
+            backend,
+            platform: Platform::new(backend, planes.width()),
+            planes,
+            plane_ops: match properties.features.plane.contains(Plane::Ops) {
+                true => PlaneOps::Supported,
+                false => PlaneOps::Unsupported,
             },
         }
     }
 
     pub fn plane_width(self) -> PlaneWidth {
         self.planes.width()
-    }
-
-    pub fn fixed_planes(self, width: u32) -> bool {
-        self.plane_width() == PlaneWidth::Fixed(width)
-    }
-
-    pub fn metal(self) -> bool {
-        self.backend == Backend::Metal
-    }
-
-    pub fn metal_planes(self, width: u32) -> bool {
-        self.metal() && self.fixed_planes(width)
     }
 
     pub(in crate::simulation) fn plane_profile(self, alignment: u32) -> PlaneProfile {

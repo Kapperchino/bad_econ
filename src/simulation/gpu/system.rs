@@ -103,7 +103,7 @@ impl Dispatch {
                 offset: u32::try_from(*slot)
                     .expect("dispatch offset exceeds GPU indexing capacity"),
             },
-            (Self::Indirect { dispatches, slot }, _) => {
+            (Self::Indirect { dispatches, slot }, Backend::Wgpu) => {
                 let handle = dispatches.handle.clone();
                 let size = handle.size_in_used();
                 Route::Counted(CubeCount::Dynamic(

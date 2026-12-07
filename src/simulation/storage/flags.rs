@@ -2,12 +2,12 @@ use super::layout::SummaryLayout;
 use super::rows::word_layout;
 use super::tiles::Words;
 use super::words::{Ticks, equal, lt};
+use crate::domain::codes::{WordCode, word_codes};
 use crate::domain::{Good, Market};
 use crate::ledger::{AuthorizationFlags, Decision, TickLayout};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
-use enumflags2::BitFlags;
 use std::mem::offset_of;
 
 pub const CONTROL_WORDS: usize = size_of::<ControlLayout>() / size_of::<u32>();
@@ -168,24 +168,14 @@ impl FaultFlags {
     }
 }
 
-#[enumflags2::bitflags]
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventStatus {
-    Inactive,
-    Pending,
-    Accepted,
-    Rejected,
-    Faulted,
-}
-impl TryFrom<u32> for EventStatus {
-    type Error = anyhow::Error;
-    fn try_from(word: u32) -> Result<Self> {
-        let flags = BitFlags::<Self>::from_bits(word).context("unknown event status bits")?;
-        match flags.len() {
-            1 => flags.iter().next().context("missing event status"),
-            _ => Err(anyhow!("expected exactly one event status: {flags:?}")),
-        }
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EventStatus {
+        Inactive = 1,
+        Pending = 2,
+        Accepted = 4,
+        Rejected = 8,
+        Faulted = 16,
     }
 }
 impl EventStatus {
@@ -208,7 +198,7 @@ pub struct KernelEventStatus {
 impl KernelEventStatus {
     pub fn new(#[comptime] status: EventStatus) -> KernelEventStatus {
         KernelEventStatus {
-            bits: comptime!(BitFlags::from_flag(status).bits()),
+            bits: comptime!(status.word()),
         }
     }
     pub fn load(statuses: &Words, index: u32) -> KernelEventStatus {
@@ -220,10 +210,10 @@ impl KernelEventStatus {
         statuses.set(index, self.bits);
     }
     pub fn contains(&self, #[comptime] status: EventStatus) -> bool {
-        self.bits & comptime!(BitFlags::from_flag(status).bits()) != 0
+        self.bits & comptime!(status.word()) != 0
     }
     pub fn set(&mut self, #[comptime] status: EventStatus) {
-        self.bits = comptime!(BitFlags::from_flag(status).bits());
+        self.bits = comptime!(status.word());
     }
     pub fn replace(&mut self, status: KernelEventStatus) {
         self.bits = status.bits;

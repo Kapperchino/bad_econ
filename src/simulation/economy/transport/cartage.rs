@@ -1,5 +1,5 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::{Platform, SIMDGROUP_WIDTH};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::system::{Kernel, Partitioning};
@@ -167,7 +167,7 @@ pub(in crate::simulation::economy) fn booking_field(
     )
 }
 
-const FLEET_PLANE: u32 = 32;
+const FLEET_PLANE: u32 = SIMDGROUP_WIDTH;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum CartageStage {
@@ -769,12 +769,9 @@ pub(in crate::simulation) fn dispatch(
             },
         );
     }
-    let fleet_stage = match (
-        device.capabilities.backend,
-        device.capabilities.plane_width(),
-    ) {
-        (Backend::Metal, PlaneWidth::Fixed(FLEET_PLANE)) => CartageStage::FleetPlane,
-        _ => CartageStage::Fleet,
+    let fleet_stage = match device.capabilities.platform {
+        Platform::MetalSimdgroups => CartageStage::FleetPlane,
+        Platform::Metal | Platform::Wgpu => CartageStage::Fleet,
     };
     let fleet = (config.cartage_firms > 0).then_some(CartagePass {
         stage: fleet_stage,
@@ -787,7 +784,7 @@ pub(in crate::simulation) fn dispatch(
         day: day.into(),
         phase: Phase::ProvisionPurchase as u32,
         actor: 0,
-        purpose: crate::arithmetic::DrawPurpose::CartageRotation.word(),
+        purpose: crate::arithmetic::DrawPurpose::CartageRotation,
         index: 0,
     }
     .draw() as u32;

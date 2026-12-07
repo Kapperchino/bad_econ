@@ -98,6 +98,7 @@ impl Device {
         };
         Ok(Self::gpu(
             cube,
+            Backend::Metal,
             gpu.name().to_string(),
             workgroup,
             memory_budget,
@@ -179,6 +180,7 @@ impl Device {
             burn_wgpu::try_init_device(setup, options).map_err(|error| anyhow!("{error}"))?;
         Ok(Self::gpu(
             cubecl::Device::Wgpu(imported),
+            Backend::Wgpu,
             name,
             workgroup,
             memory_budget,
@@ -187,6 +189,7 @@ impl Device {
 
     fn gpu(
         cube: cubecl::Device,
+        backend: Backend,
         name: String,
         workgroup: WorkgroupSize,
         memory_budget: MemoryBudget,
@@ -194,7 +197,7 @@ impl Device {
         let client = cube.client();
         let name = format!("{name} / {}", client.name());
         Self {
-            capabilities: Capabilities::new(&cube, &client),
+            capabilities: Capabilities::new(backend, &client),
             client,
             cube,
             name,

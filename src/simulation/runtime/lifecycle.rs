@@ -1,4 +1,4 @@
-use crate::simulation::capabilities::{Backend, PlaneWidth};
+use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
@@ -195,8 +195,12 @@ impl Simulation {
                     last_audited_day: self.clock.audited_day,
                     message: error.to_string(),
                 };
-                self.copy_audited(CopyDirection::Restore)?;
-                Err(error)
+                Err(match self.copy_audited(CopyDirection::Restore) {
+                    Ok(()) => error,
+                    Err(restore) => {
+                        error.context(format!("restoring the audited state failed: {restore:#}"))
+                    }
+                })
             }
         }
     }
@@ -446,10 +450,7 @@ impl Simulation {
             )),
         }?;
         let previous_execution = self.modes.freight_execution;
-        self.modes.freight_execution = match self.device.capabilities.backend {
-            Backend::Wgpu | Backend::Metal => FreightExecution::Buffered,
-            Backend::Other => FreightExecution::Synchronous,
-        };
+        self.modes.freight_execution = FreightExecution::Buffered;
         let result = self.advance_with_replay();
         self.modes.freight_execution = previous_execution;
         result

@@ -1,11 +1,7 @@
 use crate::domain::{Good, Market, Phase};
 use crate::simulation::{
     DeviceEconomy, Simulation,
-    economy::{
-        EconomyStage,
-        parameters::{self, EconomyParameters},
-        policy::MATCHING_ROUNDS,
-    },
+    economy::{EconomyStage, parameters::EconomyParameters, policy::MATCHING_ROUNDS},
     market::Provisioning,
     parallel,
     storage::buffers::EconomyBuffers,
@@ -34,9 +30,6 @@ impl Simulation {
             }
         }
         Ok(EconomyParameters {
-            clock: crate::simulation::economy::parameters::MarketClock::Scalars,
-            scan: parallel::ScanMode::new(&self.device),
-            empty_orders: parameters::EmptyOrderMode::Settle,
             day,
             matching_round: match self.modes.provisioning {
                 Provisioning::Standard | Provisioning::Nonfuel { .. } => {
@@ -50,7 +43,7 @@ impl Simulation {
                 day: self.clock.day,
                 phase: phase as u32,
                 actor: 0,
-                purpose: crate::arithmetic::DrawPurpose::SettlementRotation.word(),
+                purpose: crate::arithmetic::DrawPurpose::SettlementRotation,
                 index: if market != Market::Input(crate::domain::Good::Grain)
                     || self.clock.matching_round < MATCHING_ROUNDS
                 {
@@ -62,19 +55,13 @@ impl Simulation {
             }
             .draw()
                 % self.metadata.actors.len().max(1) as u64) as u32,
-            phase,
-            market: market.into(),
             good: match market {
                 Market::Input(good) | Market::Consumer(good) => good as u32,
                 Market::Household => Good::Bread as u32,
                 _ => 0,
             },
-            offset: 0,
             count: count as u32,
-            status_start: 0,
-            sort_source: 0,
-            sort_width: 0,
-            sort_count: 0,
+            ..EconomyParameters::new(parallel::ScanMode::new(&self.device), phase, market.into())
         })
     }
     pub(in crate::simulation) fn market_buffers(&self) -> EconomyBuffers<'_> {

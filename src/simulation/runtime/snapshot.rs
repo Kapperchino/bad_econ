@@ -1,6 +1,6 @@
 use crate::simulation::{
     Device,
-    capabilities::PlaneOps,
+    capabilities::{PlaneOps, Platform},
     gpu::tensor::{copy_contiguous, word_slice},
     storage::tiles::{CellMut, Words},
     system::{Kernel, Partitioning, System, Tiling},
@@ -229,7 +229,7 @@ impl SnapshotCopy {
         match self {
             Self::Full => copy_contiguous(device, source, target),
             Self::Sparse { nonzero, current }
-                if device.capabilities.metal_planes(32)
+                if device.capabilities.platform == Platform::MetalSimdgroups
                     && ring_start.div_ceil(SNAPSHOT_BLOCK_WORDS)
                         < ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS =>
             {

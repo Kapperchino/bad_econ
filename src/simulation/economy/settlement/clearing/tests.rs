@@ -243,12 +243,11 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
                 5 => 5,
                 _ => 1,
             };
-            *prior = enumflags2::BitFlags::from_flag(match case {
+            *prior = u32::from(match case {
                 4 | 7 | 9 => EventStatus::Rejected,
                 5 | 8 => EventStatus::Faulted,
                 _ => EventStatus::Accepted,
-            })
-            .bits();
+            });
             state.set(Field::Cash, peer, cash);
             state.set(Field::Sales, peer, sales);
             state.set(Field::Price, peer, (1u64 << 40) + u64::from(quote));

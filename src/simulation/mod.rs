@@ -89,9 +89,7 @@ impl ExecutionModes {
         Self {
             market_replay: match backend {
                 capabilities::Backend::Metal => MarketReplay::Reusable,
-                capabilities::Backend::Wgpu | capabilities::Backend::Other => {
-                    MarketReplay::RegistryGrowth
-                }
+                capabilities::Backend::Wgpu => MarketReplay::RegistryGrowth,
             },
             ..self
         }
