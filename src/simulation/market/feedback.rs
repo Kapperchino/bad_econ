@@ -28,6 +28,18 @@ pub(super) enum FeedbackTiming {
     Terminal,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StapleRequests {
+    Observed,
+    Unobserved,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarketFeedback {
+    Recorded,
+    Skipped,
+}
+
 impl Simulation {
     pub(super) fn retail_feedback(
         &self,
@@ -113,9 +125,13 @@ impl Simulation {
         });
     }
 
-    pub(super) fn observes_staple_requests(&self, market: Market) -> bool {
-        self.economy.config.separate_stores == Feature::Enabled
-            && matches!(market, Market::Household | Market::Input(Good::Flour))
+    pub(super) fn staple_requests(&self, market: Market) -> StapleRequests {
+        match (self.economy.config.separate_stores, market) {
+            (Feature::Enabled, Market::Household | Market::Input(Good::Flour)) => {
+                StapleRequests::Observed
+            }
+            _ => StapleRequests::Unobserved,
+        }
     }
 
     pub(super) fn clear_staple_observations(&self) {
@@ -159,26 +175,31 @@ impl Simulation {
 }
 
 impl MarketRound {
-    pub(super) fn records_market_feedback(&self, simulation: &Simulation) -> bool {
+    pub(super) fn market_feedback(&self, simulation: &Simulation) -> MarketFeedback {
         match (self.market, self.provisioning) {
             (Market::Labor | Market::Payroll | Market::Distribution, _)
-            | (_, Provisioning::Minimum) => false,
-            (Market::Household, _) | (_, Provisioning::Choice) => true,
-            _ => self.round.next().index() >= simulation.matching_rounds(self.market),
+            | (_, Provisioning::Minimum) => MarketFeedback::Skipped,
+            (Market::Household, _) | (_, Provisioning::Choice) => MarketFeedback::Recorded,
+            _ if self.round.next().index() >= simulation.matching_rounds(self.market) => {
+                MarketFeedback::Recorded
+            }
+            _ => MarketFeedback::Skipped,
         }
     }
 
     pub(super) fn record_feedback(self, simulation: &Simulation, timing: FeedbackTiming) {
         let source = match (
             timing,
-            self.records_market_feedback(simulation),
-            simulation.observes_staple_requests(self.market),
+            self.market_feedback(simulation),
+            simulation.staple_requests(self.market),
         ) {
-            (FeedbackTiming::Terminal, true, _) => Some(match self.parameters.empty_orders {
-                EmptyOrderMode::Settle => FeedbackSource::Constructed,
-                EmptyOrderMode::FeedbackOnly => FeedbackSource::Searches,
-            }),
-            (_, _, true) => Some(FeedbackSource::ObserveStaples),
+            (FeedbackTiming::Terminal, MarketFeedback::Recorded, _) => {
+                Some(match self.parameters.empty_orders {
+                    EmptyOrderMode::Settle => FeedbackSource::Constructed,
+                    EmptyOrderMode::FeedbackOnly => FeedbackSource::Searches,
+                })
+            }
+            (_, _, StapleRequests::Observed) => Some(FeedbackSource::ObserveStaples),
             _ => None,
         };
         if let Some(source) = source {

@@ -159,9 +159,7 @@ impl Kernel for StartMarket {
                     }
                     if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
                         control[flags::INPUT_RAIL_WORD] = 0;
-                        if control.len() > flags::UNMATCHED_WORD {
-                            control[flags::UNMATCHED_WORD] = 0;
-                        }
+                        control[flags::UNMATCHED_WORD] = 0;
                     }
                     if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
                         && parameters.matching_round == 0

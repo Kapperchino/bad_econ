@@ -1,4 +1,5 @@
 use super::batch::{BatchAction, Batches};
+use super::feedback::StapleRequests;
 use super::submission::MarketBuyers;
 use super::{
     CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
@@ -28,9 +29,9 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
-        let observes = simulation.observes_staple_requests(market);
+        let observes = simulation.staple_requests(market);
         if let (
-            true,
+            StapleRequests::Observed,
             Provisioning::Standard | Provisioning::Minimum | Provisioning::Nonfuel { .. },
         ) = (observes, self.provisioning)
         {
@@ -43,7 +44,7 @@ impl ProvisionMarket {
             _ => self.clear_rounds(simulation, trace, evidence)?,
         };
         if let (
-            true,
+            StapleRequests::Observed,
             Provisioning::Standard | Provisioning::Choice | Provisioning::Nonfuel { .. },
         ) = (observes, self.provisioning)
         {

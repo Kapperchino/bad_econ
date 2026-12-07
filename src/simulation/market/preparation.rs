@@ -933,9 +933,9 @@ enum TileSort {
 
 impl TileSort {
     fn new(limit: usize) -> Self {
-        match limit > CHECKOUT_TILE {
-            true => Self::Merged,
-            false => Self::Single,
+        match limit {
+            ..=CHECKOUT_TILE => Self::Single,
+            _ => Self::Merged,
         }
     }
 }

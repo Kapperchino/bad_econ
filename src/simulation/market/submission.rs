@@ -1,3 +1,4 @@
+use super::feedback::{MarketFeedback, StapleRequests};
 use super::settlement::SettlementOrders;
 use super::{
     BidRequest, CheckoutQueue, FreightActivity, FreightExecution, InputOrders, LargeTier,
@@ -24,6 +25,8 @@ use crate::{
 use anyhow::Result;
 
 const DIRECT_INPUT_TILE: usize = 256;
+const QUEUED_INPUT_FLOOR: usize = INPUT_TILE + 1;
+const QUEUED_INPUT_CEILING: usize = 32_768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubmissionScope {
@@ -180,12 +183,14 @@ impl MarketRound {
                 CheckoutQueue::Tile => self.checkout_tile(simulation),
             };
             let source = match (
-                self.records_market_feedback(simulation),
-                simulation.observes_staple_requests(self.market),
+                self.market_feedback(simulation),
+                simulation.staple_requests(self.market),
             ) {
-                (true, _) => Some(FeedbackSource::UnfilledCheckout),
-                (false, true) => Some(FeedbackSource::ObserveStaples),
-                (false, false) => None,
+                (MarketFeedback::Recorded, _) => Some(FeedbackSource::UnfilledCheckout),
+                (MarketFeedback::Skipped, StapleRequests::Observed) => {
+                    Some(FeedbackSource::ObserveStaples)
+                }
+                (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
             };
             if let Some(source) = source {
                 round.record_feedback_from(simulation, source);
@@ -317,7 +322,7 @@ impl Simulation {
 pub(super) fn bounded_collection(capacity: usize) -> OrderCollection {
     match capacity {
         1..=INPUT_TILE => OrderCollection::InputTile,
-        2049..=32768 => OrderCollection::InputQueue,
+        QUEUED_INPUT_FLOOR..=QUEUED_INPUT_CEILING => OrderCollection::InputQueue,
         _ => OrderCollection::Bitmap,
     }
 }
