@@ -23,6 +23,7 @@ use crate::{
             flags,
             market::{
                 demand::ConsumerReserves,
+                lanes::{LaneMode, LaneSlot},
                 orders::SearchBuffers,
                 producer_bids::ProducerBids,
                 search::{OrderCollection, exchange},
@@ -31,10 +32,7 @@ use crate::{
             policy::MATCHING_ROUNDS,
             transport::railway::RouteAvailability,
         },
-        gpu::{
-            lanes::{LaneMode, LaneSlot},
-            tensor,
-        },
+        gpu::tensor,
         market::FreightExecution,
         storage::flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults},
         system::{AsBufferArg, Kernel, System},

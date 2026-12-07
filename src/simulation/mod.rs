@@ -1,5 +1,4 @@
 pub mod analytics;
-mod bargaining;
 mod demography;
 mod economy;
 mod enterprise;

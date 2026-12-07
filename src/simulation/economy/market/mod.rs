@@ -6,6 +6,7 @@ pub(in crate::simulation::economy) mod distribution;
 pub(in crate::simulation::economy) mod eligibility;
 pub(in crate::simulation) mod feedback;
 pub(in crate::simulation) mod indexing;
+pub(in crate::simulation) mod lanes;
 pub(in crate::simulation) mod orders;
 pub(in crate::simulation) mod pricing;
 pub(in crate::simulation) mod producer_bids;

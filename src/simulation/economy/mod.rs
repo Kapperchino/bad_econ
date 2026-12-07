@@ -1,4 +1,5 @@
 pub(super) mod accounting;
+pub(super) mod bargaining;
 pub(super) mod buffers;
 pub(super) mod configuration;
 pub(super) mod flags;

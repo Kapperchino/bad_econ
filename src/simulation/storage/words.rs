@@ -1,4 +1,3 @@
-use crate::simulation::economy::policy::{PRICE_INDEX_BITS, PRICE_INDEX_LIMIT};
 use crate::simulation::storage::{
     flags::{FaultFlags, KernelFaults},
     layout::*,
@@ -6,6 +5,8 @@ use crate::simulation::storage::{
 };
 use cubecl::prelude::*;
 
+pub const PRICE_INDEX_BITS: u32 = 5;
+pub const PRICE_INDEX_LIMIT: u32 = 1 << PRICE_INDEX_BITS;
 pub type Ticks = Vector<u32, Const<TICK_WORDS>>;
 #[derive(CubeType, Clone, Copy)]
 pub struct CheckedTicks {

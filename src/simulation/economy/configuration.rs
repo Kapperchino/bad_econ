@@ -23,9 +23,8 @@ use crate::domain::{
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
-    bargaining::BargainingConfig,
-    economy::spatial::SpatialSegments,
-    gpu::{lanes::LaneMode, tensor},
+    economy::{bargaining::BargainingConfig, market::lanes::LaneMode, spatial::SpatialSegments},
+    gpu::tensor,
     runtime::checkpoint::CopyDirection,
     storage::{layout::WORD_BITS, tiles::Words},
     system::{AsBufferArg, Tiling},

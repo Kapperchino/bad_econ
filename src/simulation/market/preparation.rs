@@ -1,7 +1,7 @@
 use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
+use crate::simulation::economy::market::lanes::LaneMode;
 use crate::simulation::economy::scratch;
-use crate::simulation::gpu::lanes::LaneMode;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
