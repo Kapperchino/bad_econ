@@ -11,7 +11,7 @@ use super::{
 };
 use crate::domain::{
     ActorKind, ActorRows, BASE_FIELDS, Economy, Good, MillModel, Scenario, State, StoreNetwork,
-    calendar::{self, Weather},
+    calendar::{self, DAYS_PER_YEAR, Weather},
     commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS},
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
@@ -176,6 +176,13 @@ impl HomeProduction {
         }
     }
 }
+#[cube]
+impl HomeProduction {
+    pub fn seasonal(&self) -> bool {
+        self.harvest_days < DAYS_PER_YEAR
+    }
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum FoodRationing {
     Subsistence,

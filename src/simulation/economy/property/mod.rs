@@ -181,7 +181,7 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
     let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
     let labor_efficient =
         if comptime!(config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
-            && config.home.harvest_days < 365
+            && config.home.seasonal()
         {
             output * 365 * config.home.cultivation_minutes
                 > labor * farming::CropCalendar::new(config).paid_days(good_word(Good::Grain))
@@ -579,17 +579,17 @@ impl PropertySite {
                     0u32,
                 );
             }
-            let whole = divide(output, 1000);
-            let fraction = minus(output, times(whole, 1000).record(control));
+            let whole = divide(output, POLICY_SCALE);
+            let fraction = minus(output, times(whole, POLICY_SCALE).record(control));
             let carried = ledger.number(Field::ScaleRemainder, actor);
             let fractional = fraction.extract(LOW_WORD) * bonus + carried;
             let extra = plus(
                 times(whole, bonus).record(control),
-                ticks(fractional / 1000, 0),
+                ticks(fractional / POLICY_SCALE, 0),
             )
             .record(control);
             let scaled = plus(output, extra).record(control);
-            ledger.set_number(Field::ScaleRemainder, actor, fractional % 1000);
+            ledger.set_number(Field::ScaleRemainder, actor, fractional % POLICY_SCALE);
             scaled
         } else {
             output

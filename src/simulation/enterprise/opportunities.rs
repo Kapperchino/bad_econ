@@ -6,6 +6,7 @@ use crate::domain::{
     industry::Recipe,
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
+use crate::simulation::economy::policy::REVIEW_DAYS;
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
 use crate::simulation::storage::codes::{field_word, good_word};
 use crate::simulation::storage::spatial::SpatialView;
@@ -218,7 +219,7 @@ pub(super) fn purchase(
     let model = economy.ledger.number(Field::EnterpriseModel, buyer);
     let mut related = 0u32;
     let mut fallback = 0u32;
-    let start = buyer + draw + (day / 30) * 17;
+    let start = buyer + draw + (day / REVIEW_DAYS) * 17;
     let firms = SpatialView::new(spatial, config);
     for sample in 0..min(32u32, firms.firm_count()) {
         let site = firm_at(&firms, start + sample);
@@ -363,7 +364,7 @@ pub(in crate::simulation) fn discover(
                 if first < NO_QUOTE && second < NO_QUOTE {
                     let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
-                    let seasonal = config.home.harvest_days < 365
+                    let seasonal = config.home.seasonal()
                         && (kind == good_word(Good::Grain)
                             || kind == good_word(Good::Flax)
                             || kind == good_word(Good::Cotton)

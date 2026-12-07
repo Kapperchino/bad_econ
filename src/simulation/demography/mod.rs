@@ -11,14 +11,15 @@ use super::registry::records::PendingRecord;
 use super::{
     Device,
     storage::{
-        layout::{ActorLayout, TICK_WORDS, WORD_BYTES},
+        layout::{TICK_WORDS, WORD_BYTES},
         rows::word_layout,
         segments::Segment,
     },
     system::{AsBufferArg, Binder, System, Tiling},
 };
 use crate::domain::{
-    ActorKind, ActorRows, Field, Phase, Scenario, State, codes::WordCode, demography::*,
+    ActorKind, ActorRows, Field, Phase, Scenario, ScenarioConfig, State, codes::WordCode,
+    demography::*,
 };
 use crate::ledger::TickLayout;
 use anyhow::{Context, Result};
@@ -330,6 +331,13 @@ enum PopulationModel {
 }
 
 impl PopulationModel {
+    fn of(config: &ScenarioConfig) -> Self {
+        match config.people {
+            Some(_) => Self::Cohorts,
+            None => Self::Individuals,
+        }
+    }
+
     fn mortality_draws(self, people: usize, households: usize) -> [usize; 2] {
         match self {
             Self::Individuals => [people, PERSON_DRAWS],
@@ -511,6 +519,7 @@ pub struct DemographyRuntime {
     policy: Policy,
     births: CubeTensor,
     count: usize,
+    model: PopulationModel,
     range_counts: Vec<u32>,
     initial_population: u64,
     seed: u64,
@@ -536,6 +545,7 @@ impl DemographyRuntime {
             policy,
             births: device.tensor(&vec![0; state.actors.len()]),
             count: people.records.len(),
+            model: PopulationModel::of(scenario.config()),
             range_counts: ranges.iter().map(|range| range.count).collect(),
             initial_population: state.initial_population,
             seed: scenario.config().seed,
@@ -548,13 +558,6 @@ impl DemographyRuntime {
             &[HOUSEHOLD, RANGE_WORD],
             &[self.range_counts.len(), HouseholdRange::WORDS],
         )
-    }
-
-    fn model(&self) -> PopulationModel {
-        match self.count {
-            0 => PopulationModel::Cohorts,
-            _ => PopulationModel::Individuals,
-        }
     }
 
     fn successor(
@@ -574,6 +577,7 @@ impl DemographyRuntime {
             policy: self.policy.clone(),
             births,
             count,
+            model: self.model,
             range_counts,
             initial_population: self.initial_population,
             seed: self.seed,
@@ -592,7 +596,7 @@ impl DemographyRuntime {
         stage: Stage,
     ) -> Result<()> {
         let count = self.range_counts.len();
-        let model = self.model();
+        let model = self.model;
         let samples = match stage {
             Stage::Mortality => super::gpu::random::samples(
                 device,
@@ -607,19 +611,16 @@ impl DemographyRuntime {
         let day = u32::try_from(day)?;
         let people = self.people.meta.num_elements();
         let draws = samples.meta.num_elements();
-        let actor_words = actors.meta.num_elements();
         HouseholdDemography::launch_tiled(
             device,
             Tiling::over(HOUSEHOLD, count, device.workgroup)
                 .axis(RANGE_WORD, HouseholdRange::WORDS)
                 .axis(PEOPLE, people)
                 .axis(DRAW, draws)
-                .axis(TABLE, self.policy.table_extent())
-                .axis(WORD, actor_words),
+                .axis(TABLE, self.policy.table_extent()),
             |binder| DemographyInputLaunch {
                 state: state.buffer_arg(),
-                actors: binder.bind(actors, &[WORD], &[actor_words]),
-                actor_stride: (actor_words / ActorLayout::WORDS) as u32,
+                actors: actors.buffer_arg(),
                 config: config.launch(),
                 people: binder.bind(&self.people, &[PEOPLE], &[people]),
                 ranges: self.bind_ranges(binder),
@@ -693,7 +694,7 @@ impl DemographyRuntime {
         state: &CubeTensor,
         config: &super::economy::configuration::Configuration,
     ) -> Result<CubeTensor> {
-        match self.model() {
+        match self.model {
             PopulationModel::Cohorts => cohorts::totals(device, state, config),
             PopulationModel::Individuals => self.individual_totals(device, state, config),
         }
@@ -766,7 +767,7 @@ impl DemographyRuntime {
     }
 
     pub(super) fn observation_from_words(&self, totals: &[u32]) -> Result<PopulationObservation> {
-        match self.model() {
+        match self.model {
             PopulationModel::Cohorts => cohorts::observation(totals, self.initial_population),
             PopulationModel::Individuals => self.individual_observation(totals),
         }

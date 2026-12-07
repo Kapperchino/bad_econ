@@ -177,7 +177,7 @@ impl FirmPolicy {
         let firm = self.firm;
         let status = ledger.code::<EnterpriseState>(firm);
         let condition = ledger.number(Field::EquipmentCondition, firm);
-        let worn = max(condition, min(packets, 1000)) - min(packets, 1000);
+        let worn = max(condition, min(packets, POLICY_SCALE)) - min(packets, POLICY_SCALE);
         let tools = ledger.value(Field::Tools, firm);
         let maintenance =
             worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
@@ -195,7 +195,7 @@ impl FirmPolicy {
         ledger.set_number(
             Field::EquipmentCondition,
             firm,
-            select(maintenance, 1000, worn),
+            select(maintenance, POLICY_SCALE, worn),
         );
         let safety = ledger.number(Field::SafetyProvision, firm);
         let spare = ledger.value(Field::Tools, firm);

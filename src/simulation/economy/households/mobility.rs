@@ -224,7 +224,7 @@ fn work_target(
     .value;
     let nearby = employer > 0
         && economy.actors.distance(household, assigned_row(employer)) <= config.commute_speed;
-    let scheduled = (day + household) % 30 == 0;
+    let scheduled = (day + household) % REVIEW_DAYS == 0;
     let plots = economy.ledger.number(Field::LandPlots, household);
     let cultivation = CheckedTicks::ceiling_ratio(
         times32(plots, config.home.annual_yield_per_plot),

@@ -1,9 +1,5 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::storage::{
-    layout::{LOW_WORD, TICK_WORDS},
-    state::*,
-    tiles::Words,
-};
+use crate::simulation::storage::{state::*, tiles::Words};
 use crate::simulation::system::Partitioning;
 pub(super) mod acquisitions;
 mod assets;
@@ -34,12 +30,12 @@ use super::{
 };
 use crate::domain::{
     ActorKind, Field, Good,
-    codes::StateCode,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
 use crate::simulation::economy::configuration::{
     EconomyConfig, EconomySettings, Feature, MarketTables,
 };
+use crate::simulation::economy::policy::{POLICY_SCALE, REVIEW_DAYS};
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{Code, KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
@@ -50,36 +46,6 @@ const ENTRY_CAPITAL: u32 = 10_000;
 const ITEM: Dimension = Dimension(2);
 const RECORD_WORD: Dimension = Dimension(3);
 
-#[derive(CubeType)]
-struct StateWords<'a> {
-    words: Words,
-    config: &'a EconomyConfig,
-}
-
-#[cube]
-impl<'a> StateWords<'a> {
-    fn new(words: Words, config: &'a EconomyConfig) -> Self {
-        StateWords::<'a> { words, config }
-    }
-
-    fn word(&self, #[comptime] field: Field, actor: u32) -> u32 {
-        self.config.coordinate(comptime!(field as u32), actor) * comptime!(TICK_WORDS as u32)
-    }
-
-    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
-        self.words.amount(self.word(field, actor))
-    }
-
-    fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
-        Code::<E>::load(self.value(comptime!(E::FIELD), actor).extract(LOW_WORD))
-    }
-
-    fn set(&mut self, #[comptime] field: Field, actor: u32, value: Ticks) {
-        let word = self.word(field, actor);
-        self.words.set_amount(word, value);
-    }
-}
-const FOUNDING_REVIEW_DAYS: u32 = 30;
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
 fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
@@ -122,12 +88,13 @@ impl FoundingInterest {
                 + economy.ledger.number(Field::OlderAdults, household),
             0u32,
         );
-        let cycle = (day + household) / comptime!(FOUNDING_REVIEW_DAYS);
+        let cycle = (day + household) / comptime!(REVIEW_DAYS);
         let salt =
             mix(household ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
         let mut drawn = 0u32;
         for adult in 0..adults {
-            let draw = (u64::cast_from(mix(adult ^ salt)) * 1000u64) >> 32u64;
+            let draw =
+                (u64::cast_from(mix(adult ^ salt)) * comptime!(POLICY_SCALE as u64)) >> 32u64;
             drawn += u32::cast_from(draw < u64::cast_from(per_mille));
         }
         let individual = u32::cast_from(
@@ -135,10 +102,7 @@ impl FoundingInterest {
                 == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested),
         );
         FoundingInterest {
-            founders: min(
-                select(pooled, drawn, individual),
-                comptime!(FOUNDING_REVIEW_DAYS),
-            ),
+            founders: min(select(pooled, drawn, individual), comptime!(REVIEW_DAYS)),
         }
     }
 
@@ -147,8 +111,7 @@ impl FoundingInterest {
     }
 
     fn reviews(&self, household: u32, day: u32) -> bool {
-        (day + household) % comptime!(FOUNDING_REVIEW_DAYS) * self.founders
-            % comptime!(FOUNDING_REVIEW_DAYS)
+        (day + household) % comptime!(REVIEW_DAYS) * self.founders % comptime!(REVIEW_DAYS)
             < self.founders
     }
 }
@@ -382,7 +345,7 @@ fn requests(
             && (estate == code_word::<EstateStatus>(EstateStatus::Open)
                 || ((estate == code_word::<EstateStatus>(EstateStatus::AwaitingSettlement)
                     || estate == code_word::<EstateStatus>(EstateStatus::Unclaimed))
-                    && (day + actor) % 30 == 0))
+                    && (day + actor) % REVIEW_DAYS == 0))
         {
             action = KernelRequest::bare(RequestKind::Estate).bits();
         }
@@ -398,7 +361,7 @@ fn requests(
             && living > 0
             && equal(invested, zero())
             && !lt(capital, ticks(20_000, 0))
-            && (day % 30 == 0 || pending_investment)
+            && (day % REVIEW_DAYS == 0 || pending_investment)
         {
             let samples = select(pending_investment, 1u32, 16u32);
             for sample in 0..samples {
@@ -439,7 +402,11 @@ fn requests(
                 }
             }
         }
-        if action == 0 && day % 30 == 0 && kind > 0 && status.is(EnterpriseState::Operating) {
+        if action == 0
+            && day % REVIEW_DAYS == 0
+            && kind > 0
+            && status.is(EnterpriseState::Operating)
+        {
             let reserve = economy.ledger.value(Field::OperatingReserve, actor);
             action = opportunities::purchase(
                 &*economy,

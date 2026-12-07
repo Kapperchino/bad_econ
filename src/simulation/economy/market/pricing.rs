@@ -246,7 +246,7 @@ impl FirmPricing {
         let config = ledger.config;
         let payroll = batch_pay(ledger, firm);
         let mut cost = select(
-            farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.harvest_days < 365,
+            farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.seasonal(),
             divide(
                 times(payroll, farming::CropCalendar::new(config).paid_days(good)).record(control),
                 365,

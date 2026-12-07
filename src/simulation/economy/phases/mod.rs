@@ -23,6 +23,10 @@ impl Code<ActorKind> {
             && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
             && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
     }
+
+    fn produces_staple(&self) -> bool {
+        self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
+    }
 }
 
 #[derive(CubeType)]
@@ -112,7 +116,7 @@ impl ActorDay {
         let kind = economy.actors.kind(id);
         employment::post_wage(&mut economy.ledger, control, id);
         let mut demand = economy.ledger.value(Field::Demand, id);
-        if kind.bits() <= good_word(Good::Bread) {
+        if kind.produces_staple() {
             demand = farming::production_target(control, demand);
         }
         let mut desired = proposed_starts(
@@ -257,7 +261,7 @@ impl ActorDay {
                 let income = blend(
                     prior_income,
                     times(paid.earnings, POLICY_SCALE).record(control),
-                    POLICY_SCALE / 30,
+                    POLICY_SCALE / REVIEW_DAYS,
                     control,
                 );
                 economy.ledger.set(Field::IncomeForecast, id, income);
@@ -465,7 +469,7 @@ impl ActorDay {
             let mut unfilled = orders.unfilled;
             if comptime!(
                 config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
-            ) && config.home.harvest_days < 365
+            ) && config.home.seasonal()
                 && kind.produces(Good::Grain)
                 && farming::FarmSite::new(id, kind.bits()).is_farm(&economy.ledger)
             {

@@ -1,11 +1,13 @@
-use super::{ITEM, StateWords};
+use super::ITEM;
 use crate::domain::{Field, State, enterprise::EnterpriseState};
 use crate::simulation::economy::configuration::{
     Configuration, EconomyConfig, EconomySettings, Feature,
 };
 use crate::simulation::{
     Device,
-    storage::{codes::code_word, rows::word_layout, segments::Segmented, tiles::Words, words::*},
+    storage::{
+        codes::code_word, rows::word_layout, segments::Segmented, state::*, tiles::Words, words::*,
+    },
     system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -99,7 +101,7 @@ impl Kernel for EnterpriseManagement {
 
     fn execute(input: AssignmentInput, space: &Partitioning) {
         let config = EconomyConfig::of(input.config);
-        let mut ledger = StateWords::new(Words::buffer(&input.state), &config);
+        let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
         let firms = OwnerTable {
             words: Words::buffer(&input.firms),
         };
@@ -144,7 +146,7 @@ impl EnterpriseManagement {
 }
 
 #[cube]
-fn assign(ledger: &mut StateWords<'_>, firms: &OwnerTable, groups: u32, day: u32, group: u32) {
+fn assign(ledger: &mut Ledger<'_>, firms: &OwnerTable, groups: u32, day: u32, group: u32) {
     let config = ledger.config;
     if group < groups && comptime!(config.home_mode == Feature::Enabled) {
         let owner = firms.field(group, OwnerGroup::OWNER);

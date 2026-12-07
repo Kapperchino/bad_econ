@@ -5,6 +5,7 @@ use crate::domain::{
     enterprise::EnterpriseState,
 };
 use crate::ledger::TickLayout;
+use crate::simulation::gpu::random::mix;
 use crate::simulation::{
     Device,
     economy::configuration::{Configuration, EconomySettings},
@@ -53,16 +54,8 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[cube]
-fn wide(value: Ticks) -> u64 {
-    u64::cast_from(value.extract(0usize)) | (u64::cast_from(value.extract(1usize)) << 32)
-}
-
-#[cube]
 fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
-    let mut draw = seed + stream * 0x9e3779b9u32;
-    draw = (draw ^ (draw >> 16)) * 0x85ebca6bu32;
-    draw = (draw ^ (draw >> 13)) * 0xc2b2ae35u32;
-    draw ^= draw >> 16;
+    let draw = mix(seed + stream * 0x9e3779b9u32);
     let scale = comptime!(PROBABILITY_SCALE);
     let threshold = u64::cast_from(draw) * (scale >> 16) >> 16;
     let expected = u64::cast_from(count) * min(probability, scale);
@@ -83,7 +76,7 @@ fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) ->
 #[cube]
 pub(super) fn advance(
     ledger: &mut Ledger<'_>,
-    actors: &ActorKinds,
+    actors: &ActorTable,
     policy: &PolicyTables,
     samples: &Samples,
     row: u32,
@@ -121,7 +114,7 @@ pub(super) fn advance(
             let firm = employer - 1;
             let good = actors.kind(firm).bits();
             let shift = ledger.number(Field::Hours, row) / paid;
-            occupational = wide(
+            occupational = native(
                 OccupationalExposure {
                     minutes: shift,
                     condition: ledger.number(Field::EquipmentCondition, firm),
@@ -138,8 +131,8 @@ pub(super) fn advance(
         }
         let home = ledger.number(Field::HomeMinutes, row) / max(adults, 1);
         let cartage = ledger.number(Field::CartageMinutes, row) / max(adults, 1);
-        occupational += wide(policy.cartage_risk(cartage, fatigue));
-        occupational += wide(policy.household_risk(home, fatigue));
+        occupational += native(policy.cartage_risk(cartage, fatigue));
+        occupational += native(policy.household_risk(home, fatigue));
         let supported = family_support(&*ledger, row, food + config.household_need)
             .is(FamilySupport::Secure)
             && (comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0);
@@ -161,18 +154,18 @@ pub(super) fn advance(
             let mut allocated = 0u32;
             for cause in 0..4u32 {
                 let probability = match cause {
-                    0 => wide(rate(policy.background(band))),
+                    0 => native(rate(policy.background(band))),
                     1 => select(
                         band == young_adults || band == older_adults,
                         occupational,
                         0u64,
                     ),
-                    2 => wide(famine_risk(
+                    2 => native(famine_risk(
                         hunger,
                         policy.parameters.famine,
                         policy.vulnerability(band),
                     )),
-                    _ => wide(cold_risk(
+                    _ => native(cold_risk(
                         cold,
                         policy.parameters.cold,
                         policy.cold_vulnerability(band),
@@ -220,7 +213,8 @@ pub(super) fn advance(
                 );
                 let waiting = retained - recovered;
                 let fertile_days = middle - max(minimum, ADULTHOOD);
-                let fertility = wide(rate(policy.parameters.births)) * u64::cast_from(fertile_days)
+                let fertility = native(rate(policy.parameters.births))
+                    * u64::cast_from(fertile_days)
                     / u64::cast_from(middle - minimum);
                 births = select(
                     supported,
@@ -318,7 +312,7 @@ fn cohort_totals(ledger: &StateTiles, row: u32, actors: u32) -> Array<u64> {
         totals[DEPENDENTS] = u64::cast_from(living - adults);
         for metric in 0..5u32 {
             totals[BIRTHS + metric as usize] =
-                wide(ledger.value_at(field_word(Field::CohortBirths) + metric, row));
+                native(ledger.value_at(field_word(Field::CohortBirths) + metric, row));
         }
         totals[WORK_MINUTES] = u64::cast_from(ledger.number(Field::Hours, row))
             + u64::cast_from(select(

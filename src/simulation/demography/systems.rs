@@ -16,7 +16,7 @@ use crate::simulation::{
     storage::{
         codes::{assigned_row, code_word},
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
-        state::{ReadLedger, ReadLedgerExpand},
+        state::{ActorTable, ReadLedger, ReadLedgerExpand},
         tiles::{CellMut, Row, RowMut, Words},
         words::*,
     },
@@ -28,8 +28,7 @@ use cubecl::tile::TileTensor;
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct DemographyInput {
     pub state: Box<[u32]>,
-    pub actors: TileTensor<'static>,
-    pub actor_stride: u32,
+    pub actors: Box<[u32]>,
     pub config: EconomySettings,
     pub people: TileTensor<'static>,
     pub ranges: TileTensor<'static>,
@@ -55,7 +54,7 @@ impl Kernel for HouseholdDemography {
         let ranges = input.ranges.tile(space);
         let tiles = HouseholdTiles {
             state: Words::buffer(&input.state),
-            actors: ActorKinds::of(&input.actors.tile(space), input.actor_stride),
+            actors: ActorTable::buffer(&input.actors),
             people: People::of(&input.people.tile_mut(space)),
             policy: PolicyTables::of(&input.policy, space),
             births: Births::of(&input.births.tile_mut(space)),

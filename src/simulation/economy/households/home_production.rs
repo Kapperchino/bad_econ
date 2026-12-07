@@ -6,7 +6,6 @@ use crate::domain::{
 use crate::simulation::economy::*;
 
 const SEED_RETURN: u32 = WheatHusbandry::GROSS_PARTS;
-const SALES_WINDOW: u32 = 30;
 
 #[cube]
 fn seed_required(control: &mut [u32], work: Ticks, minutes: u32) -> Ticks {
@@ -182,19 +181,14 @@ impl<'a> HouseholdFarm<'a> {
         let sales = self.ledger.value(Field::GrainSales, actor);
         let previous = self.ledger.value(Field::ExpectedGrainSales, actor);
         let forecast = plus(
-            ratio(
-                previous,
-                comptime!(SALES_WINDOW - 1),
-                comptime!(SALES_WINDOW),
-            )
-            .record(control),
-            ratio(sales, 365, comptime!(SALES_WINDOW)).record(control),
+            ratio(previous, comptime!(REVIEW_DAYS - 1), comptime!(REVIEW_DAYS)).record(control),
+            ratio(sales, 365, comptime!(REVIEW_DAYS)).record(control),
         )
         .record(control);
         self.ledger.set(Field::ExpectedGrainSales, actor, forecast);
         let quote = self.ledger.number(Field::GrainQuote, actor);
-        let scheduled = self.day % comptime!(SALES_WINDOW)
-            == comptime!(SALES_WINDOW - 1) - actor % comptime!(SALES_WINDOW);
+        let scheduled = self.day % comptime!(REVIEW_DAYS)
+            == comptime!(REVIEW_DAYS - 1) - actor % comptime!(REVIEW_DAYS);
         let review = GrainReview::observe(&self.ledger, control, actor);
         self.ledger.set(
             Field::GrainReviewEarnings,

@@ -7,9 +7,9 @@ use crate::simulation::parallel::{Reduction, ScanMode, reduce};
 use crate::simulation::{
     Device,
     storage::{
-        codes::{Code, KernelActorKind},
-        layout::{ActorLayout, LOW_WORD, TICK_WORDS},
-        state::{ReadLedger, ReadLedgerExpand, good_column},
+        codes::Code,
+        layout::{LOW_WORD, TICK_WORDS},
+        state::{ReadLedger, ReadLedgerExpand, good_column, read_ledger},
         tiles::{Words, coordinates},
         words::*,
     },
@@ -218,30 +218,6 @@ impl PolicyTables {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub(super) struct ActorKinds {
-    tile: Tile,
-    stride: u32,
-}
-
-#[cube]
-impl ActorKinds {
-    pub fn of(tile: &Tile, stride: u32) -> ActorKinds {
-        ActorKinds {
-            tile: tile.clone(),
-            stride,
-        }
-    }
-
-    pub fn kind(&self, actor: u32) -> KernelActorKind {
-        KernelActorKind::load(
-            Words::of(&self.tile, WORD)
-                .get(comptime!(ActorLayout::KIND as u32) * self.stride + actor),
-        )
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
 pub(super) struct StateTiles {
     tile: Tile,
     stride: u32,
@@ -266,32 +242,13 @@ impl StateTiles {
     }
 }
 
-#[cube]
-impl ReadLedger for StateTiles {
+read_ledger!(
+    StateTiles,
+    [],
     fn value_at(&self, field: u32, actor: u32) -> Ticks {
         Words::of(&self.tile, WORD).amount(self.word(field, actor))
     }
-
-    fn number_at(&self, field: u32, actor: u32) -> u32 {
-        self.value_at(field, actor).extract(LOW_WORD)
-    }
-
-    fn value(&self, #[comptime] field: Field, actor: u32) -> Ticks {
-        self.value_at(comptime!(field as u32), actor)
-    }
-
-    fn number(&self, #[comptime] field: Field, actor: u32) -> u32 {
-        self.number_at(comptime!(field as u32), actor)
-    }
-
-    fn good_value(&self, #[comptime] account: GoodAccount, good: u32, actor: u32) -> Ticks {
-        self.value_at(good_column(account, good), actor)
-    }
-
-    fn code<E: StateCode>(&self, actor: u32) -> Code<E> {
-        Code::<E>::load(self.number(comptime!(E::FIELD), actor))
-    }
-}
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum PartialLanes {

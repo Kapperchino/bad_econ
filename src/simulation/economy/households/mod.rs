@@ -6,10 +6,10 @@ pub(in crate::simulation) mod mobility;
 
 use crate::domain::ScenarioConfig;
 use crate::simulation::economy::configuration::scalar_launch;
+use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::storage::words::*;
 use cubecl::prelude::*;
 
-pub(in crate::simulation) const HOUSEHOLD_SCALE: u32 = 1000;
 pub(in crate::simulation) const DAY_MINUTES: u32 = 1440;
 pub(in crate::simulation) const NORMAL_WORK_MINUTES: u32 = 480;
 
@@ -64,7 +64,7 @@ impl FatigueConfig {
             FatigueRule::Daily => select(
                 work == 0,
                 max(previous, self.recovery) - self.recovery,
-                min(previous + self.work, HOUSEHOLD_SCALE),
+                min(previous + self.work, POLICY_SCALE),
             ),
             FatigueRule::Exertion => self.exerted(previous, exertion),
             FatigueRule::Policy => {
@@ -72,7 +72,7 @@ impl FatigueConfig {
                 let rested = self.response * self.rest_minutes;
                 min(
                     (max(tired, rested) - rested) / NORMAL_WORK_MINUTES,
-                    HOUSEHOLD_SCALE,
+                    POLICY_SCALE,
                 )
             }
         }
@@ -80,7 +80,7 @@ impl FatigueConfig {
 
     pub fn exerted(&self, previous: u32, minutes: u32) -> u32 {
         let tired = previous + minutes * self.work / NORMAL_WORK_MINUTES;
-        min(max(tired, self.recovery) - self.recovery, HOUSEHOLD_SCALE)
+        min(max(tired, self.recovery) - self.recovery, POLICY_SCALE)
     }
 }
 
@@ -93,8 +93,8 @@ pub(in crate::simulation) fn blend(
 ) -> Ticks {
     let baseline = minimum(previous, observed);
     let difference = minus(maximum(previous, observed), baseline);
-    let selected_weight = select(lt(observed, previous), HOUSEHOLD_SCALE - weight, weight);
-    let delta = ratio(difference, selected_weight, HOUSEHOLD_SCALE);
+    let selected_weight = select(lt(observed, previous), POLICY_SCALE - weight, weight);
+    let delta = ratio(difference, selected_weight, POLICY_SCALE);
     let increased = plus(baseline, delta.value);
     delta.faults.union(increased.faults).record(control);
     increased.value

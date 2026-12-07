@@ -88,7 +88,7 @@ impl HomeKitchen {
     }
 
     pub fn budget_days(ledger: &Ledger<'_>, household: u32, day: u32) -> u32 {
-        let seasonal = Self::available(ledger, household) && ledger.config.home.harvest_days < 365;
+        let seasonal = Self::available(ledger, household) && ledger.config.home.seasonal();
         select(
             seasonal,
             max(
