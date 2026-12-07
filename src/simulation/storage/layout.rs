@@ -22,8 +22,6 @@ pub const HIGH_WORD: usize = TickLayout::HIGH;
 pub const MIN_BUFFER_WORDS: usize = 4;
 pub const EVENT_WORDS: usize = MAX_LEGS * LEG_WORDS;
 pub const NO_ACTOR: u32 = u32::MAX;
-pub const NO_PREDECESSOR: u32 = u32::MAX;
-pub const NO_SUCCESSOR: u32 = u32::MAX;
 pub const DISCOVERY_BLOCK: u32 = 128;
 
 pub const QUERY_GRID: u32 = 128;
@@ -364,26 +362,6 @@ pub struct ScratchLayout {
     statuses: [u32; 2],
 }
 impl ScratchLayout {
-    pub const PREDECESSORS: usize = offset_of!(Self, predecessors) / size_of::<[u32; MAX_LEGS]>();
-    pub const STATUSES: usize = offset_of!(Self, statuses) / size_of::<[u32; MAX_LEGS]>();
-    pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct LinkLayout {
-    first_predecessor: u32,
-    successor: u32,
-    completed_tally: u32,
-    progress_tally: u32,
-    successors: [u32; MAX_LEGS],
-}
-impl LinkLayout {
-    pub const FIRST_PREDECESSOR: usize = offset_of!(Self, first_predecessor) / WORD_BYTES;
-    pub const SUCCESSOR: usize = offset_of!(Self, successor) / WORD_BYTES;
-    pub const COMPLETED_TALLY: usize = offset_of!(Self, completed_tally) / WORD_BYTES;
-    pub const PROGRESS_TALLY: usize = offset_of!(Self, progress_tally) / WORD_BYTES;
-    pub const SUCCESSORS: usize = offset_of!(Self, successors) / WORD_BYTES;
     pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
 }
 

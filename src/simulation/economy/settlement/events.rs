@@ -281,3 +281,95 @@ pub(in crate::simulation::economy) fn construct(
         }
     }
 }
+
+#[cube]
+fn leg_word(slot: u32) -> u32 {
+    slot * LEG_WORDS as u32
+}
+
+#[cube]
+pub(in crate::simulation) fn apply(
+    balances: &mut Words,
+    event: &LocalWords,
+    control: &mut [u32],
+) -> KernelEventStatus {
+    settle(balances, event, control, 0, 1, comptime!(Posting::All))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::simulation) enum Posting {
+    All,
+    CheckActor,
+    ApplyActor,
+}
+
+#[cube]
+pub(in crate::simulation) fn settle(
+    balances: &mut Words,
+    event: &LocalWords,
+    control: &mut [u32],
+    actor: u32,
+    actors: u32,
+    #[comptime] posting: Posting,
+) -> KernelEventStatus {
+    let mut valid = true;
+    let mut faults = KernelFaults::none();
+    let mut after = Array::<u32>::new(MAX_LEGS * TICK_WORDS);
+    for slot in 0..MAX_LEGS as u32 {
+        let base = leg_word(slot);
+        let cell = event.word(base + comptime!(LegLayout::COORDINATE as u32));
+        let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+        if cell != EMPTY && relevant {
+            if cell < balances.len() as u32 / TICK_WORDS as u32 {
+                let balance = load(balances, cell);
+                let debit = ticks(
+                    event.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::DEBIT_HIGH as u32)),
+                );
+                let credit = ticks(
+                    event.word(base + comptime!(LegLayout::CREDIT_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::CREDIT_HIGH as u32)),
+                );
+                let guard = ticks(
+                    event.word(base + comptime!(LegLayout::GUARD_LOW as u32)),
+                    event.word(base + comptime!(LegLayout::GUARD_HIGH as u32)),
+                );
+                let funded = !lt(balance, debit);
+                valid = valid && funded;
+                let authorization = KernelAuthorization::load(
+                    event.word(base + comptime!(LegLayout::AUTHORIZATION as u32)),
+                );
+                valid = valid && authorization.permits(balance, guard);
+                if funded {
+                    let proposed = plus(minus(balance, debit), credit);
+                    after[(slot * TICK_WORDS as u32) as usize] = proposed.value.extract(LOW_WORD);
+                    after[(slot * TICK_WORDS as u32 + 1) as usize] =
+                        proposed.value.extract(HIGH_WORD);
+                    faults.insert(proposed.faults);
+                }
+            } else {
+                faults.insert(KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)));
+            }
+        }
+    }
+    let status = KernelEventStatus::decide(valid, faults, control);
+    if comptime!(posting != Posting::CheckActor)
+        && status.contains(comptime!(EventStatus::Accepted))
+    {
+        for slot in 0..MAX_LEGS as u32 {
+            let cell = event.word(leg_word(slot) + comptime!(LegLayout::COORDINATE as u32));
+            let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
+            if cell != EMPTY && relevant {
+                store(
+                    balances,
+                    cell,
+                    ticks(
+                        after[(slot * TICK_WORDS as u32) as usize],
+                        after[(slot * TICK_WORDS as u32 + 1) as usize],
+                    ),
+                );
+            }
+        }
+    }
+    status
+}

@@ -545,7 +545,7 @@ impl SearchTiles {
                             &self.parameters,
                             actor,
                             peer,
-                            comptime!(scheduler::Posting::CheckActor),
+                            comptime!(Posting::CheckActor),
                         );
                         if comptime!(self.parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
                             let position = SettlementRotation::new(

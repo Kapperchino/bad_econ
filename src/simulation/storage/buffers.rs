@@ -5,9 +5,8 @@ use crate::simulation::{
         self, EconomyStage,
         configuration::{Configuration, Feature},
         market::{feedback, orders, staple_feedback},
-        parameters::{EconomyParameters, SchedulerParameters},
+        parameters::EconomyParameters,
     },
-    scheduler::{self, SchedulerStage},
     system::{AsBufferArg, ITEMS, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -126,15 +125,6 @@ pub(in crate::simulation) struct EconomyBuffers<'a> {
     pub control: &'a CubeTensor,
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::simulation) struct SchedulerBuffers<'a> {
-    pub state: &'a CubeTensor,
-    pub events: &'a CubeTensor,
-    pub scratch: &'a CubeTensor,
-    pub control: &'a CubeTensor,
-    pub links: &'a CubeTensor,
-}
-
 impl EconomyBuffers<'_> {
     pub(in crate::simulation) fn launch_input(
         &self,
@@ -205,29 +195,5 @@ impl EconomyBuffers<'_> {
                 |_| self.launch_input(stage, parameters),
             ),
         }
-    }
-}
-
-impl SchedulerBuffers<'_> {
-    pub(in crate::simulation) fn schedule(
-        &self,
-        device: &Device,
-        stage: SchedulerStage,
-        count: usize,
-        parameters: SchedulerParameters,
-    ) {
-        scheduler::EventScheduling::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, count, device.workgroup),
-            |_| scheduler::ScheduleInputLaunch {
-                balances: self.state.buffer_arg(),
-                events: self.events.buffer_arg(),
-                scratch: self.scratch.buffer_arg(),
-                control: self.control.buffer_arg(),
-                links: self.links.buffer_arg(),
-                params: parameters.launch(),
-                stage,
-            },
-        );
     }
 }

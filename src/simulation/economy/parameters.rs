@@ -128,13 +128,3 @@ pub enum EmptyOrderMode {
     Settle,
     FeedbackOnly,
 }
-
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
-    pub struct SchedulerParameters => SchedulerParametersLaunch {
-        pub count: u32,
-        pub width: u32,
-        pub source: u32,
-        pub status_offset: u32,
-    }
-}

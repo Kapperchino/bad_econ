@@ -18,14 +18,11 @@ pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
 pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const DEPENDENCY_FLAGS_WORD: usize = offset_of!(ControlLayout, dependencies) / size_of::<u32>();
-pub const DEPENDENCY_KINDS: usize = 2;
-pub type DependencyWords = [u32; DEPENDENCY_KINDS];
 pub const CONSTRUCTED_EVENTS_WORD: usize = PHASE_DATA_WORD;
 
 word_layout!(
     pub(in crate::simulation) struct MarketControlLayout {
-        scheduler: ControlLayout => SCHEDULER,
+        counters: ControlLayout => COUNTERS,
         latch: u32 => LATCH,
         range_slots: u32 => RANGE_SLOTS,
         searches: u32 => SEARCHES,
@@ -57,7 +54,7 @@ pub(in crate::simulation) const UNMATCHED_WORD: usize = MarketControlLayout::UNM
 pub(in crate::simulation) const BREAD_INDEX_WORD: usize = UNMATCHED_WORD;
 pub(in crate::simulation) const BREAD_FILLED_WORD: usize = MarketControlLayout::BREAD_FILLED;
 const _: () = assert!(
-    MarketControlLayout::SCHEDULER == 0
+    MarketControlLayout::COUNTERS == 0
         && LATCH_WORD == CONTROL_WORDS
         && MarketControlLayout::WORDS <= SummaryLayout::WEALTH_START + SummaryLayout::WEALTH_BINS
 );
@@ -68,18 +65,14 @@ word_layout!(
         faults: FaultWords => FAULTS,
         source: u32 => SOURCE,
         latched_faults: u32 => LATCHED_FAULTS,
-        reserved: DependencyWords => RESERVED,
     }
 );
 pub(in crate::simulation) const FEEDBACK_EVENTS_WORD: usize = FeedbackHeader::EVENTS;
 pub(in crate::simulation) const FEEDBACK_SOURCE_WORD: usize = FeedbackHeader::SOURCE;
 pub(in crate::simulation) const FEEDBACK_LATCHED_FAULTS_WORD: usize =
     FeedbackHeader::LATCHED_FAULTS;
-const _: () = assert!(
-    FeedbackHeader::FAULTS == FAULT_WORD
-        && FeedbackHeader::RESERVED == DEPENDENCY_FLAGS_WORD
-        && FeedbackHeader::WORDS == CONTROL_WORDS
-);
+const _: () =
+    assert!(FeedbackHeader::FAULTS == FAULT_WORD && FeedbackHeader::WORDS == CONTROL_WORDS);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
@@ -88,7 +81,6 @@ pub struct ControlLayout {
     pub faults: FaultWords,
     pub completed: u32,
     pub phase_data: u32,
-    pub dependencies: DependencyWords,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,52 +165,6 @@ impl FaultFlags {
         self.is_empty()
             .then_some(())
             .ok_or_else(|| anyhow!("compute fault: {self:?}"))
-    }
-}
-
-#[enumflags2::bitflags]
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DependencyFlag {
-    MultiplePredecessors,
-    MultipleSuccessors,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum DependencyShape {
-    Chains,
-    Frontiers,
-}
-
-#[derive(Debug)]
-pub struct SchedulerControl {
-    pub progress: usize,
-    pub faults: FaultFlags,
-    pub completed: usize,
-    pub dependencies: BitFlags<DependencyFlag>,
-}
-impl TryFrom<ControlLayout> for SchedulerControl {
-    type Error = anyhow::Error;
-
-    fn try_from(record: ControlLayout) -> Result<Self> {
-        Ok(Self {
-            progress: record.progress as usize,
-            faults: FaultFlags::gather(&record.faults)?,
-            completed: record.completed as usize,
-            dependencies: BitFlags::from_bits(
-                record.dependencies.iter().fold(0, |bits, word| bits | word),
-            )
-            .context("unknown dependency flags")?,
-        })
-    }
-}
-
-impl SchedulerControl {
-    pub fn shape(&self) -> DependencyShape {
-        match self.dependencies.is_empty() {
-            true => DependencyShape::Chains,
-            false => DependencyShape::Frontiers,
-        }
     }
 }
 
@@ -390,12 +336,6 @@ impl KernelAuthorization {
 }
 
 #[cube]
-pub fn record_dependency(control: &mut [u32], #[comptime] flag: DependencyFlag) {
-    let bits = comptime!(BitFlags::from_flag(flag).bits());
-    control[comptime!(DEPENDENCY_FLAGS_WORD + bits.trailing_zeros() as usize)] = bits;
-}
-
-#[cube]
 impl KernelEventStatus {
     pub fn decide(valid: bool, faults: KernelFaults, control: &mut [u32]) -> KernelEventStatus {
         let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
@@ -461,20 +401,6 @@ mod tests {
                         bits: bit & comptime!(FaultFlags::all().bits()),
                     };
                     faults.record(control);
-                    match id % 2 {
-                        0 => {
-                            record_dependency(
-                                control,
-                                comptime!(DependencyFlag::MultiplePredecessors),
-                            );
-                        }
-                        _ => {
-                            record_dependency(
-                                control,
-                                comptime!(DependencyFlag::MultipleSuccessors),
-                            );
-                        }
-                    }
                 }
             }
         }
@@ -489,9 +415,8 @@ mod tests {
                 control: control.tensor().buffer_arg(),
             },
         );
-        let result = control.read(&device)?.scheduler()?;
-        assert_eq!(result.faults, FaultFlags::all());
-        assert_eq!(result.dependencies, BitFlags::all());
+        let result = control.read(&device)?.layout()?;
+        assert_eq!(FaultFlags::gather(&result.faults)?, FaultFlags::all());
         assert_eq!(result.progress, 0);
         assert_eq!(result.completed, 0);
         Ok(())

@@ -2,7 +2,6 @@
 mod analytics;
 mod bargaining;
 mod calendar;
-mod contracts;
 mod demography;
 mod diagnostics;
 mod distributors;

@@ -16,7 +16,7 @@ use households::{consumption, employment, food, production as household_producti
 use market::{feedback, indexing, orders, pricing, proposals, search, sorting};
 use production::{enterprises, farming, milling};
 use property::{landlords, rent};
-use settlement::{batch, clearing, events, groups, scheduler};
+use settlement::{batch, clearing, events, groups};
 use transport::{cartage, railway};
 
 use super::gpu::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
@@ -61,14 +61,13 @@ use crate::{
 use clearing::{PeerBalances, PeerOffer, actor_settlement};
 use configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 use cubecl::prelude::*;
-use events::construct;
+use events::{Posting, apply, construct, settle};
 use market::demand::{PurchaseRequest, trial_packet};
 use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 use parameters::EconomyParameters;
 use policy::*;
 use proposals::MarketProposal;
 use settlement::payroll::PayrollAccrual;
-use settlement::scheduler::{Posting, apply};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

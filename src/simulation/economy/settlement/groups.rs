@@ -126,11 +126,10 @@ impl<'a> GroupedOrders<'a> {
                                 parameters,
                                 actor,
                             );
-                            apply::<LocalWords>(&mut economy.ledger.words, &event, control, 0)
-                                .store(
-                                    &mut self.scratch,
-                                    scratch_slot(ScratchRegion::Statuses, count, actor),
-                                );
+                            apply(&mut economy.ledger.words, &event, control).store(
+                                &mut self.scratch,
+                                scratch_slot(ScratchRegion::Statuses, count, actor),
+                            );
                         } else {
                             let prior = KernelEventStatus::load(
                                 &mut self.scratch,

@@ -1,7 +1,6 @@
 use super::{INPUT_SLOTS, InputGoods, input_cost_field, input_good_field};
 use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::economy::*;
-use crate::simulation::scheduler::settle;
 
 #[cfg(test)]
 mod tests;
@@ -60,11 +59,10 @@ fn event_settlement(
     let config = economy.ledger.config;
     let mut event = LocalWords::new(EVENT_WORDS);
     construct(economy, proposals, &mut event, control, parameters, id);
-    settle::<LocalWords>(
+    settle(
         &mut economy.ledger.words,
         &event,
         control,
-        0,
         id,
         config.state_stride,
         posting,

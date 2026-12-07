@@ -1,7 +1,7 @@
 use super::device::Device;
 use crate::simulation::storage::flags::{
-    COMPLETED_WORD, CONTROL_WORDS, ControlLayout, DEPENDENCY_FLAGS_WORD, DEPENDENCY_KINDS,
-    FAULT_KINDS, FAULT_WORD, FaultFlags, PHASE_DATA_WORD, PROGRESS_WORD, SchedulerControl,
+    COMPLETED_WORD, CONTROL_WORDS, ControlLayout, FAULT_KINDS, FAULT_WORD, FaultFlags,
+    PHASE_DATA_WORD, PROGRESS_WORD,
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -81,12 +81,7 @@ impl ControlWords {
             faults: self.words::<FAULT_KINDS>(FAULT_WORD)?,
             completed: self.word(COMPLETED_WORD)?,
             phase_data: self.word(PHASE_DATA_WORD)?,
-            dependencies: self.words::<DEPENDENCY_KINDS>(DEPENDENCY_FLAGS_WORD)?,
         })
-    }
-
-    pub fn scheduler(&self) -> Result<SchedulerControl> {
-        SchedulerControl::try_from(self.layout()?)
     }
 
     fn words<const N: usize>(&self, first: usize) -> Result<[u32; N]> {

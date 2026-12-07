@@ -1,5 +1,4 @@
 use super::*;
-use crate::simulation::scheduler::settle;
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
 pub(in crate::simulation) struct PayrollSettlement;
@@ -50,11 +49,10 @@ impl Kernel for PayrollSettlement {
                                 &input.parameters,
                                 actor,
                             );
-                            status.replace(settle::<LocalWords>(
+                            status.replace(settle(
                                 &mut economy.ledger.words,
                                 &event,
                                 &mut input.control,
-                                0,
                                 actor,
                                 input.config.state_stride,
                                 comptime!(Posting::CheckActor),
@@ -91,11 +89,10 @@ impl Kernel for PayrollSettlement {
                             }
                         }
                         if status.contains(comptime!(EventStatus::Accepted)) {
-                            status.replace(settle::<LocalWords>(
+                            status.replace(settle(
                                 &mut economy.ledger.words,
                                 &event,
                                 &mut input.control,
-                                0,
                                 actor,
                                 input.config.state_stride,
                                 comptime!(Posting::ApplyActor),
