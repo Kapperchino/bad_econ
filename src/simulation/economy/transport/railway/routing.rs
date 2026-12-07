@@ -574,14 +574,14 @@ impl RailNetwork {
         if self.has_routes() {
             available = true;
             match comptime!(self.indexing) {
-                RouteIndexing::Indexed => {
+                RouteStorage::Indexed => {
                     let node = self.station_access(buyer, StationAccess::STATION);
                     available = self
                         .quotes
                         .get(QuoteTable::new(self.nodes, ring).inbound(node))
                         != 0;
                 }
-                RouteIndexing::Dense => (),
+                RouteStorage::Dense => (),
             }
         }
         available

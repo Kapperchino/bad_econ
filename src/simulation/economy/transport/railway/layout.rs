@@ -67,21 +67,6 @@ word_codes! {
 pub(super) enum RouteCacheState { Unknown = 0, Dirty = 1, Clean = 2 }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum RouteIndexing {
-    Dense,
-    Indexed,
-}
-
-impl From<&RouteStorage> for RouteIndexing {
-    fn from(storage: &RouteStorage) -> Self {
-        match storage {
-            RouteStorage::Dense => Self::Dense,
-            RouteStorage::Indexed => Self::Indexed,
-        }
-    }
-}
-
 #[derive(CubeType, Clone, Copy)]
 pub(super) struct RouteCacheWords {
     base: u32,
@@ -118,6 +103,13 @@ impl RouteCacheWords {
 pub(super) struct TableSpan {
     pub(super) start: u32,
     pub(super) end: u32,
+}
+
+#[cube]
+impl TableSpan {
+    pub(super) fn len(&self) -> u32 {
+        self.end - self.start
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -241,10 +233,10 @@ impl RailNetwork {
     pub(super) fn route_row(&self, carrier: u32, origin: u32) -> u32 {
         let mut row = carrier * self.nodes + origin;
         match comptime!(self.indexing) {
-            RouteIndexing::Indexed => {
+            RouteStorage::Indexed => {
                 row = self.station_companies.get(self.route_index + row);
             }
-            RouteIndexing::Dense => (),
+            RouteStorage::Dense => (),
         }
         row
     }

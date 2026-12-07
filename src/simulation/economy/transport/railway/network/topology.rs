@@ -1,4 +1,4 @@
-use super::{Device, RegionRecord, RouteCell, RouteIndexing, SegmentRecord};
+use super::{Device, RegionRecord, RouteCell, SegmentRecord};
 use crate::domain::{
     Position,
     railway::{RailGeography, RailwayConfig, RouteStorage},
@@ -16,7 +16,7 @@ pub(super) struct NetworkTopology {
 }
 
 pub(super) struct RouteTables {
-    pub(super) indexing: RouteIndexing,
+    pub(super) indexing: RouteStorage,
     pub(super) index: usize,
     pub(super) rows: usize,
     pub(super) offsets: Vec<u32>,
@@ -184,7 +184,7 @@ impl NetworkTopology {
             .chain(self.incident_segments.table_at(carriers.len()))
             .collect::<Vec<_>>();
         let dense = stations * companies;
-        let indexing = RouteIndexing::from(&storage);
+        let indexing = storage;
         match storage {
             RouteStorage::Indexed => {
                 let index = offsets.len();

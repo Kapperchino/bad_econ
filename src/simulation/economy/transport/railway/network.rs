@@ -12,7 +12,7 @@ pub struct RailSettings {
     #[cube(comptime)]
     pub enabled: Feature,
     #[cube(comptime)]
-    pub indexing: RouteIndexing,
+    pub indexing: RouteStorage,
     pub route_nodes: u32,
     pub nodes: u32,
     pub route_index: u32,
@@ -44,7 +44,7 @@ pub struct RailNetwork {
     #[cube(comptime)]
     pub enabled: Feature,
     #[cube(comptime)]
-    pub indexing: RouteIndexing,
+    pub indexing: RouteStorage,
     pub route_nodes: u32,
     pub nodes: u32,
     pub route_index: u32,
@@ -107,7 +107,7 @@ impl RailNetwork {
 
 #[derive(Clone)]
 pub(super) struct RailTopology {
-    pub(super) indexing: RouteIndexing,
+    pub(super) indexing: RouteStorage,
     pub(super) nodes: u32,
     pub(super) route_index: u32,
     pub(super) route_rows: u32,

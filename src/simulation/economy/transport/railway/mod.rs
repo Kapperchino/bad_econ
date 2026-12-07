@@ -177,12 +177,12 @@ pub fn launch(
             RailStage::Access => &[RailPass::Access],
             RailStage::Routes => &planned,
             RailStage::Quotes => match topology.indexing {
-                RouteIndexing::Indexed => &[
+                RouteStorage::Indexed => &[
                     RailPass::Quotes,
                     RailPass::Inbound,
                     RailPass::CompleteQuotes,
                 ],
-                RouteIndexing::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
+                RouteStorage::Dense => &[RailPass::Quotes, RailPass::CompleteQuotes],
             },
             RailStage::Close => &[RailPass::Close],
         };

@@ -32,6 +32,8 @@ impl<'a> WordBalance<'a> {
     }
 }
 
+const TRACKED_REGIONS: u32 = 16;
+
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FreightFit { Tracking = 0, Allowed = 1, Denied = 2, Exhaustive = 3 }
@@ -122,8 +124,8 @@ impl<'a> CapacityRequest<'a> {
             ),
             code_word::<FreightFit>(FreightFit::Denied),
         );
-        let mut records = Array::<u32>::new(16usize);
-        let mut counts = Array::<u32>::new(16usize);
+        let mut records = Array::<u32>::new(comptime!(TRACKED_REGIONS as usize));
+        let mut counts = Array::<u32>::new(comptime!(TRACKED_REGIONS as usize));
         let mut tracked = 0u32;
         let mut walk = RouteWalk::new(self.path);
         let mut record = u32::new(comptime!(i64::from(u32::MAX)));
@@ -140,7 +142,7 @@ impl<'a> CapacityRequest<'a> {
                 }
             }
             state = select(
-                slot < 16,
+                slot < TRACKED_REGIONS,
                 code_word::<FreightFit>(FreightFit::Tracking),
                 code_word::<FreightFit>(FreightFit::Exhaustive),
             );

@@ -133,12 +133,12 @@ impl RailNetwork {
     fn route_pair(&self, invocation: u32) -> u32 {
         let mut pair = invocation;
         match comptime!(self.indexing) {
-            RouteIndexing::Indexed => {
+            RouteStorage::Indexed => {
                 if invocation < self.route_rows {
                     pair = self.indexed_pair(invocation);
                 }
             }
-            RouteIndexing::Dense => (),
+            RouteStorage::Dense => (),
         }
         pair
     }
