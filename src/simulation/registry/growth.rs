@@ -154,7 +154,11 @@ impl Simulation {
             .actors
             .iter_from(self.metadata.actors.len())
             .collect::<ActorRows>();
-        let rows = ActorMetadataRows::from_actors(&self.scenario, &additions);
+        let rows = ActorMetadataRows::appended(
+            &self.scenario,
+            &metadata.actors,
+            self.metadata.actors.len(),
+        );
         let previous_actors = registry::extend_actors(&self.device, &self.economy.actors, &rows);
         let enterprise_requests =
             registry::records::upload_requests(&self.device, &entries.transitions, count);

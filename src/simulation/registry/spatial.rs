@@ -642,7 +642,7 @@ mod tests {
             let prior = initial.actors.iter().take(before).collect::<ActorRows>();
             let additions = initial.actors.iter().skip(before).collect::<ActorRows>();
             let prior_rows = ActorMetadataRows::from_actors(&scenario, &prior);
-            let added_rows = ActorMetadataRows::from_actors(&scenario, &additions);
+            let added_rows = ActorMetadataRows::appended(&scenario, &initial.actors, before);
             let prior_actors = device.tensor(&prior_rows.words());
             let actors = super::super::extend_actors(&device, &prior_actors, &added_rows);
             let complete_rows = ActorMetadataRows::from_actors(&scenario, &initial.actors);
