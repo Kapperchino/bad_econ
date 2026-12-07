@@ -1,6 +1,6 @@
 mod atlas;
 mod cabinet;
-mod companies;
+pub(crate) mod companies;
 mod feedback;
 mod graph;
 mod model;
@@ -76,7 +76,7 @@ struct Display {
     comparison: Option<ComparisonRun>,
     inspection: Option<Inspection>,
     firms: Vec<Actor>,
-    companies: Vec<crate::simulation::reporting::company_report::Business>,
+    companies: Vec<companies::Business>,
     identities: Vec<u64>,
     status: DisplayState,
     error: Option<String>,

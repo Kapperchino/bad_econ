@@ -1,10 +1,10 @@
 use super::feedback::Cue;
 use super::{
     ComparisonRun, Control, Display, DisplayState, Publication, RunTarget, SharedDisplay, Speed,
-    WorkerState,
+    WorkerState, companies::CompanyReport,
 };
 use crate::{
-    domain::{Actor, InspectionRequest, Scenario, enterprise::EnterpriseState},
+    domain::{InspectionRequest, Scenario, enterprise::EnterpriseState},
     runtime::{RuntimeState, SimulationCommand},
     simulation::Simulation,
 };
@@ -239,17 +239,14 @@ fn publish(
                 .inspection
                 .take()
                 .filter(|inspection| observation.identities.contains(&inspection.actor.identity));
-            if display.firms != observation.firms {
-                display.firms = observation.firms;
+            if display.firms != observation.report.firms {
+                display.firms = observation.report.firms;
                 display.revisions.map.advance();
             }
             display.identities = observation.identities;
-            display.companies = observation.companies;
+            display.companies = observation.report.companies;
             display.revisions.observation.advance();
-            display.snapshot = crate::domain::ObservationSnapshot {
-                firms: display.firms.len() as u64,
-                ..simulation.snapshot.clone()
-            };
+            display.snapshot = simulation.snapshot.clone();
             display.history.push_back(display.snapshot.clone());
         }
         display.status = DisplayState::Active(simulation.status.clone());
@@ -261,16 +258,14 @@ fn publish(
 }
 
 struct ObservationUpdate {
-    companies: Vec<crate::simulation::reporting::company_report::Business>,
-    firms: Vec<Actor>,
+    report: CompanyReport,
     identities: Vec<u64>,
 }
 
 impl ObservationUpdate {
     fn new(simulation: &mut Simulation) -> Result<Self> {
-        let report = simulation.company_report()?;
-        let firms = report.firms;
-        let mut open = firms.iter().peekable();
+        let report = CompanyReport::new(simulation.firm_sites()?)?;
+        let mut open = report.firms.iter().peekable();
         let identities = simulation
             .actors()
             .iter()
@@ -282,10 +277,6 @@ impl ObservationUpdate {
             })
             .map(|actor| actor.identity)
             .collect();
-        Ok(Self {
-            firms,
-            identities,
-            companies: report.companies,
-        })
+        Ok(Self { report, identities })
     }
 }

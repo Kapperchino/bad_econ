@@ -3,9 +3,85 @@ use super::{
     theme::Tone,
     ui::{self, ActorSelection, UiAction},
 };
-use crate::{domain::company::AcquisitionScope, simulation::reporting::company_report::Business};
+use crate::{
+    domain::{
+        Actor,
+        company::{AcquisitionScope, BusinessLine, CompanySize},
+        enterprise::EnterpriseState,
+    },
+    simulation::reporting::company_report::FirmSite,
+};
+use anyhow::Result;
 use bevy::prelude::*;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeMap};
+
+pub(crate) struct Business {
+    pub identity: u64,
+    pub open_site: u64,
+    pub line: Option<BusinessLine>,
+    pub size: CompanySize,
+    pub profit: i128,
+}
+
+impl Business {
+    fn founded(identity: u64, site: u64) -> Self {
+        Self {
+            identity,
+            open_site: site,
+            line: None,
+            size: CompanySize::default(),
+            profit: 0,
+        }
+    }
+
+    fn open(&mut self, site: &FirmSite) -> Result<()> {
+        let line = BusinessLine::from_site(site.actor.kind, site.model)?;
+        self.line = match self.size.sites {
+            0 => Some(line),
+            _ => self.line.filter(|&previous| previous == line),
+        };
+        self.open_site = match (self.size.sites, site.actor.identity == self.identity) {
+            (0, _) | (_, true) => site.actor.identity,
+            _ => self.open_site,
+        };
+        self.size.count_site(site.actor.capacity);
+        Ok(())
+    }
+}
+
+pub(crate) struct CompanyReport {
+    pub firms: Vec<Actor>,
+    pub companies: Vec<Business>,
+}
+
+impl CompanyReport {
+    pub fn new(sites: Vec<FirmSite>) -> Result<Self> {
+        let (companies, firms) = sites.into_iter().try_fold(
+            (BTreeMap::new(), Vec::new()),
+            |(mut companies, mut firms), site| {
+                let business = companies
+                    .entry(site.company)
+                    .or_insert_with(|| Business::founded(site.company, site.actor.identity));
+                business.profit += site.profit;
+                match site.state {
+                    EnterpriseState::Closed => (),
+                    _ => {
+                        business.open(&site)?;
+                        firms.push(site.actor);
+                    }
+                }
+                anyhow::Ok((companies, firms))
+            },
+        )?;
+        Ok(Self {
+            firms,
+            companies: companies
+                .into_values()
+                .filter(|company: &Business| company.size.sites > 0)
+                .collect(),
+        })
+    }
+}
 
 const PAGE_SIZE: usize = 6;
 

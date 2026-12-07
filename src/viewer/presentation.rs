@@ -196,7 +196,7 @@ fn draw(
                 Label::Inspection => inspection_text(&display),
                 Label::MapSummary => format!(
                     "{} open sites · select a marker to inspect",
-                    number(s.firms)
+                    number(open_sites(s))
                 ),
                 Label::Error => display
                     .error
@@ -595,7 +595,7 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
         Menu::Overview => [
             people("Population", s.population.living),
             people("Paid workers", s.employed),
-            metric("Open sites", "sites", u128::from(s.firms)),
+            metric("Open sites", "sites", u128::from(open_sites(s))),
             cash("Total cash", s.cash),
         ],
         Menu::Market => [
@@ -613,7 +613,7 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
             metric("Distributors", "sites", u128::from(s.distributors)),
         ],
         Menu::Industry => [
-            metric("Open sites", "sites", u128::from(s.firms)),
+            metric("Open sites", "sites", u128::from(open_sites(s))),
             metric("Site entries", "sites to date", u128::from(s.firm_entries)),
             metric(
                 "Site closures",
@@ -639,6 +639,10 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
             cash("Payroll reserves", s.payroll_reserves),
         ],
     }
+}
+
+fn open_sites(s: &ObservationSnapshot) -> u64 {
+    s.firms.saturating_sub(s.firm_closures)
 }
 
 fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
@@ -675,7 +679,7 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
         ),
         Menu::Industry => format!(
             "Open business sites    {}\nEntries / closures to date    {} / {}\nResearch attempts / discoveries    {} / {}\nStriking    {}",
-            number(s.firms),
+            number(open_sites(s)),
             number(s.firm_entries),
             number(s.firm_closures),
             number(s.research.attempts),

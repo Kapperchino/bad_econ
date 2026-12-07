@@ -1760,7 +1760,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         );
         #[cfg(feature = "viewer")]
         {
-            let rows = sim.company_report()?.companies;
+            let rows = crate::viewer::companies::CompanyReport::new(sim.firm_sites()?)?.companies;
             assert_eq!(rows.len(), if sold { 1 } else { 2 });
             let owner = rows
                 .iter()
