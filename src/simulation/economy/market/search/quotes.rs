@@ -70,11 +70,11 @@ pub(in crate::simulation::economy) fn index_offer_prices(
     let config = economy.ledger.config;
     let cells = indexing::market_grid(config).cell_count();
     let segment = firm_cells(config, cells);
-    let firms = spatial.get(segment.total() as u32);
+    let firms = spatial.get(segment.total());
     let first = members.group * DISCOVERY_BLOCK;
     let mut member = first + members.unit;
     while member < min(first + DISCOVERY_BLOCK, firms) {
-        let seller = spatial.get(segment.member(member) as u32);
+        let seller = spatial.get(segment.member(member));
         let quote = FirmQuotes::new(cells, firms).offer(member);
         match comptime!(parameters.market) {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => {

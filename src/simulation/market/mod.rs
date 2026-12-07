@@ -204,8 +204,8 @@ impl MarketScale {
     fn of(actors: usize) -> Self {
         match actors {
             ..Self::LARGE => Self::Small,
+            Self::LARGE..Self::REGIONAL => Self::Large(LargeTier::Batchable),
             Self::REGIONAL => Self::Large(LargeTier::Crossover),
-            ..Self::REGIONAL => Self::Large(LargeTier::Batchable),
             _ => Self::Large(LargeTier::Regional),
         }
     }
@@ -810,62 +810,73 @@ impl MarketRound {
             self.market,
             self.round.next().index() < simulation.matching_rounds(self.market),
         ) {
-            (_, Market::Household, _) => {
-                let batch = match (self.checkout, self.parameters.clock) {
-                    (CheckoutPool::Pooled, MarketClock::Device) => CheckoutBatch::Pooled,
-                    _ => CheckoutBatch::Single,
-                };
-                let words = ControlWords::read(
-                    &simulation.device,
-                    &simulation.economy.control,
-                    batch.first_word()..=flags::BREAD_FILLED_WORD,
-                )?;
-                Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
-                    (0, _) => MatchingState::Exhausted,
-                    (_, CheckoutBatch::Pooled) => {
-                        let orders = words.word(flags::SEARCHES_WORD)? as usize;
-                        MatchingState::BreadOrders {
-                            queue: match (
-                                simulation.economy.config.spatial_side,
-                                simulation.device.capabilities.backend,
-                                BreadIndex::read(&words)?,
-                                orders,
-                            ) {
-                                (
-                                    1,
-                                    Backend::Metal,
-                                    BreadIndex::Complete,
-                                    1..=search::MAX_CHECKOUT_ORDERS,
-                                ) => CheckoutQueue::Tile,
-                                _ => CheckoutQueue::Bitmap,
-                            },
-                            capacity: submission::rounded_capacity(orders, self.count),
-                        }
-                    }
-                    _ => MatchingState::Searching,
-                })
-            }
+            (_, Market::Household, _) => self.checkout_matching(simulation),
             (Trace::Discard, Market::Input(_), true) => {
-                let count = match &activity {
-                    Some(activity) => activity.orders.count,
-                    None => ControlWords::single(
-                        &simulation.device,
-                        &simulation.economy.control,
-                        flags::CONSTRUCTED_EVENTS_WORD,
-                    )? as usize,
-                };
-                Ok(match (count, activity) {
-                    (0, _) => MatchingState::Exhausted,
-                    (_, Some(activity)) if self.parameters.clock == MarketClock::Device => {
-                        MatchingState::DeviceInput {
-                            capacity: submission::rounded_capacity(activity.candidates, self.count),
-                        }
-                    }
-                    _ => matching,
-                })
+                self.input_matching(simulation, activity, matching)
             }
             _ => Ok(matching),
         }
+    }
+
+    fn checkout_matching(&self, simulation: &Simulation) -> Result<MatchingState> {
+        let batch = match (self.checkout, self.parameters.clock) {
+            (CheckoutPool::Pooled, MarketClock::Device) => CheckoutBatch::Pooled,
+            _ => CheckoutBatch::Single,
+        };
+        let words = ControlWords::read(
+            &simulation.device,
+            &simulation.economy.control,
+            batch.first_word()..=flags::BREAD_FILLED_WORD,
+        )?;
+        Ok(match (words.word(flags::BREAD_FILLED_WORD)?, batch) {
+            (0, _) => MatchingState::Exhausted,
+            (_, CheckoutBatch::Pooled) => {
+                let orders = words.word(flags::SEARCHES_WORD)? as usize;
+                MatchingState::BreadOrders {
+                    queue: match (
+                        simulation.economy.config.spatial_side,
+                        simulation.device.capabilities.backend,
+                        BreadIndex::read(&words)?,
+                        orders,
+                    ) {
+                        (
+                            1,
+                            Backend::Metal,
+                            BreadIndex::Complete,
+                            1..=search::MAX_CHECKOUT_ORDERS,
+                        ) => CheckoutQueue::Tile,
+                        _ => CheckoutQueue::Bitmap,
+                    },
+                    capacity: submission::rounded_capacity(orders, self.count),
+                }
+            }
+            _ => MatchingState::Searching,
+        })
+    }
+
+    fn input_matching(
+        &self,
+        simulation: &Simulation,
+        activity: Option<submission::InputActivity>,
+        matching: MatchingState,
+    ) -> Result<MatchingState> {
+        let count = match &activity {
+            Some(activity) => activity.orders.count,
+            None => ControlWords::single(
+                &simulation.device,
+                &simulation.economy.control,
+                flags::CONSTRUCTED_EVENTS_WORD,
+            )? as usize,
+        };
+        Ok(match (count, activity) {
+            (0, _) => MatchingState::Exhausted,
+            (_, Some(activity)) if self.parameters.clock == MarketClock::Device => {
+                MatchingState::DeviceInput {
+                    capacity: submission::rounded_capacity(activity.candidates, self.count),
+                }
+            }
+            _ => matching,
+        })
     }
 
     fn finish_commercial(self, simulation: &Simulation) {

@@ -658,7 +658,7 @@ impl Kernel for IndexBids {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let firms = &input.firms;
-                let count = firms.len() as u32;
+                let count = firms.len();
                 let table = BidTable::new(count);
                 let preceding =
                     BidBlocks::new(&input.bids, &table, comptime!(input.totals), &members);

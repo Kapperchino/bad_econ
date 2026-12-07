@@ -25,6 +25,7 @@ use crate::{
 use anyhow::Result;
 
 const DIRECT_INPUT_TILE: usize = 256;
+const TILED_INPUT_FLOOR: usize = DIRECT_INPUT_TILE + 1;
 const QUEUED_INPUT_FLOOR: usize = INPUT_TILE + 1;
 const QUEUED_INPUT_CEILING: usize = 32_768;
 
@@ -48,7 +49,7 @@ pub(super) fn rounded_capacity(orders: usize, actors: usize) -> usize {
 pub(super) fn input_capacity(orders: usize, actors: usize) -> usize {
     match orders {
         1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
-        1..=INPUT_TILE => INPUT_TILE,
+        TILED_INPUT_FLOOR..=INPUT_TILE => INPUT_TILE,
         _ => rounded_capacity(orders, actors),
     }
 }

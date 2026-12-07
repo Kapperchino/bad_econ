@@ -734,7 +734,7 @@ fn record_feedback(
             if source == code_word::<orders::FeedbackSource>(orders::FeedbackSource::Searches) {
                 requests.get(id)
             } else {
-                outcomes.get(SortedOrders::of(parameters).buyer(id) as u32)
+                outcomes.get(SortedOrders::of(parameters).buyer(id))
             };
         let firm = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
         let status = KernelEventStatus::load(outcomes, parameters.status_start + actor);

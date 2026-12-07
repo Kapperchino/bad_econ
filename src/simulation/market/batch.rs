@@ -148,11 +148,10 @@ impl BatchPlan {
                 .collect(),
             Self::Fuel => {
                 let fuels = [Good::Coal, Good::Wood];
-                fuels
+                let covered = fuels
                     .iter()
-                    .all(|&good| markets.contains(&Market::Consumer(good)))
-                    .then(|| fuels.to_vec())
-                    .unwrap_or_default()
+                    .all(|&good| markets.contains(&Market::Consumer(good)));
+                fuels.into_iter().filter(|_| covered).collect()
             }
         }
     }
@@ -665,7 +664,7 @@ impl Kernel for BroadcastWords {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let index = members.item;
-                if index < input.source.len() as u32 {
+                if index < input.source.len() {
                     let value = input.source.get(index);
                     for lane in 0..input.lanes {
                         input.backing.set(lane * input.stride + index, value);

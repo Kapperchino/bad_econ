@@ -536,7 +536,7 @@ impl Kernel for SuccessOffsets {
         for group in space {
             for unit in &group {
                 let item = Members::of(space, &unit).item;
-                if item < counts.len() as u32 {
+                if item < counts.len() {
                     let actors = counts.get(item);
                     let at = item * 4;
                     offsets.set(at, success_flag(actors, 0));

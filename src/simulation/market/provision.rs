@@ -1060,7 +1060,7 @@ mod continuation {
                     for firm in firms {
                         state.set(Field::RailOperating, firm, 0);
                     }
-                    super::tests::upload(&mut simulation, &state);
+                    super::tests::upload(&simulation, &state);
                 }
                 simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
