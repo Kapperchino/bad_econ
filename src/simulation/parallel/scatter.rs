@@ -8,7 +8,7 @@ use super::{
 };
 use crate::simulation::{
     Device,
-    storage::tiles::Words,
+    storage::{tiles::Words, words::ceildiv},
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -126,8 +126,8 @@ impl ScatterLayout {
 
 #[cube]
 pub(in crate::simulation) fn scatter_words(items: u32, keys: u32) -> u32 {
-    let tiles = (max(items, 1) + comptime!(TILE) - 1) / comptime!(TILE);
-    let buckets = (max(keys, 1) + comptime!(BUCKET) - 1) / comptime!(BUCKET);
+    let tiles = ceildiv(max(items, 1), comptime!(TILE));
+    let buckets = ceildiv(max(keys, 1), comptime!(BUCKET));
     3 * max(items, 1) + 3 * tiles * comptime!(TILE) + tiles + (buckets + 1) * tiles
 }
 

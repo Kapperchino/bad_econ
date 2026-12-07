@@ -1,6 +1,6 @@
 use crate::simulation::{
     Device,
-    capabilities::{PlaneOps, Platform},
+    capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
     gpu::tensor::{copy_contiguous, word_slice},
     storage::tiles::{CellMut, Words},
     system::{Kernel, Partitioning, System, Tiling},
@@ -146,27 +146,30 @@ impl AuditedBuffer {
 }
 
 #[derive(Clone)]
+pub(in crate::simulation) struct SparseMasks {
+    nonzero: CubeTensor,
+    current: CubeTensor,
+}
+
+#[derive(Clone)]
 pub(in crate::simulation) enum SnapshotCopy {
     Full,
-    Sparse {
-        nonzero: CubeTensor,
-        current: CubeTensor,
-    },
+    Sparse(Box<SparseMasks>),
 }
 
 impl SnapshotCopy {
     pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
-        if words >= 1024
-            && words.is_multiple_of(4)
-            && device.capabilities.plane_ops == PlaneOps::Supported
-            && device.capabilities.planes.min >= 32
-        {
-            Self::Sparse {
-                nonzero: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
-                current: device.dedicated_tensor(&vec![1; words.div_ceil(SNAPSHOT_BLOCK_WORDS)]),
-            }
-        } else {
-            Self::Full
+        let blocks = words.div_ceil(SNAPSHOT_BLOCK_WORDS);
+        match (
+            words >= 1024 && words.is_multiple_of(4),
+            device.capabilities.plane_ops,
+            device.capabilities.planes.min >= SIMDGROUP_WIDTH,
+        ) {
+            (true, PlaneOps::Supported, true) => Self::Sparse(Box::new(SparseMasks {
+                nonzero: device.dedicated_tensor(&vec![1; blocks]),
+                current: device.dedicated_tensor(&vec![1; blocks]),
+            })),
+            _ => Self::Full,
         }
     }
 
@@ -205,7 +208,7 @@ impl SnapshotCopy {
     pub(in crate::simulation) fn ring_mask(&self) -> Option<&CubeTensor> {
         match self {
             Self::Full => None,
-            Self::Sparse { current, .. } => Some(current),
+            Self::Sparse(masks) => Some(&masks.current),
         }
     }
 
@@ -228,7 +231,7 @@ impl SnapshotCopy {
         };
         match self {
             Self::Full => copy_contiguous(device, source, target),
-            Self::Sparse { nonzero, current }
+            Self::Sparse(masks)
                 if device.capabilities.platform == Platform::MetalSimdgroups
                     && ring_start.div_ceil(SNAPSHOT_BLOCK_WORDS)
                         < ring_end.min(source.meta.num_elements()) / SNAPSHOT_BLOCK_WORDS =>
@@ -250,7 +253,7 @@ impl SnapshotCopy {
                     }
                 }
                 let words = past - first;
-                let blocks = nonzero.meta.num_elements();
+                let blocks = masks.nonzero.meta.num_elements();
                 let units = groups.next_multiple_of(RING_WIDTH as usize);
                 RingBlockCopy::launch_tiled(
                     device,
@@ -260,18 +263,18 @@ impl SnapshotCopy {
                     |binder| RingBlockTilesLaunch {
                         source: binder.bind(&word_slice(source, first, words), &[WORD], &[words]),
                         target: binder.bind(&word_slice(target, first, words), &[WORD], &[words]),
-                        previous: binder.bind(nonzero, &[BLOCK], &[blocks]),
-                        current: binder.bind(current, &[BLOCK], &[blocks]),
+                        previous: binder.bind(&masks.nonzero, &[BLOCK], &[blocks]),
+                        current: binder.bind(&masks.current, &[BLOCK], &[blocks]),
                         offset: (group_offset + first / SNAPSHOT_BLOCK_WORDS) as u32,
                         groups: groups as u32,
                     },
                 );
             }
-            Self::Sparse { nonzero, current } => SparseSave {
+            Self::Sparse(masks) => SparseSave {
                 source,
                 target,
-                nonzero,
-                current,
+                nonzero: &masks.nonzero,
+                current: &masks.current,
                 ring_start,
                 ring_end,
                 group_offset,

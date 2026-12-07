@@ -85,7 +85,10 @@ impl AsBufferArg for CubeTensor {
 
 enum Dispatch {
     Levels,
-    Indirect { dispatches: CubeTensor, slot: usize },
+    Indirect {
+        dispatches: Box<CubeTensor>,
+        slot: usize,
+    },
 }
 
 enum Route {
@@ -197,7 +200,7 @@ impl Tiling {
     pub fn indirect(self, dispatches: &CubeTensor, slot: usize) -> Self {
         Self {
             dispatch: Dispatch::Indirect {
-                dispatches: dispatches.clone(),
+                dispatches: Box::new(dispatches.clone()),
                 slot,
             },
             ..self
