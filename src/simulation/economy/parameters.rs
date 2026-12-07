@@ -63,8 +63,6 @@ scalar_launch! {
         #[cube(comptime)]
         pub clock: MarketClock,
         #[cube(comptime)]
-        pub commercial_metrics: super::configuration::Feature,
-        #[cube(comptime)]
         pub scan: ScanMode,
         #[cube(comptime)]
         pub empty_orders: EmptyOrderMode,

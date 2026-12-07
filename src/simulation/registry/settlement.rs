@@ -5,7 +5,6 @@ use super::{
     request::{RequestKind, RequestWord},
 };
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
-use crate::runtime::ProfileChannel;
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -101,22 +100,6 @@ impl SettlementBatch {
             .collect::<BTreeSet<_>>();
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        if ProfileChannel::Registry.on_day(day) {
-            let tiles = selected
-                .iter()
-                .map(|actor| actor / crate::simulation::economy::accounting::audit::TILE_ACTORS)
-                .collect::<BTreeSet<_>>()
-                .len();
-            eprintln!(
-                "REGISTRY {day} Settlement actors={} total_actors={} tiles={tiles} total_tiles={}",
-                selected.len(),
-                metadata.actors.len(),
-                metadata
-                    .actors
-                    .len()
-                    .div_ceil(crate::simulation::economy::accounting::audit::TILE_ACTORS),
-            );
-        }
         let fields = match requests.iter().any(|record| {
             matches!(
                 record.request.kind(),

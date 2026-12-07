@@ -268,57 +268,6 @@ fn tools_market() -> anyhow::Result<Scenario> {
 }
 
 #[test]
-fn closing_probe_caps_competing_buyers_and_distinguishes_unaffordable_stock_on_gpu()
--> anyhow::Result<()> {
-    use crate::simulation::economy::market::search::diagnostics::Procurement;
-    let device = crate::simulation::tests::device(64)?;
-    for (extra, scarcity) in [(0, 15), (30, 0)] {
-        let mut settings = tools_market()?.config().clone();
-        for firm in &mut settings.population.as_mut().unwrap().firms {
-            let stock = match firm.identity {
-                6 => {
-                    firm.price = settings.maximum_price;
-                    extra
-                }
-                7 => 25,
-                _ => 0,
-            };
-            firm.inventories[Good::Tools as usize - 1] = stock;
-        }
-        let scenario = Scenario::new(settings)?;
-        let buyers = [
-            scenario.index_of(11).unwrap(),
-            scenario.index_of(12).unwrap(),
-        ];
-        let actors = scenario.actors();
-        let sim = Simulation::new(scenario, device.clone())?;
-        let mut requests = vec![0; 5 * actors];
-        for (slot, buyer) in buyers.into_iter().enumerate() {
-            requests[slot] = buyer as u32;
-            requests[actors + buyer] = 20;
-            requests[3 * actors + buyer] = 5_000;
-        }
-        device.write(&sim.market.searches.requests, &requests);
-        device.write(
-            &crate::simulation::gpu::tensor::word_slice(&sim.economy.control, SEARCHES_WORD, 1),
-            &[2],
-        );
-        let params = sim.parameters(
-            Phase::ProvisionPurchase,
-            Market::Input(Good::Tools),
-            0,
-            actors,
-        )?;
-        let profile = Procurement::new(&sim);
-        profile.record(&sim, &params);
-        let report = profile.report(&sim, Good::Tools)?;
-        assert_eq!(report.scarcity_lower_bound, scarcity);
-        assert_eq!(report.sampled_alternative_units, 25);
-    }
-    Ok(())
-}
-
-#[test]
 fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gpu()
 -> anyhow::Result<()> {
     let device = crate::simulation::tests::device(64)?;
@@ -458,7 +407,8 @@ fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes
     let listed = field(hub, BrokerField::Listings)?;
     assert_ne!(listed, 0);
     update()?;
-    assert_eq!(field(hub, BrokerField::RebuiltPasses)?, 0);
+    assert_eq!(field(hub, BrokerField::FirstDirty)?, 0);
+    assert_eq!(field(hub, BrokerField::SecondDirty)?, 0);
     assert_eq!(field(hub, BrokerField::Listings)?, listed);
     let stock = word_slice(
         &sim.economy.state,
@@ -467,7 +417,10 @@ fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes
     );
     device.write(&stock, &[0, 0]);
     update()?;
-    assert!(field(hub, BrokerField::RebuiltPasses)? > 0);
+    assert_ne!(
+        field(hub, BrokerField::FirstDirty)? | field(hub, BrokerField::SecondDirty)?,
+        0
+    );
     assert_eq!(field(hub, BrokerField::Listings)?, 0);
     device.write(&stock, &[50, 0]);
     update()?;
@@ -1198,8 +1151,7 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
         0,
         config.actors as usize,
     )?;
-    let mut program = stage.program(config);
-    program.commercial_metrics = Feature::Enabled;
+    let program = stage.program(config);
     MarketSearch::launch_tiled(
         &simulation.device,
         Tiling::whole(ITEMS, config.actors as usize, simulation.device.workgroup),
@@ -1430,25 +1382,16 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     broker_put(brokers[1], BrokerField::Reserved, 13);
     broker_put(brokers[1], BrokerField::ReservedOrders, 2);
     profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
-    for (index, buyer) in buyers.into_iter().enumerate() {
-        let expected = [[3, 0, 0], [0, 0, 6], [0, 4, 0]][index];
-        for (column, value) in [
-            Column::EarlyRelease,
-            Column::FreshRelease,
-            Column::HeldRelease,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
-            assert_eq!(
-                device.read_range(
-                    &config.price_table,
-                    exchange_field(config, buyer as usize, column),
-                    1
-                )?,
-                [value]
-            );
-        }
+    let proposals = device.read(&simulation.market.work.proposals)?;
+    for (buyer, broker, quantity) in [(buyers[1], brokers[1], 9), (buyers[2], brokers[0], 7)] {
+        assert_eq!(
+            quoted(&simulation, buyer as usize, Column::Matched)?,
+            broker
+        );
+        assert_eq!(
+            proposals[buyer as usize * ProposalLayout::WORDS + ProposalLayout::QUANTITY_LOW],
+            quantity
+        );
     }
     profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
     let reserved = simulation.download()?;
@@ -1531,225 +1474,12 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
         [9, 1]
     );
     assert_eq!(
-        [Column::Matched, Column::FreshRelease, Column::HeldRelease]
-            .map(|column| {
-                device.read_range(
-                    &config.price_table,
-                    exchange_field(config, buyer as usize, column),
-                    1,
-                )
-            })
+        [Column::Matched, Column::QuantityLow]
+            .map(|column| quoted(&simulation, buyer as usize, column))
             .into_iter()
-            .collect::<anyhow::Result<Vec<_>>>()?
-            .concat(),
-        [broker, 0, 6]
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        [broker, 9]
     );
-    Ok(())
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct CheckSellerInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    proposals: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    buyer: u32,
-    seller: u32,
-    prior: u32,
-}
-
-#[derive(CubeType)]
-struct CheckSellerTiles {
-    state: Words,
-    actors: ActorTable,
-    config: EconomyConfig,
-    tables: MarketTables,
-    proposals: Words,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    buyer: u32,
-    seller: u32,
-    prior: u32,
-}
-
-#[cube]
-impl CheckSellerTiles {
-    fn of(input: CheckSellerInput) -> CheckSellerTiles {
-        CheckSellerTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            proposals: Words::buffer(&input.proposals),
-            control: input.control,
-            parameters: input.parameters,
-            buyer: input.buyer,
-            seller: input.seller,
-            prior: input.prior,
-        }
-    }
-}
-
-struct CheckSeller;
-
-#[cube]
-impl Kernel for CheckSeller {
-    type Input = CheckSellerInput;
-
-    fn execute(input: CheckSellerInput, space: &Partitioning) {
-        let mut input = CheckSellerTiles::of(input);
-        for group in space {
-            for _unit in &group {
-                let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                let mut balances = PeerBalances::new(
-                    &input.tables,
-                    &mut economy,
-                    &input.parameters,
-                    input.seller,
-                    &input.proposals,
-                    &mut input.control,
-                );
-                let mut authorization = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-                if input.prior == comptime!(EventStatus::Accepted as u32) {
-                    authorization.set(comptime!(EventStatus::Accepted));
-                }
-                balances.offer(
-                    &mut input.tables,
-                    &mut economy,
-                    &mut input.proposals,
-                    &mut input.control,
-                    &input.parameters,
-                    PeerOffer {
-                        actor: input.buyer,
-                        peer: input.seller,
-                        status: authorization,
-                    },
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn seller_metrics_count_only_authorized_broker_orders_and_identify_both_constraints_on_gpu()
--> anyhow::Result<()> {
-    use crate::simulation::gpu::tensor::word_slice;
-    let device = crate::simulation::tests::device(64)?;
-    let mut config = tools_market()?.config().clone();
-    let firm = config
-        .population
-        .as_mut()
-        .unwrap()
-        .firms
-        .iter_mut()
-        .find(|f| f.identity == 8)
-        .unwrap();
-    firm.position = Position { x: 0, y: 0 };
-    firm.price = 1;
-    let broker = Scenario::new(config.clone())?.index_of(10).unwrap() as u32;
-    for (prior, venue, funds, stock, capacity, service, expected) in [
-        (EventStatus::Rejected, broker, 0, 0, 10, 0, 0),
-        (EventStatus::Accepted, NO_ACTOR, 0, 0, 10, 0, 0),
-        (EventStatus::Accepted, broker, 100000, 10, 10, 0, 1),
-        (EventStatus::Accepted, broker, 100000, 0, 10, 0, 2),
-        (EventStatus::Accepted, broker, 0, 10, 10, 0, 3),
-        (EventStatus::Accepted, broker, 0, 0, 10, 0, 4),
-        (EventStatus::Accepted, broker, 100000, 10, 1, 0, 5),
-        (EventStatus::Accepted, broker, 100000, 10, 2, 1, 9),
-        (EventStatus::Accepted, broker, 0, 0, 1, 1, 16),
-    ] {
-        let mut settings = config.clone();
-        let producer = settings
-            .population
-            .as_mut()
-            .unwrap()
-            .firms
-            .iter_mut()
-            .find(|firm| firm.identity == 8)
-            .unwrap();
-        producer.cash = funds;
-        producer.inventories[Good::Tools as usize - 1] = stock;
-        let scenario = Scenario::new(settings)?;
-        let seller = scenario.index_of(8).unwrap();
-        let buyer = scenario.index_of(11).unwrap();
-        let mut initial = scenario.initial()?;
-        initial.set(Field::Tools, seller, stock);
-        initial.set(Field::RetailOpen, seller, capacity);
-        let accounts =
-            scenario.fields() - crate::domain::RetailAccount::FIELDS - CommercialAccount::FIELDS;
-        initial.values[(accounts + CommercialAccount::BrokerageUnits as usize)
-            * initial.actors.len()
-            + seller] = service;
-        initial.set(Field::Price, seller, 1);
-        initial.set(Field::Cash, seller, funds);
-        let simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
-        let config = &simulation.economy.config;
-        device.write(
-            &word_slice(
-                &config.price_table,
-                exchange_field(config, seller, Column::Administration),
-                1,
-            ),
-            &[0],
-        );
-        for (column, value) in [
-            (Column::Seller, seller as u32),
-            (Column::Matched, venue),
-            (Column::SellerDecision, 0),
-        ] {
-            device.write(
-                &word_slice(
-                    &config.price_table,
-                    exchange_field(config, buyer, column),
-                    1,
-                ),
-                &[value],
-            );
-        }
-        let mut proposal = [0; ProposalLayout::WORDS];
-        proposal[ProposalLayout::ACTOR] = seller as u32;
-        proposal[ProposalLayout::QUANTITY_LOW] = 2;
-        device.write(
-            &word_slice(
-                &simulation.market.work.proposals,
-                buyer * ProposalLayout::WORDS,
-                ProposalLayout::WORDS,
-            ),
-            &proposal,
-        );
-        let mut parameters = simulation.parameters(
-            Phase::ProvisionPurchase,
-            Market::Input(Good::Tools),
-            0,
-            config.actors as usize,
-        )?;
-        parameters.commercial_metrics = Feature::Enabled;
-        CheckSeller::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
-            CheckSellerInputLaunch {
-                state: simulation.economy.state.buffer_arg(),
-                actors: simulation.economy.actors.buffer_arg(),
-                config: config.launch(),
-                tables: config.tables(),
-                proposals: simulation.market.work.proposals.buffer_arg(),
-                control: simulation.economy.control.buffer_arg(),
-                parameters: parameters.launch(),
-                buyer: buyer as u32,
-                seller: seller as u32,
-                prior: prior as u32,
-            }
-        });
-        assert_eq!(
-            device.read_range(
-                &config.price_table,
-                exchange_field(config, buyer, Column::SellerDecision),
-                1
-            )?,
-            [expected]
-        );
-    }
     Ok(())
 }
 

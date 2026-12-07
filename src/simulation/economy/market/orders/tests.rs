@@ -425,7 +425,6 @@ impl ProposalCase {
         let parameters = EconomyParameters {
             clock: MarketClock::Scalars,
             scan: self.scan,
-            commercial_metrics: Feature::Disabled,
             empty_orders: EmptyOrderMode::Settle,
             day: 0,
             matching_round: 0,

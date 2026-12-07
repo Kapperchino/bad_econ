@@ -1,8 +1,5 @@
 use super::settlement::SettlementOrders;
-use super::{
-    BidRequest, BidTiming, CheckoutQueue, FreightExecution, InputOrders, MarketRound, StageTiming,
-};
-use crate::runtime::ProfileChannel;
+use super::{BidRequest, CheckoutQueue, FreightExecution, InputOrders, MarketRound};
 use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
@@ -18,7 +15,6 @@ use crate::{
             transport::railway::RouteAvailability,
         },
         gpu::control::ControlWords,
-        runtime::profiling::MarketProfile,
         storage::flags,
     },
 };
@@ -70,22 +66,16 @@ pub(super) struct InputActivity {
     pub(super) candidates: usize,
 }
 
-impl MarketRound<'_> {
+impl MarketRound {
     pub(super) fn clock(&self, simulation: &Simulation) -> MarketClock {
         match (
             self.trace,
             self.count,
-            self.profile,
-            self.timing,
             simulation.device.capabilities.backend,
         ) {
-            (
-                Trace::Discard,
-                4096..,
-                MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
-                StageTiming::Disabled,
-                Backend::Wgpu | Backend::Metal,
-            ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
+            (Trace::Discard, 4096.., Backend::Wgpu | Backend::Metal)
+                if !self.has_unallocated_freight(simulation) =>
+            {
                 simulation.modes.market_replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
@@ -198,11 +188,7 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         capacity: usize,
     ) -> Result<u32> {
-        simulation.collect_producer_bids(
-            self.market,
-            BidRequest::Continue(self.parameters),
-            BidTiming::Round(self.profile),
-        )?;
+        simulation.collect_producer_bids(self.market, BidRequest::Continue(self.parameters))?;
         self.prepare_bounded_input(
             simulation,
             capacity,
@@ -278,10 +264,7 @@ impl MarketRound<'_> {
     ) -> Result<u32> {
         match (orders.count, orders.routing) {
             (1..=DIRECT_INPUT_TILE, RouteAvailability::Dormant) => {
-                self.profile
-                    .measure(&simulation.device, "SORT", "InputTile", || {
-                        self.sort_input_tile(simulation)
-                    });
+                self.sort_input_tile(simulation);
                 self.parameters.sort_source = 0;
                 self.launch_stage(
                     simulation,

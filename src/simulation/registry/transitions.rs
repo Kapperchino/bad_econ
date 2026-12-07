@@ -2,13 +2,11 @@ use super::commit::{apply_records, newborn_count, ring_validation};
 use super::{
     self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
 };
-use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::{
     Simulation,
     economy::{self, configuration, transport::railway::Network},
     enterprise::{management, ownership},
     gpu::tensor,
-    runtime::profiling,
 };
 use anyhow::{Context, Result};
 
@@ -135,7 +133,6 @@ impl Simulation {
         mut plan: registry::RegistryPlan,
         births: &[PendingRecord],
     ) -> Result<()> {
-        let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
             &self.scenario,
@@ -145,16 +142,13 @@ impl Simulation {
             self.clock.day,
             &plan.migrations,
         )?;
-        checkpoint("RegistrySettlement");
         let runtimes = SettlementRuntimes::new(self, &mut plan, settlement.as_ref())?;
-        checkpoint("RegistryOwnership");
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let grown = match newborns {
             0 => None,
             _ => Some(self.grow_births(births)?),
         };
-        checkpoint("RegistryBirths");
         let rows = match plan.transition {
             registry::RegistryTransition::Capacity(registry::CapacityUpdate::Rebuild)
             | registry::RegistryTransition::Migration => {
@@ -191,7 +185,6 @@ impl Simulation {
             ),
             spatial,
         };
-        checkpoint("RegistryBuffers");
         self.device
             .admit("registry capacity while preparing GPU transitions", 0)?;
         self.device.clear_except_fault(&self.economy.control);
@@ -203,22 +196,14 @@ impl Simulation {
             &self.economy.control,
             self.clock.day as u32,
         );
-        checkpoint("RegistryApply");
         let population = grown
             .as_ref()
             .map(|grown| self.observe_grown_population(grown))
             .transpose();
-        checkpoint("RegistryPopulation");
         let bindings = RegistryBindings::install(self, plan.actors.take(), buffers);
         let rings = ring_validation(None, settlement.as_ref());
         let registry_observation =
             economy::accounting::audit::RegistryObservation::new(births, settlement.as_ref());
-        if ProfileChannel::Registry.enabled() {
-            eprintln!(
-                "REGISTRY {} Observation {registry_observation:?}",
-                self.clock.day
-            );
-        }
         let observation = population
             .and_then(|population| {
                 match registry_observation {
@@ -241,7 +226,6 @@ impl Simulation {
                     .admit("registry capacity while auditing GPU transitions", 0)?;
                 Ok(observation)
             });
-        checkpoint("RegistryObservation");
         match observation {
             Ok(snapshot) => {
                 match (
@@ -258,14 +242,12 @@ impl Simulation {
                         _,
                     )
                     | (_, registry::RegistryTransition::Migration, _, 1..) => {
-                        let timer = StageTimer::start(ProfileChannel::Stages);
                         self.economy.config.update_rentals(
                             &self.device,
                             &self.scenario,
                             &self.metadata,
                             plan.changed_rentals(settlement.as_ref()),
                         );
-                        timer.report(format_args!("CONFIG {}", self.clock.day));
                     }
                     _ => (),
                 }

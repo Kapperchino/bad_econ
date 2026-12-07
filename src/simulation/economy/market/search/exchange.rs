@@ -7,7 +7,6 @@ use crate::domain::{
     commerce::{PORTFOLIO_SLOTS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
-use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
@@ -24,7 +23,7 @@ mod layout;
 mod lists;
 #[cfg(test)]
 mod tests;
-pub(in crate::simulation) use allocation::BrokerOrders;
+pub(in crate::simulation) use allocation::{allocate_grouped, discovery_dispatch};
 pub(in crate::simulation) use directory::{BrokerDirectory, broker_map_words};
 pub(super) use layout::PriceTable;
 use layout::*;
@@ -63,11 +62,6 @@ fn firm_field(config: &EconomyConfig, firm: u32, field: usize) -> usize {
 #[cube]
 fn queue(config: &EconomyConfig) -> usize {
     PriceTable::new(config).queue()
-}
-
-#[cube]
-fn request_mask(config: &EconomyConfig) -> usize {
-    PriceTable::new(config).request_mask()
 }
 
 #[cube]
@@ -472,27 +466,6 @@ pub(super) fn reset(input: &mut SearchTiles, members: &Members) {
                 NO_ACTOR,
                 comptime!(Column::FailedSeller),
             );
-        }
-        if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled) {
-            write(
-                config,
-                tables,
-                firm,
-                0,
-                comptime!(Column::ListingsEvaluated),
-            );
-            write(
-                config,
-                tables,
-                firm,
-                code_word::<SettlementOutcome>(SettlementOutcome::Unsettled),
-                comptime!(Column::Settled),
-            );
-            write(config, tables, firm, 0, comptime!(Column::SellerDecision));
-            write(config, tables, firm, 0, comptime!(Column::Administration));
-            write(config, tables, firm, 0, comptime!(Column::EarlyRelease));
-            write(config, tables, firm, 0, comptime!(Column::FreshRelease));
-            write(config, tables, firm, 0, comptime!(Column::HeldRelease));
         }
     }
 }
@@ -1967,17 +1940,6 @@ pub(in crate::simulation) fn locate_customers(
 }
 
 #[cube]
-fn count_rebuild(config: &EconomyConfig, tables: &mut MarketTables, broker: u32) {
-    let at = broker_field(
-        config,
-        tables,
-        broker,
-        comptime!(BrokerField::RebuiltPasses),
-    );
-    tables.commercial_mut().brokers[at] = tables.commercial().brokers[at] + 1;
-}
-
-#[cube]
 fn publish_listings(
     config: &EconomyConfig,
     tables: &mut MarketTables,
@@ -2036,9 +1998,6 @@ pub(super) fn share(input: &mut SearchTiles, #[comptime] pass: Propagation, memb
         }
         let output = comptime!(pass.output());
         if dirty {
-            if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled) {
-                count_rebuild(config, tables, broker);
-            }
             for i in 0..comptime!(DIRECT_LISTINGS as u32) {
                 book.vacate(tables, output + i);
             }
@@ -2162,11 +2121,6 @@ pub(super) fn share_plane(
         }
         let output = comptime!(pass.output());
         if dirty {
-            if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
-                && lane == 0
-            {
-                count_rebuild(config, tables, broker);
-            }
             if lane < comptime!(DIRECT_LISTINGS as u32) {
                 book.vacate(tables, output + lane);
             }
@@ -2280,15 +2234,10 @@ pub(super) fn share_plane(
 }
 
 #[cube]
-fn listing_class(
-    economy: &EconomyView<'_>,
-    parameters: &EconomyParameters,
-    buyer: u32,
-    #[comptime] metrics: configuration::Feature,
-) -> u32 {
+fn listing_class(economy: &EconomyView<'_>, parameters: &EconomyParameters, buyer: u32) -> u32 {
     let config = economy.ledger.config;
     let mut class = code_word::<ListingClass>(ListingClass::All);
-    if comptime!(config.separate_stores == Feature::Enabled && metrics == Feature::Disabled)
+    if comptime!(config.separate_stores == Feature::Enabled)
         && !economy.actors.kind(buyer).is_household()
     {
         if pricing::shop(&economy.ledger, buyer) {
@@ -2331,7 +2280,6 @@ struct RequestChoice {
     ask: u32,
     amount: Ticks,
     score: Ticks,
-    evaluated: u32,
 }
 
 #[cube]
@@ -2344,7 +2292,6 @@ impl RequestChoice {
             ask: 0,
             amount: zero(),
             score: ticks(u32::MAX, u32::MAX),
-            evaluated: 0,
         }
     }
 
@@ -2356,11 +2303,10 @@ impl RequestChoice {
         parameters: &EconomyParameters,
         buyer: &MatchingBuyer,
         broker: u32,
-        #[comptime] metrics: configuration::Feature,
     ) {
         let config = economy.ledger.config;
         if broker != buyer.id && broker_slot(config, tables, broker) < config.brokers {
-            let class = listing_class(economy, parameters, buyer.id, comptime!(metrics));
+            let class = listing_class(economy, parameters, buyer.id);
             let eligible = broker_value(
                 config,
                 tables,
@@ -2375,7 +2321,6 @@ impl RequestChoice {
                 buyer,
                 broker,
                 class_listings(eligible, class),
-                comptime!(metrics),
             );
         }
     }
@@ -2389,7 +2334,6 @@ impl RequestChoice {
         buyer: &MatchingBuyer,
         broker: u32,
         mask: u32,
-        #[comptime] metrics: configuration::Feature,
     ) {
         let config = economy.ledger.config;
         if mask != 0 {
@@ -2410,9 +2354,6 @@ impl RequestChoice {
                 let competitive =
                     buyer.input_target.extract(HIGH_WORD) > 0 || !lt(self.score, floor);
                 if listing.seller != buyer.id && trip <= config.search_radius && competitive {
-                    if comptime!(metrics == configuration::Feature::Enabled) {
-                        self.evaluated += 1;
-                    }
                     let offer = listing.candidate(
                         tables, economy, control, parameters, buyer, trip, maximum, rate,
                     );
@@ -2572,7 +2513,6 @@ fn request_slots(
     actor: u32,
     good: u32,
     #[comptime] stage: SearchStage,
-    #[comptime] metrics: configuration::Feature,
     members: &Members,
 ) -> u32 {
     let plane = comptime!(stage == SearchStage::RequestBrokerPlane);
@@ -2589,15 +2529,9 @@ fn request_slots(
         );
     }
     match comptime!(stage) {
-        SearchStage::ScanBrokerRelationships => max_word(),
-        SearchStage::RequestBrokerPlane => match comptime!(metrics) {
-            configuration::Feature::Disabled => {
-                plane_broadcast(suppliers | brokers, 0u32) & (1u32 << members.unit)
-            }
-            configuration::Feature::Enabled => {
-                (plane_broadcast(suppliers, 0u32) & (1u32 << members.unit)) | brokers
-            }
-        },
+        SearchStage::RequestBrokerPlane => {
+            plane_broadcast(suppliers | brokers, 0u32) & (1u32 << members.unit)
+        }
         _ => suppliers | brokers,
     }
 }
@@ -2627,7 +2561,6 @@ fn plane_choice(choice: &RequestChoice) -> RequestChoice {
             plane_shuffle(choice.amount.extract(HIGH_WORD), lane),
         ),
         score: ticks(best_low, best_high),
-        evaluated: choice.evaluated,
     }
 }
 
@@ -2693,7 +2626,6 @@ pub(super) fn request(input: &mut SearchTiles, members: &Members) {
 #[cube]
 fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
     let request_stage = comptime!(input.program.stage);
-    let request_metrics = comptime!(input.program.commercial_metrics);
     let plane = comptime!(request_stage == SearchStage::RequestBrokerPlane);
     let config = &input.config;
     let tables = &mut input.tables;
@@ -2714,7 +2646,6 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
         actor,
         good,
         comptime!(request_stage),
-        comptime!(request_metrics),
         members,
     ));
     while slots.any() {
@@ -2756,18 +2687,10 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
         if relation.code == relationships::code(good, comptime!(Connection::Broker))
             && peer >= config.first_firm
         {
-            best.visit(
-                tables,
-                &economy,
-                control,
-                request_parameters,
-                &buyer,
-                peer,
-                comptime!(request_metrics),
-            );
+            best.visit(tables, &economy, control, request_parameters, &buyer, peer);
         }
     }
-    if comptime!(plane && request_metrics == configuration::Feature::Disabled) {
+    if comptime!(plane) {
         let chosen = plane_choice(&best);
         best.venue = chosen.venue;
         best.seller = chosen.seller;
@@ -2805,17 +2728,6 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
             actor,
             u32::cast_from(reliable),
             comptime!(Column::DirectReliable),
-        );
-    }
-    if comptime!(request_metrics == configuration::Feature::Enabled)
-        && (!plane || members.unit == 0)
-    {
-        write(
-            config,
-            tables,
-            actor,
-            best.evaluated,
-            comptime!(Column::ListingsEvaluated),
         );
     }
     if best.venue < config.actors && lt(best.score, winner.score) {
@@ -2910,10 +2822,7 @@ fn plan_discovery(input: &mut SearchTiles, slot: u32, actor: u32) {
         discovered = discovery_plan(input, actor);
     }
     let config = &input.config;
-    if comptime!(
-        config.commercial_networks != CommercialNetworks::Relationships
-            || input.program.commercial_metrics == configuration::Feature::Enabled
-    ) {
+    if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
         input.tables.price_table[PriceTable::new(config).discoveries() + slot as usize] =
             discovered;
     }
@@ -2929,10 +2838,7 @@ pub(super) fn enqueue(input: &mut SearchTiles, members: &Members) {
     }
     let config = &input.config;
     let tables = &mut input.tables;
-    if comptime!(
-        config.commercial_networks != CommercialNetworks::Relationships
-            || input.program.commercial_metrics == configuration::Feature::Enabled
-    ) {
+    if comptime!(config.commercial_networks != CommercialNetworks::Relationships) {
         let count = input.control[SEARCHES_WORD];
         let entries = PriceTable::new(config).discoveries();
         let span = members.width * comptime!(QUEUE_RUN);
@@ -3071,81 +2977,38 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
                     &input.parameters,
                     &buyer,
                     member.peer,
-                    comptime!(input.program.commercial_metrics),
                 );
             }
         }
     }
-    if comptime!(input.program.stage == SearchStage::ScanRegionalBrokers) {
-        let mut index = members.unit;
-        while index < config.brokers {
-            let broker = broker_at(config, tables, index);
-            let cell = observation::histogram_region(&economy.actors, config, broker);
-            let bx = cell % side;
-            let by = cell / side;
-            if broker != known && max(x, bx) - min(x, bx) <= 1 && max(y, by) - min(y, by) <= 1 {
-                best.visit(
+    let class = listing_class(&economy, &input.parameters, actor);
+    for row_y in max(y, 1) - 1..min(y + 2, side) {
+        let first = (row_y * side + max(x, 1) - 1) as usize;
+        let past = (row_y * side + min(x + 2, side)) as usize;
+        let offsets = BrokerTable::new(config).region_offsets();
+        let start = tables.commercial().brokers[offsets + first];
+        let end = tables.commercial().brokers[offsets + past];
+        let mut entry = start + members.unit;
+        while entry < end {
+            let broker =
+                tables.commercial().brokers[BrokerTable::new(config).members() + entry as usize];
+            let available = !retry
+                || broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits)) > 0;
+            let eligible =
+                tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
+            let mask = class_listings(eligible, class);
+            if available && broker != actor && broker != known && (!retry || broker != held) {
+                best.visit_listings(
                     tables,
                     &economy,
                     &mut input.control,
                     &input.parameters,
                     &buyer,
                     broker,
-                    comptime!(input.program.commercial_metrics),
+                    mask,
                 );
             }
-            index += members.width;
-        }
-    } else {
-        let class = listing_class(
-            &economy,
-            &input.parameters,
-            actor,
-            comptime!(input.program.commercial_metrics),
-        );
-        for row_y in max(y, 1) - 1..min(y + 2, side) {
-            let first = (row_y * side + max(x, 1) - 1) as usize;
-            let past = (row_y * side + min(x + 2, side)) as usize;
-            let offsets = BrokerTable::new(config).region_offsets();
-            let start = tables.commercial().brokers[offsets + first];
-            let end = tables.commercial().brokers[offsets + past];
-            let mut entry = start + members.unit;
-            while entry < end {
-                let broker = tables.commercial().brokers
-                    [BrokerTable::new(config).members() + entry as usize];
-                let available = !retry
-                    || broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits))
-                        > 0;
-                let eligible =
-                    tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
-                let mask = class_listings(eligible, class);
-                if available && broker != actor && broker != known && (!retry || broker != held) {
-                    best.visit_listings(
-                        tables,
-                        &economy,
-                        &mut input.control,
-                        &input.parameters,
-                        &buyer,
-                        broker,
-                        mask,
-                        comptime!(input.program.commercial_metrics),
-                    );
-                }
-                entry += members.width;
-            }
-        }
-    }
-    if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled) {
-        let inspected = parallel::reduce::<u32>(best.evaluated, comptime!(Reduction::Sum), members);
-        if members.unit == 0 {
-            let evaluated = read(config, tables, actor, comptime!(Column::ListingsEvaluated));
-            write(
-                config,
-                tables,
-                actor,
-                evaluated + inspected,
-                comptime!(Column::ListingsEvaluated),
-            );
+            entry += members.width;
         }
     }
     let score = native(best.score);
@@ -3521,69 +3384,6 @@ pub(in crate::simulation::economy) fn unfilled_units(
     missing
 }
 
-#[cube]
-pub(in crate::simulation::economy) fn seller_decision(
-    tables: &mut MarketTables,
-    ledger: &Ledger<'_>,
-    buyer: u32,
-    seller: u32,
-    stock: Ticks,
-    available: Ticks,
-    sales: Ticks,
-    quantity: Ticks,
-    funds: Ticks,
-    net_freight_rate: u32,
-) {
-    let config = ledger.config;
-    if buyer >= config.first_firm
-        && read(config, tables, buyer, comptime!(Column::Matched)) < config.actors
-        && seller == read(config, tables, buyer, comptime!(Column::Seller))
-    {
-        let mut reasons = code_word::<SellerConstraint>(SellerConstraint::Inventory)
-            * u32::cast_from(lt(stock, quantity))
-            + code_word::<SellerConstraint>(SellerConstraint::FreightFunds)
-                * u32::cast_from(
-                    net_freight_rate > 0 && lt(divide(funds, max(net_freight_rate, 1)), quantity),
-                );
-        if pricing::merchant(ledger, seller) {
-            let open = ledger.value(Field::RetailOpen, seller);
-            let admin = ticks(
-                read(config, tables, seller, comptime!(Column::Administration)),
-                0,
-            );
-            let without_brokers = positive(plus(open, admin).value, sales);
-            let with_brokers = positive(
-                positive(open, sales),
-                ledger.value_at(
-                    relationships::field(config, comptime!(CommercialAccount::BrokerageUnits)),
-                    seller,
-                ),
-            );
-            reasons += code_word::<SellerConstraint>(SellerConstraint::Handling)
-                * u32::cast_from(lt(without_brokers, quantity));
-            reasons += code_word::<SellerConstraint>(SellerConstraint::Brokerage)
-                * u32::cast_from(lt(with_brokers, minimum(quantity, without_brokers)));
-        } else {
-            reasons += code_word::<SellerConstraint>(SellerConstraint::ProtectedStock)
-                * u32::cast_from(lt(available, minimum(stock, quantity)));
-        }
-        write(
-            config,
-            tables,
-            buyer,
-            SELLER_DECIDED + reasons,
-            comptime!(Column::SellerDecision),
-        );
-        write(
-            config,
-            tables,
-            buyer,
-            quantity.extract(LOW_WORD),
-            comptime!(Column::AuthorizedUnits),
-        );
-    }
-}
-
 #[derive(CubeType)]
 struct PublishedHoldings {
     brokers: Shared<[u32]>,
@@ -3654,22 +3454,6 @@ pub(super) fn reserve(input: &mut SearchTiles, members: &Members) {
         tables.commercial_mut().brokers[row + comptime!(BrokerField::ReservedOrders as usize)] =
             orders;
         let used = ticks(units, 0);
-        if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled) {
-            let admin_labor = BrokerLabor::load(config, tables, broker);
-            let settled = broker_value(
-                config,
-                tables,
-                broker,
-                comptime!(BrokerField::SettledBefore),
-            );
-            write(
-                config,
-                tables,
-                broker,
-                admin_labor.administration(0, settled + orders) as u32,
-                comptime!(Column::Administration),
-            );
-        }
         if !equal(used, zero()) {
             let mut ledger = Ledger::new(&input.state, config);
             let labor = BrokerLabor::load(config, tables, broker);
@@ -3790,16 +3574,6 @@ pub(super) fn queue_shortfalls(input: &mut SearchTiles, members: &Members) {
                     fallback_score(config, tables, buyer),
                 ) {
                     transfer_offer(config, tables, buyer, comptime!(HeldOffer::Save));
-                } else if comptime!(
-                    input.program.commercial_metrics == configuration::Feature::Enabled
-                ) {
-                    write(
-                        config,
-                        tables,
-                        buyer,
-                        allocated,
-                        comptime!(Column::EarlyRelease),
-                    );
                 }
                 write(config, tables, buyer, NO_ACTOR, comptime!(Column::Matched));
                 write(config, tables, buyer, NO_ACTOR, comptime!(Column::Venue));
@@ -4122,7 +3896,6 @@ pub(super) fn publish(input: &mut SearchTiles, members: &Members) {
             let fallback = fallback_score(config, tables, buyer);
             let incumbent = held_score(config, tables, buyer);
             let mut chosen = no_actor();
-            let mut restored = false;
             if fresh < config.actors
                 && lt(
                     quoted_score(config, tables, buyer),
@@ -4130,38 +3903,9 @@ pub(super) fn publish(input: &mut SearchTiles, members: &Members) {
                 )
             {
                 chosen = fresh;
-            } else {
-                let amount = read_wide(config, tables, buyer, comptime!(WideColumn::Quantity))
-                    .extract(LOW_WORD);
-                if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
-                    && fresh < config.actors
-                {
-                    write(
-                        config,
-                        tables,
-                        buyer,
-                        amount,
-                        comptime!(Column::FreshRelease),
-                    );
-                }
-                if held < config.actors && lt(incumbent, fallback) {
-                    chosen = held;
-                    restored = true;
-                    transfer_offer(config, tables, buyer, comptime!(HeldOffer::Restore));
-                }
-            }
-            if comptime!(input.program.commercial_metrics == configuration::Feature::Enabled)
-                && !restored
-                && held < config.actors
-            {
-                let released = held_value(config, tables, buyer, comptime!(Column::QuantityLow));
-                write(
-                    config,
-                    tables,
-                    buyer,
-                    released,
-                    comptime!(Column::HeldRelease),
-                );
+            } else if held < config.actors && lt(incumbent, fallback) {
+                chosen = held;
+                transfer_offer(config, tables, buyer, comptime!(HeldOffer::Restore));
             }
             write(config, tables, buyer, chosen, comptime!(Column::Matched));
             published = select(chosen < config.actors, buyer, NO_ACTOR);
@@ -4259,21 +4003,12 @@ impl SellerRecovery {
 }
 
 fn pending_seller_retries(simulation: &mut Simulation) -> anyhow::Result<usize> {
-    let timer = simulation.stage_timer(ProfileChannel::Recovery);
     let config = &simulation.economy.config;
-    let pending = simulation.device.read_range(
+    Ok(simulation.device.read_range(
         &config.price_table,
         PriceTable::of(config).counter(Counter::SellerRetries),
         1,
-    )?[0] as usize;
-    if let Some(elapsed) = timer.elapsed() {
-        eprintln!(
-            "RECOVERY_READ day={} ns={}",
-            simulation.clock.day + 1,
-            elapsed.as_nanos()
-        );
-    }
-    Ok(pending)
+    )?[0] as usize)
 }
 
 fn schedule_seller_retries(simulation: &Simulation, count: usize) {
@@ -4411,9 +4146,7 @@ impl Kernel for PrepareSellerRetries {
 pub(in crate::simulation) fn finish(
     simulation: &Simulation,
     parameters: &EconomyParameters,
-    metrics: configuration::Feature,
     recovery: SellerRecovery,
-    profile: &crate::simulation::runtime::profiling::MarketProfile,
 ) {
     let device = &simulation.device;
     let lanes = match (device.capabilities.plane_width(), parameters.market) {
@@ -4429,7 +4162,6 @@ pub(in crate::simulation) fn finish(
     let groups = (parameters.count as usize * lanes_per_order)
         .div_ceil(device.workgroup as usize)
         .max(1);
-    let window = profile.start(device);
     CompleteOrders::launch_tiled(
         device,
         Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
@@ -4443,7 +4175,6 @@ pub(in crate::simulation) fn finish(
             control: simulation.economy.control.buffer_arg(),
             parameters: parameters.launch(),
             recovery,
-            metrics,
             lanes,
         },
     );
@@ -4460,10 +4191,7 @@ pub(in crate::simulation) fn finish(
             recovery,
         },
     );
-    profile.end(device, window, "BROKER", "SettleOrdersAndRelationships");
-    let window = profile.start(device);
     post_commissions(simulation, parameters.scan, recovery);
-    profile.end(device, window, "BROKER", "PostCommissionsAndRelease");
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -4478,8 +4206,6 @@ struct CompleteOrdersInput {
     parameters: EconomyParameters,
     #[cube(comptime)]
     recovery: SellerRecovery,
-    #[cube(comptime)]
-    metrics: configuration::Feature,
     #[cube(comptime)]
     lanes: pricing::SearchLanes,
 }
@@ -4497,8 +4223,6 @@ struct CompleteOrdersTiles {
     #[cube(comptime)]
     recovery: SellerRecovery,
     #[cube(comptime)]
-    metrics: configuration::Feature,
-    #[cube(comptime)]
     lanes: pricing::SearchLanes,
 }
 
@@ -4515,7 +4239,6 @@ impl CompleteOrdersTiles {
             control: input.control,
             parameters: input.parameters,
             recovery: comptime!(input.recovery),
-            metrics: comptime!(input.metrics),
             lanes: comptime!(input.lanes),
         }
     }
@@ -4616,33 +4339,6 @@ impl Kernel for CompleteOrders {
                             );
                             let broker =
                                 read(&input.config, tables, buyer, comptime!(Column::Matched));
-                            if comptime!(input.metrics == configuration::Feature::Enabled) && lead {
-                                let known = select(
-                                    broker < input.config.actors,
-                                    broker
-                                        == read(
-                                            &input.config,
-                                            tables,
-                                            buyer,
-                                            comptime!(Column::KnownVenue),
-                                        ),
-                                    seller
-                                        == read(
-                                            &input.config,
-                                            tables,
-                                            buyer,
-                                            comptime!(Column::DirectSeller),
-                                        ),
-                                );
-                                write(
-                                    &input.config,
-                                    tables,
-                                    buyer,
-                                    code_word::<SettlementOutcome>(SettlementOutcome::Discovered)
-                                        + u32::cast_from(known),
-                                    comptime!(Column::Settled),
-                                );
-                            }
                             let mut repeat = false;
                             if broker < input.config.actors {
                                 repeat = relationships::record_broker(
@@ -5620,269 +5316,4 @@ impl Kernel for ClearAccounts {
             }
         }
     }
-}
-
-fn broker_rows(simulation: &Simulation) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.economy.config;
-    let rows = BrokerTable::of(config).rows();
-    match rows.len() {
-        0 => Ok(Vec::new()),
-        len => simulation
-            .device
-            .read_range(&config.broker_table, rows.start, len),
-    }
-}
-
-pub(in crate::simulation) fn allocation_results(
-    simulation: &Simulation,
-) -> anyhow::Result<Vec<u32>> {
-    let config = &simulation.economy.config;
-    let firms = (config.actors - config.first_firm) as usize;
-    let encoded = simulation.device.read_range(
-        &config.price_table,
-        PriceTable::of(config).first_row(),
-        firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
-    )?;
-    let brokers = broker_rows(simulation)?;
-    Ok((0..firms)
-        .flat_map(|slot| (0..FirmRow::WORDS).map(move |field| firm_word(slot, field)))
-        .map(|index| encoded[index])
-        .chain(
-            bytemuck::cast_slice::<u32, BrokerRow>(&brokers)
-                .iter()
-                .flat_map(|row| {
-                    [
-                        row.field(BrokerField::Reserved),
-                        row.field(BrokerField::ReservedOrders),
-                    ]
-                }),
-        )
-        .collect())
-}
-
-struct ExchangeWords {
-    words: Vec<u32>,
-}
-
-impl ExchangeWords {
-    const FIRST: Counter = Counter::Discoveries;
-
-    fn read(simulation: &Simulation) -> anyhow::Result<Self> {
-        let config = &simulation.economy.config;
-        let firms = (config.actors - config.first_firm) as usize;
-        let words = simulation.device.read_range(
-            &config.price_table,
-            PriceTable::of(config).counter(Self::FIRST),
-            HEADER - Self::FIRST as usize + firms.next_multiple_of(FIRM_LANES) * FirmRow::WORDS,
-        )?;
-        Ok(Self { words })
-    }
-
-    fn counter(&self, counter: Counter) -> u32 {
-        self.words[counter as usize - Self::FIRST as usize]
-    }
-
-    fn cell(&self, slot: usize, column: Column) -> u32 {
-        self.words[HEADER - Self::FIRST as usize + firm_word(slot, column as usize)]
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct DecisionTally {
-    orders: u64,
-    authorized: u64,
-    filled: u64,
-}
-
-const RELEASES: [Column; 3] = [
-    Column::EarlyRelease,
-    Column::FreshRelease,
-    Column::HeldRelease,
-];
-
-#[derive(Default)]
-struct FirmTally {
-    settled: u64,
-    known: u64,
-    listings: u64,
-    settled_listings: u64,
-    releases: [u64; 3],
-    decisions: [DecisionTally; 32],
-    rejected_orders: u64,
-    partial_orders: u64,
-}
-
-impl FirmTally {
-    fn record(mut self, cell: impl Fn(Column) -> u32) -> Self {
-        let outcome = SettlementOutcome::lenient(cell(Column::Settled));
-        let inspected = u64::from(cell(Column::ListingsEvaluated));
-        self.releases =
-            std::array::from_fn(|index| self.releases[index] + u64::from(cell(RELEASES[index])));
-        if let Some(index) = cell(Column::SellerDecision).checked_sub(SELLER_DECIDED) {
-            let authorized = cell(Column::AuthorizedUnits);
-            let filled = match outcome {
-                SettlementOutcome::Unsettled => 0,
-                SettlementOutcome::Discovered | SettlementOutcome::Known => {
-                    cell(Column::QuantityLow)
-                }
-            };
-            let bucket = &mut self.decisions[index as usize];
-            bucket.orders += 1;
-            bucket.authorized += u64::from(authorized);
-            bucket.filled += u64::from(filled);
-            self.rejected_orders += u64::from(filled == 0);
-            self.partial_orders += u64::from(filled > 0 && filled < authorized);
-        }
-        self.listings += inspected;
-        match outcome {
-            SettlementOutcome::Unsettled => (),
-            SettlementOutcome::Discovered | SettlementOutcome::Known => {
-                self.settled += 1;
-                self.known += u64::from(outcome == SettlementOutcome::Known);
-                self.settled_listings += inspected;
-            }
-        }
-        self
-    }
-
-    fn affected(&self, mask: usize) -> u64 {
-        self.decisions
-            .iter()
-            .enumerate()
-            .filter(|(reasons, _)| reasons & mask != 0)
-            .map(|(_, decision)| decision.orders)
-            .sum()
-    }
-}
-
-#[derive(Default)]
-struct BrokerTally {
-    rebuilt: u64,
-    initial_sizes: Vec<u32>,
-    requests: Vec<u32>,
-    retry_groups: u64,
-    large_retry_groups: u64,
-    large_retry_requests: u64,
-    max_retry_group: u32,
-    reserved: u64,
-    filled: u64,
-    customers: u64,
-}
-
-impl BrokerTally {
-    fn record(mut self, row: &BrokerRow) -> Self {
-        let initial = row.field(BrokerField::InitialRequests);
-        let retry = row.field(BrokerField::RequestCount);
-        let large = retry >= LARGE_RETRY_GROUP;
-        self.rebuilt += u64::from(row.field(BrokerField::RebuiltPasses));
-        self.initial_sizes.extend((initial > 0).then_some(initial));
-        self.retry_groups += u64::from(retry > 0);
-        self.max_retry_group = self.max_retry_group.max(retry);
-        self.large_retry_groups += u64::from(large);
-        self.large_retry_requests += u64::from(large) * u64::from(retry);
-        let count = initial + retry;
-        self.requests.extend((count > 0).then_some(count));
-        self.reserved += u64::from(row.field(BrokerField::Reserved));
-        self.filled += u64::from(row.field(BrokerField::SettledUnits));
-        self.customers += u64::from(row.field(BrokerField::Customers));
-        self
-    }
-}
-
-const LARGE_RETRY_GROUP: u32 = 256;
-
-struct CommercialReport {
-    market: crate::domain::Market,
-    round: usize,
-    brokers: usize,
-    discoveries: u32,
-    retries: u32,
-    retry_requests: u32,
-    seller_retry_buyers: u32,
-    firms: FirmTally,
-    rows: BrokerTally,
-}
-
-impl std::fmt::Display for CommercialReport {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let firms = &self.firms;
-        let rows = &self.rows;
-        let mut requests = rows.requests.clone();
-        requests.sort_unstable();
-        let median = requests.get(requests.len() / 2).copied().unwrap_or(0);
-        let max = requests.last().copied().unwrap_or(0);
-        let total: u64 = requests.iter().map(|&count| u64::from(count)).sum();
-        let [early_release, fresh_release, held_release] = firms.releases;
-        let publish_release = fresh_release + held_release;
-        let gross_allocated = rows.reserved + early_release + publish_release;
-        let authorized_orders: u64 = firms.decisions.iter().map(|d| d.orders).sum();
-        let authorized_units: u64 = firms.decisions.iter().map(|d| d.authorized).sum();
-        let rejected_units =
-            authorized_units - firms.decisions.iter().map(|d| d.filled).sum::<u64>();
-        let inventory = firms.affected(SellerConstraint::Inventory.mask());
-        let freight_rejections = firms.affected(SellerConstraint::FreightFunds.mask());
-        let handling = firms.affected(SellerConstraint::Handling.mask());
-        let displaced = firms.affected(SellerConstraint::Brokerage.mask());
-        let protected = firms.affected(SellerConstraint::ProtectedStock.mask());
-        let stock_rejections = firms.affected(!SellerConstraint::FreightFunds.mask());
-        let initial_groups = rows.initial_sizes.len();
-        let max_initial_group = rows.initial_sizes.iter().copied().max().unwrap_or(0);
-        let initial_gt32 = rows.initial_sizes.iter().filter(|&&n| n > 32).count();
-        write!(
-            formatter,
-            "COMMERCIAL {market:?} {round} known={known} settled={settled} referral_passes={referral_passes} referral_rebuilds={rebuilt} discovery={discovery} retries={retries} listings={listings} settled_listings={settled_listings} retry_groups={retry_groups} max_retry_group={max_retry_group} retry_groups_ge256={large_retry_groups} retry_requests_ge256={large_retry_requests} retry_requests={retry_requests} requesting_brokers={requesting_brokers} requests={total} median_requests={median} max_requests={max} reserved={reserved} filled={filled} brokered_orders={customers} seller_authorized_orders={authorized_orders} seller_authorized_units={authorized_units} seller_rejected_orders={rejected_orders} seller_rejected_units={rejected_units} seller_partial_orders={partial_orders} seller_retry_buyers={seller_retry_buyers} physical_shortfalls={inventory} handling_shortfalls={handling} brokerage_displacements={displaced} protected_stock_shortfalls={protected} initial_groups={initial_groups} max_initial_group={max_initial_group} initial_groups_gt32={initial_gt32} stock_rejections={stock_rejections} freight_funds_rejections={freight_rejections} gross_allocated_units={gross_allocated} early_released_units={early_release} publish_released_units={publish_release} fresh_released_units={fresh_release} held_released_units={held_release}",
-            market = self.market,
-            round = self.round,
-            known = firms.known,
-            settled = firms.settled,
-            referral_passes = self.brokers * 3,
-            rebuilt = rows.rebuilt,
-            discovery = self.discoveries,
-            retries = self.retries,
-            listings = firms.listings,
-            settled_listings = firms.settled_listings,
-            retry_groups = rows.retry_groups,
-            max_retry_group = rows.max_retry_group,
-            large_retry_groups = rows.large_retry_groups,
-            large_retry_requests = rows.large_retry_requests,
-            retry_requests = self.retry_requests,
-            requesting_brokers = requests.len(),
-            reserved = rows.reserved,
-            filled = rows.filled,
-            customers = rows.customers,
-            rejected_orders = firms.rejected_orders,
-            partial_orders = firms.partial_orders,
-            seller_retry_buyers = self.seller_retry_buyers,
-        )
-    }
-}
-
-pub(in crate::simulation) fn report(
-    simulation: &Simulation,
-    market: crate::domain::Market,
-    round: usize,
-) -> anyhow::Result<()> {
-    let config = &simulation.economy.config;
-    let firms = (config.actors - config.first_firm) as usize;
-    let words = ExchangeWords::read(simulation)?;
-    let brokers = broker_rows(simulation)?;
-    eprintln!(
-        "{}",
-        CommercialReport {
-            market,
-            round,
-            brokers: config.broker_directory.actors.len(),
-            discoveries: words.counter(Counter::Discoveries),
-            retries: words.counter(Counter::Retries),
-            retry_requests: words.counter(Counter::RetryRequests),
-            seller_retry_buyers: words.counter(Counter::SellerRetries),
-            firms: (0..firms).fold(FirmTally::default(), |tally, slot| {
-                tally.record(|column| words.cell(slot, column))
-            }),
-            rows: bytemuck::cast_slice::<u32, BrokerRow>(&brokers)
-                .iter()
-                .fold(BrokerTally::default(), |tally, row| tally.record(row)),
-        }
-    );
-    Ok(())
 }

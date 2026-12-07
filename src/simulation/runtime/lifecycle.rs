@@ -1,11 +1,9 @@
-use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
         market::staple_feedback,
-        phases::production_profile::ProducerPlanRecord,
         policy::{self, MATCHING_ROUNDS},
     },
     finance,
@@ -48,7 +46,6 @@ enum LocalStep {
     InputQuotes,
     ClearFeedback,
     Economy,
-    BakeryReport,
     FirmRent,
     RailInfrastructure,
     Property,
@@ -65,7 +62,7 @@ impl LocalStep {
                 Self::Property,
             ],
             Phase::AccountsDecisions => &[Self::InputQuotes, Self::Economy, Self::Property],
-            Phase::PhysicalClose => &[Self::Economy, Self::BakeryReport, Self::Property],
+            Phase::PhysicalClose => &[Self::Economy, Self::Property],
             Phase::WorkPayment => &[
                 Self::Economy,
                 Self::FirmRent,
@@ -273,9 +270,6 @@ impl Simulation {
             Phase::Audit => self.audit_day(),
             _ => self.local(phase),
         }?;
-        if phase == Phase::PhysicalClose {
-            self.profile_staple_household_nutrition()?;
-        }
         self.runtimes
             .demography
             .after(self.gpu(), phase, self.clock.day)?;
@@ -338,7 +332,6 @@ impl Simulation {
     }
 
     fn audit_day(&mut self) -> Result<()> {
-        let timer = self.stage_timer(ProfileChannel::Stages);
         self.railways(economy::transport::railway::RailStage::Close);
         if let Some(research) = &self.runtimes.research {
             research.enqueue_phase(
@@ -349,27 +342,8 @@ impl Simulation {
                 self.clock.day,
             )?;
         }
-        let previous_output = self.snapshot.produced;
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
-        timer.report(format_args!(
-            "AUDIT {} InitialObservation",
-            self.clock.day + 1
-        ));
-        if self.profiling(ProfileChannel::Commercial) {
-            for good in crate::domain::Good::ALL {
-                let i = good as usize - 1;
-                let produced = self.snapshot.produced[i]
-                    .checked_sub(previous_output[i])
-                    .ok_or_else(|| anyhow::anyhow!("cumulative output decreased for {good:?}"))?;
-                eprintln!(
-                    "OUTPUT day={} good={good:?} produced={produced} reference_price={}",
-                    self.clock.day + 1,
-                    self.scenario.initial_price(good)
-                );
-            }
-        }
-        self.report_staple_supply()?;
         self.clock.day = add(self.clock.day, 1)?;
         self.snapshot.day = self.clock.day;
         self.snapshot.weather = self.scenario.weather(self.clock.day);
@@ -422,27 +396,12 @@ impl Simulation {
                 },
                 parameters,
             ),
-            LocalStep::Economy => {
-                let mut local = *parameters;
-                let firms = (self.economy.config.actors - self.economy.config.first_firm) as usize;
-                let loss = (phase == Phase::Proposal
-                    && firms > 0
-                    && (self.profiling(ProfileChannel::Commercial)
-                        || self.profiling(ProfileChannel::StapleProduction)))
-                .then(|| self.device.empty(ProducerPlanRecord::WORDS * firms));
-                if loss.is_some() {
-                    local.commercial_metrics = economy::configuration::Feature::Enabled;
-                }
-                self.run_stage(
-                    EconomyStage::Local,
-                    self.metadata.actors.len(),
-                    &local,
-                    loss.as_ref().unwrap_or(&self.market.work.proposals),
-                );
-                loss.map(|loss| self.report_producer_plans(&loss))
-                    .transpose()?;
-            }
-            LocalStep::BakeryReport => self.report_bakery_production()?,
+            LocalStep::Economy => self.run_stage(
+                EconomyStage::Local,
+                self.metadata.actors.len(),
+                parameters,
+                &self.market.work.proposals,
+            ),
             LocalStep::FirmRent => match self.scenario.config().rent {
                 Some(_) => self.run_stage(
                     EconomyStage::FirmRent,
@@ -475,12 +434,7 @@ impl Simulation {
     }
 
     pub(in crate::simulation) fn railways(&self, stage: economy::transport::railway::RailStage) {
-        let timer = self.stage_timer(ProfileChannel::Stages);
         economy::transport::railway::launch(self.gpu(), &self.economy.control, stage);
-        timer
-            .synced(&self.device)
-            .expect("railway profiling synchronization")
-            .report(format_args!("RAILWAY {stage:?}"));
     }
 
     pub fn advance(&mut self) -> Result<()> {
@@ -541,9 +495,6 @@ impl Simulation {
 
     fn run_day(&mut self) -> Result<()> {
         self.timings.clear();
-        let day = self.clock.day + 1;
-        let profile_hashes = self.profiling(ProfileChannel::PhaseHashes);
-        let mut phase_hashes = Vec::new();
         let checks = match (
             &self.runtimes.finance,
             self.modes.freight_execution,
@@ -565,15 +516,8 @@ impl Simulation {
                 events: evidence.events,
                 frontier_depth: evidence.frontier_depth,
             });
-            if profile_hashes {
-                phase_hashes.push((phase, self.download()?.digest()));
-            }
             Ok(())
-        })?;
-        for (phase, hash) in phase_hashes {
-            eprintln!("PHASE_HASH day={day} phase={phase:?} hash={hash}");
-        }
-        Ok(())
+        })
     }
 
     pub fn command(&mut self, command: SimulationCommand) -> Result<()> {

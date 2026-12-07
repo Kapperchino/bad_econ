@@ -265,38 +265,25 @@ pub(super) fn sort_buffered(
     buffers: &Buffers,
     control: &CubeTensor,
     execution: Execution,
-) -> usize {
+) {
     match buffers.claim_capacity {
-        0 => 0,
+        0 => (),
         _ => {
-            admit_immediate(device, buffers, control, execution)
-                + sort_blocks(device, buffers, control, execution)
-                + merge_passes(device, buffers, control, execution)
+            admit_immediate(device, buffers, control, execution);
+            sort_blocks(device, buffers, control, execution);
+            merge_passes(device, buffers, control, execution);
         }
     }
 }
 
-fn admit_immediate(
-    device: &Device,
-    buffers: &Buffers,
-    control: &CubeTensor,
-    execution: Execution,
-) -> usize {
+fn admit_immediate(device: &Device, buffers: &Buffers, control: &CubeTensor, execution: Execution) {
     match execution {
-        Execution::Immediate(_) => {
-            admit_claims(device, buffers, control, execution);
-            1
-        }
-        Execution::Buffered(_) => 0,
+        Execution::Immediate(_) => admit_claims(device, buffers, control, execution),
+        Execution::Buffered(_) => (),
     }
 }
 
-fn sort_blocks(
-    device: &Device,
-    buffers: &Buffers,
-    control: &CubeTensor,
-    execution: Execution,
-) -> usize {
+fn sort_blocks(device: &Device, buffers: &Buffers, control: &CubeTensor, execution: Execution) {
     let tile = buffers.sorting.tile();
     match buffers.sorting {
         SortMethod::Block2048 => {
@@ -316,19 +303,13 @@ fn sort_blocks(
                     execution,
                 },
             );
-            1
         }
-        SortMethod::Merge => 0,
+        SortMethod::Merge => (),
     }
 }
 
-fn merge_passes(
-    device: &Device,
-    buffers: &Buffers,
-    control: &CubeTensor,
-    execution: Execution,
-) -> usize {
-    claim_passes(buffers).fold(0, |launches, pass| {
+fn merge_passes(device: &Device, buffers: &Buffers, control: &CubeTensor, execution: Execution) {
+    claim_passes(buffers).for_each(|pass| {
         ClaimSort::launch_tiled(
             device,
             orders::dispatch(
@@ -351,7 +332,6 @@ fn merge_passes(
                 execution,
             },
         );
-        launches + 1
     })
 }
 

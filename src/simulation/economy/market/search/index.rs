@@ -58,14 +58,6 @@ impl SupplyRecord {
     const OFFERED_BIT: u32 = 1;
     const PRODUCER_SHIFT: u32 = 1;
     const PRODUCER_BIT: u32 = 1 << Self::PRODUCER_SHIFT;
-
-    pub(in crate::simulation) fn offered(&self) -> bool {
-        self.flags & Self::OFFERED_BIT != 0
-    }
-
-    pub(in crate::simulation) fn unstocked_producer(&self) -> bool {
-        self.flags & (Self::OFFERED_BIT | Self::PRODUCER_BIT) == Self::PRODUCER_BIT
-    }
 }
 
 #[derive(CubeType, Clone, Copy)]

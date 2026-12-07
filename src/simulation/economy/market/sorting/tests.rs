@@ -230,7 +230,6 @@ impl SortCase {
     fn parameters(&self) -> EconomyParameters {
         EconomyParameters {
             clock: MarketClock::Scalars,
-            commercial_metrics: Feature::Disabled,
             scan: self.scan,
             empty_orders: EmptyOrderMode::Settle,
             day: self.active as u32,

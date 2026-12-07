@@ -1,404 +1,71 @@
 use super::*;
 use crate::domain::codes::word_codes;
-use crate::simulation::capabilities::Backend;
 use crate::simulation::{
-    Device, DeviceEconomy,
-    economy::market::sorting::{self, SortKeys},
-    parallel::{self, ScanHierarchy, bits::SetBits},
-    system::{Dispatch, Partitioning, System, Tiling, active_walk},
+    Device, DeviceEconomy, parallel,
+    system::{Partitioning, System, Tiling, active_walk},
 };
 use burn_wgpu::CubeTensor;
 
 const SMALL_BATCH: u32 = 32;
 
-pub(in crate::simulation) struct BrokerOrders {
-    scratch: CubeTensor,
-    prefixes: CubeTensor,
-    control: CubeTensor,
-    dispatches: CubeTensor,
-    amount_dispatches: CubeTensor,
+pub(in crate::simulation) fn discovery_dispatch(
+    device: &Device,
+    config: &Configuration,
+    dispatches: &CubeTensor,
+    stage: SearchStage,
+    width: u32,
+) -> Tiling {
+    PrepareDiscovery::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
+        PrepareDiscoveryInputLaunch {
+            config: config.launch(),
+            tables: config.commercial_tables(),
+            dispatches: dispatches.buffer_arg(),
+            stage,
+        }
+    });
+    orders::dispatch(
+        dispatches,
+        orders::DISCOVERY_DISPATCH,
+        Tiling::whole(
+            ITEMS,
+            ((config.actors - config.first_firm) as usize) * width as usize,
+            width,
+        ),
+    )
 }
 
-impl BrokerOrders {
-    pub(in crate::simulation) fn tensors(&self) -> [&CubeTensor; 5] {
-        [
-            &self.scratch,
-            &self.prefixes,
-            &self.control,
-            &self.dispatches,
-            &self.amount_dispatches,
-        ]
-    }
-
-    pub(in crate::simulation) fn from_tensors(
-        [scratch, prefixes, control, dispatches, amount_dispatches]: [CubeTensor; 5],
-    ) -> Self {
-        Self {
-            scratch,
-            prefixes,
-            control,
-            dispatches,
-            amount_dispatches,
-        }
-    }
-
-    pub(in crate::simulation) fn new(
-        device: &Device,
-        networks: CommercialNetworks,
-        firms: usize,
-    ) -> Self {
-        let count = match networks {
-            CommercialNetworks::Enabled => firms.max(1),
-            _ => 1,
-        };
-        Self {
-            scratch: device.empty(orders::scratch_words(count)),
-            prefixes: device.empty(ScanHierarchy::new(0, count, device.workgroup, 2).end),
-            control: device.tensor(&[0; CONTROL_WORDS + 12]),
-            amount_dispatches: device.empty(
-                3 * ScanHierarchy::new(0, count, device.workgroup, 2)
-                    .levels
-                    .len()
-                    .max(1),
-            ),
-            dispatches: orders::SearchBuffers::dispatch_buffer(device),
-        }
-    }
-
-    pub(in crate::simulation) fn discovery_dispatch(
-        &self,
-        device: &Device,
-        config: &Configuration,
-        stage: SearchStage,
-        width: u32,
-    ) -> Tiling {
-        PrepareDiscovery::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-            PrepareDiscoveryInputLaunch {
-                config: config.launch(),
-                tables: config.commercial_tables(),
-                dispatches: self.dispatches.buffer_arg(),
-                stage,
-            }
-        });
-        orders::dispatch(
-            &self.dispatches,
-            0,
-            Tiling::whole(
-                ITEMS,
-                ((config.actors - config.first_firm) as usize) * width as usize,
-                width,
-            ),
+pub(in crate::simulation) fn allocate_grouped(
+    gpu: DeviceEconomy<'_>,
+    parameters: &EconomyParameters,
+    buyers: SearchBuyers,
+) {
+    let device = gpu.device;
+    let brokers = gpu.config.broker_directory.actors.len();
+    CompactRequests::launch_tiled(
+        device,
+        Tiling::whole(ITEMS, brokers + 1, MAX_WORKGROUP_SIZE),
+        |_| CompactRequestsInputLaunch {
+            config: gpu.config.launch(),
+            tables: gpu.config.commercial_tables(),
+            buyers,
+            scan: parameters.scan,
+        },
+    );
+    AllocateGroups::launch_tiled(
+        device,
+        Tiling::whole(
+            ITEMS,
+            (gpu.config.actors - gpu.config.first_firm).max(1) as usize * device.workgroup as usize,
+            device.workgroup,
         )
-    }
-
-    pub(in crate::simulation) fn profile_fulfillment(
-        &self,
-        simulation: &Simulation,
-        parameters: &EconomyParameters,
-    ) -> anyhow::Result<Vec<u32>> {
-        FulfilledOrders::launch_tiled(
-            &simulation.device,
-            Tiling::whole(
-                ITEMS,
-                simulation.device.workgroup as usize,
-                simulation.device.workgroup,
-            ),
-            |_| FulfilledOrdersInputLaunch {
-                scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.economy.control.buffer_arg(),
-                result: self.scratch.buffer_arg(),
-                count: parameters.count,
-                source: parameters.sort_source,
-            },
-        );
-        simulation.device.read_range(&self.scratch, 0, 2)
-    }
-
-    pub(in crate::simulation) fn allocate_grouped(
-        &self,
-        gpu: DeviceEconomy<'_>,
-        parameters: &EconomyParameters,
-        buyers: SearchBuyers,
-    ) {
-        let device = gpu.device;
-        let brokers = gpu.config.broker_directory.actors.len();
-        CompactRequests::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, brokers + 1, MAX_WORKGROUP_SIZE),
-            |_| CompactRequestsInputLaunch {
-                config: gpu.config.launch(),
-                tables: gpu.config.commercial_tables(),
-                buyers,
-                scan: parameters.scan,
-            },
-        );
-        AllocateGroups::launch_tiled(
-            device,
-            Tiling::whole(
-                ITEMS,
-                (gpu.config.actors - gpu.config.first_firm).max(1) as usize
-                    * device.workgroup as usize,
-                device.workgroup,
-            )
-            .persistent(device),
-            |_| AllocateGroupsInputLaunch {
-                config: gpu.config.launch(),
-                tables: gpu.config.commercial_tables(),
-                parameters: parameters.launch(),
-                buyers,
-            },
-        );
-    }
-
-    pub(in crate::simulation) fn request_mask(
-        &self,
-        gpu: DeviceEconomy<'_>,
-        parameters: &EconomyParameters,
-    ) {
-        let firms = (gpu.config.actors - gpu.config.first_firm) as usize;
-        RequestMask::launch_tiled(
-            gpu.device,
-            Tiling::whole(ITEMS, firms.div_ceil(32).max(1), gpu.device.workgroup),
-            |_| RequestMaskInputLaunch {
-                config: gpu.config.launch(),
-                tables: gpu.config.commercial_tables(),
-                parameters: parameters.launch(),
-            },
-        );
-    }
-
-    pub(in crate::simulation) fn allocate(
-        &self,
-        gpu: DeviceEconomy<'_>,
-        parameters: &EconomyParameters,
-    ) {
-        let device = gpu.device;
-        let firms = (gpu.config.actors - gpu.config.first_firm) as usize;
-        if firms > 0 {
-            let hierarchy = ScanHierarchy::new(0, firms, device.workgroup, 2);
-            let levels = hierarchy.levels.len().max(1);
-            RequestFlags::launch_tiled(
-                device,
-                Tiling::whole(ITEMS, firms.div_ceil(32), device.workgroup),
-                |_| RequestFlagsInputLaunch {
-                    config: gpu.config.launch(),
-                    tables: gpu.config.commercial_tables(),
-                    flags: self.prefixes.buffer_arg(),
-                },
-            );
-            parallel::scan(device, &self.prefixes, 0, firms.div_ceil(32));
-            EncodeOrders::launch_tiled(
-                device,
-                Tiling::whole(ITEMS, firms.div_ceil(32), device.workgroup),
-                |_| EncodeOrdersInputLaunch {
-                    config: gpu.config.launch(),
-                    tables: gpu.config.commercial_tables(),
-                    scratch: self.scratch.buffer_arg(),
-                    prefix: self.prefixes.buffer_arg(),
-                    control: self.control.buffer_arg(),
-                    parameters: parameters.launch(),
-                },
-            );
-            orders::prepare_dispatch(device, &self.control, &self.dispatches, firms);
-            let source = sorting::sort_keys(
-                device,
-                &self.scratch,
-                &self.control,
-                &self.dispatches,
-                &EconomyParameters {
-                    clock: crate::simulation::economy::parameters::MarketClock::Scalars,
-                    count: firms as u32,
-                    sort_count: firms as u32,
-                    sort_source: 0,
-                    ..*parameters
-                },
-                SortKeys::Actors,
-            );
-            if !device.capabilities.metal() {
-                AmountDispatches::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
-                    AmountDispatchesInputLaunch {
-                        control: self.control.buffer_arg(),
-                        dispatches: self.amount_dispatches.buffer_arg(),
-                        width: device.workgroup,
-                        levels: levels as u32,
-                    }
-                });
-            }
-            let dispatch = |level: usize| match device.capabilities.backend {
-                Backend::Metal => Tiling::whole(
-                    ITEMS,
-                    hierarchy.levels.get(level).map_or(1, |l| l.blocks.max(1))
-                        * device.workgroup as usize,
-                    device.workgroup,
-                ),
-                _ => {
-                    let handle = self.amount_dispatches.handle.clone();
-                    let size = handle.size_in_used();
-                    Tiling::whole(
-                        ITEMS,
-                        firms.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                        device.workgroup,
-                    )
-                    .dispatched(Dispatch::Device(CubeCount::Dynamic(
-                        handle
-                            .offset_start((level * 12) as u64)
-                            .offset_end(size - ((level + 1) * 12) as u64)
-                            .binding(),
-                    )))
-                }
-            };
-            RequestAmounts::launch_tiled(device, dispatch(0), |_| RequestAmountsInputLaunch {
-                config: gpu.config.launch(),
-                tables: gpu.config.commercial_tables(),
-                scratch: self.scratch.buffer_arg(),
-                sums: self.prefixes.buffer_arg(),
-                control: self.control.buffer_arg(),
-                source,
-            });
-            for (index, level) in hierarchy.levels.iter().enumerate() {
-                ScanAmounts::launch_tiled(device, dispatch(index), |_| ScanAmountsInputLaunch {
-                    sums: self.prefixes.buffer_arg(),
-                    control: self.control.buffer_arg(),
-                    offset: level.offset as u32,
-                    bound: level.count as u32,
-                    divisor: device.workgroup.pow(index as u32),
-                });
-            }
-            for (index, level) in hierarchy.offset_levels().iter().enumerate().rev() {
-                AddAmountOffsets::launch_tiled(device, dispatch(index), |_| {
-                    AddAmountOffsetsInputLaunch {
-                        sums: self.prefixes.buffer_arg(),
-                        control: self.control.buffer_arg(),
-                        offset: level.offset as u32,
-                        bound: level.count as u32,
-                        divisor: device.workgroup.pow(index as u32),
-                    }
-                });
-            }
-            AcceptOrders::launch_tiled(device, dispatch(0), |_| AcceptOrdersInputLaunch {
-                config: gpu.config.launch(),
-                tables: gpu.config.commercial_tables(),
-                scratch: self.scratch.buffer_arg(),
-                sums: self.prefixes.buffer_arg(),
-                control: self.control.buffer_arg(),
-                source,
-            });
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct FulfilledOrdersInput {
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    result: Box<[u32]>,
-    count: u32,
-    source: u32,
-}
-
-#[derive(CubeType)]
-struct FulfilledOrdersTiles {
-    scratch: Words,
-    control: Box<[u32]>,
-    result: Words,
-    count: u32,
-    source: u32,
-}
-
-#[cube]
-impl FulfilledOrdersTiles {
-    fn of(input: FulfilledOrdersInput) -> FulfilledOrdersTiles {
-        FulfilledOrdersTiles {
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            result: Words::buffer(&input.result),
-            count: input.count,
-            source: input.source,
-        }
-    }
-}
-
-struct FulfilledOrders;
-
-#[cube]
-impl Kernel for FulfilledOrders {
-    type Input = FulfilledOrdersInput;
-
-    fn execute(input: FulfilledOrdersInput, space: &Partitioning) {
-        let mut input = FulfilledOrdersTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let constructed = input.control[CONSTRUCTED_EVENTS_WORD];
-                let mut slot = members.unit;
-                let mut accepted = 0u32;
-                while slot < constructed {
-                    let actor = input
-                        .scratch
-                        .get(SortedOrders::new(input.source, input.count).buyer(slot) as u32);
-                    let status = KernelEventStatus::load(
-                        &input.scratch,
-                        scratch_slot(ScratchRegion::Statuses, input.count, actor),
-                    );
-                    accepted += u32::cast_from(status.contains(comptime!(EventStatus::Accepted)));
-                    slot += members.width;
-                }
-                let filled = parallel::reduce::<u32>(accepted, comptime!(Reduction::Sum), &members);
-                if members.unit == 0 {
-                    input.result.set(0u32, constructed);
-                    input.result.set(1u32, filled);
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct AmountDispatchesInput {
-    control: Box<[u32]>,
-    dispatches: Box<[u32]>,
-    width: u32,
-    levels: u32,
-}
-
-#[derive(CubeType)]
-struct AmountDispatchesTiles {
-    control: Box<[u32]>,
-    dispatches: Words,
-    width: u32,
-    levels: u32,
-}
-
-#[cube]
-impl AmountDispatchesTiles {
-    fn of(input: AmountDispatchesInput) -> AmountDispatchesTiles {
-        AmountDispatchesTiles {
-            control: input.control,
-            dispatches: Words::buffer(&input.dispatches),
-            width: input.width,
-            levels: input.levels,
-        }
-    }
-}
-
-struct AmountDispatches;
-
-#[cube]
-impl Kernel for AmountDispatches {
-    type Input = AmountDispatchesInput;
-
-    fn execute(input: AmountDispatchesInput, space: &Partitioning) {
-        let mut input = AmountDispatchesTiles::of(input);
-        for group in space {
-            for _unit in &group {
-                let mut count = input.control[CONSTRUCTED_EVENTS_WORD];
-                for level in 0..input.levels {
-                    count = ceildiv(count, input.width);
-                    orders::store_dispatch(&mut input.dispatches, (level * 3) as usize, count);
-                }
-            }
-        }
-    }
+        .persistent(device),
+        |_| AllocateGroupsInputLaunch {
+            config: gpu.config.launch(),
+            tables: gpu.config.commercial_tables(),
+            parameters: parameters.launch(),
+            buyers,
+        },
+    );
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -446,7 +113,7 @@ impl Kernel for PrepareDiscovery {
                     SearchStage::DiscoverRetryBrokers => retries(&input.config, tables),
                     _ => discoveries(&input.config, tables),
                 };
-                orders::store_dispatch(&mut input.dispatches, 0, count);
+                orders::store_dispatch(&mut input.dispatches, orders::DISCOVERY_DISPATCH, count);
             }
         }
     }
@@ -455,429 +122,6 @@ impl Kernel for PrepareDiscovery {
 #[cube]
 fn request_priority(parameters: &EconomyParameters, buyer: u32) -> u32 {
     (buyer + parameters.count - parameters.settlement_rotation) % parameters.count
-}
-
-#[cube]
-fn rotated_buyer(config: &EconomyConfig, parameters: &EconomyParameters, slot: u32) -> u32 {
-    let firms = config.actors - config.first_firm;
-    let start = max(parameters.settlement_rotation, config.first_firm) - config.first_firm;
-    config.first_firm + (slot + start) % firms
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct RequestFlagsInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    flags: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct RequestFlagsTiles {
-    config: EconomyConfig,
-    tables: MarketTables,
-    flags: Words,
-}
-
-#[cube]
-impl RequestFlagsTiles {
-    fn of(input: RequestFlagsInput) -> RequestFlagsTiles {
-        RequestFlagsTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            flags: Words::buffer(&input.flags),
-        }
-    }
-}
-
-struct RequestFlags;
-
-#[cube]
-impl Kernel for RequestFlags {
-    type Input = RequestFlagsInput;
-
-    fn execute(input: RequestFlagsInput, space: &Partitioning) {
-        let mut input = RequestFlagsTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let word = members.item;
-                if word < ceildiv(input.config.actors - input.config.first_firm, 32) {
-                    let requested =
-                        input.tables.price_table[request_mask(&input.config) + word as usize];
-                    input.flags.set(word, requested.count_ones());
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct EncodeOrdersInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    scratch: Box<[u32]>,
-    prefix: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct EncodeOrdersTiles {
-    config: EconomyConfig,
-    tables: MarketTables,
-    scratch: Words,
-    prefix: Words,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[cube]
-impl EncodeOrdersTiles {
-    fn of(input: EncodeOrdersInput) -> EncodeOrdersTiles {
-        EncodeOrdersTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            scratch: Words::buffer(&input.scratch),
-            prefix: Words::buffer(&input.prefix),
-            control: input.control,
-            parameters: input.parameters,
-        }
-    }
-}
-
-struct EncodeOrders;
-
-#[cube]
-impl Kernel for EncodeOrders {
-    type Input = EncodeOrdersInput;
-
-    fn execute(input: EncodeOrdersInput, space: &Partitioning) {
-        let mut input = EncodeOrdersTiles::of(input);
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let word = members.item;
-                let firms = input.config.actors - input.config.first_firm;
-                if word < ceildiv(firms, 32) {
-                    let requested =
-                        input.tables.price_table[request_mask(&input.config) + word as usize];
-                    let end = input.prefix.get(word);
-                    let mut pos = end - requested.count_ones();
-                    let mut requests = SetBits::new(requested);
-                    while requests.any() {
-                        let bit = requests.next();
-                        let buyer =
-                            rotated_buyer(&input.config, &input.parameters, word * 32 + bit);
-                        input.scratch.set(
-                            scratch_slot(ScratchRegion::Peers, firms, pos),
-                            read(
-                                &input.config,
-                                &input.tables,
-                                buyer,
-                                comptime!(Column::Matched),
-                            ) - input.config.first_firm,
-                        );
-                        input
-                            .scratch
-                            .set(scratch_slot(ScratchRegion::Buyers, firms, pos), buyer);
-                        pos += 1;
-                    }
-                    if word + 1 == ceildiv(firms, 32) {
-                        input.control[CONSTRUCTED_EVENTS_WORD] = end;
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct RequestAmountsInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    scratch: Box<[u32]>,
-    sums: Box<[u32]>,
-    control: Box<[u32]>,
-    source: u32,
-}
-
-#[derive(CubeType)]
-struct RequestAmountsTiles {
-    config: EconomyConfig,
-    tables: MarketTables,
-    scratch: Words,
-    sums: Words,
-    control: Box<[u32]>,
-    source: u32,
-}
-
-#[cube]
-impl RequestAmountsTiles {
-    fn of(input: RequestAmountsInput) -> RequestAmountsTiles {
-        RequestAmountsTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            scratch: Words::buffer(&input.scratch),
-            sums: Words::buffer(&input.sums),
-            control: input.control,
-            source: input.source,
-        }
-    }
-}
-
-struct RequestAmounts;
-
-#[cube]
-impl Kernel for RequestAmounts {
-    type Input = RequestAmountsInput;
-
-    fn execute(input: RequestAmountsInput, space: &Partitioning) {
-        let mut input = RequestAmountsTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let slot = members.item;
-                let firms = input.config.actors - input.config.first_firm;
-                let count = input.control[CONSTRUCTED_EVENTS_WORD];
-                if slot < count {
-                    let buyer = input
-                        .scratch
-                        .get(SortedOrders::new(input.source, firms).buyer(slot) as u32);
-                    store_sum(
-                        &mut input.sums,
-                        slot,
-                        u64::cast_from(read(
-                            &input.config,
-                            &input.tables,
-                            buyer,
-                            comptime!(Column::RequestQuantity),
-                        )),
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[cube]
-fn load_sum(sums: &Words, index: u32) -> u64 {
-    sums.wide(2 * index)
-}
-
-#[cube]
-fn store_sum(sums: &mut Words, index: u32, value: u64) {
-    sums.set_wide(2 * index, value);
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct ScanAmountsInput {
-    sums: Box<[u32]>,
-    control: Box<[u32]>,
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-}
-
-#[derive(CubeType)]
-struct ScanAmountsTiles {
-    sums: Words,
-    control: Box<[u32]>,
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-}
-
-#[cube]
-impl ScanAmountsTiles {
-    fn of(input: ScanAmountsInput) -> ScanAmountsTiles {
-        ScanAmountsTiles {
-            sums: Words::buffer(&input.sums),
-            control: input.control,
-            offset: input.offset,
-            bound: input.bound,
-            divisor: input.divisor,
-        }
-    }
-}
-
-struct ScanAmounts;
-
-#[cube]
-impl Kernel for ScanAmounts {
-    type Input = ScanAmountsInput;
-
-    fn execute(input: ScanAmountsInput, space: &Partitioning) {
-        let mut input = ScanAmountsTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let count = ceildiv(input.control[CONSTRUCTED_EVENTS_WORD], input.divisor);
-                let block = members.group;
-                if count > 1 && block < ceildiv(count, members.width) {
-                    let slot = block * members.width + members.unit;
-                    let start = input.offset / 2;
-                    let mut value = 0u64;
-                    if slot < count {
-                        value = load_sum(&input.sums, start + slot);
-                    }
-                    let prefix = parallel::prefix_sum::<u64>(value, &members);
-                    if slot < count {
-                        store_sum(&mut input.sums, start + slot, prefix.inclusive);
-                    }
-                    if members.unit == 0 {
-                        store_sum(&mut input.sums, start + input.bound + block, prefix.total);
-                    }
-                    sync_cube();
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct AddAmountOffsetsInput {
-    sums: Box<[u32]>,
-    control: Box<[u32]>,
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-}
-
-#[derive(CubeType)]
-struct AddAmountOffsetsTiles {
-    sums: Words,
-    control: Box<[u32]>,
-    offset: u32,
-    bound: u32,
-    divisor: u32,
-}
-
-#[cube]
-impl AddAmountOffsetsTiles {
-    fn of(input: AddAmountOffsetsInput) -> AddAmountOffsetsTiles {
-        AddAmountOffsetsTiles {
-            sums: Words::buffer(&input.sums),
-            control: input.control,
-            offset: input.offset,
-            bound: input.bound,
-            divisor: input.divisor,
-        }
-    }
-}
-
-struct AddAmountOffsets;
-
-#[cube]
-impl Kernel for AddAmountOffsets {
-    type Input = AddAmountOffsetsInput;
-
-    fn execute(input: AddAmountOffsetsInput, space: &Partitioning) {
-        let mut input = AddAmountOffsetsTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let count = ceildiv(input.control[CONSTRUCTED_EVENTS_WORD], input.divisor);
-                let slot = members.item + members.width;
-                if slot < count {
-                    let start = input.offset / 2;
-                    let value = load_sum(&input.sums, start + slot)
-                        + load_sum(&input.sums, start + input.bound + slot / members.width - 1);
-                    store_sum(&mut input.sums, start + slot, value);
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct AcceptOrdersInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    scratch: Box<[u32]>,
-    sums: Box<[u32]>,
-    control: Box<[u32]>,
-    source: u32,
-}
-
-#[derive(CubeType)]
-struct AcceptOrdersTiles {
-    config: EconomyConfig,
-    tables: MarketTables,
-    scratch: Words,
-    sums: Words,
-    control: Box<[u32]>,
-    source: u32,
-}
-
-#[cube]
-impl AcceptOrdersTiles {
-    fn of(input: AcceptOrdersInput) -> AcceptOrdersTiles {
-        AcceptOrdersTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            scratch: Words::buffer(&input.scratch),
-            sums: Words::buffer(&input.sums),
-            control: input.control,
-            source: input.source,
-        }
-    }
-}
-
-struct AcceptOrders;
-
-#[cube]
-impl Kernel for AcceptOrders {
-    type Input = AcceptOrdersInput;
-
-    fn execute(input: AcceptOrdersInput, space: &Partitioning) {
-        let mut input = AcceptOrdersTiles::of(input);
-        let tables = &mut input.tables;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let slot = members.item;
-                if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
-                    let sorted = SortedOrders::new(
-                        input.source,
-                        input.config.actors - input.config.first_firm,
-                    );
-                    let key = input.scratch.get(sorted.peer(slot) as u32);
-                    let buyer = input.scratch.get(sorted.buyer(slot) as u32);
-                    let broker = input.config.first_firm + key;
-                    let mut first = slot;
-                    if slot > 0 && input.scratch.get(sorted.peer(slot - 1) as u32) == key {
-                        let mut lower = 0u32;
-                        while lower < first {
-                            let mid = lower + (first - lower) / 2;
-                            let preceding = input.scratch.get(sorted.peer(mid) as u32) < key;
-                            lower = select(preceding, mid + 1, lower);
-                            first = select(preceding, first, mid);
-                        }
-                    }
-                    let mut before = 0u64;
-                    if first < slot {
-                        before = load_sum(&input.sums, slot - 1);
-                        if first > 0 {
-                            before -= load_sum(&input.sums, first - 1);
-                        }
-                    }
-                    let labor = BrokerLabor::load(&input.config, tables, broker);
-                    let accepted = labor.grant(
-                        before,
-                        slot - first,
-                        read(
-                            &input.config,
-                            tables,
-                            buyer,
-                            comptime!(Column::RequestQuantity),
-                        ),
-                    );
-                    apply(&input.config, tables, buyer, broker, accepted);
-                }
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -1439,67 +683,6 @@ fn allocate_broker(
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct RequestMaskInput {
-    config: EconomySettings,
-    tables: MarketTables,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct RequestMaskTiles {
-    config: EconomyConfig,
-    tables: MarketTables,
-    parameters: EconomyParameters,
-}
-
-#[cube]
-impl RequestMaskTiles {
-    fn of(input: RequestMaskInput) -> RequestMaskTiles {
-        RequestMaskTiles {
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            parameters: input.parameters,
-        }
-    }
-}
-
-struct RequestMask;
-
-#[cube]
-impl Kernel for RequestMask {
-    type Input = RequestMaskInput;
-
-    fn execute(input: RequestMaskInput, space: &Partitioning) {
-        let mut input = RequestMaskTiles::of(input);
-        input.parameters.refresh(&mut input.config);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let word = members.item;
-                let firms = input.config.actors - input.config.first_firm;
-                if word < ceildiv(firms, 32) {
-                    let mut mask = 0u32;
-                    for bit in 0..32u32 {
-                        let priority = word * 32 + bit;
-                        let buyer = rotated_buyer(&input.config, &input.parameters, priority);
-                        mask |= u32::cast_from(
-                            priority < firms
-                                && read(
-                                    &input.config,
-                                    &input.tables,
-                                    buyer,
-                                    comptime!(Column::Matched),
-                                ) < input.config.actors,
-                        ) << bit;
-                    }
-                    input.tables.price_table[request_mask(&input.config) + word as usize] = mask;
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() -> anyhow::Result<()>
@@ -1537,22 +720,15 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
         0,
         first + firms,
     )?;
-    let padding = crate::simulation::gpu::tensor::word_slice(
-        &config.commercial_orders.prefixes,
-        2 * firms - 2,
-        1,
-    );
-    for (active_end, buyers) in [
-        (firms, None),
-        (82, None),
-        (firms, Some(SearchBuyers::Prepared)),
-        (82, Some(SearchBuyers::Prepared)),
-        (firms, Some(SearchBuyers::BrokerRetries)),
-        (82, Some(SearchBuyers::BrokerRetries)),
-        (63, Some(SearchBuyers::Prepared)),
-        (66, Some(SearchBuyers::Prepared)),
-        (63, Some(SearchBuyers::BrokerRetries)),
-        (66, Some(SearchBuyers::BrokerRetries)),
+    for (active_end, group) in [
+        (firms, SearchBuyers::Prepared),
+        (82, SearchBuyers::Prepared),
+        (firms, SearchBuyers::BrokerRetries),
+        (82, SearchBuyers::BrokerRetries),
+        (63, SearchBuyers::Prepared),
+        (66, SearchBuyers::Prepared),
+        (63, SearchBuyers::BrokerRetries),
+        (66, SearchBuyers::BrokerRetries),
     ] {
         let rotation = 69.min(active_end - 3);
         parameters.settlement_rotation = (first + rotation) as u32;
@@ -1573,47 +749,24 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
                 &fields,
             );
         }
-        device.write(&padding, &[12345]);
-        let mut mask = vec![0; firms.div_ceil(32)];
-        for buyer in 2..active_end {
-            let priority = (buyer + firms - rotation) % firms;
-            mask[priority / 32] |= 1u32 << (priority % 32);
-        }
+        let queue: Vec<_> = (2..active_end).rev().map(|i| (i + first) as u32).collect();
         device.write(
             &crate::simulation::gpu::tensor::word_slice(
                 &config.price_table,
-                table.request_mask(),
-                mask.len(),
+                table.queue(),
+                queue.len(),
             ),
-            &mask,
+            &queue,
         );
-        match buyers {
-            None => config
-                .commercial_orders
-                .allocate(simulation.gpu(), &parameters),
-            Some(group) => {
-                let queue: Vec<_> = (2..active_end).rev().map(|i| (i + first) as u32).collect();
-                device.write(
-                    &crate::simulation::gpu::tensor::word_slice(
-                        &config.price_table,
-                        table.queue(),
-                        queue.len(),
-                    ),
-                    &queue,
-                );
-                device.write(
-                    &crate::simulation::gpu::tensor::word_slice(
-                        &config.price_table,
-                        table.counter(RequestQueue::of(group).count),
-                        3,
-                    ),
-                    &[queue.len() as u32, 0, 0],
-                );
-                config
-                    .commercial_orders
-                    .allocate_grouped(simulation.gpu(), &parameters, group);
-            }
-        }
+        device.write(
+            &crate::simulation::gpu::tensor::word_slice(
+                &config.price_table,
+                table.counter(RequestQueue::of(group).count),
+                3,
+            ),
+            &[queue.len() as u32, 0, 0],
+        );
+        allocate_grouped(simulation.gpu(), &parameters, group);
         let allocated = device.read(&region)?;
         let mut remaining = capacities.map(|units| units - 15);
         for buyer in (rotation..active_end).chain(2..rotation) {
@@ -1626,9 +779,6 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
             remaining[buyer % 2] -= amount + u32::from(amount > 0);
         }
         assert_eq!(remaining, [0; 2]);
-        if active_end < firms {
-            assert_eq!(device.read(&padding)?, [12345]);
-        }
     }
     Ok(())
 }

@@ -1,11 +1,14 @@
 use crate::domain::{
-    Actor, Field,
+    Actor, Field, StateColumn,
     company::{BusinessLine, CompanySize},
     enterprise::EnterpriseState,
 };
-use crate::simulation::{Simulation, decode, enterprise::acquisitions::CompanyFounders};
+use crate::simulation::{
+    Simulation, decode, enterprise::acquisitions::CompanyFounders, storage::layout::TICK_WORDS,
+};
 use anyhow::Result;
-use std::collections::BTreeMap;
+use burn_wgpu::CubeTensor;
+use std::{collections::BTreeMap, ops::Range};
 
 pub(crate) struct CompanyReport {
     pub firms: Vec<Actor>,
@@ -21,6 +24,19 @@ pub(crate) struct Business {
 }
 
 impl Simulation {
+    fn column_words(
+        &self,
+        column: impl Into<StateColumn>,
+        rows: Range<usize>,
+    ) -> (&CubeTensor, usize, usize) {
+        (
+            &self.economy.state,
+            (column.into().index() * self.economy.config.state_stride as usize + rows.start)
+                * TICK_WORDS,
+            rows.len() * TICK_WORDS,
+        )
+    }
+
     pub(crate) fn company_report(&mut self) -> Result<CompanyReport> {
         let actors = &self.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());

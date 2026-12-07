@@ -42,7 +42,7 @@ impl FreightExecution {
         }
     }
 }
-impl MarketRound<'_> {
+impl MarketRound {
     pub(super) fn has_unallocated_freight(&self, simulation: &Simulation) -> bool {
         match (
             simulation.market_has_freight(self.market),
@@ -81,25 +81,22 @@ impl MarketRound<'_> {
         stage: Stage,
         execution: Execution,
     ) {
-        self.profile
-            .freight(&simulation.device, stage, execution.wave(), || {
-                settlement::launch_buffered(
-                    simulation.gpu(),
-                    settlement::FreightLaunch {
-                        spatial: &simulation.economy.spatial,
-                        proposals: &simulation.market.work.proposals,
-                        scratch: &simulation.market.work.scratch,
-                        control: &simulation.economy.control,
-                        parameters: &self.parameters,
-                    },
-                    stage,
-                    execution,
-                    match execution {
-                        Execution::Buffered(_) => self.resources,
-                        Execution::Immediate(_) => ResourceSelection::AllFirms,
-                    },
-                )
-            });
+        settlement::launch_buffered(
+            simulation.gpu(),
+            settlement::FreightLaunch {
+                spatial: &simulation.economy.spatial,
+                proposals: &simulation.market.work.proposals,
+                scratch: &simulation.market.work.scratch,
+                control: &simulation.economy.control,
+                parameters: &self.parameters,
+            },
+            stage,
+            execution,
+            match execution {
+                Execution::Buffered(_) => self.resources,
+                Execution::Immediate(_) => ResourceSelection::AllFirms,
+            },
+        );
     }
 
     pub(super) fn book_freight(

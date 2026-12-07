@@ -608,17 +608,6 @@ impl PeerBalances {
                     }
                 };
                 let short_rate = seller_rate - min(seller_rate, self.quote);
-                if comptime!(
-                    parameters.commercial_metrics == Feature::Enabled
-                        && config.commercial_networks
-                            == crate::domain::enterprise::CommercialNetworks::Enabled
-                ) && valid
-                {
-                    market::search::exchange::seller_decision(
-                        tables, ledger, actor, peer, self.stock, available, self.sales, quantity,
-                        funds, short_rate,
-                    );
-                }
                 if market::search::exchange::commercial_input(config, tables, parameters, actor)
                     && valid
                 {

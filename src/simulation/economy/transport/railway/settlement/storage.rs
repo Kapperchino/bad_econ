@@ -344,38 +344,6 @@ pub fn reserve_market_claims(
         })
 }
 
-pub struct WaveBookings {
-    pub initial: u32,
-    pub retry: u32,
-    pub faults: FaultFlags,
-}
-
-impl WaveBookings {
-    pub fn read(
-        device: &Device,
-        config: &Configuration,
-        control: &CubeTensor,
-    ) -> anyhow::Result<Self> {
-        let [bookings, faults] = device.read_ranges([
-            (
-                &config.railway.freight.progress,
-                Wave::Initial.progress(),
-                2,
-            ),
-            (
-                control,
-                crate::simulation::storage::flags::FAULT_WORD,
-                crate::simulation::storage::flags::FAULT_KINDS,
-            ),
-        ])?;
-        Ok(Self {
-            initial: bookings[0],
-            retry: bookings[1],
-            faults: FaultFlags::gather(&faults)?,
-        })
-    }
-}
-
 pub fn prepare_market_claims(
     device: &Device,
     config: &mut Configuration,

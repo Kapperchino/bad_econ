@@ -3,7 +3,6 @@ use super::{
     rebase_lane_buffer, rebase_lane_words, transport::railway,
 };
 use crate::domain::{ActorKind, Good, Scenario, State};
-use crate::runtime::{ProfileChannel, StageTimer};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
@@ -239,8 +238,6 @@ pub struct EconomySettings {
     pub market_table: Box<[u32]>,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    #[cube(comptime)]
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -322,8 +319,6 @@ pub struct EconomyConfig {
     pub market_table: Words,
     #[cube(comptime)]
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    #[cube(comptime)]
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -407,7 +402,6 @@ impl EconomyConfig {
             home: settings.home,
             market_table,
             commercial_networks: comptime!(settings.commercial_networks),
-            wholesale_layout: comptime!(settings.wholesale_layout),
             work_cap: settings.work_cap,
             reserved_minutes: settings.reserved_minutes,
             forecast_weight: settings.forecast_weight,
@@ -650,7 +644,6 @@ pub struct Configuration {
     market_opening: MarketOpening,
     pub market_table: burn_wgpu::CubeTensor,
     pub commercial_networks: crate::domain::enterprise::CommercialNetworks,
-    pub wholesale_layout: crate::domain::wholesale::WarehouseLayout,
     pub work_cap: u32,
     pub reserved_minutes: u32,
     pub forecast_weight: u32,
@@ -681,7 +674,6 @@ pub struct Configuration {
     pub portfolios: burn_wgpu::CubeTensor,
     pub broker_table: burn_wgpu::CubeTensor,
     pub(in crate::simulation) broker_directory: BrokerDirectory,
-    pub commercial_orders: super::market::search::exchange::BrokerOrders,
     pub home_mode: Feature,
     pub tax_brackets: Vec<TaxBracket>,
     pub property_mode: Feature,
@@ -959,7 +951,6 @@ impl Configuration {
         changes: crate::domain::landlords::RentalChanges<'_>,
         directory: BrokerDirectory,
     ) -> Self {
-        let mut timer = StageTimer::start(ProfileChannel::Stages);
         let cartage = match changes {
             crate::domain::landlords::RentalChanges::Selected(_)
                 if state.actors.iter_from(previous.len()).all(|actor| {
@@ -974,9 +965,7 @@ impl Configuration {
             _ => CartageAccounts::new(device, state),
         };
         let rentals = self.rentals.updated(scenario, previous, state, changes);
-        timer.lap("CONFIG_PART Rentals");
         let railway = self.railway.updated(device, scenario, state);
-        timer.lap("CONFIG_PART Railway");
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
@@ -987,7 +976,7 @@ impl Configuration {
             && self.shipment_speed == config.shipment_speed
             && self.starting_wage == config.wage
             && self.commercial_networks == config.commercial_networks;
-        let updated = Self::with_rentals(
+        Self::with_rentals(
             device,
             scenario,
             state,
@@ -1012,9 +1001,7 @@ impl Configuration {
                 false => directory.buffer(device, scenario.population_rows(), firms),
             },
             directory,
-        );
-        timer.report("CONFIG_PART Buffers");
-        updated
+        )
     }
 
     pub(in crate::simulation) fn relocate_brokers(
@@ -1196,12 +1183,6 @@ impl Configuration {
             market_opening,
             commercial_networks: config.commercial_networks,
             broker_directory,
-            commercial_orders: super::market::search::exchange::BrokerOrders::new(
-                device,
-                config.commercial_networks,
-                state.actors.len() - scenario.population_rows(),
-            ),
-            wholesale_layout: crate::runtime::warehouse_layout(),
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
                 prefix.resize(HARVEST_CALENDAR_START, 0);
@@ -1318,7 +1299,6 @@ impl Configuration {
             economy,
             cohorts,
             commercial_networks,
-            wholesale_layout,
             work_cap,
             reserved_minutes,
             forecast_weight,

@@ -326,9 +326,7 @@ impl EconomyTiles {
                     control,
                     economy,
                     &*bundles,
-                    proposals,
                     comptime!(parameters.phase),
-                    comptime!(parameters.commercial_metrics),
                 ),
                 EconomyStage::Propose => {
                     proposals::propose(

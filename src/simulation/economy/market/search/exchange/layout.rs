@@ -51,47 +51,11 @@ pub(super) enum ListingClass {
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SettlementOutcome {
-    Unsettled = 0,
-    Discovered = 1,
-    Known = 2,
-}
-}
-
-const _: () = assert!(SettlementOutcome::Known as u32 == SettlementOutcome::Discovered as u32 + 1);
-
-impl SettlementOutcome {
-    pub(super) fn lenient(word: u32) -> Self {
-        Self::try_from(word).unwrap_or(Self::Discovered)
-    }
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SellerConstraint {
-    Inventory = 1,
-    FreightFunds = 2,
-    Handling = 4,
-    Brokerage = 8,
-    ProtectedStock = 16,
-}
-}
-
-pub(super) const SELLER_DECIDED: u32 = 1;
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BrokerSettlement {
     Pending = 0,
     New = 1,
     Repeat = 2,
 }
-}
-
-impl SellerConstraint {
-    pub(super) const fn mask(self) -> usize {
-        self as usize
-    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -122,17 +86,12 @@ pub(super) enum Column {
     PriceTarget,
     PriceTargetHigh,
     KnownVenue,
-    ListingsEvaluated,
-    Settled,
     FallbackLow,
     FallbackHigh,
-    SellerDecision,
-    AuthorizedUnits,
     Shortfall,
     ShortfallLow,
     ShortfallHigh,
     FailedSeller,
-    Administration,
     SupplierRisk,
     HouseholdRisk,
     HouseholdPeer,
@@ -140,9 +99,6 @@ pub(super) enum Column {
     LiveStockLow,
     LiveStockHigh,
     LiveFlags,
-    EarlyRelease,
-    FreshRelease,
-    HeldRelease,
     Settlement,
     SettledValueLow,
     SettledValueHigh,
@@ -211,7 +167,6 @@ pub(super) enum BrokerField {
     LaborMinutes,
     Output,
     Listings,
-    RebuiltPasses,
     LocalDirty,
     FirstDirty,
     SecondDirty,
@@ -254,12 +209,6 @@ word_layout!(pub(super) struct BrokerRow {
     customers: [CustomerZone; CUSTOMER_ZONES * CUSTOMER_SHARDS] => CUSTOMERS,
     quotes: [ListingQuote; LISTINGS] => QUOTES,
 });
-
-impl BrokerRow {
-    pub(super) fn field(&self, field: BrokerField) -> u32 {
-        self.fields[field as usize]
-    }
-}
 
 word_layout!(pub(super) struct Route {
     seller: u32 => SELLER,
@@ -415,12 +364,8 @@ impl PriceTable {
         self.households as usize + (self.blocks * FIRM_BLOCK) as usize
     }
 
-    pub fn request_mask(&self) -> usize {
-        self.queue() + self.rows()
-    }
-
     pub fn household_risk(&self, seller: u32) -> usize {
-        self.request_mask() + (self.blocks * comptime!(FIRM_BLOCK / u32::BITS) + seller) as usize
+        self.queue() + self.rows() + seller as usize
     }
 
     pub fn list_span(&self) -> usize {
@@ -498,7 +443,8 @@ impl PriceTable {
         table.end() - table.base()
     }
 
-    pub(in crate::simulation) fn first_row(self) -> usize {
+    #[cfg(test)]
+    pub(super) fn first_row(self) -> usize {
         self.firm_field(0, 0)
     }
 
@@ -584,10 +530,6 @@ impl BrokerTable {
 
     pub(in crate::simulation) fn length(self) -> usize {
         self.row(0) + self.brokers as usize * Self::BROKER_WORDS
-    }
-
-    pub(in crate::simulation) fn rows(self) -> std::ops::Range<usize> {
-        self.row(0)..self.row(self.brokers)
     }
 
     pub(in crate::simulation) fn route_books(self, good: Good) -> std::ops::Range<usize> {
