@@ -1,6 +1,4 @@
 use crate::simulation::economy::scratch;
-mod batch;
-pub(crate) use batch::LaneStore;
 mod feedback;
 mod freight;
 mod preparation;
@@ -43,16 +41,11 @@ pub(super) use freight::{FreightActivity, FreightExecution};
 pub(crate) struct MarketWork {
     pub(crate) work: PhaseBuffers,
     pub(crate) searches: orders::SearchBuffers,
-    pub(crate) lanes: LaneStore,
 }
 
 impl MarketWork {
     pub(crate) fn new(work: PhaseBuffers, searches: orders::SearchBuffers) -> Self {
-        Self {
-            work,
-            searches,
-            lanes: LaneStore::default(),
-        }
+        Self { work, searches }
     }
 
     pub(crate) fn resized(
@@ -66,7 +59,6 @@ impl MarketWork {
         Self {
             work: self.work.resized(device, actors, stores),
             searches,
-            lanes: std::mem::take(&mut self.lanes),
         }
     }
 }

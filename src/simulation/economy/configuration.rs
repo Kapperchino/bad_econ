@@ -8,10 +8,7 @@ use super::market::{
 };
 use super::parameters::MarketClockLayout;
 use super::policy::{DISCOVERY_CANDIDATES, MATCHING_ROUNDS, MAX_GRAIN_COLLECTION_ROUNDS};
-use super::{
-    LaneSlot, property::PropertyRegionRecord, rebase_lane_buffer, rebase_lane_words,
-    transport::railway,
-};
+use super::{property::PropertyRegionRecord, transport::railway};
 use crate::domain::{
     ActorKind, ActorRows, BASE_FIELDS, Economy, Good, MillModel, Scenario, State, StoreNetwork,
     calendar::{self, DAYS_PER_YEAR, Weather},
@@ -23,11 +20,11 @@ use crate::domain::{
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
-    economy::{bargaining::BargainingConfig, market::lanes::LaneMode, spatial::SpatialSegments},
+    economy::{bargaining::BargainingConfig, spatial::SpatialSegments},
     gpu::tensor,
     runtime::checkpoint::CopyDirection,
     storage::{layout::WORD_BITS, tiles::Words},
-    system::{AsBufferArg, Tiling},
+    system::AsBufferArg,
 };
 use burn_wgpu::CubeTensor;
 use bytemuck::Zeroable;
@@ -244,38 +241,6 @@ impl FoodConfig {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct LaneTable {
-    pub(crate) mode: LaneMode,
-    pub(crate) table: CubeTensor,
-    pub(crate) count: u32,
-}
-
-impl LaneTable {
-    pub(crate) fn single(device: &Device) -> Self {
-        Self {
-            mode: LaneMode::Single,
-            table: device.tensor(&[0; 2 * LaneSlot::COUNT + 1]),
-            count: 1,
-        }
-    }
-
-    pub(crate) fn batched(table: CubeTensor, count: u32) -> Self {
-        Self {
-            mode: LaneMode::Batched,
-            table,
-            count,
-        }
-    }
-
-    pub(crate) fn spread(&self, tiling: Tiling) -> Tiling {
-        match self.mode {
-            LaneMode::Batched => tiling.spread(self.count),
-            LaneMode::Single => tiling,
-        }
-    }
-}
-
 #[derive(CubeType, CubeLaunch)]
 pub struct CommercialTables {
     pub portfolios: Box<[u32]>,
@@ -351,9 +316,6 @@ pub struct EconomyConfig {
     pub household_rent: u32,
     pub firm_rent: u32,
     pub bargaining: BargainingConfig,
-    lanes: ComptimeOption<Words>,
-    #[cube(comptime)]
-    pub lane_mode: LaneMode,
     #[cube(comptime)]
     pub home_production: HomeProduction,
     pub tax_brackets: Sequence<TaxBracket>,
@@ -408,18 +370,6 @@ struct ConfigurationTables {
 }
 
 #[cube]
-impl EconomyConfig {
-    pub fn lane_table(&self) -> &Words {
-        self.lanes.as_ref().unwrap()
-    }
-
-    pub fn rebase_market_table(&mut self, lane: u32) {
-        let lanes = self.lane_table().clone();
-        rebase_lane_words(&mut self.market_table, &lanes, lane, LaneSlot::Markets);
-    }
-}
-
-#[cube]
 impl MarketTables {
     pub fn commercial(&self) -> &CommercialTables {
         self.commercial.as_ref().unwrap()
@@ -427,16 +377,6 @@ impl MarketTables {
 
     pub fn commercial_mut(&mut self) -> &mut CommercialTables {
         self.commercial.as_mut().unwrap()
-    }
-
-    pub fn rebase(&mut self, lanes: &Words, lane: u32) {
-        rebase_lane_buffer(&mut self.price_table, lanes, lane, LaneSlot::Prices);
-        rebase_lane_buffer(
-            &mut self.commercial.as_mut().unwrap().brokers,
-            lanes,
-            lane,
-            LaneSlot::Brokers,
-        );
     }
 
     pub(crate) fn opening_price(&self, good: u32) -> u32 {
@@ -545,7 +485,6 @@ impl MarketOpening {
 }
 
 pub struct Configuration {
-    pub(crate) lanes: LaneTable,
     pub heating_per_person: u32,
     rentals: RentalRegistry,
     pub actors: u32,
@@ -1006,7 +945,6 @@ impl Configuration {
             scenario.ring() as u32,
         );
         Self {
-            lanes: LaneTable::single(device),
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
@@ -1234,12 +1172,6 @@ impl Configuration {
             fatigue: self.fatigue.launch(),
             market_table: self.market_table.buffer_arg(),
             bargaining: self.bargaining.launch(),
-            lanes: match self.lanes.mode {
-                LaneMode::Single => None,
-                LaneMode::Batched => Some(self.lanes.table.buffer_arg()),
-            }
-            .into(),
-            lane_mode: self.lanes.mode,
             tax_brackets: self
                 .tax_brackets
                 .iter()

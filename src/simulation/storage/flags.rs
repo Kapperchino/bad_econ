@@ -130,12 +130,6 @@ impl KernelFaults {
         }
         KernelFaults { bits }
     }
-    pub fn merge(target: &mut [u32], source: &[u32]) {
-        for kind in 0..FAULT_KINDS as u32 {
-            let word = (FAULT_WORD as u32 + kind) as usize;
-            target[word] |= source[word];
-        }
-    }
 }
 
 #[cfg(test)]

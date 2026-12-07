@@ -1,4 +1,3 @@
-use super::batch::{BatchAction, Batches};
 use super::submission::MarketBuyers;
 use super::{
     CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
@@ -223,7 +222,6 @@ impl Simulation {
             .config
             .railway
             .replace_route_availability(availability);
-        let batches = Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
             .filter(|request| match (request.market, request.provisioning) {
@@ -231,11 +229,7 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(|request| match batches.action(request.market) {
-                BatchAction::Clear(batch) => batch.clear(self, trace, request.provisioning),
-                BatchAction::Skip => Ok(()),
-                BatchAction::Market => request.clear(self, trace, evidence),
-            });
+            .try_for_each(|request| request.clear(self, trace, evidence));
         if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
         {
             self.railways(RailStage::DormantDemand);

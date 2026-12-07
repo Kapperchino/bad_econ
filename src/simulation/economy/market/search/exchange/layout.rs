@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::codes::{WordCode, word_codes};
+use crate::domain::codes::word_codes;
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
 
@@ -520,6 +520,7 @@ impl BrokerTable {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn of(config: &configuration::Configuration) -> Self {
         Self::sized(
             (config.actors - config.first_firm) as usize,
@@ -531,8 +532,9 @@ impl BrokerTable {
         self.row(0) + self.brokers as usize * Self::BROKER_WORDS
     }
 
+    #[cfg(test)]
     pub(super) fn route_books(self, good: Good) -> std::ops::Range<usize> {
-        let start = self.route_book(0, good.word());
+        let start = self.route_book(0, crate::domain::codes::WordCode::word(good));
         start..start + self.brokers as usize * RouteFields::WORDS
     }
 }

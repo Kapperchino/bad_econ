@@ -1,6 +1,5 @@
 use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
-use crate::simulation::economy::market::lanes::LaneMode;
 use crate::simulation::economy::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
@@ -31,20 +30,12 @@ use crate::{
         system::{AsBufferArg, System, Tiling},
     },
 };
-use anyhow::Result;
 
 struct OrderSearch {
     round: MarketRound,
     collection: OrderCollection,
     members: usize,
     buyers: SearchBuyers,
-    reservation: Reservation,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reservation {
-    Immediate,
-    Deferred,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,79 +127,22 @@ impl MarketRound {
         }
     }
 
-    pub(super) fn prepare_orders(
-        self,
-        simulation: &mut Simulation,
-        collection: OrderCollection,
-    ) -> Result<()> {
-        let grain = self.prepare_supply(simulation, collection);
-        self.collect_orders(simulation, collection, Reservation::Immediate, grain)
-    }
-
-    pub(super) fn prepare_supply(
-        self,
-        simulation: &Simulation,
-        collection: OrderCollection,
-    ) -> GrainSearch {
+    pub(super) fn prepare_orders(self, simulation: &Simulation, collection: OrderCollection) {
         let search = OrderSearch::new(self, simulation, collection);
-        search.refresh_index(
-            simulation,
-            Preparation::new(self.market, self.round.index()),
-        );
+        let preparation = Preparation::new(self.market, self.round.index());
+        search.refresh_index(simulation, preparation);
         let grain = search.grain_search(simulation);
         search.prepare_suppliers(simulation, grain);
-        grain
-    }
-
-    pub(super) fn collect_orders(
-        self,
-        simulation: &mut Simulation,
-        collection: OrderCollection,
-        reservation: Reservation,
-        grain: GrainSearch,
-    ) -> Result<()> {
-        let search = OrderSearch {
-            reservation,
-            ..OrderSearch::new(self, simulation, collection)
-        };
         let boundary = match self.market {
             Market::Labor | Market::Payroll => {
-                self.prepare_proposals(
-                    simulation,
-                    Preparation::new(self.market, self.round.index()),
-                );
+                self.prepare_proposals(simulation, preparation);
                 Boundary::Pending
             }
-            _ => search.collect(simulation, grain)?,
+            _ => search.collect(simulation, grain),
         };
-        match (simulation.economy.config.lanes.mode, collection, boundary) {
-            (_, _, Boundary::Prepared)
-            | (
-                LaneMode::Batched,
-                OrderCollection::Bitmap | OrderCollection::ConsumerMask,
-                Boundary::Pending,
-            ) => Ok(()),
-            _ => simulation.each_lane(|simulation| {
-                self.launch_market_boundary(simulation);
-                Ok(())
-            }),
-        }
-    }
-
-    pub(super) fn finish_collection(
-        self,
-        simulation: &mut Simulation,
-        collection: OrderCollection,
-    ) -> Result<()> {
-        match collection {
-            OrderCollection::Bitmap | OrderCollection::ConsumerMask => {
-                match OrderSearch::new(self, simulation, collection).finish_orders(simulation)? {
-                    Boundary::Pending => self.launch_market_boundary(simulation),
-                    Boundary::Prepared => (),
-                }
-                Ok(())
-            }
-            OrderCollection::InputTile | OrderCollection::InputQueue => Ok(()),
+        match boundary {
+            Boundary::Prepared => (),
+            Boundary::Pending => self.launch_market_boundary(simulation),
         }
     }
 
@@ -267,17 +201,6 @@ impl MarketRound {
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
     }
 
-    pub(super) fn reserve_broker_capacity(
-        self,
-        simulation: &Simulation,
-        collection: OrderCollection,
-    ) {
-        if let BrokerSearch::Allocations = BrokerSearch::new(simulation, &self) {
-            OrderSearch::new(self, simulation, collection)
-                .launch(simulation, SearchStage::Exchange(ExchangeStep::Reserve));
-        }
-    }
-
     pub(super) fn compact_sparse_input(self, simulation: &Simulation) {
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         search.scan_successes(simulation);
@@ -299,7 +222,6 @@ impl OrderSearch {
             collection,
             members,
             buyers: SearchBuyers::Prepared,
-            reservation: Reservation::Immediate,
         }
     }
 
@@ -499,7 +421,7 @@ impl OrderSearch {
         }
     }
 
-    fn collect(&self, simulation: &mut Simulation, grain: GrainSearch) -> Result<Boundary> {
+    fn collect(&self, simulation: &Simulation, grain: GrainSearch) -> Boundary {
         let round = match (
             self.round.market,
             self.round.checkout,
@@ -520,14 +442,11 @@ impl OrderSearch {
             .opening()
             .iter()
             .for_each(|&step| self.launch(simulation, SearchStage::Exchange(step)));
-        self.launch_prepared(simulation, SearchStage::Prepare(round))?;
+        self.launch_prepared(simulation, SearchStage::Prepare(round));
         if let (BrokerSearch::Listings | BrokerSearch::Allocations, 0) =
             (brokers, self.round.round.index())
         {
-            simulation.each_lane(|simulation| {
-                search::exchange::locate_customers(simulation, &self.round.parameters);
-                Ok(())
-            })?;
+            search::exchange::locate_customers(simulation, &self.round.parameters);
         }
         brokers
             .closing()
@@ -566,7 +485,7 @@ impl OrderSearch {
         };
         self.launch(simulation, stage);
         if let BrokerSearch::Allocations = brokers {
-            simulation.each_lane(|simulation| self.allocate_broker_requests(simulation))?;
+            self.allocate_broker_requests(simulation);
             self.launch(
                 simulation,
                 SearchStage::Exchange(ExchangeStep::QueueShortfalls),
@@ -584,50 +503,29 @@ impl OrderSearch {
                 ..*self
             };
             retry.launch(simulation, stage);
-            simulation.each_lane(|simulation| retry.allocate_broker_requests(simulation))?;
+            retry.allocate_broker_requests(simulation);
             self.launch(simulation, SearchStage::Exchange(ExchangeStep::Publish));
-            match self.reservation {
-                Reservation::Immediate => {
-                    self.launch(simulation, SearchStage::Exchange(ExchangeStep::Reserve))
-                }
-                Reservation::Deferred => (),
-            }
+            self.launch(simulation, SearchStage::Exchange(ExchangeStep::Reserve));
         }
-        self.filter_orders(simulation)?;
-        match (simulation.economy.config.lanes.mode, self.collection) {
-            (LaneMode::Batched, OrderCollection::Bitmap | OrderCollection::ConsumerMask) => {
-                Ok(Boundary::Pending)
-            }
-            _ => self.finish_orders(simulation),
-        }
+        self.filter_orders(simulation);
+        self.finish_orders(simulation)
     }
 
-    fn finish_orders(&self, simulation: &mut Simulation) -> Result<Boundary> {
+    fn finish_orders(&self, simulation: &Simulation) -> Boundary {
         if matches!(
             self.collection,
             OrderCollection::Bitmap | OrderCollection::ConsumerMask
         ) {
-            simulation.each_lane(|simulation| {
-                self.scan_successes(simulation);
-                self.launch(simulation, SearchStage::Compact);
-                Ok(())
-            })?;
+            self.scan_successes(simulation);
+            self.launch(simulation, SearchStage::Compact);
         }
-        let boundary = match (
-            self.round.parameters.empty_orders,
-            simulation.economy.config.lanes.mode,
-        ) {
-            (EmptyOrderMode::FeedbackOnly, LaneMode::Single) => {
+        match self.round.parameters.empty_orders {
+            EmptyOrderMode::FeedbackOnly => {
                 self.launch_filtered(simulation);
                 Boundary::Prepared
             }
-            (EmptyOrderMode::FeedbackOnly, LaneMode::Batched) => {
-                self.launch(simulation, SearchStage::Filter(FilterStep::Finish));
-                Boundary::Pending
-            }
-            (EmptyOrderMode::Settle, _) => Boundary::Pending,
-        };
-        Ok(boundary)
+            EmptyOrderMode::Settle => Boundary::Pending,
+        }
     }
 
     fn launch_filtered(&self, simulation: &Simulation) {
@@ -650,32 +548,28 @@ impl OrderSearch {
         );
     }
 
-    fn allocate_broker_requests(&self, simulation: &Simulation) -> Result<()> {
+    fn allocate_broker_requests(&self, simulation: &Simulation) {
         search::exchange::allocate_grouped(simulation.gpu(), &self.round.parameters, self.buyers);
-        Ok(())
     }
 
-    fn filter_orders(&self, simulation: &mut Simulation) -> Result<()> {
+    fn filter_orders(&self, simulation: &Simulation) {
         match (self.round.parameters.empty_orders, self.collection) {
             (EmptyOrderMode::FeedbackOnly, OrderCollection::ConsumerMask) => {
-                self.reduce_successes(simulation, SuccessRegion::Samples)?;
+                self.reduce_successes(simulation, SuccessRegion::Samples);
                 self.launch(simulation, SearchStage::Filter(FilterStep::StockLimits));
                 self.launch(simulation, SearchStage::Filter(FilterStep::Buyers));
-                self.reduce_successes(simulation, SuccessRegion::Filters)
+                self.reduce_successes(simulation, SuccessRegion::Filters);
             }
             (EmptyOrderMode::FeedbackOnly, _) => {
                 self.launch(simulation, SearchStage::Filter(FilterStep::Orders));
-                self.reduce_successes(simulation, SuccessRegion::Filters)
+                self.reduce_successes(simulation, SuccessRegion::Filters);
             }
-            (EmptyOrderMode::Settle, _) => Ok(()),
+            (EmptyOrderMode::Settle, _) => (),
         }
     }
 
-    fn reduce_successes(&self, simulation: &mut Simulation, region: SuccessRegion) -> Result<()> {
-        simulation.each_lane(|simulation| {
-            sort_success_region(simulation, region, self.collection);
-            Ok(())
-        })
+    fn reduce_successes(&self, simulation: &Simulation, region: SuccessRegion) {
+        sort_success_region(simulation, region, self.collection);
     }
 
     fn scan_successes(&self, simulation: &Simulation) {
@@ -693,21 +587,12 @@ impl OrderSearch {
         );
     }
 
-    fn launch_prepared(&self, simulation: &mut Simulation, stage: SearchStage) -> Result<()> {
-        match (
-            simulation.economy.config.lanes.mode,
-            search::BoundarySet::of(stage),
-        ) {
-            (LaneMode::Single, Some(set)) => {
-                self.launch_bounded(simulation, stage, set);
-                Ok(())
-            }
-            _ => {
+    fn launch_prepared(&self, simulation: &Simulation, stage: SearchStage) {
+        match search::BoundarySet::of(stage) {
+            Some(set) => self.launch_bounded(simulation, stage, set),
+            None => {
                 self.launch(simulation, stage);
-                simulation.each_lane(|simulation| {
-                    self.round.launch_market_boundary(simulation);
-                    Ok(())
-                })
+                self.round.launch_market_boundary(simulation);
             }
         }
     }
@@ -786,11 +671,7 @@ impl OrderSearch {
         );
         MarketSearch::launch_tiled(
             &simulation.device,
-            simulation
-                .economy
-                .config
-                .lanes
-                .spread(self.grid(simulation, launch.grid, workgroup)),
+            self.grid(simulation, launch.grid, workgroup),
             |_| SearchInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
@@ -909,10 +790,7 @@ impl OrderSearch {
     }
 
     fn persistent(&self, simulation: &Simulation, tiling: Tiling) -> Tiling {
-        match simulation.economy.config.lanes.mode {
-            LaneMode::Batched => tiling,
-            LaneMode::Single => tiling.persistent(&simulation.device),
-        }
+        tiling.persistent(&simulation.device)
     }
 }
 

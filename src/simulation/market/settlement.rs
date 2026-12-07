@@ -47,12 +47,9 @@ enum SupplierJoin {
 }
 
 impl SupplierJoin {
-    fn new(simulation: &Simulation, firms: usize) -> Self {
-        match (
-            simulation.economy.config.lanes.mode,
-            firms <= orders::RANGE_JOIN_LIMIT,
-        ) {
-            (crate::simulation::economy::market::lanes::LaneMode::Single, true) => Self::Fused,
+    fn new(firms: usize) -> Self {
+        match firms {
+            ..=orders::RANGE_JOIN_LIMIT => Self::Fused,
             _ => Self::Separate,
         }
     }
@@ -188,7 +185,7 @@ impl MarketRound {
     }
 
     fn launch_supplier_ranges(&self, simulation: &Simulation, firms: usize) {
-        match SupplierJoin::new(simulation, firms) {
+        match SupplierJoin::new(firms) {
             SupplierJoin::Fused => {
                 self.dispatch_stage(simulation, EconomyStage::SupplierRanges, firms);
                 self.dispatch_range_boundary(simulation, firms);

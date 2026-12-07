@@ -105,28 +105,10 @@ pub(crate) struct SearchInput {
 pub(crate) struct MarketSearch;
 
 #[cube]
-impl SearchInput {
-    fn rebase_lane(&mut self, lane: u32) {
-        let lanes = self.config.lane_table().clone();
-        rebase_lane_buffer(&mut self.control, &lanes, lane, LaneSlot::Control);
-        rebase_lane_words(&mut self.proposals, &lanes, lane, LaneSlot::Proposals);
-        rebase_lane_words(&mut self.scratch, &lanes, lane, LaneSlot::Scratch);
-        rebase_lane_words(&mut self.searches, &lanes, lane, LaneSlot::Requests);
-        rebase_lane_buffer(&mut self.successes, &lanes, lane, LaneSlot::Successes);
-        rebase_lane_words(&mut self.spatial, &lanes, lane, LaneSlot::Spatial);
-        self.config.rebase_market_table(lane);
-        self.tables.rebase(self.config.lane_table(), lane);
-    }
-}
-
-#[cube]
 impl Kernel for MarketSearch {
     type Input = SearchInput;
 
     fn execute(mut input: SearchInput, space: &Partitioning) {
-        if comptime!(input.config.lane_mode == LaneMode::Batched) {
-            input.rebase_lane(space.walk().region(0usize).coord(LANES) as u32);
-        }
         match comptime!(input.program.suppliers) {
             SupplierSearch::SingleCell { shipment_speed } => {
                 input.config.spatial_side = 1;
@@ -190,44 +172,29 @@ impl SearchInput {
         let work = comptime!(space.levels()[0].dimensions()[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
         let searches = self.control[SEARCHES_WORD];
-        match comptime!((
-            self.program.stage,
-            self.config.lane_mode,
-            self.program.lanes
-        )) {
-            (SearchStage::Match(plan), LaneMode::Single, _) => {
+        match comptime!((self.program.stage, self.program.lanes)) {
+            (SearchStage::Match(plan), _) => {
                 if comptime!(self.program.options.buyers == SearchBuyers::BrokerRetries) {
                     exchange::retries(&self.config, &self.tables)
                 } else {
                     orders::job_count(&self.control, comptime!(plan.queue.count_word()))
                 }
             }
-            (
-                SearchStage::Exchange(ExchangeStep::Request),
-                LaneMode::Single,
-                BrokerLanes::Plane,
-            ) => searches,
+            (SearchStage::Exchange(ExchangeStep::Request), BrokerLanes::Plane) => searches,
             (
                 SearchStage::Exchange(
                     ExchangeStep::Request | ExchangeStep::QueueShortfalls | ExchangeStep::Publish,
                 ),
-                LaneMode::Single,
                 _,
             ) => ceildiv(searches, width),
-            (
-                SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::BrokerRetries)),
-                LaneMode::Single,
-                _,
-            ) => exchange::retries(&self.config, &self.tables),
-            (
-                SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::Prepared)),
-                LaneMode::Single,
-                _,
-            ) => exchange::discoveries(&self.config, &self.tables),
-            (SearchStage::Prepare(PreparationRound::Selected), LaneMode::Single, _) => {
-                self.selected_groups(width)
+            (SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::BrokerRetries)), _) => {
+                exchange::retries(&self.config, &self.tables)
             }
-            (SearchStage::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
+            (SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::Prepared)), _) => {
+                exchange::discoveries(&self.config, &self.tables)
+            }
+            (SearchStage::Prepare(PreparationRound::Selected), _) => self.selected_groups(width),
+            (SearchStage::Collect(_), _) => ceildiv(searches, width),
             _ => u32::MAX.runtime(),
         }
     }

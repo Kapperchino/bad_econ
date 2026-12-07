@@ -54,21 +54,7 @@ fn reset_routes(config: &EconomyConfig, tables: &mut MarketTables, firm: u32) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum RouteCache {
-    Keep,
-    Reset,
-}
-
 pub(crate) fn restore_topology(simulation: &Simulation) {
-    invalidate(simulation, RouteCache::Reset);
-}
-
-pub(crate) fn invalidate_topology_everywhere(simulation: &Simulation) {
-    invalidate(simulation, RouteCache::Keep);
-}
-
-fn invalidate(simulation: &Simulation, routes: RouteCache) {
     let config = &simulation.economy.config;
     match (
         config.commercial_networks,
@@ -80,11 +66,7 @@ fn invalidate(simulation: &Simulation, routes: RouteCache) {
             Tiling::whole(ITEMS, firms as usize, simulation.device.workgroup()),
             |_| TopologyInputLaunch {
                 config: config.launch(),
-                tables: match routes {
-                    RouteCache::Keep => config.tables(),
-                    RouteCache::Reset => config.commercial_tables(),
-                },
-                routes,
+                tables: config.commercial_tables(),
             },
         ),
     }
@@ -94,8 +76,6 @@ fn invalidate(simulation: &Simulation, routes: RouteCache) {
 struct TopologyInput {
     config: EconomyConfig,
     tables: MarketTables,
-    #[cube(comptime)]
-    routes: RouteCache,
 }
 
 struct InvalidateTopology;
@@ -112,9 +92,7 @@ impl Kernel for InvalidateTopology {
                 let firm = config.first_firm + Members::of(space, &unit).item;
                 if firm < config.actors {
                     invalidate_topology(&config, tables, firm);
-                    if comptime!(input.routes == RouteCache::Reset) {
-                        reset_routes(&config, tables, firm);
-                    }
+                    reset_routes(&config, tables, firm);
                 }
             }
         }

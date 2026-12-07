@@ -146,7 +146,7 @@ impl MarketRound {
                 let round = self.routed();
                 match round.scale {
                     MarketScale::Large(LargeTier::Batchable) => {
-                        round.prepare_orders(simulation, OrderCollection::InputQueue)?;
+                        round.prepare_orders(simulation, OrderCollection::InputQueue);
                         round.settle_orders(
                             simulation,
                             SettlementOrders::InputQueue(InputOrders {
@@ -164,7 +164,7 @@ impl MarketRound {
                 .prepare_bounded_input(simulation, capacity, routing)
                 .map(MarketSubmission::settled),
             SubmissionScope::PrepareOrders => {
-                self.prepare_orders(simulation, OrderCollection::InputTile)?;
+                self.prepare_orders(simulation, OrderCollection::InputTile);
                 self.settle_observed_input(simulation)
             }
             SubmissionScope::FullMarket => self
@@ -221,7 +221,7 @@ impl MarketRound {
         capacity: usize,
         routing: RouteAvailability,
     ) -> Result<u32> {
-        self.prepare_orders(simulation, bounded_collection(capacity))?;
+        self.prepare_orders(simulation, bounded_collection(capacity));
         self.settle_bounded_input(simulation, capacity, routing)
     }
 
@@ -247,7 +247,7 @@ impl MarketRound {
     }
 
     fn prepare_and_settle(self, simulation: &mut Simulation) -> Result<u32> {
-        self.prepare_orders(simulation, self.order_collection(simulation))?;
+        self.prepare_orders(simulation, self.order_collection(simulation));
         self.settle_orders(simulation, SettlementOrders::FullMarket)
     }
 
