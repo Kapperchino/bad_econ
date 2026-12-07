@@ -21,7 +21,7 @@ impl SearchTiles {
         let scratch = &self.scratch;
         let control: &mut [u32] = &mut self.control;
         let suppliers = comptime!(self.program.suppliers);
-        let collection = comptime!(self.program.collection);
+        let collection = comptime!(self.program.options.collection);
         let pooled = comptime!(self.parameters.market == MarketFlag::Household);
         let config = economy.ledger.config;
         let job = members.item;
@@ -281,7 +281,7 @@ impl SearchTiles {
                     let mut local = false;
                     if comptime!(collection == OrderCollection::ConsumerMask)
                         && cells == 1
-                        && config.actors >= 262_144
+                        && config.actors >= comptime!(road::CANDIDATE_BUYERS as u32)
                         && stocked <= 8
                     {
                         region = road::candidates(config, px, py);

@@ -177,7 +177,7 @@ pub(super) fn open_purchases(
 impl SearchTiles {
     pub(super) fn append_purchase(&mut self, slot: u32, limit: u32, buyer: u32, members: &Members) {
         if comptime!(matches!(
-            self.program.collection,
+            self.program.options.collection,
             OrderCollection::InputTile | OrderCollection::InputQueue
         )) {
             self.append_item(
@@ -376,10 +376,10 @@ impl SearchTiles {
             domain,
             members,
         );
-        if comptime!(set.second(self.program.collection) != AppendList::Unused) {
+        if comptime!(set.second(self.program.options.collection) != AppendList::Unused) {
             sync_cube();
             self.append_list(
-                comptime!(set.second(self.program.collection)),
+                comptime!(set.second(self.program.options.collection)),
                 comptime!(set.count()),
                 domain,
                 members,
@@ -414,7 +414,7 @@ impl SearchTiles {
                 domain,
                 comptime!(list),
                 comptime!(self.parameters.scan),
-                comptime!(self.program.collection),
+                comptime!(self.program.options.collection),
                 comptime!(CountWriter::LastBlock),
             ),
             members,
@@ -502,7 +502,7 @@ impl SearchTiles {
             &mut self.searches,
             self.config.actors,
             comptime!(list),
-            comptime!(self.program.collection),
+            comptime!(self.program.options.collection),
             slot,
             value,
         );
@@ -733,9 +733,11 @@ pub(in crate::simulation) enum BoundarySet {
 impl BoundarySet {
     pub(in crate::simulation) fn of(stage: SearchStage) -> Option<Self> {
         match stage {
-            SearchStage::Prepare | SearchStage::ContinueBreadOrders => Some(Self::Prepared),
-            SearchStage::PrepareCandidates => Some(Self::Candidates),
-            SearchStage::PrepareSelected => Some(Self::Selected),
+            SearchStage::Prepare(PreparationRound::First | PreparationRound::Continue) => {
+                Some(Self::Prepared)
+            }
+            SearchStage::Prepare(PreparationRound::Capture) => Some(Self::Candidates),
+            SearchStage::Prepare(PreparationRound::Selected) => Some(Self::Selected),
             _ => None,
         }
     }

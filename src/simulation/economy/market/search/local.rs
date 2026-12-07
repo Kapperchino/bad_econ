@@ -281,7 +281,7 @@ impl SearchTiles {
                             self.control[INPUT_RAIL_WORD] = 1;
                         }
                     }
-                    if comptime!(self.program.collection != OrderCollection::InputQueue) {
+                    if comptime!(self.program.options.collection != OrderCollection::InputQueue) {
                         record_success(
                             self.config.actors,
                             &self.searches,
@@ -303,7 +303,7 @@ impl SearchTiles {
                 members,
             );
             if comptime!(matches!(
-                self.program.collection,
+                self.program.options.collection,
                 OrderCollection::InputTile | OrderCollection::InputQueue
             )) {
                 self.append_item(

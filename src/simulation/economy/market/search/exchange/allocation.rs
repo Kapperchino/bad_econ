@@ -12,7 +12,7 @@ pub(in crate::simulation) fn discovery_dispatch(
     device: &Device,
     config: &Configuration,
     dispatches: &CubeTensor,
-    stage: SearchStage,
+    buyers: SearchBuyers,
     width: u32,
 ) -> Tiling {
     PrepareDiscovery::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
@@ -20,7 +20,7 @@ pub(in crate::simulation) fn discovery_dispatch(
             config: config.launch(),
             tables: config.commercial_tables(),
             dispatches: dispatches.buffer_arg(),
-            stage,
+            buyers,
         }
     });
     Tiling::whole(
@@ -71,7 +71,7 @@ struct PrepareDiscoveryInput {
     tables: MarketTables,
     dispatches: Box<[u32]>,
     #[cube(comptime)]
-    stage: SearchStage,
+    buyers: SearchBuyers,
 }
 
 #[derive(CubeType)]
@@ -80,7 +80,7 @@ struct PrepareDiscoveryTiles {
     tables: MarketTables,
     dispatches: Words,
     #[cube(comptime)]
-    stage: SearchStage,
+    buyers: SearchBuyers,
 }
 
 #[cube]
@@ -90,7 +90,7 @@ impl PrepareDiscoveryTiles {
             config: EconomyConfig::of(input.config),
             tables: input.tables,
             dispatches: Words::buffer(&input.dispatches),
-            stage: comptime!(input.stage),
+            buyers: comptime!(input.buyers),
         }
     }
 }
@@ -106,9 +106,9 @@ impl Kernel for PrepareDiscovery {
         let tables = &input.tables;
         for group in space {
             for _unit in &group {
-                let count = match comptime!(input.stage) {
-                    SearchStage::DiscoverRetryBrokers => retries(&input.config, tables),
-                    _ => discoveries(&input.config, tables),
+                let count = match comptime!(input.buyers) {
+                    SearchBuyers::BrokerRetries => retries(&input.config, tables),
+                    SearchBuyers::Prepared => discoveries(&input.config, tables),
                 };
                 orders::store_dispatch(&mut input.dispatches, orders::DISCOVERY_DISPATCH, count);
             }

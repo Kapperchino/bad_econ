@@ -32,10 +32,9 @@ impl SearchTiles {
         &mut self,
         invocation: u32,
         span: u32,
-        #[comptime] plan: PreparationPlan,
+        #[comptime] round: PreparationRound,
     ) -> PreparedBuyer {
-        let round = comptime!(plan.round);
-        let reserves = comptime!(self.program.consumer_reserves);
+        let reserves = comptime!(self.program.options.consumer_reserves);
         if comptime!(reserves == ConsumerReserves::Capture) && invocation < self.config.actors {
             let reserve = consumption::ConsumerFoodReserve::capture(
                 &Ledger::new(&self.state, &self.config),
@@ -155,7 +154,7 @@ impl SearchTiles {
                                 control,
                                 parameters,
                                 id,
-                                comptime!(self.program.quote_source),
+                                comptime!(self.program.options.quote_source),
                                 comptime!(reserves),
                             );
                             searching = order.search;
@@ -165,7 +164,7 @@ impl SearchTiles {
                                     config.actors,
                                     id,
                                 );
-                                if comptime!(plan.priority == BreadPriority::Continue) {
+                                if comptime!(round.priority() == BreadPriority::Continue) {
                                     searching = searches.get(slot) != 0
                                         && !equal(order.wanted, zero())
                                         && !equal(order.purchasing_power, zero());
@@ -241,7 +240,7 @@ impl SearchTiles {
                     if searching {
                         if comptime!(matches!(market, MarketFlag::Input(_))) {
                             let mut candidates = max_word();
-                            if comptime!(self.program.local_shops == Feature::Enabled)
+                            if comptime!(self.program.options.local_shops == Feature::Enabled)
                                 && k.is_household()
                             {
                                 candidates = local::pickup_mask(&*economy, &*searches, id);
@@ -275,10 +274,7 @@ impl SearchTiles {
                     }
                 }
                 _ => {
-                    if comptime!(matches!(
-                        round,
-                        PreparationRound::First | PreparationRound::Capture
-                    )) {
+                    if comptime!(round != PreparationRound::Selected) {
                         let transit = economy
                             .ledger
                             .value_at(TRANSIT_FIELDS as u32 + good - 1, id);

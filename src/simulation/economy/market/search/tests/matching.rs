@@ -437,7 +437,11 @@ fn plane_input_search_keeps_seller_quantity_and_distance_together_on_gpu() -> Re
                         ..probe.parameters
                     },
                     StatusReset::Full,
-                    SearchStage::Search.program(&simulation.economy.config),
+                    SearchStage::Match(MatchPlan {
+                        source: SupplySource::State,
+                        queue: JobQueue::Searches,
+                    })
+                    .program(&simulation.economy.config),
                 )
             },
         );

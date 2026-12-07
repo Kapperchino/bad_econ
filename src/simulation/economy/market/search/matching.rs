@@ -14,9 +14,9 @@ impl SearchTiles {
         let scratch = &mut self.scratch;
         let control: &mut [u32] = &mut self.control;
         let suppliers = comptime!(self.program.suppliers);
-        let collection = comptime!(self.program.collection);
+        let collection = comptime!(self.program.options.collection);
         let config = economy.ledger.config;
-        let retry = comptime!(self.program.buyers == SearchBuyers::BrokerRetries);
+        let retry = comptime!(self.program.options.buyers == SearchBuyers::BrokerRetries);
         let jobs = if retry {
             exchange::retries(config, &self.tables)
         } else {

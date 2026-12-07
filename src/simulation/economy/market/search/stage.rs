@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Good, Market};
-use crate::simulation::capabilities::{Backend, Capabilities, Platform};
+use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::parallel::ScanMode;
 
 word_codes! {
@@ -16,13 +16,6 @@ impl Preparation {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum PreparationRound {
-    First,
-    Capture,
-    Selected,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum StatusReset {
     Full,
     Active,
@@ -30,66 +23,137 @@ pub(in crate::simulation) enum StatusReset {
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum SearchStage {
+    Supply(SupplyStep),
+    Prepare(PreparationRound),
+    Match(MatchPlan),
+    Fuel,
+    BreadOffers,
+    Collect(LocalCollection),
+    Checkout(CheckoutStep),
+    Exchange(ExchangeStep),
+    Filter(FilterStep),
+    Compact,
+    Append(AppendSet),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum SupplyStep {
     Index,
     QuoteMasks,
     EmptySort,
     EmptyBounds,
-    Prepare,
-    ContinueBreadOrders,
-    PrepareCandidates,
-    PrepareSelected,
-    Search,
     ListInputOffers,
-    SearchInputOffers,
     IndexStapleShops,
     IndexLocalShops,
-    ResetExchangeQuotes,
-    BuildExchangeQuotes,
-    BuildExchangeQuotesPlane,
-    ShareExchangeListings,
-    ForwardExchangeListings,
-    ExtendExchangeListings,
-    ShareExchangeListingsPlane,
-    ForwardExchangeListingsPlane,
-    ExtendExchangeListingsPlane,
-    RequestBroker,
-    RequestBrokerPlane,
-    QueueBrokerDiscovery,
-    DiscoverBrokers,
-    QueueBrokerShortfalls,
-    RetryBrokerCapacity,
-    DiscoverRetryBrokers,
-    PublishBrokerOrders,
-    ReserveBrokerCapacity,
-    CollectStaple,
-    SearchIndexed,
-    CollectLocal,
-    SearchUnmatched,
-    SearchStapleFirms,
     GrainFirms,
-    RefreshGrainSupply,
-    SearchGrain,
-    SearchSpatialFuel,
-    SearchBreadPool,
-    RefreshBreadOffers,
-    PlaceBreadOrders,
-    SortOrderTiles,
-    SortRangedTile,
-    MergeOrderTiles,
-    FillBreadOrders,
-    PostBreadOrders,
-    OrderShopsByPrice,
-    ListBreadOffers,
-    SearchBreadOffers,
-    FilterEmpty,
-    FilterBuyers,
-    StockLimits,
+    RefreshGrain,
     RoadCandidates,
-    FinishFiltered,
-    Compact,
     FoldQuotes,
-    FoldFiltered,
-    Append(AppendSet),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum PreparationRound {
+    First,
+    Continue,
+    Capture,
+    Selected,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum BreadPriority {
+    Assign,
+    Continue,
+}
+
+impl PreparationRound {
+    pub(super) const fn priority(self) -> BreadPriority {
+        match self {
+            Self::First | Self::Capture => BreadPriority::Assign,
+            Self::Continue | Self::Selected => BreadPriority::Continue,
+        }
+    }
+
+    pub(super) const fn append_block(self) -> AppendBlock {
+        match self {
+            Self::Selected => AppendBlock::Plane,
+            Self::First | Self::Continue | Self::Capture => AppendBlock::Group,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum JobQueue {
+    Searches,
+    Unmatched,
+}
+
+impl JobQueue {
+    pub(super) const fn count_word(self) -> usize {
+        match self {
+            Self::Searches => SEARCHES_WORD,
+            Self::Unmatched => UNMATCHED_WORD,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) struct MatchPlan {
+    pub(in crate::simulation) source: SupplySource,
+    pub(in crate::simulation) queue: JobQueue,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum LocalCollection {
+    Staple,
+    Local,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum OfferListing {
+    Refresh,
+    Indexed,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum CheckoutStep {
+    OrderShops,
+    RefreshOffers,
+    ListOffers,
+    Place,
+    SortTiles,
+    SortRanged,
+    MergeTiles,
+    Fill,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum ExchangeStep {
+    Reset,
+    List,
+    Share(exchange::Propagation),
+    Request,
+    Enqueue,
+    QueueShortfalls,
+    RetryCapacity,
+    Discover(SearchBuyers),
+    Publish,
+    Reserve,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum FilterStep {
+    StockLimits,
+    Buyers,
+    Orders,
+    Finish,
+    Fold,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum BrokerLanes {
+    Serial,
+    Plane,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -121,19 +185,6 @@ pub(in crate::simulation) enum SearchBuyers {
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) struct SearchProgram {
-    pub(in crate::simulation) buyers: SearchBuyers,
-    pub(in crate::simulation) directory: ShopDirectory,
-    pub(in crate::simulation) local_shops: Feature,
-    pub(in crate::simulation) quote_source: QuoteSource,
-    pub(in crate::simulation) input_offers: SupplySource,
-    pub(in crate::simulation) consumer_reserves: ConsumerReserves,
-    pub(super) collection: OrderCollection,
-    pub(super) stage: SearchStage,
-    pub(super) suppliers: SupplierSearch,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) struct ProgramOptions {
     pub(in crate::simulation) collection: OrderCollection,
     pub(in crate::simulation) buyers: SearchBuyers,
@@ -158,43 +209,57 @@ impl Default for ProgramOptions {
     }
 }
 
+impl ProgramOptions {
+    fn masked(self, stage: SearchStage) -> Self {
+        let defaults = Self {
+            collection: self.collection,
+            buyers: self.buyers,
+            quote_source: self.quote_source,
+            ..Self::default()
+        };
+        match stage {
+            SearchStage::Exchange(ExchangeStep::Reset) => Self {
+                input_offers: self.input_offers,
+                ..defaults
+            },
+            SearchStage::Supply(SupplyStep::Index | SupplyStep::EmptySort) => Self {
+                directory: self.directory,
+                ..defaults
+            },
+            SearchStage::Prepare(PreparationRound::Capture | PreparationRound::Selected) => Self {
+                consumer_reserves: self.consumer_reserves,
+                local_shops: self.local_shops,
+                ..defaults
+            },
+            _ => defaults,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) struct SearchProgram {
+    pub(in crate::simulation) stage: SearchStage,
+    pub(in crate::simulation) options: ProgramOptions,
+    pub(super) lanes: BrokerLanes,
+    pub(super) suppliers: SupplierSearch,
+}
+
 impl SearchStage {
     #[cfg(test)]
     pub(in crate::simulation) fn program(self, config: &Configuration) -> SearchProgram {
-        self.configured(config, ProgramOptions::default())
+        self.configured(config, ProgramOptions::default(), BrokerLanes::Serial)
     }
 
     pub(in crate::simulation) fn configured(
         self,
         config: &Configuration,
         options: ProgramOptions,
+        lanes: BrokerLanes,
     ) -> SearchProgram {
-        let defaults = ProgramOptions::default();
-        let staged = match self {
-            Self::ResetExchangeQuotes | Self::SearchInputOffers => ProgramOptions {
-                input_offers: options.input_offers,
-                ..defaults
-            },
-            Self::Index | Self::EmptySort => ProgramOptions {
-                directory: options.directory,
-                ..defaults
-            },
-            Self::PrepareCandidates | Self::PrepareSelected => ProgramOptions {
-                consumer_reserves: options.consumer_reserves,
-                local_shops: options.local_shops,
-                ..defaults
-            },
-            _ => defaults,
-        };
         SearchProgram {
-            buyers: options.buyers,
-            directory: staged.directory,
-            local_shops: staged.local_shops,
-            quote_source: options.quote_source,
-            input_offers: staged.input_offers,
-            consumer_reserves: staged.consumer_reserves,
-            collection: options.collection,
             stage: self,
+            options: options.masked(self),
+            lanes,
             suppliers: self.suppliers(config),
         }
     }
@@ -202,15 +267,7 @@ impl SearchStage {
     fn suppliers(self, config: &Configuration) -> SupplierSearch {
         let shipment_speed = config.shipment_speed;
         match self {
-            Self::Search
-            | Self::SearchInputOffers
-            | Self::SearchUnmatched
-            | Self::SearchStapleFirms
-            | Self::SearchGrain
-            | Self::SearchIndexed
-            | Self::SearchBreadOffers
-            | Self::SearchBreadPool
-            | Self::SearchSpatialFuel => match config.spatial_side {
+            Self::Match(_) | Self::Fuel | Self::BreadOffers => match config.spatial_side {
                 1 if config.map_size <= config.search_radius => {
                     SupplierSearch::SingleCell { shipment_speed }
                 }
@@ -219,198 +276,16 @@ impl SearchStage {
             _ => SupplierSearch::Inactive,
         }
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SearchStep {
-    Supply(SupplyStep),
-    Prepare(PreparationPlan),
-    Match(MatchPlan),
-    Fuel,
-    BreadOffers,
-    Collect(LocalCollection),
-    Checkout(CheckoutStep),
-    Exchange(ExchangeStep),
-    Filter(FilterStep),
-    Compact,
-    Append(AppendSet),
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum SupplyStep {
-    Index,
-    QuoteMasks,
-    EmptySort,
-    EmptyBounds,
-    ListInputOffers,
-    IndexStapleShops,
-    IndexLocalShops,
-    GrainFirms,
-    RefreshGrain,
-    RoadCandidates,
-    FoldQuotes,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum BreadPriority {
-    Assign,
-    Continue,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct PreparationPlan {
-    pub(super) round: PreparationRound,
-    pub(super) priority: BreadPriority,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum JobQueue {
-    Searches,
-    Unmatched,
-}
-
-impl PreparationRound {
-    pub(super) const fn append_block(self) -> AppendBlock {
-        match self {
-            Self::Selected => AppendBlock::Plane,
-            Self::First | Self::Capture => AppendBlock::Group,
-        }
-    }
-}
-
-impl JobQueue {
-    pub(super) const fn count_word(self) -> usize {
-        match self {
-            Self::Searches => SEARCHES_WORD,
-            Self::Unmatched => UNMATCHED_WORD,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct MatchPlan {
-    pub(super) source: SupplySource,
-    pub(super) queue: JobQueue,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum LocalCollection {
-    Staple,
-    Local,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum OfferListing {
-    Refresh,
-    Indexed,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum CheckoutStep {
-    OrderShops,
-    RefreshOffers,
-    ListOffers,
-    Place,
-    SortTiles,
-    SortRanged,
-    MergeTiles,
-    Fill,
-    Post,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExchangeStep {
-    Reset,
-    List,
-    ListPlane,
-    Share(exchange::Propagation),
-    SharePlane(exchange::Propagation),
-    Request,
-    Enqueue,
-    QueueShortfalls,
-    RetryCapacity,
-    Discover,
-    Publish,
-    Reserve,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum FilterStep {
-    StockLimits,
-    Buyers,
-    Orders,
-    Finish,
-    Fold,
-}
-
-impl SearchProgram {
-    pub(super) fn step(self) -> SearchStep {
-        use SearchStage::*;
-        let matched =
-            |source: SupplySource, queue: JobQueue| SearchStep::Match(MatchPlan { source, queue });
-        let prepared = |round: PreparationRound, priority: BreadPriority| {
-            SearchStep::Prepare(PreparationPlan { round, priority })
-        };
-        let share = |propagation| SearchStep::Exchange(ExchangeStep::Share(propagation));
-        let share_plane = |propagation| SearchStep::Exchange(ExchangeStep::SharePlane(propagation));
-        match self.stage {
-            Index => SearchStep::Supply(SupplyStep::Index),
-            QuoteMasks => SearchStep::Supply(SupplyStep::QuoteMasks),
-            EmptySort => SearchStep::Supply(SupplyStep::EmptySort),
-            EmptyBounds => SearchStep::Supply(SupplyStep::EmptyBounds),
-            ListInputOffers => SearchStep::Supply(SupplyStep::ListInputOffers),
-            IndexStapleShops => SearchStep::Supply(SupplyStep::IndexStapleShops),
-            IndexLocalShops => SearchStep::Supply(SupplyStep::IndexLocalShops),
-            GrainFirms => SearchStep::Supply(SupplyStep::GrainFirms),
-            RefreshGrainSupply => SearchStep::Supply(SupplyStep::RefreshGrain),
-            RoadCandidates => SearchStep::Supply(SupplyStep::RoadCandidates),
-            Prepare => prepared(PreparationRound::First, BreadPriority::Assign),
-            ContinueBreadOrders => prepared(PreparationRound::First, BreadPriority::Continue),
-            PrepareCandidates => prepared(PreparationRound::Capture, BreadPriority::Assign),
-            PrepareSelected => prepared(PreparationRound::Selected, BreadPriority::Continue),
-            Search => matched(SupplySource::State, JobQueue::Searches),
-            SearchInputOffers => matched(self.input_offers, JobQueue::Searches),
-            SearchUnmatched => matched(SupplySource::State, JobQueue::Unmatched),
-            SearchStapleFirms => matched(SupplySource::Listed, JobQueue::Unmatched),
-            SearchGrain => matched(SupplySource::Grain, JobQueue::Searches),
-            SearchIndexed => matched(SupplySource::Index, JobQueue::Searches),
-            SearchSpatialFuel | SearchBreadPool => SearchStep::Fuel,
-            SearchBreadOffers => SearchStep::BreadOffers,
-            CollectStaple => SearchStep::Collect(LocalCollection::Staple),
-            CollectLocal => SearchStep::Collect(LocalCollection::Local),
-            OrderShopsByPrice => SearchStep::Checkout(CheckoutStep::OrderShops),
-            ListBreadOffers => SearchStep::Checkout(CheckoutStep::ListOffers),
-            RefreshBreadOffers => SearchStep::Checkout(CheckoutStep::RefreshOffers),
-            PlaceBreadOrders => SearchStep::Checkout(CheckoutStep::Place),
-            SortOrderTiles => SearchStep::Checkout(CheckoutStep::SortTiles),
-            SortRangedTile => SearchStep::Checkout(CheckoutStep::SortRanged),
-            MergeOrderTiles => SearchStep::Checkout(CheckoutStep::MergeTiles),
-            FillBreadOrders => SearchStep::Checkout(CheckoutStep::Fill),
-            PostBreadOrders => SearchStep::Checkout(CheckoutStep::Post),
-            ResetExchangeQuotes => SearchStep::Exchange(ExchangeStep::Reset),
-            BuildExchangeQuotes => SearchStep::Exchange(ExchangeStep::List),
-            BuildExchangeQuotesPlane => SearchStep::Exchange(ExchangeStep::ListPlane),
-            ShareExchangeListings => share(exchange::Propagation::First),
-            ForwardExchangeListings => share(exchange::Propagation::Second),
-            ExtendExchangeListings => share(exchange::Propagation::Third),
-            ShareExchangeListingsPlane => share_plane(exchange::Propagation::First),
-            ForwardExchangeListingsPlane => share_plane(exchange::Propagation::Second),
-            ExtendExchangeListingsPlane => share_plane(exchange::Propagation::Third),
-            RequestBroker | RequestBrokerPlane => SearchStep::Exchange(ExchangeStep::Request),
-            QueueBrokerDiscovery => SearchStep::Exchange(ExchangeStep::Enqueue),
-            QueueBrokerShortfalls => SearchStep::Exchange(ExchangeStep::QueueShortfalls),
-            RetryBrokerCapacity => SearchStep::Exchange(ExchangeStep::RetryCapacity),
-            DiscoverBrokers | DiscoverRetryBrokers => SearchStep::Exchange(ExchangeStep::Discover),
-            PublishBrokerOrders => SearchStep::Exchange(ExchangeStep::Publish),
-            ReserveBrokerCapacity => SearchStep::Exchange(ExchangeStep::Reserve),
-            StockLimits => SearchStep::Filter(FilterStep::StockLimits),
-            FilterBuyers => SearchStep::Filter(FilterStep::Buyers),
-            FilterEmpty => SearchStep::Filter(FilterStep::Orders),
-            FinishFiltered => SearchStep::Filter(FilterStep::Finish),
-            FoldFiltered => SearchStep::Filter(FilterStep::Fold),
-            Compact => SearchStep::Compact,
-            FoldQuotes => SearchStep::Supply(SupplyStep::FoldQuotes),
-            Append(set) => SearchStep::Append(set),
+    pub(in crate::simulation) fn lanes(self, platform: Platform, scan: ScanMode) -> BrokerLanes {
+        match (platform, self, scan) {
+            (Platform::MetalSimdgroups, Self::Exchange(ExchangeStep::Request), ScanMode::Plane)
+            | (
+                Platform::MetalSimdgroups,
+                Self::Exchange(ExchangeStep::List | ExchangeStep::Share(_)),
+                _,
+            ) => BrokerLanes::Plane,
+            _ => BrokerLanes::Serial,
         }
     }
 }
@@ -456,7 +331,7 @@ pub(in crate::simulation) enum Grid {
     CheckoutTiles,
     Jobs,
     Queued(usize),
-    Discovery(SearchStage),
+    Discovery(SearchBuyers),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,27 +341,15 @@ pub(in crate::simulation) struct StageLaunch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::simulation) enum SearchRound {
-    Opening,
-    Repeat,
-}
-
-impl SearchRound {
-    pub(in crate::simulation) fn new(index: usize) -> Self {
-        match index {
-            0 => Self::Opening,
-            _ => Self::Repeat,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::simulation) struct LaunchContext {
     pub(in crate::simulation) backend: Backend,
     pub(in crate::simulation) buyers: SearchBuyers,
-    pub(in crate::simulation) round: SearchRound,
     pub(in crate::simulation) market: Market,
+    pub(in crate::simulation) lanes: BrokerLanes,
 }
+
+const PLANE_WORKGROUP: u32 = 32;
+const WIDE_WORKGROUP: u32 = 256;
 
 impl SearchStage {
     pub(in crate::simulation) fn appends(
@@ -494,7 +357,6 @@ impl SearchStage {
         collection: OrderCollection,
         buyers: SearchBuyers,
     ) -> Option<AppendSet> {
-        use SearchStage::*;
         let staged = matches!(
             (collection, buyers),
             (
@@ -503,17 +365,29 @@ impl SearchStage {
             )
         );
         match (self, staged) {
-            (Prepare | ContinueBreadOrders, _) => Some(AppendSet::Prepared),
-            (PrepareCandidates, _) => Some(AppendSet::Candidates),
-            (PrepareSelected, _) => Some(AppendSet::Selected),
-            (CollectStaple | CollectLocal, _) => Some(AppendSet::Local),
-            (PlaceBreadOrders, _) => Some(AppendSet::Placed),
-            (GrainFirms, _) => Some(AppendSet::GrainFirms),
-            (Search | SearchInputOffers | SearchGrain | SearchIndexed, true) => {
-                Some(AppendSet::Purchases)
+            (Self::Prepare(PreparationRound::First | PreparationRound::Continue), _) => {
+                Some(AppendSet::Prepared)
             }
-            (PublishBrokerOrders, true) => Some(AppendSet::Published),
-            (SearchUnmatched | SearchStapleFirms, true) => Some(AppendSet::UnmatchedPurchases),
+            (Self::Prepare(PreparationRound::Capture), _) => Some(AppendSet::Candidates),
+            (Self::Prepare(PreparationRound::Selected), _) => Some(AppendSet::Selected),
+            (Self::Collect(_), _) => Some(AppendSet::Local),
+            (Self::Checkout(CheckoutStep::Place), _) => Some(AppendSet::Placed),
+            (Self::Supply(SupplyStep::GrainFirms), _) => Some(AppendSet::GrainFirms),
+            (
+                Self::Match(MatchPlan {
+                    queue: JobQueue::Searches,
+                    ..
+                }),
+                true,
+            ) => Some(AppendSet::Purchases),
+            (Self::Exchange(ExchangeStep::Publish), true) => Some(AppendSet::Published),
+            (
+                Self::Match(MatchPlan {
+                    queue: JobQueue::Unmatched,
+                    ..
+                }),
+                true,
+            ) => Some(AppendSet::UnmatchedPurchases),
             _ => None,
         }
     }
@@ -524,7 +398,7 @@ impl SearchStage {
         buyers: SearchBuyers,
     ) -> Vec<SearchStage> {
         match self {
-            Self::FinishFiltered => vec![Self::FoldFiltered],
+            Self::Filter(FilterStep::Finish) => vec![Self::Filter(FilterStep::Fold)],
             _ => self
                 .appends(collection, buyers)
                 .map(|set| vec![Self::Append(set)])
@@ -532,132 +406,128 @@ impl SearchStage {
         }
     }
 
-    pub(in crate::simulation) fn specialized(
-        self,
-        capabilities: Capabilities,
-        scan: ScanMode,
-    ) -> Self {
-        use SearchStage::*;
-        match capabilities.platform {
-            Platform::MetalSimdgroups => match (self, scan) {
-                (RequestBroker, ScanMode::Plane) => RequestBrokerPlane,
-                (BuildExchangeQuotes, _) => BuildExchangeQuotesPlane,
-                (ShareExchangeListings, _) => ShareExchangeListingsPlane,
-                (ForwardExchangeListings, _) => ForwardExchangeListingsPlane,
-                (ExtendExchangeListings, _) => ExtendExchangeListingsPlane,
-                _ => self,
-            },
-            Platform::Metal | Platform::Wgpu => self,
-        }
-    }
-
     pub(in crate::simulation) fn launch(self, context: LaunchContext) -> StageLaunch {
         StageLaunch {
-            workgroup: self.workgroup(context.backend),
+            workgroup: self.workgroup(context),
             grid: match (context.buyers, context.backend) {
                 (SearchBuyers::BrokerRetries, Backend::Metal) => Grid::Jobs,
-                (SearchBuyers::BrokerRetries, _) => Grid::Discovery(Self::DiscoverRetryBrokers),
+                (SearchBuyers::BrokerRetries, _) => Grid::Discovery(SearchBuyers::BrokerRetries),
                 (SearchBuyers::Prepared, _) => self.grid(context),
             },
         }
     }
 
-    fn workgroup(self, backend: Backend) -> Workgroup {
+    fn workgroup(self, context: LaunchContext) -> Workgroup {
         use SearchStage::*;
-        match (self, backend) {
+        match (self, context.backend, context.lanes) {
             (
-                PrepareSelected | SortOrderTiles | SortRangedTile | RefreshBreadOffers,
+                Prepare(PreparationRound::Selected)
+                | Checkout(
+                    CheckoutStep::SortTiles
+                    | CheckoutStep::SortRanged
+                    | CheckoutStep::RefreshOffers,
+                ),
                 Backend::Metal,
-            ) => Workgroup::Fixed(256),
-            (
-                Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
-                | FillBreadOrders | RequestBrokerPlane | DiscoverBrokers | DiscoverRetryBrokers,
                 _,
-            ) => Workgroup::Fixed(32),
-            (
-                SearchIndexed | EmptySort | FilterBuyers | Prepare | PrepareCandidates | Append(_)
-                | QueueBrokerDiscovery,
+            )
+            | (
+                Match(MatchPlan {
+                    source: SupplySource::Index,
+                    ..
+                })
+                | Supply(SupplyStep::EmptySort)
+                | Filter(FilterStep::Buyers)
+                | Prepare(PreparationRound::First | PreparationRound::Capture)
+                | Append(_)
+                | Exchange(ExchangeStep::Enqueue),
                 _,
-            ) => Workgroup::Fixed(256),
+                _,
+            ) => Workgroup::Fixed(WIDE_WORKGROUP),
+            (
+                Match(_) | Checkout(CheckoutStep::Fill) | Exchange(ExchangeStep::Discover(_)),
+                _,
+                _,
+            )
+            | (Exchange(ExchangeStep::Request), _, BrokerLanes::Plane) => {
+                Workgroup::Fixed(PLANE_WORKGROUP)
+            }
             _ => Workgroup::Device,
         }
     }
 
     fn grid(self, context: LaunchContext) -> Grid {
-        use SearchStage::*;
-        match (self, context.backend) {
-            (RetryBrokerCapacity, _) => Grid::Units(Population::Brokers),
-            (
-                SearchBreadPool | SearchBreadOffers | SearchSpatialFuel | GrainFirms
-                | RefreshGrainSupply,
-                _,
-            ) => Grid::Elements(Population::Buyers),
-            (RoadCandidates, _) => Grid::Fixed(ROAD_TILE_SIDE.pow(2)),
-            (PlaceBreadOrders, _) => Grid::Elements(Population::Buyers),
-            (MergeOrderTiles | PostBreadOrders, _) => Grid::Elements(Population::SortedOrders),
-            (FillBreadOrders, _) => Grid::Groups(Population::Members),
-            (SortOrderTiles | SortRangedTile, _) => Grid::CheckoutTiles,
-            (EmptySort | OrderShopsByPrice | ListBreadOffers | RefreshBreadOffers, _) => {
-                Grid::Fixed(1)
-            }
-            (EmptyBounds, _) => Grid::Elements(Population::EmptyBoundsLanes),
-            (FilterEmpty, _) => Grid::Elements(Population::BuyerMasks),
-            (FoldFiltered | FoldQuotes, _) => Grid::Fixed(1),
-            (FinishFiltered, _) => Grid::Elements(Population::Members),
-            (Append(_), _) => Grid::Units(Population::AppendRuns),
-            (StockLimits | QuoteMasks, _) => Grid::Elements(Population::Members),
-            (Index, _) => Grid::Elements(Population::IndexLanes),
-            (Prepare | ContinueBreadOrders | FilterBuyers | PrepareCandidates, _) => {
-                Grid::Elementwise
-            }
-            (PrepareSelected, Backend::Metal) => Grid::PersistentUnits(Population::Buyers),
-            (PrepareSelected, _) => Grid::Queued(orders::PREPARATION_DISPATCH),
-            (ResetExchangeQuotes, _) => {
-                Grid::Elements(Population::Exchange(match context.market {
+        use Population::*;
+        let backend = context.backend;
+        match self {
+            Self::Supply(step) => match step {
+                SupplyStep::Index => Grid::Elements(IndexLanes),
+                SupplyStep::QuoteMasks
+                | SupplyStep::ListInputOffers
+                | SupplyStep::IndexStapleShops => Grid::Elements(Members),
+                SupplyStep::EmptySort | SupplyStep::FoldQuotes => Grid::Fixed(1),
+                SupplyStep::EmptyBounds => Grid::Elements(EmptyBoundsLanes),
+                SupplyStep::IndexLocalShops => Grid::Elements(LocalTiles),
+                SupplyStep::GrainFirms | SupplyStep::RefreshGrain => Grid::Elements(Buyers),
+                SupplyStep::RoadCandidates => Grid::Fixed(road::SIDE.pow(2)),
+            },
+            Self::Prepare(round) => match (round, backend) {
+                (PreparationRound::Selected, Backend::Metal) => Grid::PersistentUnits(Buyers),
+                (PreparationRound::Selected, _) => Grid::Queued(orders::PREPARATION_DISPATCH),
+                _ => Grid::Elementwise,
+            },
+            Self::Match(_) => Grid::Jobs,
+            Self::Fuel | Self::BreadOffers => Grid::Elements(Buyers),
+            Self::Collect(_) => match backend {
+                Backend::Metal => Grid::PersistentUnits(Buyers),
+                _ => Grid::Units(Buyers),
+            },
+            Self::Checkout(step) => match step {
+                CheckoutStep::OrderShops
+                | CheckoutStep::ListOffers
+                | CheckoutStep::RefreshOffers => Grid::Fixed(1),
+                CheckoutStep::Place => Grid::Elements(Buyers),
+                CheckoutStep::SortTiles | CheckoutStep::SortRanged => Grid::CheckoutTiles,
+                CheckoutStep::MergeTiles | CheckoutStep::Post => Grid::Elements(SortedOrders),
+                CheckoutStep::Fill => Grid::Groups(Members),
+            },
+            Self::Exchange(step) => match (step, backend, context.lanes) {
+                (ExchangeStep::Reset, _, _) => Grid::Elements(Exchange(match context.market {
                     Market::Input(Good::Grain | Good::Bread) => ExchangeSlots::FirmsOrHomes,
                     _ => ExchangeSlots::Firms,
-                }))
-            }
-            (
-                BuildExchangeQuotesPlane
-                | ShareExchangeListingsPlane
-                | ForwardExchangeListingsPlane
-                | ExtendExchangeListingsPlane,
-                _,
-            ) => Grid::Elements(Population::BrokerSlots),
-            (
-                BuildExchangeQuotes
-                | ShareExchangeListings
-                | ForwardExchangeListings
-                | ExtendExchangeListings
-                | ReserveBrokerCapacity,
-                _,
-            ) => Grid::Elements(Population::Brokers),
-            (QueueBrokerDiscovery, _) => Grid::Units(Population::DiscoveryRuns),
-            (RequestBroker | QueueBrokerShortfalls | PublishBrokerOrders, Backend::Metal) => {
-                Grid::PersistentUnits(Population::Buyers)
-            }
-            (RequestBroker | QueueBrokerShortfalls | PublishBrokerOrders, _) => {
-                Grid::Queued(orders::SEARCH_COMPACT_DISPATCH)
-            }
-            (RequestBrokerPlane, Backend::Metal) => Grid::PersistentGroups(Population::Buyers),
-            (RequestBrokerPlane, _) => Grid::Groups(Population::Buyers),
-            (DiscoverBrokers | DiscoverRetryBrokers, Backend::Metal) => {
-                Grid::PersistentGroups(Population::Firms)
-            }
-            (DiscoverBrokers | DiscoverRetryBrokers, _) => Grid::Discovery(self),
-            (IndexLocalShops, _) => Grid::Elements(Population::LocalTiles),
-            (ListInputOffers | IndexStapleShops, _) => Grid::Elements(Population::Members),
-            (CollectStaple | CollectLocal, Backend::Metal) => {
-                Grid::PersistentUnits(Population::Buyers)
-            }
-            (CollectStaple | CollectLocal, _) => Grid::Units(Population::Buyers),
-            (
-                Search | SearchInputOffers | SearchUnmatched | SearchStapleFirms | SearchGrain
-                | SearchIndexed,
-                _,
-            ) => Grid::Jobs,
-            (Compact, _) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+                })),
+                (ExchangeStep::List | ExchangeStep::Share(_), _, BrokerLanes::Plane) => {
+                    Grid::Elements(BrokerSlots)
+                }
+                (ExchangeStep::List | ExchangeStep::Share(_) | ExchangeStep::Reserve, _, _) => {
+                    Grid::Elements(Brokers)
+                }
+                (ExchangeStep::RetryCapacity, _, _) => Grid::Units(Brokers),
+                (ExchangeStep::Enqueue, _, _) => Grid::Units(DiscoveryRuns),
+                (ExchangeStep::Request, Backend::Metal, BrokerLanes::Plane) => {
+                    Grid::PersistentGroups(Buyers)
+                }
+                (ExchangeStep::Request, _, BrokerLanes::Plane) => Grid::Groups(Buyers),
+                (
+                    ExchangeStep::Request | ExchangeStep::QueueShortfalls | ExchangeStep::Publish,
+                    Backend::Metal,
+                    _,
+                ) => Grid::PersistentUnits(Buyers),
+                (
+                    ExchangeStep::Request | ExchangeStep::QueueShortfalls | ExchangeStep::Publish,
+                    _,
+                    _,
+                ) => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+                (ExchangeStep::Discover(_), Backend::Metal, _) => Grid::PersistentGroups(Firms),
+                (ExchangeStep::Discover(buyers), _, _) => Grid::Discovery(buyers),
+            },
+            Self::Filter(step) => match step {
+                FilterStep::StockLimits | FilterStep::Finish => Grid::Elements(Members),
+                FilterStep::Buyers => Grid::Elementwise,
+                FilterStep::Orders => Grid::Elements(BuyerMasks),
+                FilterStep::Fold => Grid::Fixed(1),
+            },
+            Self::Compact => Grid::Queued(orders::SEARCH_COMPACT_DISPATCH),
+            Self::Append(_) => Grid::Units(AppendRuns),
         }
     }
 }

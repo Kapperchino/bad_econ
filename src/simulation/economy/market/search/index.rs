@@ -301,12 +301,12 @@ impl SearchTiles {
         let searches = &mut self.searches;
         let successes: &mut [u32] = &mut self.successes;
         let parameters = &self.parameters;
-        let collection = comptime!(self.program.collection);
+        let collection = comptime!(self.program.options.collection);
         let config = economy.ledger.config;
         let reduction = comptime!(parameters.scan);
         let slots = indexing::SellerSlots::new(config);
         let count = SpatialView::new(&*spatial, config).seller_count();
-        if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
+        if comptime!(self.program.options.quote_source != QuoteSource::FromLedger) {
             pricing::index_offer_prices(&self.tables, economy, spatial, parameters, members);
         }
         let start = members.group * (DISCOVERY_BLOCK / BLOCK);
@@ -380,7 +380,7 @@ impl SearchTiles {
                 }
                 if comptime!(
                     matches!(parameters.market, MarketFlag::Consumer(_))
-                        && self.program.directory != ShopDirectory::Reuse
+                        && self.program.options.directory != ShopDirectory::Reuse
                 ) {
                     ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
                         ScratchRegion::EMPTY_KEYS,

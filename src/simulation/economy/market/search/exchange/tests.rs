@@ -389,11 +389,11 @@ fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes
     let sim = Simulation::from_state(scenario, seed, device.clone())?;
     let update = || -> anyhow::Result<()> {
         for stage in [
-            SearchStage::ResetExchangeQuotes,
-            SearchStage::BuildExchangeQuotes,
-            SearchStage::ShareExchangeListings,
-            SearchStage::ForwardExchangeListings,
-            SearchStage::ExtendExchangeListings,
+            SearchStage::Exchange(ExchangeStep::Reset),
+            SearchStage::Exchange(ExchangeStep::List),
+            SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
+            SearchStage::Exchange(ExchangeStep::Share(Propagation::Second)),
+            SearchStage::Exchange(ExchangeStep::Share(Propagation::Third)),
         ] {
             profile_stage(&sim, stage)?;
         }
@@ -843,7 +843,7 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         let flow = row(seller) + SUPPLIER_FLOW + (good as usize - 1) * FLOW_WORDS;
         state.commercial_history[flow..flow + FLOW_WORDS].copy_from_slice(&[0, 200, 0, 100, 0]);
         let sim = quote_broker(&scenario, state.clone(), &device, buyer)?;
-        profile_stage(&sim, SearchStage::QueueBrokerDiscovery)?;
+        profile_stage(&sim, SearchStage::Exchange(ExchangeStep::Enqueue))?;
         let offer = |column| quoted(&sim, buyer, column);
         assert_eq!(offer(Column::QuantityLow)?, 20);
         assert_eq!(offer(Column::Risk)?, 500);
@@ -1082,13 +1082,13 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     let at = broker_offset(&simulation.economy.config, broker as u32)
         + BrokerField::QuotedUnits as usize;
     simulation.clock.day = ((broker + 1) % 7) as u64;
-    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
     assert_eq!(
         device.read_range(&simulation.economy.config.broker_table, at, 1)?,
         [0]
     );
     simulation.clock.day = (broker % 7) as u64;
-    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
     assert!(device.read_range(&simulation.economy.config.broker_table, at, 1)?[0] > 0);
     device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
     begin_day(&simulation);
@@ -1117,12 +1117,12 @@ fn quote_broker(
         &[1],
     );
     for stage in [
-        SearchStage::ResetExchangeQuotes,
-        SearchStage::BuildExchangeQuotes,
-        SearchStage::ShareExchangeListings,
-        SearchStage::ForwardExchangeListings,
-        SearchStage::ExtendExchangeListings,
-        SearchStage::RequestBroker,
+        SearchStage::Exchange(ExchangeStep::Reset),
+        SearchStage::Exchange(ExchangeStep::List),
+        SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
+        SearchStage::Exchange(ExchangeStep::Share(Propagation::Second)),
+        SearchStage::Exchange(ExchangeStep::Share(Propagation::Third)),
+        SearchStage::Exchange(ExchangeStep::Request),
     ] {
         profile_stage(&sim, stage)?;
     }
@@ -1190,7 +1190,11 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
     let device = crate::simulation::tests::device(64)?;
     let mut sim = Simulation::from_state(scenario, opening.clone(), device.clone())?;
     sim.clock.day = 1;
-    profile_good(&sim, SearchStage::ResetExchangeQuotes, Good::Bread)?;
+    profile_good(
+        &sim,
+        SearchStage::Exchange(ExchangeStep::Reset),
+        Good::Bread,
+    )?;
     let updated = sim.download()?.commercial_history;
     assert_eq!(&updated[tail + FLOW_WORDS..], &[1, 20, 0, 10, 0]);
     let risk = PriceTable::of(&sim.economy.config).household_risk(0);
@@ -1264,7 +1268,7 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
     );
     for heavy in 0..buyers.len() {
         for order in [buyers, [buyers[2], buyers[1], buyers[0]]] {
-            profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+            profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
             device.write(
                 &simulation.market.searches.requests,
                 &order.map(|id| id as u32),
@@ -1287,7 +1291,10 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
                     config.actors as usize,
                 )?,
             );
-            profile_stage(&simulation, SearchStage::ShareExchangeListings)?;
+            profile_stage(
+                &simulation,
+                SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
+            )?;
             let zones = device.read_range(
                 &config.broker_table,
                 broker_offset(config, broker as u32) + BrokerRow::CUSTOMERS,
@@ -1318,8 +1325,8 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.economy.config;
-    profile_stage(&simulation, SearchStage::ResetExchangeQuotes)?;
-    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reset))?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
     let put = |buyer, column: Column, value| {
         device.write(
             &word_slice(
@@ -1367,7 +1374,10 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     }
     broker_put(brokers[0], BrokerField::Reserved, 16);
     broker_put(brokers[0], BrokerField::ReservedOrders, 3);
-    profile_stage(&simulation, SearchStage::QueueBrokerShortfalls)?;
+    profile_stage(
+        &simulation,
+        SearchStage::Exchange(ExchangeStep::QueueShortfalls),
+    )?;
     for (buyer, quantity) in [(buyers[1], 9), (buyers[2], 4)] {
         put(buyer, Column::Matched, brokers[1]);
         put(buyer, Column::Venue, brokers[1]);
@@ -1375,7 +1385,7 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     }
     broker_put(brokers[1], BrokerField::Reserved, 13);
     broker_put(brokers[1], BrokerField::ReservedOrders, 2);
-    profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Publish))?;
     let proposals = device.read(&simulation.market.work.proposals)?;
     for (buyer, broker, quantity) in [(buyers[1], brokers[1], 9), (buyers[2], brokers[0], 7)] {
         assert_eq!(
@@ -1387,7 +1397,7 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
             quantity
         );
     }
-    profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reserve))?;
     let reserved = simulation.download()?;
     for broker in brokers {
         assert_eq!(reserved.get(Field::RetailOpen, broker as usize), 49);
@@ -1416,8 +1426,8 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
     let device = crate::simulation::tests::device(64)?;
     let simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.economy.config;
-    profile_stage(&simulation, SearchStage::ResetExchangeQuotes)?;
-    profile_stage(&simulation, SearchStage::BuildExchangeQuotes)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reset))?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
     let put = |column: Column, value| {
         device.write(
             &word_slice(
@@ -1451,7 +1461,10 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
     ] {
         put(column, value);
     }
-    profile_stage(&simulation, SearchStage::QueueBrokerShortfalls)?;
+    profile_stage(
+        &simulation,
+        SearchStage::Exchange(ExchangeStep::QueueShortfalls),
+    )?;
     for (column, value) in [
         (Column::Matched, broker),
         (Column::Venue, broker),
@@ -1459,8 +1472,8 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
     ] {
         put(column, value);
     }
-    profile_stage(&simulation, SearchStage::PublishBrokerOrders)?;
-    profile_stage(&simulation, SearchStage::ReserveBrokerCapacity)?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Publish))?;
+    profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reserve))?;
     let row = broker_offset(config, broker);
     let fields = device.read_range(&config.broker_table, row, BrokerField::COUNT)?;
     assert_eq!(

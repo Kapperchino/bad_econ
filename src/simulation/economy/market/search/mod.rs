@@ -50,8 +50,9 @@ pub(in crate::simulation) use layout::SearchColumn;
 use layout::*;
 use stage::*;
 pub(in crate::simulation) use stage::{
-    ExchangeSlots, Grid, LaunchContext, OrderCollection, Population, ProgramOptions, SearchBuyers,
-    SearchRound, SearchStage, ShopDirectory, StatusReset, Workgroup,
+    BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid, JobQueue,
+    LaunchContext, LocalCollection, MatchPlan, OrderCollection, Population, PreparationRound,
+    ProgramOptions, SearchBuyers, SearchStage, ShopDirectory, StatusReset, SupplyStep, Workgroup,
 };
 mod filter;
 mod fuel;
@@ -61,9 +62,8 @@ mod knowledge;
 pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation) use index::SupplySource;
-mod road;
+pub(in crate::simulation) mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
-pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
 
 pub(in crate::simulation) use crate::simulation::storage::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
@@ -190,39 +190,42 @@ impl Kernel for MarketSearch {
         for group in active_walk(space, active) {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                if comptime!(input.program.stage == SearchStage::PostBreadOrders) {
+                if comptime!(input.program.stage == SearchStage::Checkout(CheckoutStep::Post)) {
                     input.fold_range_evidence(&members);
                 }
                 if input.control[LATCH_WORD] == 0 {
-                    match comptime!(input.program.step()) {
-                        SearchStep::Supply(step) => input.index_supply(step, &members),
-                        SearchStep::Prepare(plan) => input.prepare_buyers(plan, &members),
-                        SearchStep::Match(plan) => input.match_suppliers(plan, &members),
-                        SearchStep::Fuel => input.match_fuel(&members),
-                        SearchStep::BreadOffers => {
+                    match comptime!(input.program.stage) {
+                        SearchStage::Supply(step) => input.index_supply(step, &members),
+                        SearchStage::Prepare(round) => input.prepare_buyers(round, &members),
+                        SearchStage::Match(plan) => input.match_suppliers(plan, &members),
+                        SearchStage::Fuel => input.match_fuel(&members),
+                        SearchStage::BreadOffers => {
                             if bread::indexed(&input) {
                                 bread::search(&mut input, &members);
                             } else {
                                 input.match_fuel(&members);
                             }
                         }
-                        SearchStep::Collect(collection) => {
+                        SearchStage::Collect(collection) => {
                             input.collect_local(collection, &members)
                         }
-                        SearchStep::Checkout(step) => input.checkout(step, &members),
-                        SearchStep::Exchange(step) => input.exchange_step(step, &members),
-                        SearchStep::Filter(step) => input.filter_orders(step, &members),
-                        SearchStep::Compact => input.compact_orders(&members),
-                        SearchStep::Append(set) => input.append_step(set, &members),
+                        SearchStage::Checkout(step) => input.checkout(step, &members),
+                        SearchStage::Exchange(step) => input.exchange_step(step, &members),
+                        SearchStage::Filter(step) => input.filter_orders(step, &members),
+                        SearchStage::Compact => input.compact_orders(&members),
+                        SearchStage::Append(set) => input.append_step(set, &members),
                     }
                 }
             }
-            match comptime!((input.program.step(), input.program.stage)) {
-                (SearchStep::Match(_), _)
-                | (SearchStep::Prepare(_), _)
-                | (SearchStep::Collect(_), _)
-                | (SearchStep::Exchange(ExchangeStep::Discover), _)
-                | (_, SearchStage::RequestBrokerPlane) => sync_cube(),
+            match comptime!((input.program.stage, input.program.lanes)) {
+                (
+                    SearchStage::Match(_)
+                    | SearchStage::Prepare(_)
+                    | SearchStage::Collect(_)
+                    | SearchStage::Exchange(ExchangeStep::Discover(_)),
+                    _,
+                )
+                | (SearchStage::Exchange(ExchangeStep::Request), BrokerLanes::Plane) => sync_cube(),
                 _ => (),
             }
         }
@@ -236,38 +239,40 @@ impl SearchTiles {
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
         let searches = self.control[SEARCHES_WORD];
         match comptime!((
-            self.program.step(),
+            self.program.stage,
             self.config.lane_mode,
-            self.program.stage
+            self.program.lanes
         )) {
-            (SearchStep::Match(plan), LaneMode::Single, _) => {
-                if comptime!(self.program.buyers == SearchBuyers::BrokerRetries) {
+            (SearchStage::Match(plan), LaneMode::Single, _) => {
+                if comptime!(self.program.options.buyers == SearchBuyers::BrokerRetries) {
                     exchange::retries(&self.config, &self.tables)
                 } else {
                     orders::job_count(&self.control, comptime!(plan.queue.count_word()))
                 }
             }
             (
-                SearchStep::Exchange(ExchangeStep::Request),
+                SearchStage::Exchange(ExchangeStep::Request),
                 LaneMode::Single,
-                SearchStage::RequestBrokerPlane,
+                BrokerLanes::Plane,
             ) => searches,
             (
-                SearchStep::Exchange(
+                SearchStage::Exchange(
                     ExchangeStep::Request | ExchangeStep::QueueShortfalls | ExchangeStep::Publish,
                 ),
                 LaneMode::Single,
                 _,
             ) => ceildiv(searches, width),
             (
-                SearchStep::Exchange(ExchangeStep::Discover),
+                SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::BrokerRetries)),
                 LaneMode::Single,
-                SearchStage::DiscoverRetryBrokers,
+                _,
             ) => exchange::retries(&self.config, &self.tables),
-            (SearchStep::Exchange(ExchangeStep::Discover), LaneMode::Single, _) => {
-                exchange::discoveries(&self.config, &self.tables)
-            }
-            (SearchStep::Prepare(plan), LaneMode::Single, _) => match comptime!(plan.round) {
+            (
+                SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::Prepared)),
+                LaneMode::Single,
+                _,
+            ) => exchange::discoveries(&self.config, &self.tables),
+            (SearchStage::Prepare(round), LaneMode::Single, _) => match comptime!(round) {
                 PreparationRound::Selected => {
                     let clear = ceildiv(self.config.actors, 32)
                         + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
@@ -278,7 +283,7 @@ impl SearchTiles {
                 }
                 _ => u32::MAX.runtime(),
             },
-            (SearchStep::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
+            (SearchStage::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
             _ => u32::MAX.runtime(),
         }
     }
@@ -314,7 +319,7 @@ impl SearchTiles {
                 &mut self.scratch,
                 &mut self.searches,
                 comptime!(self.parameters.scan),
-                comptime!(self.program.directory),
+                comptime!(self.program.options.directory),
                 members,
             ),
             SupplyStep::EmptyBounds => empty::bounds(
@@ -373,8 +378,8 @@ impl SearchTiles {
         }
     }
 
-    fn prepare_buyers(&mut self, #[comptime] plan: PreparationPlan, members: &Members) {
-        match comptime!(plan.round) {
+    fn prepare_buyers(&mut self, #[comptime] round: PreparationRound, members: &Members) {
+        match comptime!(round) {
             PreparationRound::Selected => {
                 let clear = ceildiv(self.config.actors, 32)
                     + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
@@ -383,30 +388,30 @@ impl SearchTiles {
                     members.width,
                 );
                 if members.group < groups {
-                    self.prepare_appended(plan, groups * members.width, members);
+                    self.prepare_appended(round, groups * members.width, members);
                 }
             }
-            _ => self.prepare_appended(plan, self.config.actors, members),
+            _ => self.prepare_appended(round, self.config.actors, members),
         }
     }
 
     fn prepare_appended(
         &mut self,
-        #[comptime] plan: PreparationPlan,
+        #[comptime] round: PreparationRound,
         span: u32,
         members: &Members,
     ) {
-        let prepared = self.prepare_buyer(members.item, span, plan);
+        let prepared = self.prepare_buyer(members.item, span, round);
         let actors = self.config.actors;
         self.append_item(
             comptime!(AppendList::Jobs),
-            comptime!(plan.round.append_block()),
+            comptime!(round.append_block()),
             members.item,
             actors,
             prepared.job,
             members,
         );
-        if comptime!(plan.round == PreparationRound::Capture) {
+        if comptime!(round == PreparationRound::Capture) {
             self.append_item(
                 comptime!(AppendList::Candidates),
                 comptime!(AppendBlock::Group),
@@ -441,22 +446,24 @@ impl SearchTiles {
     fn exchange_step(&mut self, #[comptime] step: ExchangeStep, members: &Members) {
         match comptime!(step) {
             ExchangeStep::Reset => {
-                if comptime!(self.program.input_offers == SupplySource::Exchange) {
+                if comptime!(self.program.options.input_offers == SupplySource::Exchange) {
                     wholesale::refresh_offers(self, members);
                 }
                 exchange::reset(self, members);
             }
-            ExchangeStep::List => exchange::list(self, members),
-            ExchangeStep::ListPlane => exchange::list_plane(self, members),
-            ExchangeStep::Share(propagation) => exchange::share(self, propagation, members),
-            ExchangeStep::SharePlane(propagation) => {
-                exchange::share_plane(self, propagation, members)
-            }
+            ExchangeStep::List => match comptime!(self.program.lanes) {
+                BrokerLanes::Serial => exchange::list(self, members),
+                BrokerLanes::Plane => exchange::list_plane(self, members),
+            },
+            ExchangeStep::Share(propagation) => match comptime!(self.program.lanes) {
+                BrokerLanes::Serial => exchange::share(self, propagation, members),
+                BrokerLanes::Plane => exchange::share_plane(self, propagation, members),
+            },
             ExchangeStep::Request => exchange::request(self, members),
             ExchangeStep::Enqueue => exchange::enqueue(self, members),
             ExchangeStep::QueueShortfalls => exchange::queue_shortfalls(self, members),
             ExchangeStep::RetryCapacity => exchange::retry_capacity(self, members),
-            ExchangeStep::Discover => exchange::discover(self, members),
+            ExchangeStep::Discover(buyers) => exchange::discover(self, buyers, members),
             ExchangeStep::Publish => exchange::publish(self, members),
             ExchangeStep::Reserve => exchange::reserve(self, members),
         }
@@ -495,7 +502,7 @@ impl SearchTiles {
                 &mut self.scratch,
                 &self.control,
                 &self.parameters,
-                comptime!(self.program.collection),
+                comptime!(self.program.options.collection),
                 members,
             ),
             FilterStep::Fold => filter::fold_finished(
