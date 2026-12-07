@@ -234,6 +234,20 @@ impl Words {
     }
 }
 
+impl LaunchArg for Words {
+    type RuntimeArg = <Box<[u32]> as LaunchArg>::RuntimeArg;
+    type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
+
+    fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
+        <Box<[u32]> as LaunchArg>::register(arg, launcher)
+    }
+
+    fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> WordsExpand {
+        let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
+        Words::__expand_buffer(&builder.scope, &buffer)
+    }
+}
+
 #[cube]
 pub trait WordStore: CubeType {
     fn word(&self, index: u32) -> u32;

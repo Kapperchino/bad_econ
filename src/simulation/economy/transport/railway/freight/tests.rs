@@ -145,7 +145,7 @@ impl Kernel for FitCheck {
         let workers = input.workers;
         let quantity = ticks(input.quantity_low, input.quantity_high);
         let method = comptime!(input.method);
-        let mut freight = FreightSettlementTiles::of(input.freight);
+        let mut freight = input.freight;
         for group in space {
             for unit in &group {
                 let worker = Members::of(space, &unit).item;
@@ -295,29 +295,10 @@ enum GeometryCheck {
 
 #[derive(CubeType, CubeLaunch)]
 struct GeometryInput {
-    config: EconomySettings,
-    failures: Box<[u32]>,
-    #[cube(comptime)]
-    check: GeometryCheck,
-}
-
-#[derive(CubeType)]
-struct GeometryTiles {
     config: EconomyConfig,
     failures: Words,
     #[cube(comptime)]
     check: GeometryCheck,
-}
-
-#[cube]
-impl GeometryTiles {
-    fn of(input: GeometryInput) -> GeometryTiles {
-        GeometryTiles {
-            config: EconomyConfig::of(input.config),
-            failures: Words::buffer(&input.failures),
-            check: comptime!(input.check),
-        }
-    }
 }
 
 struct RouteGeometry;
@@ -326,8 +307,7 @@ struct RouteGeometry;
 impl Kernel for RouteGeometry {
     type Input = GeometryInput;
 
-    fn execute(input: GeometryInput, space: &Partitioning) {
-        let mut input = GeometryTiles::of(input);
+    fn execute(mut input: GeometryInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

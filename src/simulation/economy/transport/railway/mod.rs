@@ -64,16 +64,6 @@ enum RailPass {
 
 #[derive(CubeType, CubeLaunch)]
 struct RailInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    stage: RailPass,
-}
-
-#[derive(CubeType)]
-struct RailTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -82,26 +72,12 @@ struct RailTiles {
     stage: RailPass,
 }
 
-#[cube]
-impl RailTiles {
-    fn of(input: RailInput) -> RailTiles {
-        RailTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            control: input.control,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct RailSystem;
 #[cube]
 impl Kernel for RailSystem {
     type Input = RailInput;
 
-    fn execute(input: RailInput, space: &Partitioning) {
-        let mut input = RailTiles::of(input);
+    fn execute(mut input: RailInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

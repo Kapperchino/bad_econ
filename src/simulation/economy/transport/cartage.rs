@@ -178,26 +178,6 @@ impl CartageStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct CartageInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    drivers: Box<[u32]>,
-    roster: Box<[u32]>,
-    manifest: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    control: Box<[u32]>,
-    day: u32,
-    offset: u32,
-    round: u32,
-    firms: u32,
-    #[cube(comptime)]
-    stage: CartageStage,
-    #[cube(comptime)]
-    pickups: PickupIndex,
-}
-
-#[derive(CubeType)]
-struct CartageTiles {
     state: Words,
     actors: ActorTable,
     drivers: Words,
@@ -214,28 +194,6 @@ struct CartageTiles {
     stage: CartageStage,
     #[cube(comptime)]
     pickups: PickupIndex,
-}
-
-#[cube]
-impl CartageTiles {
-    fn of(input: CartageInput) -> CartageTiles {
-        CartageTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            drivers: Words::buffer(&input.drivers),
-            roster: Words::buffer(&input.roster),
-            manifest: Words::buffer(&input.manifest),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            control: input.control,
-            day: input.day,
-            offset: input.offset,
-            round: input.round,
-            firms: input.firms,
-            stage: comptime!(input.stage),
-            pickups: comptime!(input.pickups),
-        }
-    }
 }
 
 struct Cartage;
@@ -283,33 +241,11 @@ fn pickup_word(config: &EconomyConfig, days: u32, client: u32) -> u32 {
 
 #[derive(CubeType, CubeLaunch)]
 struct AvailabilityInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    drivers: Box<[u32]>,
-    roster: Box<[u32]>,
-    firms: u32,
-}
-
-#[derive(CubeType)]
-struct AvailabilityTiles {
     state: Words,
     config: EconomyConfig,
     drivers: Words,
     roster: Words,
     firms: u32,
-}
-
-#[cube]
-impl AvailabilityTiles {
-    fn of(input: AvailabilityInput) -> AvailabilityTiles {
-        AvailabilityTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            drivers: Words::buffer(&input.drivers),
-            roster: Words::buffer(&input.roster),
-            firms: input.firms,
-        }
-    }
 }
 
 struct AvailableCarters;
@@ -318,8 +254,7 @@ struct AvailableCarters;
 impl Kernel for AvailableCarters {
     type Input = AvailabilityInput;
 
-    fn execute(input: AvailabilityInput, space: &Partitioning) {
-        let mut input = AvailabilityTiles::of(input);
+    fn execute(mut input: AvailabilityInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -339,27 +274,9 @@ impl Kernel for AvailableCarters {
 
 #[derive(CubeType, CubeLaunch)]
 struct AssignmentInput {
-    drivers: Box<[u32]>,
-    roster: Box<[u32]>,
-    firms: u32,
-}
-
-#[derive(CubeType)]
-struct AssignmentTiles {
     drivers: Words,
     roster: Words,
     firms: u32,
-}
-
-#[cube]
-impl AssignmentTiles {
-    fn of(input: AssignmentInput) -> AssignmentTiles {
-        AssignmentTiles {
-            drivers: Words::buffer(&input.drivers),
-            roster: Words::buffer(&input.roster),
-            firms: input.firms,
-        }
-    }
 }
 
 struct AssignCarters;
@@ -368,8 +285,7 @@ struct AssignCarters;
 impl Kernel for AssignCarters {
     type Input = AssignmentInput;
 
-    fn execute(input: AssignmentInput, space: &Partitioning) {
-        let mut input = AssignmentTiles::of(input);
+    fn execute(mut input: AssignmentInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -392,27 +308,9 @@ impl Kernel for AssignCarters {
 
 #[derive(CubeType, CubeLaunch)]
 struct PickupInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    manifest: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct PickupTiles {
     state: Words,
     config: EconomyConfig,
     manifest: Words,
-}
-
-#[cube]
-impl PickupTiles {
-    fn of(input: PickupInput) -> PickupTiles {
-        PickupTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            manifest: Words::buffer(&input.manifest),
-        }
-    }
 }
 
 struct IndexPickups;
@@ -421,8 +319,7 @@ struct IndexPickups;
 impl Kernel for IndexPickups {
     type Input = PickupInput;
 
-    fn execute(input: PickupInput, space: &Partitioning) {
-        let mut input = PickupTiles::of(input);
+    fn execute(mut input: PickupInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -615,8 +512,7 @@ fn haul_plane(
 impl Kernel for Cartage {
     type Input = CartageInput;
 
-    fn execute(input: CartageInput, space: &Partitioning) {
-        let mut input = CartageTiles::of(input);
+    fn execute(mut input: CartageInput, space: &Partitioning) {
         let tables = &input.tables;
         for group in space {
             for unit in &group {

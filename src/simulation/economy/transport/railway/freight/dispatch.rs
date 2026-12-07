@@ -9,38 +9,11 @@ struct DispatchInput {
     control: Box<[u32]>,
     progress: Box<[u32]>,
     workgroup: u32,
-    config: EconomySettings,
-    parameters: FreightParameters,
-    spatial: Box<[u32]>,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
-}
-
-#[derive(CubeType)]
-struct DispatchTiles {
-    control: Box<[u32]>,
-    progress: Box<[u32]>,
-    workgroup: u32,
     config: EconomyConfig,
     parameters: FreightParameters,
     spatial: Words,
     #[cube(comptime)]
     resource_selection: ResourceSelection,
-}
-
-#[cube]
-impl DispatchTiles {
-    fn of(input: DispatchInput) -> DispatchTiles {
-        DispatchTiles {
-            control: input.control,
-            progress: input.progress,
-            workgroup: input.workgroup,
-            config: EconomyConfig::of(input.config),
-            parameters: input.parameters,
-            spatial: Words::buffer(&input.spatial),
-            resource_selection: comptime!(input.resource_selection),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,8 +29,7 @@ struct FreightDispatch;
 impl Kernel for FreightDispatch {
     type Input = DispatchInput;
 
-    fn execute(input: DispatchInput, space: &Partitioning) {
-        let mut input = DispatchTiles::of(input);
+    fn execute(mut input: DispatchInput, space: &Partitioning) {
         input.parameters.refresh(&input.config);
         for group in space {
             for _unit in &group {
@@ -560,7 +532,7 @@ impl Kernel for FreightAdmission {
 }
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn resource(&self, index: u32) -> u32 {
         let actors = &self.actors;
         let segments = SpatialSegments::new(

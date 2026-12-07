@@ -7,7 +7,7 @@ use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 const QUEUE_RUN: u32 = 16;
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn group_sum(&self, value: u32, members: &Members) -> u32 {
         parallel::scan_prefix(value, comptime!(self.parameters.scan), members).total
     }

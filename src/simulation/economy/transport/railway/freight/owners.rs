@@ -111,7 +111,7 @@ impl RegionShare {
 }
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     fn share_keys(&self) -> u32 {
         self.config.railway.region_count + self.config.railway.company_count
     }

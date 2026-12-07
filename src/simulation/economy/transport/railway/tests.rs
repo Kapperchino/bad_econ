@@ -548,27 +548,9 @@ fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu(
 
 #[derive(CubeType, CubeLaunch)]
 struct QuoteCheckInput {
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    mismatches: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct QuoteCheckTiles {
     actors: ActorTable,
     config: EconomyConfig,
     mismatches: Words,
-}
-
-#[cube]
-impl QuoteCheckTiles {
-    fn of(input: QuoteCheckInput) -> QuoteCheckTiles {
-        QuoteCheckTiles {
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            mismatches: Words::buffer(&input.mismatches),
-        }
-    }
 }
 
 struct QuoteCheck;
@@ -577,8 +559,7 @@ struct QuoteCheck;
 impl Kernel for QuoteCheck {
     type Input = QuoteCheckInput;
 
-    fn execute(input: QuoteCheckInput, space: &Partitioning) {
-        let mut input = QuoteCheckTiles::of(input);
+    fn execute(mut input: QuoteCheckInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

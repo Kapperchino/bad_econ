@@ -210,38 +210,11 @@ struct SortInput {
     control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
-    claims: Box<[u32]>,
-    progress: Box<[u32]>,
-    capacity: u32,
-    source: u32,
-    width: u32,
-}
-
-#[derive(CubeType)]
-struct SortTiles {
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    execution: Execution,
     claims: Words,
     progress: Box<[u32]>,
     capacity: u32,
     source: u32,
     width: u32,
-}
-
-#[cube]
-impl SortTiles {
-    fn of(input: SortInput) -> SortTiles {
-        SortTiles {
-            control: input.control,
-            execution: comptime!(input.execution),
-            claims: Words::buffer(&input.claims),
-            progress: input.progress,
-            capacity: input.capacity,
-            source: input.source,
-            width: input.width,
-        }
-    }
 }
 
 struct ClaimSort;
@@ -334,37 +307,11 @@ struct BlockInput {
     control: Box<[u32]>,
     #[cube(comptime)]
     execution: Execution,
-    claims: Box<[u32]>,
-    progress: Box<[u32]>,
-    capacity: u32,
-    #[cube(comptime)]
-    tile: usize,
-}
-
-#[derive(CubeType)]
-struct BlockTiles {
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    execution: Execution,
     claims: Words,
     progress: Box<[u32]>,
     capacity: u32,
     #[cube(comptime)]
     tile: usize,
-}
-
-#[cube]
-impl BlockTiles {
-    fn of(input: BlockInput) -> BlockTiles {
-        BlockTiles {
-            control: input.control,
-            execution: comptime!(input.execution),
-            claims: Words::buffer(&input.claims),
-            progress: input.progress,
-            capacity: input.capacity,
-            tile: comptime!(input.tile),
-        }
-    }
 }
 
 struct ClaimBlocks;
@@ -373,8 +320,7 @@ struct ClaimBlocks;
 impl Kernel for ClaimBlocks {
     type Input = BlockInput;
 
-    fn execute(input: BlockInput, space: &Partitioning) {
-        let mut input = BlockTiles::of(input);
+    fn execute(mut input: BlockInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -432,8 +378,7 @@ impl Kernel for ClaimBlocks {
 impl Kernel for ClaimSort {
     type Input = SortInput;
 
-    fn execute(input: SortInput, space: &Partitioning) {
-        let mut input = SortTiles::of(input);
+    fn execute(mut input: SortInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -467,7 +412,7 @@ enum PrefixState { Available = 0, Exceeded = 1 }
 }
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn contested(&self, resource: u32) -> bool {
         let base = resource as usize * RESOURCE_WORDS;
         self.resources[base + ResourceWords::REQUEST_OVERFLOW] != 0

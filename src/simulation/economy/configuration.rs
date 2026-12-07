@@ -435,6 +435,20 @@ pub struct EconomyConfig {
     pub industrial_expansion: u32,
 }
 
+impl LaunchArg for EconomyConfig {
+    type RuntimeArg = <EconomySettings as LaunchArg>::RuntimeArg;
+    type CompilationArg = <EconomySettings as LaunchArg>::CompilationArg;
+
+    fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
+        <EconomySettings as LaunchArg>::register(arg, launcher)
+    }
+
+    fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> EconomyConfigExpand {
+        let settings = <EconomySettings as LaunchArg>::expand(arg, builder);
+        EconomyConfig::__expand_of(&builder.scope, settings)
+    }
+}
+
 #[cube]
 impl EconomyConfig {
     pub fn of(settings: EconomySettings) -> EconomyConfig {
