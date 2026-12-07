@@ -465,7 +465,7 @@ impl FitFixture {
                     claims: buffers.claims.buffer_arg(),
                     claim_source: claims::settlement_source(buffers),
                     claim_capacity: buffers.claim_capacity as u32,
-                    progress: buffers.counters.buffer_arg(),
+                    progress: buffers.progress.buffer_arg(),
                     share_start: buffers.share_start() as u32,
                     share_chunks: buffers.share_chunks as u32,
                     terms: buffers.admission_terms(device),
