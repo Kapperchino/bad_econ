@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
+use crate::simulation::economy::market::demand::ConsumerQuotes;
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -141,15 +142,17 @@ impl SearchInput {
                     let mut purchasing_power = economy.ledger.value(Field::Cash, id);
                     match market {
                         MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
-                            let order = PurchaseRequest::with_reserves(
+                            let order = PurchaseRequest::with_quotes(
                                 &self.tables,
                                 &mut economy,
                                 &self.spatial,
                                 &mut self.control,
                                 &self.parameters,
                                 id,
-                                comptime!(self.program.options.quote_source),
-                                comptime!(reserves),
+                                comptime!(ConsumerQuotes {
+                                    source: self.program.options.quote_source,
+                                    reserves,
+                                }),
                             );
                             searching = order.search;
                             if comptime!(market == MarketFlag::Household) {

@@ -349,7 +349,7 @@ impl FirmPricing {
     pub(crate) fn freight_per_unit(ledger: &Ledger<'_>, firm: u32) -> Ticks {
         let cost = native(ledger.value(Field::OutboundFreight, firm));
         let sold = max(native(ledger.value(Field::Sales, firm)), 1);
-        let average = cost / sold + u64::cast_from(cost % sold > 0);
+        let average = cost / sold + u64::cast_from(!cost.is_multiple_of(sold));
         ticks(average as u32, (average >> 32) as u32)
     }
 
@@ -640,12 +640,18 @@ pub(crate) fn replacement_field(input: u32) -> u32 {
 pub(crate) struct ReplacementMarket<'a> {
     spatial: &'a Words,
     day: u32,
+    #[cube(comptime)]
+    lanes: SearchLanes,
 }
 
 #[cube]
 impl<'a> ReplacementMarket<'a> {
-    pub(crate) fn new(spatial: &'a Words, day: u32) -> Self {
-        ReplacementMarket::<'a> { spatial, day }
+    pub(crate) fn new(spatial: &'a Words, day: u32, #[comptime] lanes: SearchLanes) -> Self {
+        ReplacementMarket::<'a> {
+            spatial,
+            day,
+            lanes,
+        }
     }
 
     pub(crate) fn replacement(
@@ -655,7 +661,6 @@ impl<'a> ReplacementMarket<'a> {
         economy: &EconomyView<'_>,
         buyer: u32,
         input: u32,
-        #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let ledger = &economy.ledger;
         let output = economy.actors.kind(buyer).bits();
@@ -690,7 +695,6 @@ impl<'a> ReplacementMarket<'a> {
                     buyer,
                     good,
                     comptime!(QuoteSource::FromLedger),
-                    comptime!(lanes),
                 );
             }
         }
@@ -705,9 +709,9 @@ impl<'a> ReplacementMarket<'a> {
         buyer: u32,
         good: u32,
         #[comptime] quotes: QuoteSource,
-        #[comptime] lanes: SearchLanes,
     ) -> u32 {
         let spatial = self.spatial;
+        let lanes = comptime!(self.lanes);
         let config = economy.ledger.config;
         let grid = indexing::market_grid(config);
         let cells = grid.cell_count();

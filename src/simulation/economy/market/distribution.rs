@@ -145,6 +145,13 @@ enum QuoteBasis {
 }
 
 #[derive(CubeType)]
+struct RetailVolumes {
+    orders: Ticks,
+    target: Ticks,
+    demand: Ticks,
+}
+
+#[derive(CubeType)]
 struct RetailTerms {
     firm: u32,
     output: u32,
@@ -234,9 +241,7 @@ impl RetailTerms {
         ledger: &mut Ledger<'_>,
         control: &mut [u32],
         good: u32,
-        orders: Ticks,
-        target: Ticks,
-        demand: Ticks,
+        volumes: &RetailVolumes,
     ) {
         let config = ledger.config;
         let firm = self.firm;
@@ -244,15 +249,15 @@ impl RetailTerms {
         let field = pricing::retail_field(config, good, comptime!(RetailAccount::Quote));
         let price = ledger.number_at(field, firm);
         if config.price_response > 0 && price > 0 {
-            let stale =
-                lt(target, stock) && lt(demand, ledger.value(Field::BasicOutputTicks, firm));
+            let stale = lt(volumes.target, stock)
+                && lt(volumes.demand, ledger.value(Field::BasicOutputTicks, firm));
             let clearance = FlourClearance::new(tables, &*ledger, firm, self.output, good, price);
             let carry_clearance = clearance.preserves_closing_quote();
             let rule = Code::<RetailQuoteRule>::select(
-                !equal(orders, zero()) && !carry_clearance,
+                !equal(volumes.orders, zero()) && !carry_clearance,
                 Code::<RetailQuoteRule>::of(RetailQuoteRule::CoverCost),
                 Code::<RetailQuoteRule>::select(
-                    equal(orders, zero()) && stale,
+                    equal(volumes.orders, zero()) && stale,
                     Code::<RetailQuoteRule>::of(RetailQuoteRule::Discount),
                     Code::<RetailQuoteRule>::of(RetailQuoteRule::Carry),
                 ),
@@ -593,9 +598,11 @@ pub(crate) fn close(
                 &mut economy.ledger,
                 control,
                 good,
-                requested,
-                target,
-                demand,
+                &RetailVolumes {
+                    orders: requested,
+                    target,
+                    demand,
+                },
             );
         }
         if wholesale {

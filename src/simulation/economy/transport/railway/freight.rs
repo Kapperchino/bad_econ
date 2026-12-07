@@ -442,6 +442,10 @@ impl FreightSettlementInput {
         }
     }
 
+    #[allow(
+        clippy::collapsible_match,
+        reason = "the match selects comptime stages; cubecl cannot guard it with a runtime condition"
+    )]
     fn settle_fused(&mut self, members: &Members) {
         match comptime!((self.stage, self.fusion, self.execution.wave())) {
             (KernelStage::ClaimTotal, DispatchFusion::Fused, _) => {

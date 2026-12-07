@@ -328,7 +328,6 @@ pub(super) fn place(input: &mut SearchInput, members: &Members) {
             &mut input.control,
             &input.parameters,
             buyer,
-            comptime!(QuoteSource::FromLedger),
         );
         if priority != 0 && !equal(order.wanted, zero()) && !equal(order.purchasing_power, zero()) {
             let demand = BuyerDemand::new(order.wanted, order.purchasing_power);

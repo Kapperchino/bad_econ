@@ -75,15 +75,12 @@ impl EconomyInput {
                     config.first_firm + quote / comptime!(pricing::REPLACEMENT_QUOTES as u32);
                 let input = quote % comptime!(pricing::REPLACEMENT_QUOTES as u32);
                 if buyer < config.actors {
-                    let price = pricing::ReplacementMarket::new(&*spatial, parameters.day)
-                        .replacement(
-                            tables,
-                            control,
-                            &*economy,
-                            buyer,
-                            input,
-                            comptime!(SearchLanes::Plane),
-                        );
+                    let price = pricing::ReplacementMarket::new(
+                        &*spatial,
+                        parameters.day,
+                        comptime!(SearchLanes::Plane),
+                    )
+                    .replacement(tables, control, &*economy, buyer, input);
                     if UNIT_POS_PLANE == 0 {
                         proposals.set(quote, price);
                     }
@@ -96,14 +93,12 @@ impl EconomyInput {
                     if comptime!(self.stage == EconomyStage::InputQuotes) {
                         proposals.set(
                             id,
-                            pricing::ReplacementMarket::new(&*spatial, parameters.day).replacement(
-                                tables,
-                                control,
-                                &*economy,
-                                buyer,
-                                input,
+                            pricing::ReplacementMarket::new(
+                                &*spatial,
+                                parameters.day,
                                 comptime!(SearchLanes::Single),
-                            ),
+                            )
+                            .replacement(tables, control, &*economy, buyer, input),
                         );
                     } else {
                         let quote = proposals.get(id);

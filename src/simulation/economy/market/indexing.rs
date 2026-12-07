@@ -110,8 +110,7 @@ pub(super) fn discoverable(
                         || eligibility::offers(tables, economy, firm, good)
                         || (distributor
                             && ((firm + parameters.day + good)
-                                % economy.ledger.config.retail_rotation
-                                == 0
+                                .is_multiple_of(economy.ledger.config.retail_rotation)
                                 || !equal(
                                     economy.ledger.value_at(
                                         pricing::retail_field(

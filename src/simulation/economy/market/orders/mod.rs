@@ -721,6 +721,10 @@ impl<'a> OrderRanges<'a> {
         }
     }
 
+    #[allow(
+        clippy::needless_borrow,
+        reason = "cubecl expands a &mut field argument through into(), which cannot move the reference"
+    )]
     pub(crate) fn scan_ranges(
         &mut self,
         control: &mut [u32],
@@ -976,7 +980,7 @@ pub(crate) fn radix_local_digits(
             item = scratch.get(orders.buyer(id));
         }
         #[unroll]
-        for pair in 0..(bits + 1) / 2 {
+        for pair in 0..bits.div_ceil(2) {
             let mask = select(2 * pair + 1 < bits, 3u32, 1u32);
             let digit = (radix_key(key, key_base) >> (shift + 2 * pair)) & mask;
             let encoded = select(digit < 3, 1u32 << (9 * digit), 0u32);

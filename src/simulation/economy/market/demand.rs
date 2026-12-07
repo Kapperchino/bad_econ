@@ -18,6 +18,12 @@ pub(crate) enum ConsumerReserves {
     Cached,
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct ConsumerQuotes {
+    pub(crate) source: QuoteSource,
+    pub(crate) reserves: ConsumerReserves,
+}
+
 #[derive(CubeType)]
 pub(super) struct FoodSearchResult {
     pub seller: u32,
@@ -67,29 +73,29 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: QuoteSource,
     ) -> Self {
-        Self::with_reserves(
+        Self::with_quotes(
             tables,
             economy,
             spatial,
             control,
             parameters,
             id,
-            comptime!(quotes),
-            comptime!(ConsumerReserves::Ledger),
+            comptime!(ConsumerQuotes {
+                source: QuoteSource::FromLedger,
+                reserves: ConsumerReserves::Ledger,
+            }),
         )
     }
 
-    pub(super) fn with_reserves(
+    pub(super) fn with_quotes(
         tables: &MarketTables,
         economy: &mut EconomyView<'_>,
         spatial: &Words,
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: QuoteSource,
-        #[comptime] reserves: ConsumerReserves,
+        #[comptime] quotes: ConsumerQuotes,
     ) -> Self {
         let config = economy.ledger.config;
         let kind = economy.actors.kind(id);
@@ -118,14 +124,7 @@ impl PurchaseRequest {
             MarketFlag::Consumer(_) => {
                 let purchase =
                     consumption::HouseholdPurchase::new(&*economy, spatial, parameters, id);
-                purchase.prepare(
-                    tables,
-                    control,
-                    &mut order,
-                    good,
-                    comptime!(quotes),
-                    comptime!(reserves),
-                );
+                purchase.prepare(tables, control, &mut order, good, comptime!(quotes));
             }
             MarketFlag::Household => {
                 order.search = kind.is_household();

@@ -5,7 +5,7 @@ use crate::domain::{
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::flags;
-use crate::simulation::economy::market::search::quotes::{QuoteSource, SEARCH_PLANE};
+use crate::simulation::economy::market::search::quotes::SEARCH_PLANE;
 use crate::simulation::economy::*;
 use crate::simulation::parallel::{
     Reduction,
@@ -522,7 +522,6 @@ impl Kernel for PublishBids {
                             control,
                             parameters,
                             firm,
-                            comptime!(QuoteSource::FromLedger),
                         );
                         if order.search {
                             budget = order.purchasing_power;
@@ -664,7 +663,9 @@ struct Ask {
 }
 
 #[derive(CubeType)]
-struct DistributorSearch {
+struct DistributorSearch<'a> {
+    table: &'a BidTable,
+    bids: &'a Words,
     distance: u32,
     priority: u32,
     buyer: u32,
@@ -696,9 +697,11 @@ struct BidChoice {
 }
 
 #[cube]
-impl DistributorSearch {
-    fn new(config: &EconomyConfig) -> DistributorSearch {
-        DistributorSearch {
+impl<'a> DistributorSearch<'a> {
+    fn new(config: &EconomyConfig, table: &'a BidTable, bids: &'a Words) -> Self {
+        DistributorSearch::<'a> {
+            table,
+            bids,
             distance: config.search_radius,
             priority: u32::MAX,
             buyer: NO_ACTOR,
@@ -722,13 +725,11 @@ impl DistributorSearch {
         &mut self,
         tables: &MarketTables,
         economy: &EconomyView<'_>,
-        table: &BidTable,
-        bids: &Words,
         index: u32,
         offer: &Ask,
     ) -> bool {
         self.visits += 1;
-        let bid = Bid::load(bids, table, index);
+        let bid = Bid::load(self.bids, self.table, index);
         let config = economy.ledger.config;
         let radius = self.radius(config, offer.stock);
         let dx = max(offer.x, bid.x) - min(offer.x, bid.x);
@@ -830,10 +831,10 @@ impl Ask {
         offers: &mut Words,
         parameters: &EconomyParameters,
         surplus: &SurplusOffer,
-        good: u32,
         offer: &SellerOffer,
     ) {
         let config = economy.ledger.config;
+        let good = parameters.traded_good();
         let mut urgent = false;
         if surplus.household && good == good_word(Good::Grain) {
             let meals = times32(
@@ -859,22 +860,20 @@ impl Ask {
     fn visit_row(
         &self,
         tables: &MarketTables,
-        search: &mut DistributorSearch,
+        search: &mut DistributorSearch<'_>,
         economy: &EconomyView<'_>,
-        table: &BidTable,
-        bids: &Words,
         row: u32,
         limit: u32,
     ) {
         let x = self.x;
-        let span = BidRow::at(bids, table, row);
+        let span = BidRow::at(search.bids, search.table, row);
         let first = span.first;
         let past = span.past;
         let mut left = first;
         let mut right = past;
         while left < right {
             let mid = left + (right - left) / 2;
-            if table.x(bids, mid) < x {
+            if search.table.x(search.bids, mid) < x {
                 left = mid + 1;
             } else {
                 right = mid;
@@ -885,10 +884,10 @@ impl Ask {
         while (visit_left || visit_right) && search.visits < limit {
             if visit_left {
                 left -= 1;
-                visit_left = search.visit(tables, economy, table, bids, left, self) && left > first;
+                visit_left = search.visit(tables, economy, left, self) && left > first;
             }
             if visit_right {
-                let within = search.visit(tables, economy, table, bids, right, self);
+                let within = search.visit(tables, economy, right, self);
                 right += 1;
                 visit_right = within && right < past;
             }
@@ -898,22 +897,20 @@ impl Ask {
     fn scan_row_plane(
         &self,
         tables: &MarketTables,
-        search: &mut DistributorSearch,
+        search: &mut DistributorSearch<'_>,
         economy: &EconomyView<'_>,
-        table: &BidTable,
-        bids: &Words,
         row: u32,
         radius: &mut u32,
     ) {
         let config = economy.ledger.config;
-        let span = BidRow::at(bids, table, row);
+        let span = BidRow::at(search.bids, search.table, row);
         let first = span.first;
         let past = span.past;
         let mut low = first;
         let mut high = past;
         while low < high {
             let mid = low + (high - low) / 2;
-            if table.x(bids, mid) < self.x {
+            if search.table.x(search.bids, mid) < self.x {
                 low = mid + 1;
             } else {
                 high = mid;
@@ -929,16 +926,16 @@ impl Ask {
         while left_open || right_open {
             let valid = select(
                 left_side,
-                left_open && left >= first + step + 1,
+                left_open && left > first + step,
                 right_open && right + step < past,
             );
             let index = select(left_side, left - min(left, step + 1), right + step);
             let mut near = false;
             if valid {
-                let x = table.x(bids, index);
+                let x = search.table.x(search.bids, index);
                 near = max(x, self.x) - min(x, self.x) <= *radius;
                 if near {
-                    search.visit(tables, economy, table, bids, index, self);
+                    search.visit(tables, economy, index, self);
                 }
             }
             let last = step == BID_HALF_PLANE - 1;
@@ -959,10 +956,10 @@ impl Ask {
         count: u32,
     ) -> u32 {
         let config = economy.ledger.config;
-        let mut search = DistributorSearch::new(config);
+        let mut search = DistributorSearch::new(config, table, bids);
         if count <= 16 {
             if UNIT_POS_PLANE < count {
-                search.visit(tables, economy, table, bids, UNIT_POS_PLANE, self);
+                search.visit(tables, economy, UNIT_POS_PLANE, self);
             }
         } else {
             let height = ceildiv(config.map_size, comptime!(BID_ROWS));
@@ -970,7 +967,7 @@ impl Ask {
             let offset = self.y - row * height;
             let last = (config.map_size - 1) / height;
             let mut radius = config.search_radius;
-            self.scan_row_plane(tables, &mut search, economy, table, bids, row, &mut radius);
+            self.scan_row_plane(tables, &mut search, economy, row, &mut radius);
             let mut lower = row;
             let mut upper = row;
             let mut below = offset + 1;
@@ -979,28 +976,12 @@ impl Ask {
                 if lower > 0 && below <= radius {
                     lower -= 1;
                     below += height;
-                    self.scan_row_plane(
-                        tables,
-                        &mut search,
-                        economy,
-                        table,
-                        bids,
-                        lower,
-                        &mut radius,
-                    );
+                    self.scan_row_plane(tables, &mut search, economy, lower, &mut radius);
                 }
                 if upper < last && above <= radius {
                     upper += 1;
                     above += height;
-                    self.scan_row_plane(
-                        tables,
-                        &mut search,
-                        economy,
-                        table,
-                        bids,
-                        upper,
-                        &mut radius,
-                    );
+                    self.scan_row_plane(tables, &mut search, economy, upper, &mut radius);
                 }
             }
         }
@@ -1029,10 +1010,10 @@ impl Ask {
         limit: u32,
     ) -> BidChoice {
         let config = economy.ledger.config;
-        let mut search = DistributorSearch::new(config);
+        let mut search = DistributorSearch::new(config, table, bids);
         if count <= 16 {
             for slot in 0..count {
-                search.visit(tables, economy, table, bids, slot, self);
+                search.visit(tables, economy, slot, self);
             }
         } else {
             let y = self.y;
@@ -1043,7 +1024,7 @@ impl Ask {
             let mut upper = row;
             let mut below = offset + 1;
             let mut above = height - offset;
-            self.visit_row(tables, &mut search, economy, table, bids, row, limit);
+            self.visit_row(tables, &mut search, economy, row, limit);
             let last = (config.map_size - 1) / height;
             let mut radius = search.radius(config, self.stock);
             while ((lower > 0 && below <= radius) || (upper < last && above <= radius))
@@ -1052,12 +1033,12 @@ impl Ask {
                 if lower > 0 && below <= radius {
                     lower -= 1;
                     below += height;
-                    self.visit_row(tables, &mut search, economy, table, bids, lower, limit);
+                    self.visit_row(tables, &mut search, economy, lower, limit);
                 }
                 if upper < last && above <= radius {
                     upper += 1;
                     above += height;
-                    self.visit_row(tables, &mut search, economy, table, bids, upper, limit);
+                    self.visit_row(tables, &mut search, economy, upper, limit);
                 }
                 radius = search.radius(config, self.stock);
             }
@@ -1139,7 +1120,6 @@ impl Kernel for SubmitSurplus {
                                 &mut input.offers,
                                 parameters,
                                 &surplus,
-                                good,
                                 &SellerOffer {
                                     item: members.item,
                                     buyer,
@@ -1285,7 +1265,6 @@ impl Kernel for SubmitSurplusPlanes {
                             &mut input.offers,
                             parameters,
                             &surplus,
-                            good,
                             &SellerOffer {
                                 item,
                                 buyer,

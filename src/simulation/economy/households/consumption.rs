@@ -2,7 +2,10 @@ use crate::domain::food::FoodIncome;
 use crate::simulation::economy::market::search::quotes::{
     FirmQuotes, QuoteSamples, QuoteSource, SearchLanes,
 };
-use crate::simulation::economy::{market::demand::ConsumerReserves, *};
+use crate::simulation::economy::{
+    market::demand::{ConsumerQuotes, ConsumerReserves},
+    *,
+};
 
 #[cube]
 pub(crate) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
@@ -77,8 +80,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         control: &mut [u32],
         order: &mut PurchaseRequest,
         good: u32,
-        #[comptime] quotes: QuoteSource,
-        #[comptime] reserves: ConsumerReserves,
+        #[comptime] quotes: ConsumerQuotes,
     ) {
         let economy = self.economy;
         let parameters = self.parameters;
@@ -97,7 +99,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 && !equal(order.purchasing_power, zero());
             if order.search {
                 order.search =
-                    self.preferred_fuel(tables, control, good, comptime!(quotes)) == good;
+                    self.preferred_fuel(tables, control, good, comptime!(quotes.source)) == good;
             }
         } else {
             let luxury = comptime!(matches!(
@@ -109,7 +111,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
             order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
                 || (luxury && comptime!(config.food.income == FoodIncome::PurchasingPower));
-            match comptime!(reserves) {
+            match comptime!(quotes.reserves) {
                 ConsumerReserves::Ledger => {
                     let reserve = ConsumerFoodReserve::calculate(
                         &economy.ledger,
@@ -142,7 +144,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     control,
                     good,
                     order.purchasing_power,
-                    comptime!(quotes),
+                    comptime!(quotes.source),
                 );
             }
         }
@@ -169,15 +171,12 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let config = economy.ledger.config;
         let members = consumers(&economy.ledger, household);
         if scaled_luxury(config, good) {
-            let quote = pricing::ReplacementMarket::new(spatial, parameters.day).quote(
-                tables,
-                control,
-                economy,
-                household,
-                good,
-                comptime!(quotes),
+            let quote = pricing::ReplacementMarket::new(
+                spatial,
+                parameters.day,
                 comptime!(SearchLanes::Single),
-            );
+            )
+            .quote(tables, control, economy, household, good, comptime!(quotes));
             let price = select(quote > 0, quote, config.maximum_price);
             let interval = config.market_table.get(good - 1);
             let allowance = times(

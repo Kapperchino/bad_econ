@@ -1,3 +1,7 @@
+#![allow(
+    clippy::needless_borrow,
+    reason = "cubecl expands a &mut field argument through into(), which cannot move the reference"
+)]
 use super::super::*;
 use super::batch::{Evidence, record_evidence};
 use crate::simulation::economy::flags;
@@ -133,7 +137,7 @@ impl<'a> GroupedOrders<'a> {
                             );
                         } else {
                             let prior = KernelEventStatus::load(
-                                &mut self.scratch,
+                                &*self.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             );
                             let status = peer.offer(
@@ -200,7 +204,7 @@ impl<'a> GroupedOrders<'a> {
             {
                 let actor = self.scratch.get(sorted.buyer(id));
                 let prior = KernelEventStatus::load(
-                    &mut self.scratch,
+                    &*self.scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
                 );
                 let mut peer =
