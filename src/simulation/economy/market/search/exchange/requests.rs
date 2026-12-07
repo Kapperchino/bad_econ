@@ -55,6 +55,12 @@ fn listing_class(economy: &EconomyView<'_>, parameters: &EconomyParameters, buye
 }
 
 #[derive(CubeType)]
+struct BrokerListings {
+    broker: u32,
+    mask: u32,
+}
+
+#[derive(CubeType)]
 struct RequestChoice {
     venue: u32,
     seller: u32,
@@ -91,15 +97,11 @@ impl RequestChoice {
         if broker != buyer.id && desk.slot < config.brokers {
             let class = listing_class(economy, parameters, buyer.id);
             let eligible = desk.get(tables, comptime!(BrokerField::EligibleListings));
-            self.visit_listings(
-                tables,
-                economy,
-                control,
-                parameters,
-                buyer,
+            let offered = BrokerListings {
                 broker,
-                class_listings(eligible, class),
-            );
+                mask: class_listings(eligible, class),
+            };
+            self.visit_listings(tables, economy, control, parameters, buyer, &offered);
         }
     }
 
@@ -110,10 +112,11 @@ impl RequestChoice {
         control: &mut [u32],
         parameters: &EconomyParameters,
         buyer: &MatchingBuyer,
-        broker: u32,
-        mask: u32,
+        offered: &BrokerListings,
     ) {
         let config = economy.ledger.config;
+        let broker = offered.broker;
+        let mask = offered.mask;
         if mask != 0 {
             let desk = Broker::of(config, tables, broker);
             let rate = relationships::commission_rate(config, tables, broker);
@@ -131,9 +134,13 @@ impl RequestChoice {
                 let competitive =
                     buyer.input_target.extract(HIGH_WORD) > 0 || !lt(self.score, floor);
                 if listing.seller != buyer.id && trip <= config.search_radius && competitive {
-                    let offer = listing.candidate(
-                        tables, economy, control, parameters, buyer, trip, maximum, rate,
-                    );
+                    let terms = OfferTerms {
+                        trip,
+                        total: maximum,
+                        rate,
+                    };
+                    let offer =
+                        listing.candidate(tables, economy, control, parameters, buyer, &terms);
                     let tied = equal(offer.score, self.score);
                     if offer.eligible
                         && (lt(offer.score, self.score)
@@ -713,14 +720,14 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
                 tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
             let mask = class_listings(eligible, class);
             if available && broker != actor && broker != known && (!retry || broker != held) {
+                let offered = BrokerListings { broker, mask };
                 best.visit_listings(
                     tables,
                     &economy,
                     &mut input.control,
                     &input.parameters,
                     &buyer,
-                    broker,
-                    mask,
+                    &offered,
                 );
             }
             entry += members.width;
@@ -791,7 +798,7 @@ fn explore(
         LONGEST_EXPLORATION_DAYS,
         max(SHORTEST_EXPLORATION_DAYS, ceildiv(cost, benefit) + 1),
     );
-    (parameters.day + buyer.id) % interval == 0
+    (parameters.day + buyer.id).is_multiple_of(interval)
 }
 
 #[cube]

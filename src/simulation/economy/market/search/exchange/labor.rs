@@ -46,7 +46,7 @@ impl BrokerLabor {
         let total = previous + u64::cast_from(orders);
         let opening = select(previous > 0, previous + setup, 0u64);
         let closing = select(total > 0, total + setup, 0u64);
-        (closing * output + minutes - 1) / minutes - (opening * output + minutes - 1) / minutes
+        (closing * output).div_ceil(minutes) - (opening * output).div_ceil(minutes)
     }
 
     fn prefers_service(&self, stock: Ticks, margin: u32, volume: Ticks, income: Ticks) -> bool {
@@ -142,7 +142,7 @@ pub(super) fn funded_quantity(
         let mut lower = native(bounded);
         let mut upper = native(minimum(total, divide(cash, max(budget, 1))));
         while lower < upper {
-            let amount = lower + (upper - lower + 1) / 2;
+            let amount = lower + (upper - lower).div_ceil(2);
             let count = ticks(amount as u32, (amount >> 32) as u32);
             let cost = times(count, budget);
             let sum = plus(cost.value, commission(ask, count, rate));

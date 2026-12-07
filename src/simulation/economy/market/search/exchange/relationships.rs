@@ -115,7 +115,7 @@ pub(super) fn adjust_rate(
         || orders > 0
         || tables.commercial().portfolios[row + comptime!(FORECAST_ORDERS)] > 0;
     let days = select(stalled && experienced, min(quiet, 65534) + 1, 0);
-    if equal(turnover, zero()) && days > 0 && days % 7 == 0 {
+    if equal(turnover, zero()) && days > 0 && days.is_multiple_of(7) {
         next = max(rate - max(rate / 10, 1), 5);
     }
     tables.commercial_mut().portfolios[row + comptime!(QUIET_DAYS)] = days;
@@ -290,6 +290,14 @@ enum PortfolioUse {
 }
 
 #[derive(CubeType)]
+pub(super) struct Trade {
+    pub(super) buyer: u32,
+    pub(super) day: u32,
+    pub(super) quantity: Ticks,
+    pub(super) value: Ticks,
+}
+
+#[derive(CubeType)]
 pub(super) struct Relationship {
     pub(super) peer: u32,
     pub(super) code: u32,
@@ -391,12 +399,9 @@ impl Relationship {
     pub(super) fn record(
         config: &EconomyConfig,
         tables: &mut MarketTables,
-        buyer: u32,
+        trade: &Trade,
         peer: u32,
         key: u32,
-        day: u32,
-        quantity: Ticks,
-        value: Ticks,
         #[comptime] lanes: pricing::SearchLanes,
     ) -> bool {
         let mut existing = max_word();
@@ -408,8 +413,8 @@ impl Relationship {
         let mut current = zero();
         let mut previous_value = zero();
         let mut returning = false;
-        let mut members = record_slots(config, tables, buyer, key);
-        let row = portfolio(config, buyer) + comptime!(PORTFOLIO_HEADER);
+        let mut members = record_slots(config, tables, trade.buyer, key);
+        let row = portfolio(config, trade.buyer) + comptime!(PORTFOLIO_HEADER);
         while members != 0 {
             let slot = members.trailing_zeros();
             members &= members - 1;
@@ -419,8 +424,8 @@ impl Relationship {
                 let relation = Self::load(
                     config,
                     tables,
-                    buyer,
-                    day,
+                    trade.buyer,
+                    trade.day,
                     slot,
                     0,
                     comptime!(PortfolioUse::Eviction),
@@ -431,7 +436,7 @@ impl Relationship {
                         existing = slot;
                         current = relation.volume;
                         previous_value = relation.importance;
-                        returning = relation.last_trade < day;
+                        returning = relation.last_trade < trade.day;
                     }
                     if lt(relation.importance, same_importance) {
                         weakest_same = slot;
@@ -450,8 +455,8 @@ impl Relationship {
                         let relation = Self::load(
                             config,
                             tables,
-                            buyer,
-                            day,
+                            trade.buyer,
+                            trade.day,
                             slot,
                             0,
                             comptime!(PortfolioUse::Eviction),
@@ -467,8 +472,8 @@ impl Relationship {
                     let relation = Self::load(
                         config,
                         tables,
-                        buyer,
-                        day,
+                        trade.buyer,
+                        trade.day,
                         UNIT_POS_PLANE,
                         0,
                         comptime!(PortfolioUse::Eviction),
@@ -494,58 +499,33 @@ impl Relationship {
         if comptime!(lanes == pricing::SearchLanes::Plane) {
             writer = UNIT_POS_PLANE == 0;
         }
-        if (full || !lt(value, threshold)) && writer {
-            let at = portfolio(config, buyer)
+        if (full || !lt(trade.value, threshold)) && writer {
+            let at = portfolio(config, trade.buyer)
                 + comptime!(PORTFOLIO_HEADER)
                 + select(full, existing, replace) as usize * comptime!(RELATIONSHIP_WORDS);
-            let added = plus(current, quantity);
+            let added = plus(current, trade.quantity);
             let volume = select(
                 added.faults.is_empty(),
                 added.value,
                 ticks(u32::MAX, u32::MAX),
             );
-            let accumulated = plus(previous_value, value);
+            let accumulated = plus(previous_value, trade.value);
             let importance = select(
                 accumulated.faults.is_empty(),
                 accumulated.value,
                 ticks(u32::MAX, u32::MAX),
             );
             if !full {
-                invalidate_topology(config, tables, buyer);
+                invalidate_topology(config, tables, trade.buyer);
             }
             tables.commercial_mut().portfolios[at + 5] = importance.extract(LOW_WORD);
             tables.commercial_mut().portfolios[at + 6] = importance.extract(HIGH_WORD);
             tables.commercial_mut().portfolios[at] = key;
             tables.commercial_mut().portfolios[at + 1] = peer;
-            tables.commercial_mut().portfolios[at + 2] = day;
+            tables.commercial_mut().portfolios[at + 2] = trade.day;
             tables.commercial_mut().portfolios[at + 3] = volume.extract(LOW_WORD);
             tables.commercial_mut().portfolios[at + 4] = volume.extract(HIGH_WORD);
         }
         returning
     }
-}
-
-#[cube]
-pub(super) fn record_broker(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    buyer: u32,
-    broker: u32,
-    good: u32,
-    day: u32,
-    quantity: Ticks,
-    value: Ticks,
-    #[comptime] lanes: pricing::SearchLanes,
-) -> bool {
-    Relationship::record(
-        config,
-        tables,
-        buyer,
-        broker,
-        code(good, comptime!(Connection::Broker)),
-        day,
-        quantity,
-        value,
-        comptime!(lanes),
-    )
 }

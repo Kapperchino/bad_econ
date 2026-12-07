@@ -139,15 +139,18 @@ impl Kernel for SettlePortfolio {
             for _unit in &group {
                 refresh_topology(&input.config, &mut input.tables, input.buyer);
                 for row in 0..input.trades.len() / 3 {
+                    let trade = Trade {
+                        buyer: input.buyer,
+                        day: 90,
+                        quantity: ticks(1, 0),
+                        value: ticks(input.trades.get(row * 3 + 2), 0),
+                    };
                     Relationship::record(
                         &input.config,
                         &mut input.tables,
-                        input.buyer,
+                        &trade,
                         input.trades.get(row * 3 + 1),
                         input.trades.get(row * 3),
-                        90,
-                        ticks(1, 0),
-                        ticks(input.trades.get(row * 3 + 2), 0),
                         comptime!(pricing::SearchLanes::Single),
                     );
                 }

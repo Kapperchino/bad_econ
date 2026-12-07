@@ -231,7 +231,7 @@ impl Kernel for PrepareSellerRetries {
                 if slot < count {
                     let actor = input
                         .scratch
-                        .get(SortedOrders::new(source, input.config.actors).buyer(slot) as u32);
+                        .get(SortedOrders::new(source, input.config.actors).buyer(slot));
                     input.proposals.set(
                         actor * comptime!(ProposalLayout::WORDS as u32)
                             + comptime!(ProposalLayout::ACTOR as u32),
@@ -381,7 +381,7 @@ impl Kernel for CompleteOrders {
                 if slot < count && clear {
                     let buyer = input
                         .scratch
-                        .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
+                        .get(SortedOrders::of(&input.parameters).buyer(slot));
                     let cells = FirmCells::of(&input.config, buyer);
                     if buyer >= input.config.first_firm && buyer < input.config.actors {
                         let status = KernelEventStatus::load(
@@ -423,29 +423,29 @@ impl Kernel for CompleteOrders {
                             let mut ledger = Ledger::new(&input.state, &input.config);
                             let ask = ledger.number_at(terms.price, seller);
                             let value = times(amount, ask).value;
+                            let trade = Trade {
+                                buyer,
+                                day: input.parameters.day,
+                                quantity: amount,
+                                value,
+                            };
                             Relationship::record(
                                 &input.config,
                                 tables,
-                                buyer,
+                                &trade,
                                 seller,
                                 relationships::code(good, comptime!(Connection::Supplier)),
-                                input.parameters.day,
-                                amount,
-                                value,
                                 comptime!(input.lanes),
                             );
                             let broker = cells.get(tables, comptime!(Column::Matched));
                             let mut repeat = false;
                             if broker < input.config.actors {
-                                repeat = relationships::record_broker(
+                                repeat = Relationship::record(
                                     &input.config,
                                     tables,
-                                    buyer,
+                                    &trade,
                                     broker,
-                                    good,
-                                    input.parameters.day,
-                                    amount,
-                                    value,
+                                    relationships::code(good, comptime!(Connection::Broker)),
                                     comptime!(input.lanes),
                                 );
                             }
@@ -549,7 +549,7 @@ fn seller_retry(input: &ObserveSellersTiles, slot: u32) -> u32 {
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let buyer = input
             .scratch
-            .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
+            .get(SortedOrders::of(&input.parameters).buyer(slot));
         if buyer >= config.first_firm && buyer < config.actors {
             retry = select(
                 FirmCells::of(config, buyer).get(tables, comptime!(Column::Shortfall)) != 0,
@@ -611,7 +611,7 @@ fn order_seller(input: &mut ObserveSellersTiles, slot: u32) -> u32 {
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let buyer = input
             .scratch
-            .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
+            .get(SortedOrders::of(&input.parameters).buyer(slot));
         seller = input.proposals.get(
             buyer * comptime!(ProposalLayout::WORDS as u32)
                 + comptime!(ProposalLayout::ACTOR as u32),
@@ -632,7 +632,7 @@ fn order_flow(input: &mut ObserveSellersTiles, slot: u32) -> OrderFlow {
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let buyer = input
             .scratch
-            .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
+            .get(SortedOrders::of(&input.parameters).buyer(slot));
         let at = buyer * comptime!(ProposalLayout::WORDS as u32);
         flow.seller = input
             .proposals
@@ -979,7 +979,7 @@ impl BatchVisitor for SellerRetryBatch {
     ) {
         let mut slot = members.unit;
         while slot < count {
-            ColumnsMut::<SearchColumn>::new(&mut self.searches, config.actors).set(
+            ColumnsMut::<SearchColumn>::new(&self.searches, config.actors).set(
                 SearchColumn::Prepared,
                 self.position + slot,
                 self.buyers[slot as usize],
@@ -1088,8 +1088,7 @@ impl CommissionHistory {
             comptime!(crate::domain::commerce::REFERRAL_EXPENSE),
             self.referrals.value,
         );
-        history[row + comptime!(REPEAT_ORDERS)] =
-            history[row + comptime!(REPEAT_ORDERS)] + sales.repeat;
+        history[row + comptime!(REPEAT_ORDERS)] += sales.repeat;
     }
 }
 

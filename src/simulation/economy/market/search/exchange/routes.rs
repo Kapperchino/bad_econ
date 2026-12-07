@@ -134,26 +134,6 @@ impl RouteBook {
         sellers
     }
 
-    pub(super) fn track_partner_slot(
-        &self,
-        config: &EconomyConfig,
-        tables: &mut MarketTables,
-        broker: u32,
-        good: u32,
-        day: u32,
-        partners: u32,
-        slot: u32,
-    ) -> bool {
-        let member = (partners & ((1u32 << slot) - 1)).count_ones();
-        let mut changed = false;
-        if (partners >> slot) & 1 != 0 && member < comptime!(PARTNER_CAP as u32) {
-            let relation = Relationship::at(config, tables, broker, day, slot, good);
-            let code = relationships::code(good, comptime!(Connection::Broker));
-            changed = self.track_partner(tables, member as usize, &relation, code);
-        }
-        changed
-    }
-
     pub(super) fn vacate(&self, tables: &mut MarketTables, slot: u32) {
         tables.commercial_mut().brokers[self.at(slot as usize * comptime!(Route::WORDS))] =
             NO_ACTOR;
@@ -167,7 +147,7 @@ impl RouteBook {
         tables.commercial().brokers[self.at(comptime!(RouteFields::PUBLISHED))]
     }
 
-    fn track_partner(
+    pub(super) fn track_partner(
         &self,
         tables: &mut MarketTables,
         partner: usize,
@@ -239,6 +219,13 @@ pub(super) fn proven_volume(
         )),
         u64::cast_from(u32::MAX),
     ) as u32
+}
+
+#[derive(CubeType)]
+pub(super) struct OfferTerms {
+    pub(super) trip: u32,
+    pub(super) total: Ticks,
+    pub(super) rate: u32,
 }
 
 #[derive(CubeType)]
@@ -457,10 +444,11 @@ impl Listing {
         control: &mut [u32],
         parameters: &EconomyParameters,
         buyer: &MatchingBuyer,
-        trip: u32,
-        total: Ticks,
-        rate: u32,
+        terms: &OfferTerms,
     ) -> Candidate {
+        let trip = terms.trip;
+        let total = terms.total;
+        let rate = terms.rate;
         let request = buyer.request(self.seller, trip);
         let mut offer = Candidate::empty();
         if candidates::input_counterparty(

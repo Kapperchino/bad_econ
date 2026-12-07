@@ -77,7 +77,7 @@ impl RegionDirectory {
     }
 
     fn site(&self, x: u32, y: u32, firms: u32) -> u32 {
-        let hash = x * 0x9e3779b9u32 ^ y * 0x85ebca6bu32;
+        let hash = (x * 0x9e3779b9u32) ^ (y * 0x85ebca6bu32);
         self.site_heads + (hash ^ (hash >> 16)) % firms
     }
 

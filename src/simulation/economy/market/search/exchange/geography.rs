@@ -485,9 +485,10 @@ mod tests {
                     let at = id * 4;
                     if at < input.results.len() {
                         let salt = salt(id % 17, input.good, input.seed, input.day);
-                        let weight = select(id % 3 == 0, u32::MAX, id + 1);
+                        let weight = select(id.is_multiple_of(3), u32::MAX, id + 1);
                         let left = Sample::new(id, weight, salt);
-                        let right = Sample::new(id + 4096, select(id % 5 == 0, 1, weight), salt);
+                        let right =
+                            Sample::new(id + 4096, select(id.is_multiple_of(5), 1, weight), salt);
                         let tie = Sample {
                             buyer: right.buyer,
                             log: left.log,

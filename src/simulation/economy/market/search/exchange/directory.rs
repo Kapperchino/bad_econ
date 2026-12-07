@@ -100,15 +100,14 @@ impl BrokerDirectory {
                     .all(|&id| Self::region(rows, map, id) == region)
             })
         };
-        (additions.is_empty() && occupied_regions_match())
-            .then(|| self.clone())
-            .unwrap_or_else(|| {
-                Self::from_members(
-                    rows,
-                    map,
-                    self.actors.iter().chain(additions).copied().collect(),
-                )
-            })
+        match additions.is_empty() && occupied_regions_match() {
+            true => self.clone(),
+            false => Self::from_members(
+                rows,
+                map,
+                self.actors.iter().chain(additions).copied().collect(),
+            ),
+        }
     }
 
     fn region(rows: &ActorRows, map: u32, id: u32) -> usize {

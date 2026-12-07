@@ -560,6 +560,46 @@ impl LaneListings {
     }
 }
 
+#[derive(CubeType)]
+struct Partners {
+    actor: u32,
+    good: u32,
+    day: u32,
+    mask: u32,
+}
+
+#[cube]
+impl Partners {
+    fn of(tables: &MarketTables, cells: &FirmCells, actor: u32, good: u32, day: u32) -> Partners {
+        Partners {
+            actor,
+            good,
+            day,
+            mask: cells.topology(
+                tables,
+                relationships::code(good, comptime!(Connection::Broker)),
+            ),
+        }
+    }
+
+    fn track(
+        &self,
+        config: &EconomyConfig,
+        tables: &mut MarketTables,
+        book: &RouteBook,
+        slot: u32,
+    ) -> bool {
+        let member = (self.mask & ((1u32 << slot) - 1)).count_ones();
+        let mut changed = false;
+        if (self.mask >> slot) & 1 != 0 && member < comptime!(PARTNER_CAP as u32) {
+            let relation = Relationship::at(config, tables, self.actor, self.day, slot, self.good);
+            let code = relationships::code(self.good, comptime!(Connection::Broker));
+            changed = book.track_partner(tables, member as usize, &relation, code);
+        }
+        changed
+    }
+}
+
 #[cube]
 pub(in crate::simulation::economy::market::search) fn list(
     input: &mut SearchTiles,
@@ -631,25 +671,14 @@ pub(in crate::simulation::economy::market::search) fn list(
             u32::cast_from(quoted_units > 0),
         );
         dirty |= toggled;
-        let partners = cells.topology(
-            tables,
-            relationships::code(good, comptime!(Connection::Broker)),
-        );
-        let mut partner_slots = SetBits::new(partners);
+        let partners = Partners::of(tables, &cells, actor, good, day);
+        let mut partner_slots = SetBits::new(partners.mask);
         while partner_slots.any() {
-            let changed = book.track_partner_slot(
-                config,
-                tables,
-                actor,
-                good,
-                day,
-                partners,
-                partner_slots.next(),
-            );
+            let changed = partners.track(config, tables, &book, partner_slots.next());
             dirty |= changed;
         }
-        let linked = min(partners.count_ones(), comptime!(PARTNER_CAP as u32));
-        dirty |= partners.count_ones() > comptime!(PARTNER_CAP as u32);
+        let linked = min(partners.mask.count_ones(), comptime!(PARTNER_CAP as u32));
+        dirty |= partners.mask.count_ones() > comptime!(PARTNER_CAP as u32);
         for member in linked..comptime!(PARTNER_CAP as u32) {
             let removed = book.track_partner_vacancy(tables, member as usize);
             dirty |= removed;
@@ -746,14 +775,11 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
             );
             dirty |= toggled;
         }
-        let partners = cells.topology(
-            tables,
-            relationships::code(good, comptime!(Connection::Broker)),
-        );
-        let changed = book.track_partner_slot(config, tables, actor, good, day, partners, lane);
+        let partners = Partners::of(tables, &cells, actor, good, day);
+        let changed = partners.track(config, tables, &book, lane);
         dirty |= changed;
-        let linked = min(partners.count_ones(), comptime!(PARTNER_CAP as u32));
-        dirty |= partners.count_ones() > comptime!(PARTNER_CAP as u32);
+        let linked = min(partners.mask.count_ones(), comptime!(PARTNER_CAP as u32));
+        dirty |= partners.mask.count_ones() > comptime!(PARTNER_CAP as u32);
         if lane >= linked && lane < comptime!(PARTNER_CAP as u32) {
             let removed = book.track_partner_vacancy(tables, lane as usize);
             dirty |= removed;
