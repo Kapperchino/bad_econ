@@ -6,7 +6,7 @@ fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
     let bits = max(32 - (count - 1).leading_zeros(), 1);
     let mask = u32::MAX >> (32 - bits);
     let shift = ceildiv(bits, 2);
-    let key = seed ^ day * 0x9e3779b9u32;
+    let key = seed ^ (day * 0x9e3779b9u32);
     let mut rank = actor;
     let mut drawing = true;
     while drawing {
@@ -86,7 +86,7 @@ impl SearchTiles {
             if comptime!(
                 matches!(market, MarketFlag::Consumer(_)) && round == PreparationRound::Capture
             ) {
-                ColumnsMut::<ConsumerColumn>::new(&mut self.searches, self.config.actors).set(
+                ColumnsMut::<ConsumerColumn>::new(&self.searches, self.config.actors).set(
                     ConsumerColumn::CacheSummary,
                     id,
                     0,
@@ -97,7 +97,7 @@ impl SearchTiles {
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
                 let mut demand =
-                    ColumnsMut::<SearchColumn>::new(&mut self.searches, self.config.actors);
+                    ColumnsMut::<SearchColumn>::new(&self.searches, self.config.actors);
                 demand.set(SearchColumn::WantedLow, id, 0);
                 demand.set(SearchColumn::WantedHigh, id, 0);
             }

@@ -104,24 +104,22 @@ pub(super) fn query(
     scratch: &Words,
     searches: &Words,
     start: u32,
-    buyer: u32,
-    rotation: u32,
-    cash: Ticks,
+    buyer: &empty::Buyer,
 ) -> empty::Offer {
     let sellers = SpatialView::single_cell(spatial, config);
     let count = sellers.seller_count();
-    let offset = (rotation + buyer) % max(count, 1);
+    let offset = buyer.rotation % max(count, 1);
     let mut best = u64::new(-1);
     let mut chosen = no_actor();
     let mut trip = 0u32;
     for slot in 0..searches.get(start) {
         let member = searches.get(start + 1 + slot);
         let seller = sellers.seller(member);
-        let distance = actors.distance(buyer, seller);
+        let distance = actors.distance(buyer.actor, seller);
         let price = index::Supply::load(scratch, member).quote;
         let rank = select(member >= offset, member - offset, member + count - offset);
         let key = pack_pair(price, rank);
-        if distance <= config.search_radius && !lt(cash, ticks(price, 0)) && key < best {
+        if distance <= config.search_radius && !lt(buyer.cash, ticks(price, 0)) && key < best {
             best = key;
             chosen = seller;
             trip = distance;

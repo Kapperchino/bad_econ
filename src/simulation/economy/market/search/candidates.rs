@@ -80,6 +80,10 @@ impl CandidateTile {
         *self.visited
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     pub(super) fn evaluate(
         &mut self,
         tables: &MarketTables,
@@ -624,6 +628,10 @@ impl OfferRequest {
         offer
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     pub(super) fn with_broker_price(
         &self,
         tables: &MarketTables,
@@ -648,6 +656,10 @@ impl OfferRequest {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "CubeCL cannot bundle mutable buffers in a struct"
+    )]
     fn with_price(
         &self,
         tables: &MarketTables,

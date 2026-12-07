@@ -28,7 +28,7 @@ pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
         crate::simulation::parallel::sort::sort_pairs(&mut keys, length, members);
         let mut i = members.unit;
         while i < count {
-            ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+            ColumnsMut::<BreadColumn>::new(&input.searches, actors).set(
                 BreadColumn::PriceOrder,
                 i,
                 u32::cast_from(keys[i as usize]),
@@ -37,7 +37,7 @@ pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
         }
         if members.unit == 0 {
             let sentinel = count > 0 && pair_high(keys[sorting::preceding(count)]) == u32::MAX;
-            ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+            ColumnsMut::<BreadColumn>::new(&input.searches, actors).set(
                 BreadColumn::Counts,
                 comptime!(BreadCount::Unindexed as u32),
                 u32::cast_from(sentinel),
@@ -91,14 +91,14 @@ pub(super) fn list_offers(
             );
             let rank = PackedCounts::of(totals + prefix.inclusive);
             if stocked {
-                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                ColumnsMut::<BreadColumn>::new(&input.searches, actors).set(
                     BreadColumn::Stocked,
                     rank.low() - 1,
                     member,
                 );
             }
             if empty {
-                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                ColumnsMut::<BreadColumn>::new(&input.searches, actors).set(
                     BreadColumn::Empty,
                     rank.high() - 1,
                     member,
@@ -110,7 +110,7 @@ pub(super) fn list_offers(
         }
         if members.unit == 0 {
             let packed = PackedCounts::of(totals);
-            let mut counts = ColumnsMut::<BreadColumn>::new(&mut input.searches, actors);
+            let mut counts = ColumnsMut::<BreadColumn>::new(&input.searches, actors);
             counts.set(
                 BreadColumn::Counts,
                 comptime!(BreadCount::Stocked as u32),
@@ -336,7 +336,7 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
             proposal.store(&mut input.proposals, buyer);
             if proposal.peer != NO_ACTOR {
                 placed = buyer;
-                ColumnsMut::<BreadColumn>::new(&mut input.searches, actors).set(
+                ColumnsMut::<BreadColumn>::new(&input.searches, actors).set(
                     BreadColumn::ByPriority,
                     priority - 1,
                     buyer,
@@ -396,7 +396,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
             let end = start + length;
             let seller = input
                 .scratch
-                .get(SortedOrders::new(source, count).peer(start) as u32);
+                .get(SortedOrders::new(source, count).peer(start));
             let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
             let mut shop = PeerBalances::new(
                 &input.tables,
@@ -418,14 +418,14 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                     if slot < end {
                         buyer = input
                             .scratch
-                            .get(SortedOrders::new(source, count).buyer(slot) as u32);
+                            .get(SortedOrders::new(source, count).buyer(slot));
                         let quantity = proposal_quantity(&input.proposals, buyer);
                         requested = min(remaining, quantity.extract(LOW_WORD));
                         if quantity.extract(HIGH_WORD) != 0 {
                             requested = remaining;
                         }
                         let status = KernelEventStatus::load(
-                            &mut input.scratch,
+                            &input.scratch,
                             scratch_slot(ScratchRegion::Statuses, count, buyer),
                         );
                         allowed = select(
@@ -455,7 +455,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                         shop.store(&mut economy, &input.parameters, seller);
                         input.control[orders::BREAD_FILLED_WORD] = 1;
                     }
-                    ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
+                    ColumnsMut::<ScratchRegion>::new(&input.scratch, count).set(
                         ScratchRegion::FILL_CURSORS,
                         seller,
                         cursor,

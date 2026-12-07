@@ -82,10 +82,10 @@ struct Winner {
 
 #[derive(CubeType)]
 pub(super) struct Buyer {
-    actor: u32,
-    location: BuyerLocation,
-    cash: Ticks,
-    rotation: u32,
+    pub actor: u32,
+    pub location: BuyerLocation,
+    pub cash: Ticks,
+    pub rotation: u32,
 }
 
 #[cube]
@@ -286,15 +286,20 @@ pub(super) fn sort(
     }
 }
 
+#[derive(CubeType)]
+struct BoundSpan {
+    node: u32,
+    start: u32,
+    end: u32,
+}
+
 #[cube]
 fn write_bound(
     actors: &ActorTable,
     config: &EconomyConfig,
     spatial: &Words,
     scratch: &mut Words,
-    node: u32,
-    start: u32,
-    end: u32,
+    span: &BoundSpan,
     #[comptime] mode: parallel::ScanMode,
 ) {
     let sellers = SpatialView::new(spatial, config);
@@ -302,7 +307,7 @@ fn write_bound(
     let mut bounds = Bounds::starting(max_word());
     let mut stocked = 0u32;
     let mut minimum_quote = max_word();
-    let mut position = start;
+    let mut position = span.start;
     let mut stride = 1u32;
     let mut writer = true;
     if comptime!(mode == parallel::ScanMode::Plane) && PLANE_DIM == 32 {
@@ -310,7 +315,7 @@ fn write_bound(
         stride = 32;
         writer = UNIT_POS_PLANE == 0;
     }
-    while position < end {
+    while position < span.end {
         let member = Columns::<ScratchRegion>::new(&*scratch, config.actors)
             .get(ScratchRegion::SORTED_MEMBERS, position);
         let supply = index::Supply::load(&*scratch, member);
@@ -337,7 +342,7 @@ fn write_bound(
         minimum_quote = plane_min(minimum_quote);
     }
     if writer {
-        let mut record = RecordViewMut::at(scratch, bound_record(config, node));
+        let mut record = RecordViewMut::at(scratch, bound_record(config, span.node));
         record.set_number(BoundRecord::PRICE, price);
         record.set_number(BoundRecord::MIN_X, bounds.min_x);
         record.set_number(BoundRecord::MAX_X, bounds.max_x);
@@ -375,9 +380,11 @@ pub(super) fn bounds(
                     config,
                     spatial,
                     scratch,
-                    node,
-                    min(start, end),
-                    end,
+                    &BoundSpan {
+                        node,
+                        start: min(start, end),
+                        end,
+                    },
                     comptime!(mode),
                 );
             }
@@ -387,9 +394,11 @@ pub(super) fn bounds(
                 config,
                 spatial,
                 scratch,
-                invocation,
-                invocation * BLOCK,
-                min((invocation + 1) * BLOCK, count),
+                &BoundSpan {
+                    node: invocation,
+                    start: invocation * BLOCK,
+                    end: min((invocation + 1) * BLOCK, count),
+                },
                 comptime!(mode),
             );
         }

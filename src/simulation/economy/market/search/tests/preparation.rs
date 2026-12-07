@@ -139,7 +139,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
             );
-            device.write(&simulation.economy.control, &vec![0; CONTROL_WORDS + 4]);
+            device.write(&simulation.economy.control, &[0; CONTROL_WORDS + 4]);
             device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
                 &simulation.market.work.scratch,

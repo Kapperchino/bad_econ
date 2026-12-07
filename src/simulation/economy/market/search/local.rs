@@ -35,7 +35,7 @@ pub(super) fn index_pickups(input: &mut SearchTiles, members: &Members) {
             let seller = tiles.member(end - 1 - offset);
             mask |= u32::cast_from(pricing::shop(&ledger, seller)) << offset;
         }
-        ColumnsMut::<InputColumn>::new(&mut input.searches, config.actors).set(
+        ColumnsMut::<InputColumn>::new(&input.searches, config.actors).set(
             InputColumn::LocalShops,
             cell,
             mask,
@@ -137,7 +137,7 @@ pub(super) fn index_staple_shops(input: &mut SearchTiles, members: &Members) {
         if pricing::shop(&Ledger::new(&input.state, &input.config), seller) {
             let x = input.actors.x(seller);
             let y = input.actors.y(seller);
-            let mut shops = ColumnsMut::<ShopColumn>::new(&mut input.searches, actors);
+            let mut shops = ColumnsMut::<ShopColumn>::new(&input.searches, actors);
             shops.set(ShopColumn::X, member, x);
             shops.set(ShopColumn::Y, member, y);
             stocked = supply.quote > 0 && supply.offered;

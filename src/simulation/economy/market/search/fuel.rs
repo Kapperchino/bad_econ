@@ -308,9 +308,7 @@ impl SearchTiles {
                             &self.scratch,
                             &self.searches,
                             region,
-                            id,
-                            self.parameters.settlement_rotation,
-                            purchasing_power,
+                            &buyer,
                         );
                         offer.actor = selected.actor;
                         offer.trip = selected.trip;

@@ -118,6 +118,10 @@ struct AssembleSuccesses;
 impl Kernel for AssembleSuccesses {
     type Input = AssemblyInput;
 
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     fn execute(mut input: AssemblyInput, space: &Partitioning) {
         let masks = SuccessBitmap::new(&input.successes, input.count, input.actors).mask_words();
         for group in space {

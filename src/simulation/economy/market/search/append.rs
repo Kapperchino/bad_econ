@@ -246,6 +246,10 @@ impl SearchTiles {
         }
     }
 
+    #[allow(
+        clippy::manual_is_multiple_of,
+        reason = "CubeCL lowers explicit integer remainder"
+    )]
     fn append_plane(
         &mut self,
         #[comptime] list: AppendList,
@@ -364,6 +368,10 @@ impl SearchTiles {
         parallel::scan_prefix(before, comptime!(self.parameters.scan), members).total
     }
 
+    #[allow(
+        clippy::single_match,
+        reason = "CubeCL expands match on comptime options but not if let"
+    )]
     pub(super) fn append_step(&mut self, #[comptime] set: AppendSet, members: &Members) {
         let domain = self.append_domain(set);
         self.append_list(
@@ -772,6 +780,10 @@ pub(in crate::simulation) struct AppendBoundary;
 impl Kernel for AppendBoundary {
     type Input = BoundaryInput;
 
+    #[allow(
+        clippy::single_match,
+        reason = "CubeCL expands match on comptime options but not if let"
+    )]
     fn execute(input: BoundaryInput, space: &Partitioning) {
         let scratch = Words::buffer(&input.scratch);
         let mut searches = Words::buffer(&input.searches);

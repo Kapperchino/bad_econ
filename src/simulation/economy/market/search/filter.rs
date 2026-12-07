@@ -228,26 +228,25 @@ pub(super) fn fold_finished(
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && wide_orders(&*control) == 0
         && KernelFaults::load(&*control).is_empty()
+        && members.group == 0
     {
-        if members.group == 0 {
-            let groups = ceildiv(
-                SpatialView::new(spatial, config).seller_count(),
-                members.width,
-            );
-            let mut total = 0u32;
-            let mut maximum = 0u32;
-            let mut group = members.unit;
-            while group < groups {
-                total += scratch.get(block_slot(0u32, config.actors, group));
-                maximum = max(maximum, scratch.get(block_slot(1u32, config.actors, group)));
-                group += members.width;
-            }
-            let total = parallel::reduce::<u32>(total, comptime!(Reduction::Sum), members);
-            let maximum = parallel::reduce::<u32>(maximum, comptime!(Reduction::Maximum), members);
-            if members.unit == 0 {
-                control[COMPLETED_WORD] = control[COMPLETED_WORD] + total;
-                control[PROGRESS_WORD] = max(control[PROGRESS_WORD], maximum);
-            }
+        let groups = ceildiv(
+            SpatialView::new(spatial, config).seller_count(),
+            members.width,
+        );
+        let mut total = 0u32;
+        let mut maximum = 0u32;
+        let mut group = members.unit;
+        while group < groups {
+            total += scratch.get(block_slot(0u32, config.actors, group));
+            maximum = max(maximum, scratch.get(block_slot(1u32, config.actors, group)));
+            group += members.width;
+        }
+        let total = parallel::reduce::<u32>(total, comptime!(Reduction::Sum), members);
+        let maximum = parallel::reduce::<u32>(maximum, comptime!(Reduction::Maximum), members);
+        if members.unit == 0 {
+            control[COMPLETED_WORD] += total;
+            control[PROGRESS_WORD] = max(control[PROGRESS_WORD], maximum);
         }
     }
 }

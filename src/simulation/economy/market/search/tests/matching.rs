@@ -575,7 +575,7 @@ impl Kernel for WholesaleSources {
                     let quote = wholesale::source(
                         &mut input.tables,
                         &economy,
-                        input.config.first_firm + slot as u32,
+                        input.config.first_firm + slot,
                         Good::Steel as u32,
                         ticks(input.budget, 0),
                         comptime!(ScanMode::Shared),
@@ -675,7 +675,7 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
             expected.len() * device.workgroup as usize,
             device.workgroup,
         );
-        WholesaleSources::launch_tiled(&device, tiling, |_| WholesaleSourcesInputLaunch {
+        WholesaleSources::launch_tiled(device, tiling, |_| WholesaleSourcesInputLaunch {
             state: simulation.economy.state.buffer_arg(),
             actors: simulation.economy.actors.buffer_arg(),
             config: simulation.economy.config.launch(),

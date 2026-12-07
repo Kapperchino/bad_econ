@@ -354,7 +354,7 @@ impl SearchTiles {
                 let y = economy.actors.y(actor);
                 if comptime!(self.parameters.market == MarketFlag::Household) {
                     let mut shops =
-                        ColumnsMut::<ShopColumn>::new(&mut self.searches, self.config.actors);
+                        ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors);
                     shops.set(ShopColumn::X, member, x);
                     shops.set(ShopColumn::Y, member, y);
                     let cell = indexing::market_grid(&self.config).cell_at(x, y);
@@ -362,7 +362,7 @@ impl SearchTiles {
                     let length = sellers.cell_end(cell) - begin;
                     let offset = member - begin;
                     if length > HOUSEHOLD_SEARCH_SAMPLES && offset < length / 2 {
-                        ColumnsMut::<ShopColumn>::new(&mut self.searches, self.config.actors).set(
+                        ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors).set(
                             ShopColumn::Stride,
                             member,
                             coprime_stride(length, offset),
@@ -373,7 +373,7 @@ impl SearchTiles {
                     matches!(self.parameters.market, MarketFlag::Consumer(_))
                         && self.program.options.directory != ShopDirectory::Reuse
                 ) {
-                    ColumnsMut::<ScratchRegion>::new(&mut self.scratch, self.config.actors).set(
+                    ColumnsMut::<ScratchRegion>::new(&self.scratch, self.config.actors).set(
                         ScratchRegion::EMPTY_KEYS,
                         member,
                         empty::key(&self.config, x, y),
@@ -415,7 +415,7 @@ impl SearchTiles {
                 parallel::reduce::<u32>(minimum_quote, comptime!(Reduction::Minimum), members);
             if members.unit == 0 && members.group * DISCOVERY_BLOCK < count {
                 self.spatial
-                    .set(slots.discovery_quote(members.group) as u32, minimum);
+                    .set(slots.discovery_quote(members.group), minimum);
             }
         }
     }

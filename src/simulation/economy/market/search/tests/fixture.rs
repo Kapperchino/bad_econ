@@ -402,9 +402,8 @@ impl SearchProbe {
         let proposals = device.read(&simulation.market.work.proposals)?;
         let mut proposal =
             proposals[buyer * ProposalLayout::WORDS..(buyer + 1) * ProposalLayout::WORDS].to_vec();
-        match proposal[ProposalLayout::ACTOR] {
-            NO_ACTOR => proposal[ProposalLayout::QUANTITY_LOW..].fill(0),
-            _ => (),
+        if proposal[ProposalLayout::ACTOR] == NO_ACTOR {
+            proposal[ProposalLayout::QUANTITY_LOW..].fill(0);
         }
         Ok(SearchOutcome {
             proposal,
