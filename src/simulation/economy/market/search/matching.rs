@@ -306,6 +306,7 @@ impl SearchInput {
                                     firm,
                                     &supply,
                                     source,
+                                    lane,
                                 ));
                             }
                             candidates.store(lane, &offer, firm);
@@ -322,6 +323,7 @@ impl SearchInput {
                                         &candidates,
                                         &offer,
                                         &self.parameters,
+                                        &mut self.control,
                                         &window,
                                         members,
                                     );
@@ -334,11 +336,23 @@ impl SearchInput {
                             ) {
                                 cooperative = members.width <= PLANE_DIM;
                                 if cooperative {
-                                    selection.rank_plane(&offer, firm, &window, members);
+                                    selection.rank_plane(
+                                        &candidates,
+                                        &offer,
+                                        firm,
+                                        &mut self.control,
+                                        &window,
+                                        members,
+                                    );
                                 }
                             }
                             if !cooperative {
-                                selection.rank_serial(&mut candidates, &window, members);
+                                selection.rank_serial(
+                                    &mut candidates,
+                                    &mut self.control,
+                                    &window,
+                                    members,
+                                );
                             }
                             sync_cube();
                             j += width;

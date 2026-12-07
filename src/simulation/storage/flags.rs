@@ -89,6 +89,9 @@ impl KernelFaults {
     pub fn insert(&mut self, other: KernelFaults) {
         self.bits |= other.bits;
     }
+    pub fn of_bits(bits: u32) -> KernelFaults {
+        KernelFaults { bits }
+    }
     pub fn when(condition: bool, faults: KernelFaults) -> KernelFaults {
         KernelFaults {
             bits: select(condition, faults.bits, 0u32),

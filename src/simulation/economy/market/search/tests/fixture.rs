@@ -59,6 +59,16 @@ impl SearchProbe {
         market: Market,
         suppliers: u32,
     ) -> Result<Self> {
+        Self::configured(case, day, market, suppliers, |_| ())
+    }
+
+    pub(super) fn configured(
+        case: SupplyCase,
+        day: u32,
+        market: Market,
+        suppliers: u32,
+        adjust: impl FnOnce(&mut crate::domain::ScenarioConfig),
+    ) -> Result<Self> {
         let good = match market {
             Market::Input(good) | Market::Consumer(good) => good,
             _ => Good::Bread,
@@ -69,6 +79,7 @@ impl SearchProbe {
         config.firms = suppliers;
         config.search_radius = config.map_size;
         config.household_production = HouseholdProduction::industrial();
+        adjust(&mut config);
         let position = match case {
             SupplyCase::DistantStock | SupplyCase::DistantEmpty => Position { x: 0, y: 0 },
             _ => Position {

@@ -153,6 +153,43 @@ fn funded_stock_search_preserves_wide_price_division_and_overflow_fallback_on_gp
 }
 
 #[test]
+fn cooperative_input_search_records_candidate_scoring_faults_on_gpu() -> Result<()> {
+    use crate::domain::{Economy, StateColumn};
+    use crate::simulation::storage::flags::FaultFlags;
+    for transit in [0, 1] {
+        let mut probe = SearchProbe::configured(
+            SupplyCase::Capped,
+            0,
+            Market::Input(Good::Flour),
+            SUPPLIERS,
+            |config| config.economy = Economy::Industrial,
+        )?;
+        let buyer = 1;
+        probe
+            .state
+            .set(Field::FirstInput, buyer, Good::Flour as u64);
+        probe.state.set(Field::FoodNeed, buyer, 10);
+        probe.state.set(Field::Flour, buyer, u64::MAX);
+        probe
+            .state
+            .set(StateColumn::Transit(Good::Flour), buyer, transit);
+        for (execution, workgroup) in [
+            (SearchExecution::Plane, 32),
+            (SearchExecution::Shared, 32),
+            (SearchExecution::Cached, 256),
+        ] {
+            let outcome = probe.actor_outcome(execution, workgroup, CacheRefresh::Reset, buyer)?;
+            assert_eq!(
+                outcome.faults,
+                FaultFlags::ARITHMETIC_OVERFLOW.bits() * transit as u32,
+                "transit {transit}, {execution:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn indexed_bread_minimum_quotes_preserve_zero_targets_empty_offers_and_cash_boundaries_on_gpu()
 -> Result<()> {
     #[derive(Clone, Copy, Debug)]

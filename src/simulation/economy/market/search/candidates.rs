@@ -1,5 +1,6 @@
 use super::{ranking::MatchSelection, *};
 use crate::simulation::economy::proposals::MarketProposalExpand;
+use crate::simulation::storage::flags::CONTROL_WORDS;
 
 const SAMPLED_MARKET_ACTORS: u32 = 4096;
 
@@ -58,7 +59,7 @@ impl CandidateTile {
             score: Shared::<[Ticks]>::new_slice(lanes),
             trip: Shared::<[u32]>::new_slice(lanes),
             firm: Shared::<[u32]>::new_slice(lanes),
-            faults: Shared::<[u32]>::new_slice(1usize),
+            faults: Shared::<[u32]>::new_slice(lanes),
             visited: Shared::<u32>::new(),
         }
     }
@@ -80,6 +81,10 @@ impl CandidateTile {
         *self.visited
     }
 
+    pub(super) fn record_faults(&self, slot: usize, control: &mut [u32]) {
+        KernelFaults::of_bits(self.faults[slot]).record(control);
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "CubeCL cannot bundle mutable buffers in a struct"
@@ -94,9 +99,15 @@ impl CandidateTile {
         firm: u32,
         supply: &index::Supply,
         #[comptime] source: index::SupplySource,
+        lane: usize,
     ) -> Candidate {
         let config = economy.ledger.config;
         let mut offer = Candidate::empty();
+        let mut faults = Array::<u32>::new(CONTROL_WORDS);
+        #[unroll]
+        for word in 0..CONTROL_WORDS {
+            faults[word] = 0;
+        }
         let mut relevant = true;
         let household = economy.actors.kind(buyer.id).is_household();
         if comptime!(
@@ -150,7 +161,7 @@ impl CandidateTile {
             offer.replace(buyer.request(firm, trip).with_scored_supply(
                 tables,
                 economy,
-                &mut self.faults[0usize..1usize],
+                faults.as_mut_slice(),
                 parameters,
                 supply,
                 ScoringTarget {
@@ -159,6 +170,7 @@ impl CandidateTile {
                 },
             ));
         }
+        self.faults[lane] = KernelFaults::load(faults.as_slice()).bits();
         offer
     }
 }
