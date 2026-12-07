@@ -19,6 +19,20 @@ use crate::{
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 
+pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
+
+pub(in crate::simulation::economy) fn search_control<const N: usize>(
+    words: [(usize, u32); N],
+) -> Vec<u32> {
+    words.into_iter().fold(
+        vec![0; SEARCH_CONTROL_WORDS],
+        |mut control, (word, value)| {
+            control[word] = value;
+            control
+        },
+    )
+}
+
 #[derive(CubeType, CubeLaunch)]
 struct DispatchProbeInput {
     executed: Box<[u32]>,

@@ -19,7 +19,7 @@ impl SortBuffers {
     fn new(device: &Device, capacity: usize) -> Self {
         Self {
             scratch: device.empty(orders::scratch_words(capacity)),
-            control: device.empty(orders::SEARCH_CONTROL_WORDS),
+            control: device.empty(orders::tests::SEARCH_CONTROL_WORDS),
             dispatches: orders::SearchBuffers::dispatch_buffer(device),
         }
     }
@@ -33,7 +33,7 @@ impl SortBuffers {
             words[index] = ((hash >> 13) ^ hash) % case.capacity as u32;
             words[case.capacity + index] = index as u32;
         }
-        let mut control = orders::search_control([
+        let mut control = orders::tests::search_control([
             (CONSTRUCTED_EVENTS_WORD, case.active as u32),
             (
                 FAULT_WORD,

@@ -175,8 +175,6 @@ pub enum Stage {
     AdmitClaims,
     EmitClaims,
     SortClaims,
-    #[cfg(test)]
-    ClaimOffsets,
     Resolve,
     Commit,
     Release,
@@ -191,8 +189,6 @@ enum KernelStage {
     CountClaims,
     ClaimTotal,
     EmitClaims,
-    #[cfg_attr(not(test), expect(dead_code))]
-    ClaimOffsets,
     Resolve,
     Commit,
     Release,
@@ -268,8 +264,6 @@ impl From<Stage> for StageRoute {
             Stage::AdmitClaims => Self::AdmitClaims,
             Stage::EmitClaims => Self::Kernel(KernelStage::EmitClaims),
             Stage::SortClaims => Self::SortClaims,
-            #[cfg(test)]
-            Stage::ClaimOffsets => Self::Kernel(KernelStage::ClaimOffsets),
             Stage::Resolve => Self::Kernel(KernelStage::Resolve),
             Stage::Commit => Self::Kernel(KernelStage::Commit),
             Stage::Release => Self::Kernel(KernelStage::Release),
@@ -392,7 +386,7 @@ struct FreightSettlementInput {
     queue: Box<[u32]>,
     claims: Box<[u32]>,
     claim_source: u32,
-    claim_offsets: u32,
+    claim_capacity: u32,
     progress: Box<[u32]>,
     share_start: u32,
     share_chunks: u32,
@@ -423,7 +417,7 @@ struct FreightSettlementTiles {
     queue: Words,
     claims: Words,
     claim_source: u32,
-    claim_offsets: u32,
+    claim_capacity: u32,
     progress: Box<[u32]>,
     share_start: u32,
     share_chunks: u32,
@@ -456,7 +450,7 @@ impl FreightSettlementTiles {
             queue: Words::buffer(&input.queue),
             claims: Words::buffer(&input.claims),
             claim_source: input.claim_source,
-            claim_offsets: input.claim_offsets,
+            claim_capacity: input.claim_capacity,
             progress: input.progress,
             share_start: input.share_start,
             share_chunks: input.share_chunks,
@@ -606,7 +600,6 @@ impl FreightSettlementTiles {
             KernelStage::ClaimTotal => self.tally_claims(invocation, members),
             KernelStage::Queue => self.queue_stage(members),
             KernelStage::Fold(phase) => self.fold_chunks(phase, members),
-            KernelStage::ClaimOffsets => self.store_claim_offset(invocation),
             KernelStage::Resolve => {
                 let id = self.resource(invocation);
                 let resources = self.config.actors + self.config.railway.region_count;

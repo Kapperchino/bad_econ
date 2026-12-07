@@ -256,10 +256,6 @@ pub(super) fn settlement_source(buffers: &Buffers) -> u32 {
     claim_passes(buffers).output() as u32
 }
 
-pub(super) fn offsets_start(capacity: usize) -> u32 {
-    (capacity * (FREIGHT_CLAIM_WORDS + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS)) as u32
-}
-
 pub(super) fn sort_buffered(
     device: &Device,
     buffers: &Buffers,
@@ -511,11 +507,8 @@ impl FreightSettlementTiles {
         let emitted = self.emits(&claim);
         if emitted {
             claim.store(&mut self.claims, index);
-            let capacity = self.claim_offsets
-                / (FREIGHT_CLAIM_WORDS as u32
-                    + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS as u32);
             self.claims
-                .set(ClaimTable::emitted(capacity).word(index), index);
+                .set(ClaimTable::emitted(self.claim_capacity).word(index), index);
         }
         index + u32::cast_from(emitted)
     }
@@ -571,15 +564,6 @@ impl FreightSettlementTiles {
             resource,
             self.progress[CLAIM_COUNT],
         )
-    }
-
-    pub(super) fn store_claim_offset(&mut self, resource: u32) {
-        if resource <= self.config.actors + self.config.railway.region_count {
-            self.claims.set(
-                ClaimTable::at(self.claim_offsets).word(resource),
-                self.first_claim(resource),
-            );
-        }
     }
 
     pub(super) fn resolve_claims(&mut self, resource: u32) {

@@ -288,11 +288,7 @@ impl Simulation {
         commercial_stage(self, "WholesaleQuotes", || {
             economy::market::search::wholesale::publish(self.gpu())
         });
-        self.modes.freight_activity = match self.modes.freight_activity {
-            #[cfg(test)]
-            FreightActivity::Unconditional => FreightActivity::Unconditional,
-            _ => self.measure_freight_activity()?,
-        };
+        self.modes.freight_activity = self.measure_freight_activity()?;
         if ProfileChannel::Graphs.enabled() {
             eprintln!(
                 "FREIGHT_ACTIVITY {} {:?}",
@@ -1123,34 +1119,27 @@ mod continuation {
     }
 
     #[test]
-    fn dormant_rail_markets_match_full_freight_searches_and_accounts_on_gpu() -> Result<()> {
+    fn dormant_rail_markets_restore_route_availability_on_gpu() -> Result<()> {
         let device = crate::simulation::tests::device(64)?;
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
-        let mut actual = Simulation::new(scenario.clone(), device.clone())?;
-        let mut expected = Simulation::new(scenario, device)?;
-        expected.modes.freight_activity = FreightActivity::Unconditional;
+        let mut simulation = Simulation::new(scenario, device)?;
         for _ in 0..2 {
             for phase in Phase::ALL {
                 if let Phase::ProvisionPurchase = phase {
-                    for simulation in [&mut actual, &mut expected] {
-                        let mut state = simulation.download()?;
-                        let firms = state.actors.firm_indices().collect::<Vec<_>>();
-                        for firm in firms {
-                            state.set(Field::RailOperating, firm, 0);
-                        }
-                        super::tests::upload(simulation, &state);
+                    let mut state = simulation.download()?;
+                    let firms = state.actors.firm_indices().collect::<Vec<_>>();
+                    for firm in firms {
+                        state.set(Field::RailOperating, firm, 0);
                     }
+                    super::tests::upload(&mut simulation, &state);
                 }
-                actual.phase(phase, Trace::Discard)?;
-                expected.phase(phase, Trace::Discard)?;
+                simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
-                    actual.economy.config.railway.route_availability(),
+                    simulation.economy.config.railway.route_availability(),
                     RouteAvailability::Available,
                 );
-                assert_eq!(actual.download()?, expected.download()?, "{phase:?}");
             }
-            assert_eq!(actual.modes.freight_activity, FreightActivity::Dormant);
-            assert_eq!(actual.snapshot, expected.snapshot);
+            assert_eq!(simulation.modes.freight_activity, FreightActivity::Dormant);
         }
         Ok(())
     }

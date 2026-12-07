@@ -32,7 +32,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::simulation::economy) mod tests;
 
 pub(in crate::simulation) use crate::simulation::storage::scratch::{
     ScratchRegion, alternate_source, scratch_slot, scratch_words,
@@ -75,22 +75,6 @@ pub(in crate::simulation) const PREPARATION_DISPATCH: usize = DispatchLayout::PR
 pub(in crate::simulation) const COMPACTION_BLOCK: u32 = 256;
 
 pub(in crate::simulation) const SEARCH_REQUEST_FIELDS: usize = 18;
-
-#[cfg(test)]
-pub(in crate::simulation::economy) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
-
-#[cfg(test)]
-pub(in crate::simulation::economy) fn search_control<const N: usize>(
-    words: [(usize, u32); N],
-) -> Vec<u32> {
-    words.into_iter().fold(
-        vec![0; SEARCH_CONTROL_WORDS],
-        |mut control, (word, value)| {
-            control[word] = value;
-            control
-        },
-    )
-}
 
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

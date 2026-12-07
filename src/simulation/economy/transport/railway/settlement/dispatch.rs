@@ -354,7 +354,7 @@ pub fn launch_buffered(
                             queue: buffers.queue.buffer_arg(),
                             claims: buffers.claims.buffer_arg(),
                             claim_source: claims::settlement_source(buffers),
-                            claim_offsets: claims::offsets_start(buffers.claim_capacity),
+                            claim_capacity: buffers.claim_capacity as u32,
                             progress: buffers.ledger.buffer_arg(),
                             share_start: buffers.share_start() as u32,
                             share_chunks: buffers.share_chunks as u32,
@@ -499,11 +499,6 @@ fn settlement_dispatch(
                 initialize_groups * device.workgroup as usize,
                 device.workgroup,
             ),
-        ),
-        (_, KernelStage::ClaimOffsets, _) => Tiling::whole(
-            ITEMS,
-            (config.actors + config.railway.topology.region_count) as usize + 1,
-            device.workgroup,
         ),
         _ => orders::dispatch(
             &buffers.dispatches,

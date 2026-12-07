@@ -15,8 +15,6 @@ use anyhow::Result;
 pub(in crate::simulation) enum FreightActivity {
     Active,
     Dormant,
-    #[cfg(test)]
-    Unconditional,
 }
 
 impl FreightActivity {
