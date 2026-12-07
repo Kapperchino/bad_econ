@@ -91,7 +91,8 @@ impl PortfolioLayout {
     }
 
     fn household_start(self) -> usize {
-        self.firms.next_multiple_of(256) * crate::domain::commerce::PORTFOLIO_WORDS
+        super::market::search::exchange::padded_firms(self.firms)
+            * crate::domain::commerce::PORTFOLIO_WORDS
     }
 
     fn words(self, households: usize) -> usize {
@@ -987,8 +988,8 @@ impl Configuration {
         let firms = state.actors.len() - scenario.population_rows();
         let old_firms = (self.actors - self.first_firm) as usize;
         let config = scenario.config();
-        let same_broker_map = super::market::search::exchange::broker_map_words(firms)
-            == super::market::search::exchange::broker_map_words(old_firms);
+        let same_firm_blocks = super::market::search::exchange::padded_firms(firms)
+            == super::market::search::exchange::padded_firms(old_firms);
         let same_prices = self.map_size == config.map_size
             && self.search_radius == config.search_radius
             && self.shipment_speed == config.shipment_speed
@@ -1002,7 +1003,7 @@ impl Configuration {
             railway,
             cartage,
             self.market_opening.clone(),
-            match same_prices && firms.next_multiple_of(256) == old_firms.next_multiple_of(256) {
+            match same_prices && same_firm_blocks {
                 true => self.price_table.clone(),
                 false => Self::price_buffer(device, scenario, firms),
             },
@@ -1014,7 +1015,7 @@ impl Configuration {
                     scenario.population_rows(),
                 ),
             ),
-            match same_broker_map && directory == self.broker_directory {
+            match same_firm_blocks && directory == self.broker_directory {
                 true => self.broker_table.clone(),
                 false => directory.buffer(device, scenario.population_rows(), firms),
             },
@@ -1347,7 +1348,7 @@ impl Configuration {
             rental_accounts: self.rental_accounts.buffer_arg(),
             property_regions: self.property_regions.buffer_arg(),
             grain_farms: self.grain_farms.buffer_arg(),
-            brokers: self.broker_directory.actors.len() as u32,
+            brokers: self.broker_directory.len() as u32,
             railway: self.railway.launch(),
             home: self.home.launch(),
             market_table: self.market_table.buffer_arg(),

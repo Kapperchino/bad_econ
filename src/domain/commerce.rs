@@ -6,7 +6,6 @@ pub(crate) const RECOVERY_DAYS: u32 = 7;
 pub(crate) const PORTFOLIO_SLOTS: usize = 32;
 pub(crate) const RELATIONSHIPS_PER_GOOD: u32 = 4;
 pub(crate) const RELATIONSHIP_WORDS: usize = 7;
-pub(crate) const PORTFOLIO_HEADER: usize = 4;
 pub(crate) const FLOW_WORDS: usize = 5;
 pub(crate) const HOUSEHOLD_FLOW_WORDS: usize = 2 * FLOW_WORDS;
 
@@ -17,7 +16,10 @@ const fn words(bytes: usize) -> usize {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Portfolio {
-    header: [u32; PORTFOLIO_HEADER],
+    commission_rate: u32,
+    previous_orders: u32,
+    settled_orders: u32,
+    repeat_orders: u32,
     relationships: [[u32; RELATIONSHIP_WORDS]; PORTFOLIO_SLOTS],
     turnover: [u32; 2],
     referral_expense: [u32; 2],
@@ -34,6 +36,11 @@ struct Portfolio {
     supplier_flow: [[u32; FLOW_WORDS]; Good::COUNT],
 }
 
+pub(crate) const COMMISSION_RATE: usize = words(offset_of!(Portfolio, commission_rate));
+pub(crate) const PREVIOUS_ORDERS: usize = words(offset_of!(Portfolio, previous_orders));
+pub(crate) const SETTLED_ORDERS: usize = words(offset_of!(Portfolio, settled_orders));
+pub(crate) const REPEAT_ORDERS: usize = words(offset_of!(Portfolio, repeat_orders));
+pub(crate) const PORTFOLIO_HEADER: usize = words(offset_of!(Portfolio, relationships));
 pub(crate) const TURNOVER: usize = words(offset_of!(Portfolio, turnover));
 pub(crate) const REFERRAL_EXPENSE: usize = words(offset_of!(Portfolio, referral_expense));
 pub(crate) const REQUESTED_UNITS: usize = words(offset_of!(Portfolio, requested_units));
@@ -97,6 +104,16 @@ mod tests {
 
     #[test]
     fn portfolio_records_keep_their_persisted_word_offsets() {
+        assert_eq!(
+            [
+                COMMISSION_RATE,
+                PREVIOUS_ORDERS,
+                SETTLED_ORDERS,
+                REPEAT_ORDERS,
+                PORTFOLIO_HEADER,
+            ],
+            [0, 1, 2, 3, 4]
+        );
         assert_eq!(
             [
                 TURNOVER,
