@@ -98,6 +98,13 @@ impl<'a> SuccessBitmap<'a> {
     pub(super) fn block_total(&self, block: u32) -> u32 {
         self.words[(self.masks + block) as usize]
     }
+
+    pub(super) fn total(&self, blocks: u32) -> u32 {
+        match blocks {
+            0 => 0u32,
+            _ => self.block_total(blocks - 1),
+        }
+    }
 }
 
 #[cube]

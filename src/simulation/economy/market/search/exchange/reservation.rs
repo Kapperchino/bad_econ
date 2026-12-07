@@ -367,9 +367,16 @@ pub(crate) fn retry_capacity(input: &mut SearchInput, members: &Members) {
     if retries.queued > 0 && broker.actor < config.actors {
         let held = request_holdings(config, tables, members.item, broker.actor);
         let labor = BrokerLabor::load(tables, &broker);
-        let used = held.units + labor.administration(labor.prior_orders, held.orders) as u32;
+        let used =
+            u64::cast_from(held.units) + labor.administration(labor.prior_orders, held.orders);
+        let capacity = u64::cast_from(labor.capacity);
+        KernelFaults::when(
+            used > capacity,
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+        )
+        .record(&mut input.control);
         let available = BrokerLabor {
-            capacity: labor.capacity - used,
+            capacity: (capacity - min(capacity, used)) as u32,
             prior_orders: labor.prior_orders + held.orders,
             minutes: labor.minutes,
             output: labor.output,

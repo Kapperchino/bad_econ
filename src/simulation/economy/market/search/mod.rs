@@ -527,7 +527,7 @@ pub(crate) fn compact(
     let bitmap = SuccessBitmap::new(successes, count, count);
     let blocks = ceildiv(count, orders::COMPACTION_BLOCK);
     if job == 0 {
-        control[CONSTRUCTED_EVENTS_WORD] = bitmap.block_total(blocks - 1);
+        control[CONSTRUCTED_EVENTS_WORD] = bitmap.total(blocks);
     }
     if job < control[SEARCHES_WORD] {
         let actor = Columns::<SearchColumn>::new(searches, count).get(SearchColumn::Jobs, job);
