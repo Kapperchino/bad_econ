@@ -40,8 +40,6 @@ struct Cli {
     warmup: u32,
     #[arg(long, default_value_t = 64)]
     workgroup: u32,
-    #[arg(long, value_enum, default_value_t = Backend::Gpu)]
-    backend: Backend,
     #[arg(long)]
     restore: Option<PathBuf>,
     #[arg(long)]
@@ -59,16 +57,10 @@ struct Cli {
 enum Mode {
     Run,
     Scenario,
-    Replay,
     Benchmark,
     View,
     ViewCheck,
     Analyze,
-}
-#[derive(Clone, Copy, ValueEnum)]
-enum Backend {
-    Cpu,
-    Gpu,
 }
 #[derive(Clone, Copy)]
 #[cfg_attr(not(feature = "compute"), allow(dead_code))]
@@ -122,44 +114,33 @@ fn main() -> Result<()> {
         #[cfg(feature = "compute")]
         Mode::Run => workloads::run(args.launch_scenario()?, &args),
         #[cfg(feature = "compute")]
-        Mode::Replay => workloads::replay(args.launch_scenario()?, &args),
-        #[cfg(feature = "compute")]
         Mode::Benchmark => workloads::benchmark(args.launch_scenario()?, &args),
         #[cfg(feature = "compute")]
         Mode::Analyze => workloads::analyze(&args),
         #[cfg(not(feature = "compute"))]
-        Mode::Run | Mode::Replay | Mode::Benchmark | Mode::Analyze => {
+        Mode::Run | Mode::Benchmark | Mode::Analyze => {
             Err(anyhow::anyhow!("build with the compute feature"))
         }
     }
 }
 #[cfg(feature = "compute")]
 mod workloads {
-    use super::{Backend, CheckpointInterval, Cli, output};
+    use super::{CheckpointInterval, Cli, output};
     use anyhow::{Context, Result, anyhow};
     use bad_econ::{
         arithmetic,
         cli::{DayRecord, DayTiming, canonical},
         domain::{property::PropertySnapshot, *},
         runtime::PhaseTiming,
-        simulation::{Device, MemoryBudget, Simulation, Trace, analytics::AnalysisRequest},
+        simulation::{Device, MemoryBudget, Simulation, analytics::AnalysisRequest},
     };
     use cubecl::MemoryUsage;
     use serde::Serialize;
     use std::{io::Write, num::NonZeroU32, time::Instant};
 
-    impl Backend {
-        fn device(self, workgroup: u32) -> Result<Device> {
-            match self {
-                Self::Cpu => Device::cpu(workgroup),
-                Self::Gpu => Device::headless(workgroup),
-            }
-        }
-    }
-
     impl Cli {
         fn simulation(&self, scenario: Scenario) -> Result<Simulation> {
-            let device = self.backend.device(self.workgroup)?;
+            let device = Device::headless(self.workgroup)?;
             match &self.restore {
                 Some(path) => Simulation::from_checkpoint(
                     serde_json::from_slice(&std::fs::read(path)?)?,
@@ -210,17 +191,6 @@ mod workloads {
     }
 
     #[derive(Serialize)]
-    struct ReplayReport<'a> {
-        days: u32,
-        workgroup: u32,
-        state_hash: String,
-        scenario_hash: String,
-        device: &'a str,
-        #[serde(flatten)]
-        provenance: Provenance,
-    }
-
-    #[derive(Serialize)]
     struct BenchmarkReport<'a> {
         population_rows: usize,
         people: u64,
@@ -253,7 +223,7 @@ mod workloads {
             .as_ref()
             .context("analyze requires --analysis PATH")?;
         let request: AnalysisRequest = serde_json::from_slice(&std::fs::read(path)?)?;
-        let device = args.backend.device(args.workgroup)?;
+        let device = Device::headless(args.workgroup)?;
         output(args.output.as_deref(), &request.run(&device)?)
     }
 
@@ -315,34 +285,6 @@ mod workloads {
             std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
         }
         Ok(())
-    }
-
-    pub(super) fn replay(scenario: Scenario, args: &Cli) -> Result<()> {
-        let mut cpu = Simulation::new(scenario.clone(), Device::cpu(args.workgroup)?)?;
-        let mut gpu = Simulation::new(scenario, Device::headless(args.workgroup)?)?;
-        (0..args.days).try_for_each(|day| -> Result<()> {
-            Phase::ALL.into_iter().try_for_each(|phase| {
-                let expected = cpu.phase(phase, Trace::Record)?;
-                let actual = gpu.phase(phase, Trace::Record)?;
-                let state = gpu.download()?;
-                (expected.decisions == actual.decisions && state == cpu.download()?)
-                    .then_some(())
-                    .with_context(|| format!("replay divergence: day {day}, {phase:?}"))
-            })?;
-            eprintln!("day {day}: identical decisions and state after all nine phases");
-            Ok(())
-        })?;
-        output(
-            args.output.as_deref(),
-            &ReplayReport {
-                days: args.days,
-                workgroup: args.workgroup,
-                state_hash: cpu.download()?.digest(),
-                scenario_hash: cpu.scenario.fingerprint()?,
-                device: &gpu.device.name,
-                provenance: Provenance::current(),
-            },
-        )
     }
 
     pub(super) fn benchmark(scenario: Scenario, args: &Cli) -> Result<()> {

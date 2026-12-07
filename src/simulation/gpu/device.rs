@@ -492,21 +492,6 @@ impl Device {
     pub(in crate::simulation) fn has_room(&self, bytes: u64) -> bool {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
-
-    pub fn cpu(workgroup: u32) -> Result<Self> {
-        let workgroup = WorkgroupSize::new(workgroup)?;
-        let cube = cubecl::Device::cpu()?;
-        let client = cube.client();
-        Ok(Self {
-            capabilities: Capabilities::new(&cube, &client),
-            client,
-            cube,
-            name: "CubeCL CPU / LLVM".into(),
-            workgroup: workgroup.0,
-            memory_budget: MemoryBudget::Unreported,
-            readbacks: ReadbackMeter::default(),
-        })
-    }
 }
 
 #[cfg(test)]
