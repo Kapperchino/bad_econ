@@ -1,7 +1,7 @@
 use super::accounts::DeviceAccounts;
 use super::capabilities::{CapabilityEdge, CapabilityGraph};
 use super::device::DeviceVector;
-use super::model::{ContextVersion, Diagnostic, Interval, SparseMatrix};
+use super::model::{ContextVersion, Diagnostic, Estimate, SparseMatrix};
 use super::request::AnalysisRequest;
 use crate::simulation::Device;
 use anyhow::{Context, Result};
@@ -34,7 +34,7 @@ pub struct ValuationRecord {
     pub context: ContextVersion,
     pub activity: usize,
     pub scale: u32,
-    pub occupational_hours: Diagnostic<Vec<Interval>>,
+    pub occupational_hours: Diagnostic<Vec<Estimate>>,
     pub supporting_capabilities: Diagnostic<u32>,
 }
 

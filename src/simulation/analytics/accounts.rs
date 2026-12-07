@@ -199,9 +199,9 @@ pub struct SignedTicks {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct SignedInterval {
-    pub lower: SignedTicks,
-    pub upper: SignedTicks,
+pub struct SignedEstimate {
+    pub low: SignedTicks,
+    pub high: SignedTicks,
 }
 
 impl From<SignedWords> for SignedTicks {
@@ -216,11 +216,11 @@ impl From<SignedWords> for SignedTicks {
     }
 }
 
-impl From<SignedIntervalWords> for SignedInterval {
+impl From<SignedIntervalWords> for SignedEstimate {
     fn from(words: SignedIntervalWords) -> Self {
         Self {
-            lower: words.lower.into(),
-            upper: words.upper.into(),
+            low: words.lower.into(),
+            high: words.upper.into(),
         }
     }
 }
@@ -228,8 +228,8 @@ impl From<SignedIntervalWords> for SignedInterval {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ComparatorReport {
     pub context: ComparatorContext,
-    pub surplus: SignedInterval,
-    pub rate: Diagnostic<SignedInterval>,
+    pub surplus: SignedEstimate,
+    pub rate: Diagnostic<SignedEstimate>,
     pub rate_scale: u32,
 }
 

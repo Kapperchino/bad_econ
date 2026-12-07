@@ -2,7 +2,7 @@ use super::ANALYTICAL_PROFILE;
 use super::control::{AnalyticControl, intervals, items, reduced, single};
 use super::kernels::CertificateWords;
 use super::model::{
-    ApproximateValues, Contraction, Diagnostic, Interval, MAX_DIMENSION, Scale, SolveBudget,
+    ApproximateValues, Contraction, Diagnostic, Estimate, MAX_DIMENSION, Scale, SolveBudget,
     SparseMatrix, TickEstimate,
 };
 use super::solver::IterationBuffers;
@@ -77,21 +77,21 @@ impl DeviceVector {
         self.length == 0
     }
 
-    pub fn read(&self, device: &Device) -> Result<Vec<Interval>> {
+    pub fn read(&self, device: &Device) -> Result<Vec<Estimate>> {
         let bytes = device.client.read_one(self.data.handle.clone())?;
         let values = bytemuck::cast_slice::<u8, f32>(&bytes);
         (0..self.length)
             .map(|index| {
-                let lower = values[index];
-                let upper = values[self.length + index];
-                (lower.is_finite()
-                    && upper.is_finite()
-                    && lower >= 0.0
-                    && lower <= upper
-                    && upper < u64::MAX as f32)
-                    .then(|| Interval {
-                        lower: lower.floor() as u64,
-                        upper: upper.ceil() as u64,
+                let low = values[index];
+                let high = values[self.length + index];
+                (low.is_finite()
+                    && high.is_finite()
+                    && low >= 0.0
+                    && low <= high
+                    && high < u64::MAX as f32)
+                    .then(|| Estimate {
+                        low: low.floor() as u64,
+                        high: high.ceil() as u64,
                     })
                     .context("analytical result is outside the finite tick range")
             })

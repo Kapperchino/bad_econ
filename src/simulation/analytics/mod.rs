@@ -9,11 +9,11 @@ mod solver;
 mod systems;
 mod valuation;
 
-pub use accounts::{ComparatorContext, ComparatorReport, Sign, SignedInterval, SignedTicks};
+pub use accounts::{ComparatorContext, ComparatorReport, Sign, SignedEstimate, SignedTicks};
 pub use capabilities::CapabilityEdge;
 pub use device::{DeviceOperator, DeviceSolution, DeviceVector};
 pub use model::{
-    ApproximateValues, Coefficient, ContextVersion, Contraction, Diagnostic, Interval, Scale,
+    ApproximateValues, Coefficient, ContextVersion, Contraction, Diagnostic, Estimate, Scale,
     SolveBudget, SparseMatrix,
 };
 pub use request::{
