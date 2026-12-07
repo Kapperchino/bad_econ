@@ -32,14 +32,6 @@ pub(in crate::simulation) struct Ledger<'a> {
     pub config: &'a EconomyConfig,
 }
 
-#[cfg(test)]
-#[cube]
-impl<'a> Ledger<'a> {
-    pub fn delivery_slot(&self, good_index: u32, slot: u32) -> u32 {
-        self.config.delivery_column(good_index, slot)
-    }
-}
-
 #[cube]
 impl<'a> Ledger<'a> {
     pub fn new(words: &Words, config: &'a EconomyConfig) -> Self {

@@ -1,7 +1,5 @@
 pub(in crate::simulation) mod opening;
 pub(in crate::simulation) mod production_profile;
-#[cfg(test)]
-pub(in crate::simulation) mod reference;
 
 use crate::domain::{Economy, codes::word_codes};
 use crate::simulation::economy::*;

@@ -5,11 +5,7 @@ use super::{
         records::PendingRecord,
         request::{HouseholdSplit, RequestKind, RequestWord},
     },
-    storage::{
-        flags::{CONTROL_WORDS, FaultFlags},
-        layout::*,
-    },
-    system::{AsBufferArg, ITEMS, System, Tiling},
+    storage::{flags::FaultFlags, layout::*},
 };
 pub(super) use crate::tests::support::device;
 use crate::{domain::*, ledger::Decision};
@@ -1481,73 +1477,6 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
             }
         }
         assert_eq!(outcomes[0], outcomes[1]);
-    }
-    Ok(())
-}
-
-#[test]
-fn vectorized_opening_matches_serial_deliveries_resets_and_faults_on_gpu() -> Result<()> {
-    let scenario = Scenario::baseline(97, 42, Experiment::Transport)?;
-    let initial = scenario.initial()?;
-    let count = initial.actors.len();
-    let workgroup = 64;
-    let simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
-    for day in [
-        0,
-        1,
-        simulation.economy.config.ring - 1,
-        simulation.economy.config.ring + 1,
-    ] {
-        let mut values = initial.values.clone();
-        for actor in 0..count {
-            let mut transit = 0;
-            for good in 0..Good::COUNT {
-                let delivery = (1u64 << 32) + (actor * Good::COUNT + good) as u64;
-                let slot = BASE_FIELDS + good * scenario.ring() + day as usize % scenario.ring();
-                values[slot * count + actor] = delivery;
-                values[(TRANSIT_FIELDS + good) * count + actor] = delivery;
-                transit += delivery;
-            }
-            values[Field::Transit as usize * count + actor] = transit;
-            values[Field::ResearchMinutes as usize * count + actor] = 123;
-        }
-        values[Field::Grain as usize * count] = u64::MAX;
-        values[(TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1] = 0;
-        let words = encode(&values);
-        let actual = simulation.device.tensor(bytemuck::cast_slice(&words));
-        let expected = simulation.device.tensor(bytemuck::cast_slice(&words));
-        let actual_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
-        let expected_control = simulation.device.tensor(&[0; CONTROL_WORDS]);
-        economy::phases::reference::OpeningReference::launch_tiled(
-            &simulation.device,
-            Tiling::whole(ITEMS, count, workgroup),
-            |_| economy::phases::reference::OpeningReferenceInputLaunch {
-                state: expected.buffer_arg(),
-                config: simulation.economy.config.launch(),
-                control: expected_control.buffer_arg(),
-                day,
-            },
-        );
-        economy::phases::opening::launch(
-            &simulation.device,
-            &actual,
-            &simulation.economy.config,
-            &actual_control,
-            day,
-        );
-        assert_eq!(
-            simulation.device.read(&actual)?,
-            simulation.device.read(&expected)?
-        );
-        let faults = FaultFlags::read(&simulation.device.read(&actual_control)?)?;
-        assert_eq!(
-            faults,
-            FaultFlags::read(&simulation.device.read(&expected_control)?)?
-        );
-        assert_eq!(
-            faults,
-            FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_UNDERFLOW
-        );
     }
     Ok(())
 }

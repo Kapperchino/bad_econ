@@ -5,7 +5,6 @@ use crate::domain::{
 };
 use crate::simulation::economy::configuration::Feature;
 use crate::simulation::economy::*;
-use crate::simulation::enterprise::EntryQuoteMode;
 
 #[cube]
 pub(crate) fn mobility(
@@ -15,7 +14,6 @@ pub(crate) fn mobility(
     quotes: &Words,
     household: u32,
     day: u32,
-    #[comptime] quote_mode: EntryQuoteMode,
 ) {
     let config = economy.ledger.config;
     let needs_food = economy.ledger.number(Field::Shortage, household) > 0
@@ -29,9 +27,7 @@ pub(crate) fn mobility(
     let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
     let mut target = 0u32;
     if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target = households::mobility::work_target(
-            tables, economy, spatial, quotes, household, day, quote_mode,
-        );
+        target = households::mobility::work_target(economy, spatial, quotes, household, day);
     }
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     if target == 0 && needs_food && idle && landless && settled && alive {

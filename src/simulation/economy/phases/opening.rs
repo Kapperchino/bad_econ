@@ -50,11 +50,6 @@ pub(in crate::simulation) fn launch(
     }
 }
 
-#[cube]
-fn coordinate(config: &EconomyConfig, field: u32, actor: u32) -> u32 {
-    config.coordinate(field, actor)
-}
-
 #[derive(CubeType, CubeLaunch)]
 struct OpeningInput {
     state: Box<[u32]>,
@@ -125,17 +120,17 @@ fn opening(
     match stage {
         OpeningStage::Actors => {
             if index < config.actors {
-                let transit = coordinate(config, field_word(Field::Transit), index);
+                let transit = config.coordinate(field_word(Field::Transit), index);
                 let mut total = read_ticks(state, transit);
                 for good in 0..Good::COUNT as u32 {
                     let slot = config.delivery_column(good, day % config.ring);
-                    total = minus(total, read_ticks(state, coordinate(config, slot, index)));
+                    total = minus(total, read_ticks(state, config.coordinate(slot, index)));
                 }
                 store(state, transit, total);
                 for field in DAILY_RESETS {
                     store(
                         state,
-                        coordinate(config, comptime!(field as u32), index),
+                        config.coordinate(comptime!(field as u32), index),
                         zero(),
                     );
                 }
@@ -145,21 +140,12 @@ fn opening(
             let actor = index % config.actors;
             let good = index / config.actors;
             if good < Good::COUNT as u32 {
-                let slot = coordinate(
-                    config,
-                    config.delivery_column(good, day % config.ring),
-                    actor,
-                );
-                let inventory = coordinate(
-                    config,
-                    indexed_good_column(GoodAccount::Inventory, good),
-                    actor,
-                );
-                let transit = coordinate(
-                    config,
-                    indexed_good_column(GoodAccount::Transit, good),
-                    actor,
-                );
+                let slot =
+                    config.coordinate(config.delivery_column(good, day % config.ring), actor);
+                let inventory =
+                    config.coordinate(indexed_good_column(GoodAccount::Inventory, good), actor);
+                let transit =
+                    config.coordinate(indexed_good_column(GoodAccount::Transit, good), actor);
                 let delivery = read_ticks(state, slot);
                 if !equal(delivery, zero()) {
                     let received = plus(read_ticks(state, inventory), delivery);

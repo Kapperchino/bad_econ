@@ -18,13 +18,6 @@ use cubecl::prelude::*;
 
 const NO_QUOTE: u32 = u32::MAX;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum EntryQuoteMode {
-    Cached,
-    #[cfg_attr(not(test), allow(dead_code))]
-    Sampled,
-}
-
 pub(in crate::simulation) struct EntryPlan {
     pub owner: usize,
     pub good: Good,
@@ -324,7 +317,6 @@ pub(in crate::simulation) fn discover(
     quotes: &Words,
     owner: u32,
     day: u32,
-    #[comptime] quote_mode: EntryQuoteMode,
 ) -> u32 {
     let config = economy.ledger.config;
     let cash = economy.ledger.value(Field::Cash, owner);
@@ -364,12 +356,8 @@ pub(in crate::simulation) fn discover(
             let price = economy.ledger.number(Field::Price, source);
             if producer && economy.actors.geographic_capacity(source) > 0 {
                 let inputs = economy.ledger.number(Field::BasicInputTicks, source);
-                let first = entry_quote(
-                    &*economy, spatial, quotes, source, inputs, day, 0, quote_mode,
-                );
-                let second = entry_quote(
-                    &*economy, spatial, quotes, source, inputs, day, 1, quote_mode,
-                );
+                let first = quotes.get(cached_quote(config, source, 0));
+                let second = quotes.get(cached_quote(config, source, 1));
                 if first < NO_QUOTE && second < NO_QUOTE {
                     let labor = economy.ledger.number(Field::BasicLaborMinutes, source);
                     let output = economy.ledger.number(Field::BasicOutputTicks, source);
@@ -469,27 +457,4 @@ pub(in crate::simulation) fn discover(
             .set(Field::SecondInputCost, owner, ticks(second_cost, 0));
     }
     selected
-}
-
-#[cube]
-fn entry_quote(
-    economy: &EconomyView<'_>,
-    spatial: &Words,
-    quotes: &Words,
-    source: u32,
-    quantity: u32,
-    day: u32,
-    slot: u32,
-    #[comptime] mode: EntryQuoteMode,
-) -> u32 {
-    let config = economy.ledger.config;
-    match comptime!(mode) {
-        EntryQuoteMode::Cached => quotes.get(cached_quote(config, source, slot)),
-        EntryQuoteMode::Sampled => {
-            let good = economy
-                .ledger
-                .number_at(field_word(Field::BasicFirstInput) + slot, source);
-            input_price(economy, spatial, source, good, quantity, day)
-        }
-    }
 }
