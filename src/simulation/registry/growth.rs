@@ -5,9 +5,8 @@ use crate::{
     simulation::{
         Device, DeviceEconomy, EconomyTensors, Runtimes, Simulation, economy,
         enterprise::{management, ownership},
-        gpu::tensor,
         reporting::observation::ObservationBuffers,
-        runtime::checkpoint::Recovery,
+        runtime::{checkpoint::Recovery, snapshot::SnapshotCopy},
         storage::layout::{ActorMetadataRows, TICK_WORDS, WORD_BYTES},
     },
 };
@@ -32,7 +31,7 @@ impl StateStride {
             audited: recovery.audited.extended(device, words),
             snapshot_copy: match self {
                 Self::Retained(_) => recovery.snapshot_copy.clone(),
-                Self::Grown(_) => tensor::SnapshotCopy::new(device, words),
+                Self::Grown(_) => SnapshotCopy::new(device, words),
             },
         }
     }

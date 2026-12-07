@@ -620,7 +620,7 @@ impl ResearchRuntime {
                 super::gpu::random::Stream::Research,
                 [self.work_items],
             )?,
-            _ => super::gpu::tensor::empty(device, [0]),
+            _ => super::gpu::floats::empty(device, [0]),
         };
         let count = match launch.stage {
             ResearchStage::Summary => self.summary_shards.meta.shape()[0] / 2,

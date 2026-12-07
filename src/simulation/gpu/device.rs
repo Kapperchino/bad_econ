@@ -468,10 +468,10 @@ mod tests {
     fn readback_checks_word_ranges_before_slicing_gpu_buffers() -> Result<()> {
         let device = crate::simulation::tests::device(64)?;
         let buffer = device.tensor(&[10, 20, 30]);
-        let matrix = super::super::tensor::reshape(&buffer, [1, 3]);
+        let matrix = super::super::floats::reshape(&buffer, [1, 3]);
         assert_eq!(device.read(&matrix)?, [10, 20, 30]);
         assert_eq!(device.read_range(&buffer, 1, 2)?, [20, 30]);
-        let empty = super::super::tensor::empty(&device, [2, 0]);
+        let empty = super::super::floats::empty(&device, [2, 0]);
         assert!(device.read(&empty)?.is_empty());
         assert!(device.read_range(&empty, 0, 1).is_err());
         assert!(device.read_range(&buffer, 3, 0)?.is_empty());
@@ -504,7 +504,7 @@ mod tests {
         assert_eq!(reserved(), before);
         let values = vec![0; words];
         let source = device.tensor(&values);
-        let snapshot = crate::simulation::gpu::tensor::SnapshotCopy::new(&device, words);
+        let snapshot = crate::simulation::runtime::snapshot::SnapshotCopy::new(&device, words);
         snapshot.save(&device, &source, &target);
         assert_eq!(device.read(&target)?, values);
         Ok(())

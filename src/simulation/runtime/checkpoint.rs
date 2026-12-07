@@ -1,3 +1,4 @@
+use super::snapshot::{AuditedBuffer, RingMaskState, SnapshotCopy, reset_ring_mask};
 use crate::domain::{Checkpoint, State};
 use crate::simulation::{Device, Simulation, gpu::tensor};
 use anyhow::Result;
@@ -9,15 +10,15 @@ pub(in crate::simulation) enum CopyDirection {
 }
 
 pub(in crate::simulation) struct Recovery {
-    pub(in crate::simulation) audited: tensor::AuditedBuffer,
-    pub(in crate::simulation) snapshot_copy: tensor::SnapshotCopy,
+    pub(in crate::simulation) audited: AuditedBuffer,
+    pub(in crate::simulation) snapshot_copy: SnapshotCopy,
 }
 
 impl Recovery {
     pub(in crate::simulation) fn new(device: &Device, words: usize) -> Self {
         Self {
-            audited: tensor::AuditedBuffer::default().extended(device, words),
-            snapshot_copy: tensor::SnapshotCopy::new(device, words),
+            audited: AuditedBuffer::default().extended(device, words),
+            snapshot_copy: SnapshotCopy::new(device, words),
         }
     }
 }
@@ -95,7 +96,7 @@ impl Simulation {
                     .audited
                     .restore(&self.device, &self.economy.state);
                 if let Some(mask) = self.recovery.snapshot_copy.ring_mask() {
-                    tensor::reset_ring_mask(&self.device, mask, tensor::RingMaskState::Unknown);
+                    reset_ring_mask(&self.device, mask, RingMaskState::Unknown);
                 }
             }
         }

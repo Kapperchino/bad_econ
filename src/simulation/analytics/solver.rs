@@ -12,17 +12,17 @@ pub(super) struct IterationBuffers {
 
 impl IterationBuffers {
     pub fn new(device: &Device, initial: &DeviceVector) -> Self {
-        let current = tensor::empty(device, [2, initial.length, 1]);
+        let current = floats::empty(device, [2, initial.length, 1]);
         if initial.length > 0 {
             tensor::copy(
                 device,
-                &tensor::reshape(&initial.data, [2, initial.length, 1]),
+                &floats::reshape(&initial.data, [2, initial.length, 1]),
                 &current,
             );
         }
         Self {
             current,
-            next: tensor::empty(device, [2, initial.length, 1]),
+            next: floats::empty(device, [2, initial.length, 1]),
         }
     }
 
@@ -33,7 +33,7 @@ impl IterationBuffers {
         rhs: &DeviceVector,
         control: &AnalyticControl,
     ) -> Result<()> {
-        tensor::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
+        floats::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
             IterationUpdate::launch_tiled(device, items(device, count), |binder| {

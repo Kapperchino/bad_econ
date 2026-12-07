@@ -14,7 +14,7 @@ impl DeviceMatrix {
             .context("analytical matrix size overflow")?;
         (cells <= MAX_MATRIX_CELLS && rows <= MAX_DIMENSION && columns <= MAX_DIMENSION)
             .then(|| Self {
-                data: tensor::empty(device, [2, rows, columns]),
+                data: floats::empty(device, [2, rows, columns]),
                 rows,
                 columns,
                 scale,
@@ -35,7 +35,7 @@ impl DeviceMatrix {
                 bounds
             });
         Self {
-            data: tensor::floats(device, [2, matrix.rows, matrix.columns], &bounds),
+            data: floats::upload(device, [2, matrix.rows, matrix.columns], &bounds),
             rows: matrix.rows,
             columns: matrix.columns,
             scale,
@@ -62,9 +62,9 @@ impl DeviceMatrix {
             .context("matrix product dimensions or scales disagree")?;
         let output = Self::empty(device, self.rows, right.columns, self.scale)?;
         let control = AnalyticControl::new(device, self.rows * right.columns);
-        let left = tensor::reshape(&self.data, [2, self.rows, self.columns]);
-        let right = tensor::reshape(&right.data, [2, right.rows, right.columns]);
-        tensor::matmul(device, &left, &right, &output.data)?;
+        let left = floats::reshape(&self.data, [2, self.rows, self.columns]);
+        let right = floats::reshape(&right.data, [2, right.rows, right.columns]);
+        floats::matmul(device, &left, &right, &output.data)?;
         VectorRescaling::rescale(device, &output.data, &control, self.scale.units());
         control.check(device)?;
         Ok(output)
