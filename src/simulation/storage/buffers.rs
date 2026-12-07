@@ -55,8 +55,7 @@ struct BufferSizes {
 }
 
 impl BufferSizes {
-    fn for_actors(actors: usize, batch_limit: u32, stores: Feature) -> Self {
-        let batch = actors.min(batch_limit as usize);
+    fn for_actors(actors: usize, stores: Feature) -> Self {
         let mut sizes = Self {
             proposals: actors * ProposalLayout::WORDS,
             events: (actors.div_ceil(economy::accounting::audit::TILE_ACTORS)
@@ -70,23 +69,17 @@ impl BufferSizes {
             journal: feedback::journal_capacity(actors),
         };
         if cfg!(test) {
-            sizes.events = sizes.events.max(batch * EVENT_WORDS).max(
+            sizes.events = sizes.events.max(
                 actors.div_ceil(SummaryLayout::ACTORS_PER_GROUP as usize) * SummaryLayout::WORDS,
             );
-            sizes.scratch = sizes.scratch.max(batch * ScratchLayout::WORDS_PER_EVENT);
         }
         sizes
     }
 }
 
 impl PhaseBuffers {
-    pub(in crate::simulation) fn new(
-        device: &Device,
-        actors: usize,
-        batch_limit: u32,
-        stores: Feature,
-    ) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
+    pub(in crate::simulation) fn new(device: &Device, actors: usize, stores: Feature) -> Self {
+        let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             events: device.empty(sizes.events),
             scratch: device.empty(sizes.scratch),
@@ -100,10 +93,9 @@ impl PhaseBuffers {
         &self,
         device: &Device,
         actors: usize,
-        batch_limit: u32,
         stores: Feature,
     ) -> Self {
-        let sizes = BufferSizes::for_actors(actors, batch_limit, stores);
+        let sizes = BufferSizes::for_actors(actors, stores);
         Self {
             proposals: device.resize_scratch(&self.proposals, sizes.proposals),
             events: device.resize_scratch(&self.events, sizes.events),

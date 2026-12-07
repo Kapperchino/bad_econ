@@ -61,12 +61,11 @@ impl MarketWork {
         device: &Device,
         rows: &ActorRows,
         actors: usize,
-        batch_limit: u32,
         stores: Feature,
     ) -> Self {
         let searches = self.searches.resized(device, rows);
         Self {
-            work: self.work.resized(device, actors, batch_limit, stores),
+            work: self.work.resized(device, actors, stores),
             searches,
             lanes: std::mem::take(&mut self.lanes),
             procurement_profile: None,

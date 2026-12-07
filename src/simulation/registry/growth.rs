@@ -211,7 +211,6 @@ impl Simulation {
             &self.device,
             &metadata.actors,
             count,
-            self.scenario.config().batch_size,
             config.separate_stores,
         );
         let mut next = Self {

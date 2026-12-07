@@ -120,12 +120,7 @@ impl Simulation {
         initial.research = None;
         initial.people.clear();
         initial.people.shrink_to_fit();
-        let work = PhaseBuffers::new(
-            &device,
-            count,
-            scenario.config().batch_size,
-            config.separate_stores,
-        );
+        let work = PhaseBuffers::new(&device, count, config.separate_stores);
         let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
         let ownership = Some(ownership::OwnershipRuntime::new(&device, &initial)?);

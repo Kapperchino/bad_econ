@@ -353,18 +353,6 @@ pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
     actor * comptime!(ProposalLayout::WORDS as u32) + comptime!(field as u32)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ScratchLayout {
-    sort_first: [u32; MAX_LEGS],
-    sort_second: [u32; MAX_LEGS],
-    predecessors: [u32; MAX_LEGS],
-    statuses: [u32; 2],
-}
-impl ScratchLayout {
-    pub const WORDS_PER_EVENT: usize = size_of::<Self>() / WORD_BYTES;
-}
-
 tick_layout!(
     pub struct SummaryLayout {
         cash: TickLayout => CASH,
