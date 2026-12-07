@@ -17,7 +17,7 @@ use crate::simulation::{
         flags::*,
         layout::{ProposalLayout, proposal_word},
         rows::word_layout,
-        scratch::{SortedOrders, block_slot, tail_slot},
+        scratch::{SortedOrders, TailSlot, block_slot, tail_slot},
         spatial::SpatialView,
         tiles::Words,
         words::ceildiv,
@@ -44,7 +44,6 @@ pub(in crate::simulation) use crate::simulation::storage::flags::{
     WIDE_ORDERS_WORD,
 };
 const MAX_RANGE_SPACING: u32 = 32;
-const RANGE_ORIGIN: u32 = 40;
 pub(in crate::simulation) const RANGE_JOIN_LIMIT: usize = 1 << 16;
 const HISTOGRAM_LEVELS: usize = 6;
 word_layout!(
@@ -667,7 +666,7 @@ impl<'a> OrderRanges<'a> {
         let run = self.range_run(control, spatial, config, item, table);
         if members.item == 0 {
             self.scratch.set(
-                tail_slot(config.actors, RANGE_ORIGIN),
+                tail_slot(config.actors, TailSlot::Ranges),
                 control[RANGE_SLOTS_WORD],
             );
         }
@@ -703,7 +702,7 @@ impl<'a> OrderRanges<'a> {
                 before += self.scratch.get(block_slot(0u32, count, block));
                 block += members.width;
             }
-            let origin = self.scratch.get(tail_slot(config.actors, RANGE_ORIGIN));
+            let origin = self.scratch.get(tail_slot(config.actors, TailSlot::Ranges));
             let base = origin
                 + parallel::scan_prefix(before, comptime!(self.parameters.scan), members).total;
             let prefix = parallel::scan_prefix(run.slots, comptime!(self.parameters.scan), members);
@@ -734,7 +733,7 @@ impl<'a> OrderRanges<'a> {
             sum += self.scratch.get(block_slot(0u32, count, block));
             block += members.width;
         }
-        self.scratch.get(tail_slot(config.actors, RANGE_ORIGIN))
+        self.scratch.get(tail_slot(config.actors, TailSlot::Ranges))
             + parallel::scan_prefix(sum, comptime!(self.parameters.scan), members).total
     }
 

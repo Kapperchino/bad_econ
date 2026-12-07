@@ -7,7 +7,6 @@ use crate::simulation::system::{Kernel, Partitioning, Tiling};
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
     control: Box<[u32]>,
-    dispatches: Box<[u32]>,
     progress: Box<[u32]>,
     workgroup: u32,
     config: EconomySettings,
@@ -20,7 +19,6 @@ struct DispatchInput {
 #[derive(CubeType)]
 struct DispatchTiles {
     control: Box<[u32]>,
-    dispatches: Words,
     progress: Box<[u32]>,
     workgroup: u32,
     config: EconomyConfig,
@@ -35,7 +33,6 @@ impl DispatchTiles {
     fn of(input: DispatchInput) -> DispatchTiles {
         DispatchTiles {
             control: input.control,
-            dispatches: Words::buffer(&input.dispatches),
             progress: input.progress,
             workgroup: input.workgroup,
             config: EconomyConfig::of(input.config),
@@ -81,9 +78,9 @@ impl Kernel for FreightDispatch {
                     input.progress[comptime!(Wave::Initial.progress())] = 0;
                     input.progress[comptime!(Wave::Retry.progress())] = 0;
                 }
-                orders::store_dispatch(
-                    &mut input.dispatches,
-                    RESOURCE_DISPATCH,
+                set_dispatch(
+                    &mut input.progress,
+                    DispatchSlot::Resource,
                     select(routed, ceildiv(max(resources, 1), input.workgroup), 0),
                 );
                 let initialized = select(
@@ -91,11 +88,11 @@ impl Kernel for FreightDispatch {
                     ceildiv(max(max(resources, active), 1), input.workgroup),
                     0,
                 );
-                orders::store_dispatch(&mut input.dispatches, INITIALIZE_DISPATCH, initialized);
-                orders::store_dispatch(&mut input.dispatches, RETRY_RESOURCE_DISPATCH, 0);
-                ledger_dispatch(
+                set_dispatch(&mut input.progress, DispatchSlot::Initialize, initialized);
+                set_dispatch(&mut input.progress, DispatchSlot::RetryResource, 0u32);
+                set_dispatch(
                     &mut input.progress,
-                    QUEUE_SCATTER_DISPATCH,
+                    DispatchSlot::QueueScatter,
                     max(initialized, 1),
                 );
             }
@@ -135,8 +132,8 @@ impl Kernel for FreightQueue {
 }
 
 #[cube]
-fn ledger_dispatch(progress: &mut [u32], #[comptime] slot: usize, groups: u32) {
-    let base = comptime!((LEDGER_DISPATCH + slot) as u32);
+fn set_dispatch(progress: &mut [u32], #[comptime] slot: DispatchSlot, groups: u32) {
+    let base = comptime!(slot.progress_word() as u32);
     progress[(base + comptime!(orders::DispatchGroups::X as u32)) as usize] = min(groups, 65535);
     progress[(base + comptime!(orders::DispatchGroups::Y as u32)) as usize] =
         ceildiv(max(groups, 1), 65535);
@@ -144,26 +141,21 @@ fn ledger_dispatch(progress: &mut [u32], #[comptime] slot: usize, groups: u32) {
 }
 
 #[cube]
-fn ledger_word(progress: &[u32], #[comptime] slot: usize, word: u32) -> u32 {
-    progress[(comptime!((LEDGER_DISPATCH + slot) as u32) + word) as usize]
-}
-
-#[cube]
-fn copy_ledger_dispatch(
+fn copy_dispatch(
     progress: &mut [u32],
-    #[comptime] source: usize,
-    #[comptime] target: usize,
+    #[comptime] source: DispatchSlot,
+    #[comptime] target: DispatchSlot,
 ) {
-    for word in 0..3u32 {
-        progress[(comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize] =
-            ledger_word(&*progress, source, word);
+    for word in 0..comptime!(DispatchSlot::WORDS as u32) {
+        progress[(comptime!(target.progress_word() as u32) + word) as usize] =
+            progress[(comptime!(source.progress_word() as u32) + word) as usize];
     }
 }
 
 #[cube]
-fn empty_ledger_dispatch(progress: &mut [u32], #[comptime] target: usize) {
-    for word in 0..3u32 {
-        progress[(comptime!((LEDGER_DISPATCH + target) as u32) + word) as usize] =
+fn clear_dispatch(progress: &mut [u32], #[comptime] target: DispatchSlot) {
+    for word in 0..comptime!(DispatchSlot::WORDS as u32) {
+        progress[(comptime!(target.progress_word() as u32) + word) as usize] =
             select(word == 0, 0u32, 1u32);
     }
 }
@@ -187,14 +179,18 @@ pub(super) fn queue_bookings(
         groups = ceildiv(count, workgroup);
         shares = used_share_chunks(count, chunks);
     }
-    ledger_dispatch(progress, BOOKING_DISPATCH, groups);
-    ledger_dispatch(progress, CLAIM_TOTAL_DISPATCH, max(groups, 1));
-    ledger_dispatch(progress, SHARE_DISPATCH, shares);
+    set_dispatch(progress, DispatchSlot::Booking, groups);
+    set_dispatch(progress, DispatchSlot::ClaimTotal, max(groups, 1));
+    set_dispatch(progress, DispatchSlot::ShareChunks, shares);
     if comptime!(execution == Execution::Buffered(Wave::Retry)) {
         if enabled {
-            copy_ledger_dispatch(progress, RESOURCE_DISPATCH, RETRY_RESOURCE_DISPATCH);
+            copy_dispatch(
+                progress,
+                DispatchSlot::Resource,
+                DispatchSlot::RetryResource,
+            );
         } else {
-            empty_ledger_dispatch(progress, RETRY_RESOURCE_DISPATCH);
+            clear_dispatch(progress, DispatchSlot::RetryResource);
         }
     }
 }
@@ -221,19 +217,27 @@ pub(super) fn admit_bookings(
             count = 0;
         }
     }
-    ledger_dispatch(progress, BLOCK_SORT_DISPATCH, ceildiv(count, terms.tile));
-    ledger_dispatch(
+    set_dispatch(
         progress,
-        MERGE_SORT_DISPATCH,
+        DispatchSlot::BlockSort,
+        ceildiv(count, terms.tile),
+    );
+    set_dispatch(
+        progress,
+        DispatchSlot::MergeSort,
         ceildiv(count, terms.workgroup),
     );
     if comptime!(matches!(execution, Execution::Buffered(_))) {
         if count > 0 {
-            copy_ledger_dispatch(progress, BOOKING_DISPATCH, CLAIM_ACTIVE_DISPATCH);
-            copy_ledger_dispatch(progress, RESOURCE_DISPATCH, CLAIM_RESOURCE_DISPATCH);
+            copy_dispatch(progress, DispatchSlot::Booking, DispatchSlot::ClaimActive);
+            copy_dispatch(
+                progress,
+                DispatchSlot::Resource,
+                DispatchSlot::ClaimResource,
+            );
         } else {
-            empty_ledger_dispatch(progress, CLAIM_ACTIVE_DISPATCH);
-            empty_ledger_dispatch(progress, CLAIM_RESOURCE_DISPATCH);
+            clear_dispatch(progress, DispatchSlot::ClaimActive);
+            clear_dispatch(progress, DispatchSlot::ClaimResource);
         }
     }
 }
@@ -306,8 +310,7 @@ pub fn launch_buffered(
         FreightDispatch::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
             DispatchInputLaunch {
                 control: control.buffer_arg(),
-                dispatches: buffers.dispatches.buffer_arg(),
-                progress: buffers.ledger.buffer_arg(),
+                progress: buffers.progress.buffer_arg(),
                 workgroup: device.workgroup,
                 config: config.launch(),
                 parameters: parameters.into(),
@@ -321,7 +324,7 @@ pub fn launch_buffered(
         StageRoute::AdmitClaims => admit_claims(device, buffers, control, execution),
         StageRoute::Queue => {
             FreightQueue::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| QueueInputLaunch {
-                progress: buffers.ledger.buffer_arg(),
+                progress: buffers.progress.buffer_arg(),
                 control: control.buffer_arg(),
                 workgroup: device.workgroup,
                 chunks: buffers.share_chunks as u32,
@@ -351,7 +354,7 @@ pub fn launch_buffered(
                             claims: buffers.claims.buffer_arg(),
                             claim_source: claims::settlement_source(buffers),
                             claim_capacity: buffers.claim_capacity as u32,
-                            progress: buffers.ledger.buffer_arg(),
+                            progress: buffers.progress.buffer_arg(),
                             share_start: buffers.share_start() as u32,
                             share_chunks: buffers.share_chunks as u32,
                             terms: buffers.admission_terms(device),
@@ -398,8 +401,8 @@ fn settlement_dispatch(
     let key_groups = share_keys.div_ceil(device.workgroup as usize);
     match (execution, stage, fusion) {
         (_, KernelStage::ClaimTotal, DispatchFusion::Fused) => orders::dispatch(
-            &buffers.ledger,
-            LEDGER_DISPATCH + CLAIM_TOTAL_DISPATCH,
+            &buffers.dispatches,
+            DispatchSlot::ClaimTotal.word(),
             Tiling::whole(
                 ITEMS,
                 active_groups * device.workgroup as usize,
@@ -411,8 +414,8 @@ fn settlement_dispatch(
             KernelStage::Propose | KernelStage::Commit,
             DispatchFusion::Fused,
         ) => orders::dispatch(
-            &buffers.ledger,
-            LEDGER_DISPATCH + SHARE_DISPATCH,
+            &buffers.dispatches,
+            DispatchSlot::ShareChunks.word(),
             Tiling::whole(
                 ITEMS,
                 buffers.share_chunks * device.workgroup as usize,
@@ -430,8 +433,8 @@ fn settlement_dispatch(
             device.workgroup,
         ),
         (_, KernelStage::Queue, DispatchFusion::Fused) => orders::dispatch(
-            &buffers.ledger,
-            LEDGER_DISPATCH + QUEUE_SCATTER_DISPATCH,
+            &buffers.dispatches,
+            DispatchSlot::QueueScatter.word(),
             Tiling::whole(
                 ITEMS,
                 initialize_groups * device.workgroup as usize,
@@ -440,7 +443,7 @@ fn settlement_dispatch(
         ),
         (_, KernelStage::Queue, DispatchFusion::Deferred) => orders::dispatch(
             &buffers.dispatches,
-            INITIALIZE_DISPATCH,
+            DispatchSlot::Initialize.word(),
             Tiling::whole(
                 ITEMS,
                 initialize_groups * device.workgroup as usize,
@@ -449,7 +452,7 @@ fn settlement_dispatch(
         ),
         (Execution::Buffered(_), KernelStage::EmitClaims, _) => orders::dispatch(
             &buffers.dispatches,
-            CLAIM_ACTIVE_DISPATCH,
+            DispatchSlot::ClaimActive.word(),
             Tiling::whole(
                 ITEMS,
                 active_groups * device.workgroup as usize,
@@ -458,7 +461,7 @@ fn settlement_dispatch(
         ),
         (Execution::Buffered(_), KernelStage::Resolve, _) => orders::dispatch(
             &buffers.dispatches,
-            CLAIM_RESOURCE_DISPATCH,
+            DispatchSlot::ClaimResource.word(),
             Tiling::whole(
                 ITEMS,
                 resource_groups * device.workgroup as usize,
@@ -467,7 +470,7 @@ fn settlement_dispatch(
         ),
         (_, KernelStage::EmitClaims | KernelStage::ClaimTotal, _) => orders::dispatch(
             &buffers.dispatches,
-            BOOKING_DISPATCH,
+            DispatchSlot::Booking.word(),
             Tiling::whole(
                 ITEMS,
                 active_groups * device.workgroup as usize,
@@ -477,7 +480,7 @@ fn settlement_dispatch(
         (Execution::Buffered(Wave::Retry), KernelStage::CountClaims | KernelStage::Release, _) => {
             orders::dispatch(
                 &buffers.dispatches,
-                RETRY_RESOURCE_DISPATCH,
+                DispatchSlot::RetryResource.word(),
                 Tiling::whole(
                     ITEMS,
                     resource_groups * device.workgroup as usize,
@@ -487,7 +490,7 @@ fn settlement_dispatch(
         }
         (_, KernelStage::Initialize, _) => orders::dispatch(
             &buffers.dispatches,
-            INITIALIZE_DISPATCH,
+            DispatchSlot::Initialize.word(),
             Tiling::whole(
                 ITEMS,
                 initialize_groups * device.workgroup as usize,
@@ -496,7 +499,7 @@ fn settlement_dispatch(
         ),
         _ => orders::dispatch(
             &buffers.dispatches,
-            RESOURCE_DISPATCH,
+            DispatchSlot::Resource.word(),
             Tiling::whole(
                 ITEMS,
                 resource_groups * device.workgroup as usize,
@@ -560,7 +563,7 @@ pub(super) fn admit_claims(
     FreightAdmission::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
         AdmissionInputLaunch {
             control: control.buffer_arg(),
-            progress: buffers.ledger.buffer_arg(),
+            progress: buffers.progress.buffer_arg(),
             terms: buffers.admission_terms(device),
             execution,
         }

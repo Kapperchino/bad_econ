@@ -294,7 +294,7 @@ fn sort_blocks(device: &Device, buffers: &Buffers, control: &CubeTensor, executi
                 device,
                 orders::dispatch(
                     &buffers.dispatches,
-                    BLOCK_SORT_DISPATCH,
+                    DispatchSlot::BlockSort.word(),
                     Tiling::whole(ITEMS, buffers.claim_capacity.div_ceil(tile) * 256, 256),
                 ),
                 |_| BlockInputLaunch {
@@ -317,7 +317,7 @@ fn merge_passes(device: &Device, buffers: &Buffers, control: &CubeTensor, execut
             device,
             orders::dispatch(
                 &buffers.dispatches,
-                MERGE_SORT_DISPATCH,
+                DispatchSlot::MergeSort.word(),
                 Tiling::whole(
                     ITEMS,
                     buffers.claim_capacity.div_ceil(device.workgroup as usize)

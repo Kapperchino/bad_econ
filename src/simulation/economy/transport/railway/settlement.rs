@@ -11,6 +11,7 @@ use crate::domain::railway::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
+use crate::simulation::storage::scratch::TailSlot;
 
 word_layout!(pub(super) struct ResourceWords {
     balance: TickLayout => BALANCE,
@@ -64,10 +65,16 @@ word_layout!(pub(super) struct ProgressWords {
     cursor: u32 => CLAIM_CURSOR,
 });
 
+const DISPATCH_WORDS: usize = DispatchSlot::ALL.len() * DispatchSlot::WORDS;
+
+word_layout!(pub(super) struct FreightProgress {
+    counters: ProgressWords => COUNTERS,
+    dispatches: [u32; DISPATCH_WORDS] => DISPATCHES,
+    tallies: [u32; FREIGHT_TALLY_WORDS] => TALLIES,
+});
+
 const RESOURCE_WORDS: usize = ResourceWords::WORDS;
-const LEDGER_DISPATCH: usize = FREIGHT_PROGRESS_WORDS;
-const LEDGER_TALLY: usize = LEDGER_DISPATCH + FREIGHT_DISPATCH_WORDS + FREIGHT_FUSED_WORDS;
-const LEDGER_CLAIM_TALLIES: usize = LEDGER_TALLY + FREIGHT_TALLY_WORDS;
+const CLAIM_TALLIES: usize = FreightProgress::WORDS;
 const ACCOUNT_WORDS: usize = AccountWords::WORDS;
 const CLAIM_COUNT: usize = ProgressWords::CLAIM_COUNT;
 const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
@@ -81,12 +88,12 @@ const _: () = assert!(
         && ShareWords::PRIMARY_OVERFLOW == ShareWords::PRIMARY + 2
         && ShareWords::SECONDARY_OVERFLOW == ShareWords::SECONDARY + 2
         && ProgressWords::WORDS == FREIGHT_PROGRESS_WORDS
-        && DispatchSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_DISPATCH_WORDS
-        && FusedSlot::ALL.len() * DispatchSlot::WORDS == FREIGHT_FUSED_WORDS
+        && FreightProgress::COUNTERS == 0
+        && DISPATCH_WORDS == FREIGHT_DISPATCH_WORDS + FREIGHT_FUSED_WORDS
 );
 
 enumerated! {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
     enum DispatchSlot {
         Resource,
         Initialize,
@@ -96,6 +103,9 @@ enumerated! {
         ClaimActive,
         ClaimResource,
         MergeSort,
+        ClaimTotal,
+        QueueScatter,
+        ShareChunks,
     }
 }
 
@@ -105,35 +115,11 @@ impl DispatchSlot {
     const fn word(self) -> usize {
         self as usize * Self::WORDS
     }
-}
 
-enumerated! {
-    #[derive(Clone, Copy)]
-    enum FusedSlot {
-        ClaimTotal,
-        QueueScatter,
-        ShareChunks,
+    const fn progress_word(self) -> usize {
+        FreightProgress::DISPATCHES + self.word()
     }
 }
-
-impl FusedSlot {
-    const fn word(self) -> usize {
-        FREIGHT_DISPATCH_WORDS + self as usize * DispatchSlot::WORDS
-    }
-}
-
-const CLAIM_TOTAL_DISPATCH: usize = FusedSlot::ClaimTotal.word();
-const QUEUE_SCATTER_DISPATCH: usize = FusedSlot::QueueScatter.word();
-const SHARE_DISPATCH: usize = FusedSlot::ShareChunks.word();
-
-const RESOURCE_DISPATCH: usize = DispatchSlot::Resource.word();
-const INITIALIZE_DISPATCH: usize = DispatchSlot::Initialize.word();
-const BOOKING_DISPATCH: usize = DispatchSlot::Booking.word();
-const BLOCK_SORT_DISPATCH: usize = DispatchSlot::BlockSort.word();
-const RETRY_RESOURCE_DISPATCH: usize = DispatchSlot::RetryResource.word();
-const CLAIM_ACTIVE_DISPATCH: usize = DispatchSlot::ClaimActive.word();
-const CLAIM_RESOURCE_DISPATCH: usize = DispatchSlot::ClaimResource.word();
-const MERGE_SORT_DISPATCH: usize = DispatchSlot::MergeSort.word();
 
 mod booking;
 mod capacity;
@@ -300,10 +286,10 @@ impl Wave {
         }
     }
 
-    pub(super) const fn origin(self) -> u32 {
+    pub(super) const fn origin(self) -> TailSlot {
         match self {
-            Self::Initial => 32,
-            Self::Retry => 33,
+            Self::Initial => TailSlot::InitialQueue,
+            Self::Retry => TailSlot::RetryQueue,
         }
     }
 

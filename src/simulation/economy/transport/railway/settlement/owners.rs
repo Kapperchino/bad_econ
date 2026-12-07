@@ -297,7 +297,7 @@ impl FreightSettlementTiles {
     }
 
     fn tally_word(&self, chunk: u32) -> usize {
-        (comptime!(LEDGER_TALLY as u32) + chunk) as usize
+        (comptime!(FreightProgress::TALLIES as u32) + chunk) as usize
     }
 
     fn chunk_tally(&self, chunk: u32) -> u32 {
