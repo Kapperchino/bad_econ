@@ -369,23 +369,6 @@ impl AuditBuffers {
 
 #[derive(CubeType, CubeLaunch)]
 struct SummaryInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    spatial: Box<[u32]>,
-    metrics: Box<[u32]>,
-    ids: Box<[u32]>,
-    output: Box<[u32]>,
-    control: Box<[u32]>,
-    groups: u32,
-    #[cube(comptime)]
-    population: MetricPopulation,
-    #[cube(comptime)]
-    reduction: MetricReduction,
-}
-
-#[derive(CubeType)]
-struct SummaryTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -401,33 +384,13 @@ struct SummaryTiles {
     reduction: MetricReduction,
 }
 
-#[cube]
-impl SummaryTiles {
-    fn of(input: SummaryInput) -> SummaryTiles {
-        SummaryTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            spatial: Words::buffer(&input.spatial),
-            metrics: Words::buffer(&input.metrics),
-            ids: Words::buffer(&input.ids),
-            output: Words::buffer(&input.output),
-            control: input.control,
-            groups: input.groups,
-            population: comptime!(input.population),
-            reduction: comptime!(input.reduction),
-        }
-    }
-}
-
 struct MetricSummary;
 
 #[cube]
 impl Kernel for MetricSummary {
     type Input = SummaryInput;
 
-    fn execute(input: SummaryInput, space: &Partitioning) {
-        let mut input = SummaryTiles::of(input);
+    fn execute(mut input: SummaryInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -637,7 +600,7 @@ impl Metric {
 }
 
 #[cube]
-impl SummaryTiles {
+impl SummaryInput {
     fn firm_index_offset(&self) -> u32 {
         SpatialSegments::new(
             self.config.spatial_side * self.config.spatial_side,

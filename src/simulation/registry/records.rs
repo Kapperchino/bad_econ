@@ -181,15 +181,6 @@ impl Kernel for RequestExpansion {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RecordCountBuffers {
-    pub births: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub actors: u32,
-    #[cube(comptime)]
-    pub scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct RecordCountTiles {
     pub births: Words,
     pub scratch: Words,
     pub actors: u32,
@@ -197,21 +188,9 @@ pub(in crate::simulation) struct RecordCountTiles {
     pub scan: parallel::ScanMode,
 }
 
-#[cube]
-impl RecordCountTiles {
-    pub(in crate::simulation) fn of(input: RecordCountBuffers) -> RecordCountTiles {
-        RecordCountTiles {
-            births: Words::buffer(&input.births),
-            scratch: Words::buffer(&input.scratch),
-            actors: input.actors,
-            scan: comptime!(input.scan),
-        }
-    }
-}
-
 #[derive(CubeType)]
 pub(in crate::simulation) struct ProposedRecord {
-    pub buffers: RecordCountTiles,
+    pub buffers: RecordCountBuffers,
     pub request: u32,
 }
 
@@ -317,7 +296,7 @@ mod tests {
             }
         }
         ProposedRecord {
-            buffers: RecordCountTiles::of(input.records),
+            buffers: input.records,
             request,
         }
     }

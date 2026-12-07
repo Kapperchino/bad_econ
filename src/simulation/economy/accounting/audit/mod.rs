@@ -156,21 +156,6 @@ impl AuditInput<'_> {
 
 #[derive(CubeType, CubeLaunch)]
 struct ValidationInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    control: Box<[u32]>,
-    ring_mask: Box<[u32]>,
-    histograms: Box<[u32]>,
-    #[cube(comptime)]
-    ring_tracking: RingTracking,
-    #[cube(comptime)]
-    ring_seeding: RingSeeding,
-}
-
-#[derive(CubeType)]
-struct ValidationTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -182,23 +167,6 @@ struct ValidationTiles {
     ring_tracking: RingTracking,
     #[cube(comptime)]
     ring_seeding: RingSeeding,
-}
-
-#[cube]
-impl ValidationTiles {
-    fn of(input: ValidationInput) -> ValidationTiles {
-        ValidationTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            control: input.control,
-            ring_mask: input.ring_mask,
-            histograms: Words::buffer(&input.histograms),
-            ring_tracking: comptime!(input.ring_tracking),
-            ring_seeding: comptime!(input.ring_seeding),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -279,20 +247,6 @@ struct ActorValidation;
 
 #[derive(CubeType, CubeLaunch)]
 struct SelectedValidationInput {
-    state: Box<[u32]>,
-    indices: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    control: Box<[u32]>,
-    ring_mask: Box<[u32]>,
-    #[cube(comptime)]
-    ring_tracking: RingTracking,
-    #[cube(comptime)]
-    ring_seeding: RingSeeding,
-}
-
-#[derive(CubeType)]
-struct SelectedValidationTiles {
     state: Words,
     indices: Words,
     config: EconomyConfig,
@@ -305,30 +259,13 @@ struct SelectedValidationTiles {
     ring_seeding: RingSeeding,
 }
 
-#[cube]
-impl SelectedValidationTiles {
-    fn of(input: SelectedValidationInput) -> SelectedValidationTiles {
-        SelectedValidationTiles {
-            state: Words::buffer(&input.state),
-            indices: Words::buffer(&input.indices),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            control: input.control,
-            ring_mask: input.ring_mask,
-            ring_tracking: comptime!(input.ring_tracking),
-            ring_seeding: comptime!(input.ring_seeding),
-        }
-    }
-}
-
 struct SelectedValidation;
 
 #[cube]
 impl Kernel for SelectedValidation {
     type Input = SelectedValidationInput;
 
-    fn execute(input: SelectedValidationInput, space: &Partitioning) {
-        let mut input = SelectedValidationTiles::of(input);
+    fn execute(mut input: SelectedValidationInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -363,8 +300,7 @@ impl Kernel for SelectedValidation {
 impl Kernel for ActorValidation {
     type Input = ValidationInput;
 
-    fn execute(input: ValidationInput, space: &Partitioning) {
-        let mut input = ValidationTiles::of(input);
+    fn execute(mut input: ValidationInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

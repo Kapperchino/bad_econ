@@ -92,7 +92,7 @@ impl PayrollAccrual {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::economy::configuration::{Configuration, EconomySettings, TaxBracket};
+    use crate::simulation::economy::configuration::{Configuration, TaxBracket};
     use crate::simulation::storage::tiles::Words;
     use crate::simulation::system::{
         AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling,
@@ -105,30 +105,10 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct TeachingInput {
-        gross: Box<[u32]>,
-        output: Box<[u32]>,
-        config: EconomySettings,
-        control: Box<[u32]>,
-    }
-
-    #[derive(CubeType)]
-    struct TeachingTiles {
         gross: Words,
         output: Words,
         config: EconomyConfig,
         control: Box<[u32]>,
-    }
-
-    #[cube]
-    impl TeachingTiles {
-        fn of(input: TeachingInput) -> TeachingTiles {
-            TeachingTiles {
-                gross: Words::buffer(&input.gross),
-                output: Words::buffer(&input.output),
-                config: EconomyConfig::of(input.config),
-                control: input.control,
-            }
-        }
     }
 
     struct TeachingCases;
@@ -137,8 +117,7 @@ mod tests {
     impl Kernel for TeachingCases {
         type Input = TeachingInput;
 
-        fn execute(input: TeachingInput, space: &Partitioning) {
-            let mut input = TeachingTiles::of(input);
+        fn execute(mut input: TeachingInput, space: &Partitioning) {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);

@@ -24,18 +24,6 @@ enum RentalStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct RentalInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    stage: RentalStage,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-struct RentalTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -46,28 +34,13 @@ struct RentalTiles {
     scan: parallel::ScanMode,
 }
 
-#[cube]
-impl RentalTiles {
-    fn of(input: RentalInput) -> RentalTiles {
-        RentalTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            control: input.control,
-            stage: comptime!(input.stage),
-            scan: comptime!(input.scan),
-        }
-    }
-}
-
 struct RentalBusinesses;
 
 #[cube]
 impl Kernel for RentalBusinesses {
     type Input = RentalInput;
 
-    fn execute(input: RentalInput, space: &Partitioning) {
-        let mut input = RentalTiles::of(input);
+    fn execute(mut input: RentalInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

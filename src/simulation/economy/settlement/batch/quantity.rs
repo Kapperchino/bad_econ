@@ -138,8 +138,7 @@ pub(in crate::simulation) struct QuantitySettlement;
 impl Kernel for QuantitySettlement {
     type Input = SettlementInput;
 
-    fn execute(input: SettlementInput, space: &Partitioning) {
-        let mut input = SettlementTiles::of(input);
+    fn execute(mut input: SettlementInput, space: &Partitioning) {
         let tables = &input.tables;
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
