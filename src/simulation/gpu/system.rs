@@ -252,13 +252,6 @@ impl Tiling {
         }
     }
 
-    pub fn spread(self, lanes: u32) -> Self {
-        match &self.dispatch {
-            Dispatch::Levels => self.lanes(lanes),
-            Dispatch::Indirect { .. } => self.lanes(1),
-        }
-    }
-
     fn order(&self) -> PlaneOrder {
         match (self.launch, self.lane_axis) {
             (Launch::Capped(cubes), LaneAxis::Absent) => {

@@ -1,4 +1,3 @@
-use super::batch::{BatchAction, Batches};
 use super::submission::MarketBuyers;
 use super::{
     CheckoutQueue, FreightActivity, FreightExecution, MarketReplay, MarketRound, MarketTurn,
@@ -223,7 +222,6 @@ impl Simulation {
             .config
             .railway
             .replace_route_availability(availability);
-        let batches = Batches::plan(self, trace);
         let result = ProvisionMarket::sequence(&self.scenario)
             .into_iter()
             .filter(|request| match (request.market, request.provisioning) {
@@ -231,11 +229,7 @@ impl Simulation {
                 (Market::Consumer(Good::Coal | Good::Wood), _) => heating > 0,
                 _ => true,
             })
-            .try_for_each(|request| match batches.action(request.market) {
-                BatchAction::Clear(batch) => batch.clear(self, trace, request.provisioning),
-                BatchAction::Skip => Ok(()),
-                BatchAction::Market => request.clear(self, trace, evidence),
-            });
+            .try_for_each(|request| request.clear(self, trace, evidence));
         if let (FreightExecution::Buffered, Trace::Discard) = (self.modes.freight_execution, trace)
         {
             self.railways(RailStage::DormantDemand);
@@ -542,6 +536,44 @@ mod tests {
             state.get(Field::Cash, seller) - initial.get(Field::Cash, seller),
             total * 80
         );
+        Ok(())
+    }
+
+    #[test]
+    fn large_grain_markets_clear_identically_under_both_traces_on_gpu() -> Result<()> {
+        let device = crate::tests::support::device(64)?;
+        let scenario = Scenario::industrial(5000, 7, Experiment::Baseline)?;
+        let mut warm = Simulation::new(scenario, device.clone())?;
+        warm.advance()?;
+        warm.advance()?;
+        let saved = serde_json::to_vec(&warm.checkpoint()?)?;
+        let cleared = |trace| -> Result<State> {
+            let mut simulation =
+                Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device.clone())?;
+            Phase::ALL
+                .into_iter()
+                .take_while(|&phase| phase != Phase::ProvisionPurchase)
+                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            ProvisionMarket {
+                market: Market::Input(Good::Grain),
+                provisioning: Provisioning::Standard,
+            }
+            .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
+            simulation.download()
+        };
+        let discarded = cleared(Trace::Discard)?;
+        let recorded = cleared(Trace::Record)?;
+        let actors = discarded.actors.len();
+        assert_eq!(
+            discarded
+                .values
+                .iter()
+                .zip(&recorded.values)
+                .position(|(discard, record)| discard != record)
+                .map(|index| (index / actors, index % actors)),
+            None
+        );
+        assert!(discarded == recorded);
         Ok(())
     }
 
@@ -982,6 +1014,32 @@ mod seller_feedback_canary {
         actual.market.work.feedback = device.empty(minimum_capacity);
         expected.advance()?;
         actual.advance()?;
+        assert!(actual.market.work.feedback.meta.num_elements() > minimum_capacity);
+        let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
+        let original = serde_json::to_vec(&expected.checkpoint()?)?;
+        assert!(replayed == original);
+        Ok(())
+    }
+
+    #[test]
+    fn seller_observation_capacity_replays_recorded_phases_from_the_audited_day() -> Result<()> {
+        use crate::domain::Phase;
+        use crate::simulation::economy::market::feedback::{RECORD_WORDS, fixed_words};
+        let device = metal()?;
+        let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
+        let mut expected = Simulation::new(scenario.clone(), device.clone())?;
+        let mut actual = Simulation::new(scenario, device.clone())?;
+        let count = actual.economy.config.actors as usize;
+        let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
+        actual.market.work.feedback = device.empty(minimum_capacity);
+        Phase::ALL.into_iter().try_for_each(|phase| {
+            assert_eq!(
+                actual.phase(phase, Trace::Record)?,
+                expected.phase(phase, Trace::Record)?,
+                "{phase:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        })?;
         assert!(actual.market.work.feedback.meta.num_elements() > minimum_capacity);
         let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
         let original = serde_json::to_vec(&expected.checkpoint()?)?;

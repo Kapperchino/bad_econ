@@ -37,7 +37,6 @@ pub enum EconomyStage {
     ApplyInputQuotes,
     IndexStores,
     RetailOrders,
-    CapFuelOrders,
     ScanSupplierRanges,
     SupplierRangesFill,
     ScanOrderRanges,

@@ -6,7 +6,6 @@ pub(crate) mod distribution;
 pub(crate) mod eligibility;
 pub(crate) mod feedback;
 pub(crate) mod indexing;
-pub(crate) mod lanes;
 pub(crate) mod orders;
 pub(crate) mod pricing;
 pub(crate) mod producer_bids;

@@ -192,7 +192,7 @@ fn topology_invalidation_stays_inside_a_price_table_without_exchange_rows_on_gpu
     let padded = device.tensor(&[table.as_slice(), guard.as_slice()].concat());
     simulation.economy.config.price_table =
         crate::simulation::gpu::tensor::word_slice(&padded, 0, table.len());
-    invalidate_topology_everywhere(&simulation);
+    restore_topology(&simulation);
     assert!(firms > 0);
     assert_eq!(device.read(&padded)?[table.len()..], guard);
     Ok(())

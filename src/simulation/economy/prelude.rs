@@ -13,7 +13,6 @@ pub(super) use super::configuration::{
     RingOccupancy,
 };
 pub(super) use super::market::demand::{PurchaseRequest, trial_packet};
-pub(super) use super::market::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
 pub(super) use super::market::proposals::MarketProposal;
 pub(super) use super::parameters::EconomyParameters;
 pub(super) use super::policy::*;

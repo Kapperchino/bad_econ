@@ -46,8 +46,8 @@ use labor::*;
 pub(crate) use layout::padded_firms;
 use layout::*;
 use lists::*;
+pub(crate) use masks::restore_topology;
 use masks::*;
-pub(crate) use masks::{invalidate_topology_everywhere, restore_topology};
 pub(crate) use quotes::Propagation;
 pub(super) use quotes::{list, list_plane, reset, share, share_plane};
 use relationships::{Connection, Relationship, Trade};
@@ -84,11 +84,4 @@ pub(crate) fn applies(networks: CommercialNetworks, market: crate::domain::Marke
     !networks.is_disabled()
         && matches!(market, crate::domain::Market::Input(good)
             if !matches!(good, Good::Construction | Good::Housing | Good::Railway))
-}
-
-pub(crate) fn route_books(
-    config: &configuration::Configuration,
-    good: Good,
-) -> std::ops::Range<usize> {
-    BrokerTable::of(config).route_books(good)
 }

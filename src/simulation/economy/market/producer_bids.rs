@@ -125,20 +125,6 @@ pub(crate) struct ProducerBids {
 }
 
 impl ProducerBids {
-    pub(crate) fn tensors(&self) -> [&CubeTensor; 3] {
-        [&self.firms, &self.bids, &self.sellers]
-    }
-
-    pub(crate) fn with_tensors(&self, [firms, bids, sellers]: [CubeTensor; 3]) -> Self {
-        Self {
-            firms,
-            bids,
-            sellers,
-            offers: self.offers.clone(),
-            count: self.count,
-        }
-    }
-
     pub fn new(
         device: &Device,
         actors: &ActorRows,

@@ -204,17 +204,16 @@ fn industrial_people_match_golden_trajectory_on_gpu() -> Result<()> {
     check("industrial-people", INDUSTRIAL, 40)
 }
 
+const INDUSTRIAL_HOUSEHOLDS: Origin = Origin::Households {
+    households: 5_000,
+    seed: 7,
+    experiment: Experiment::Baseline,
+};
+
 #[test]
-fn industrial_households_above_lane_threshold_match_golden_trajectory_on_gpu() -> Result<()> {
-    check(
-        "industrial-households",
-        Origin::Households {
-            households: 5_000,
-            seed: 7,
-            experiment: Experiment::Baseline,
-        },
-        12,
-    )
+fn industrial_households_above_the_large_market_threshold_match_golden_trajectory_on_gpu()
+-> Result<()> {
+    check("industrial-households", INDUSTRIAL_HOUSEHOLDS, 12)
 }
 
 #[test]
@@ -307,18 +306,22 @@ fn scaled_scenario_files_repeat_after_other_work_on_gpu() -> Result<()> {
 
 #[test]
 fn recorded_phases_match_advanced_days_on_gpu() -> Result<()> {
-    [INDUSTRIAL, Origin::File("scenarios/railway.json")]
-        .into_iter()
-        .try_for_each(|origin| {
-            let advanced = simulate(origin, 12, Stepping::Advance)?;
-            let recorded = simulate(origin, 12, Stepping::Recorded)?;
-            first_divergence(&advanced, &recorded).map_or(Ok(()), |day| {
-                Err(anyhow!(
-                    "recorded phases diverged from advance on day {}",
-                    day + 1
-                ))
-            })
+    [
+        ("industrial-people", INDUSTRIAL),
+        ("file-railway", Origin::File("scenarios/railway.json")),
+        ("industrial-households", INDUSTRIAL_HOUSEHOLDS),
+    ]
+    .into_iter()
+    .try_for_each(|(name, origin)| {
+        let advanced = simulate(origin, 12, Stepping::Advance)?;
+        let recorded = simulate(origin, 12, Stepping::Recorded)?;
+        first_divergence(&advanced, &recorded).map_or(Ok(()), |day| {
+            Err(anyhow!(
+                "{name}: recorded phases diverged from advance on day {}",
+                day + 1
+            ))
         })
+    })
 }
 
 #[test]

@@ -157,7 +157,21 @@ impl Simulation {
     }
 
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
-        self.advance_phase(phase, trace, PhaseChecks::Immediate)
+        self.status.operational()?;
+        self.clock.expect(phase)?;
+        self.with_replay(|simulation| simulation.catch_up(phase, trace))
+    }
+
+    fn catch_up(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
+        let start = self.clock.next_phase;
+        Phase::ALL
+            .into_iter()
+            .skip_while(|&pending| pending != start)
+            .take_while(|&pending| pending != phase)
+            .chain(std::iter::once(phase))
+            .try_fold(PhaseEvidence::default(), |_, pending| {
+                self.advance_phase(pending, trace, PhaseChecks::Immediate)
+            })
     }
 
     fn advance_phase(
@@ -463,14 +477,14 @@ impl Simulation {
         }?;
         let previous_execution = self.modes.freight_execution;
         self.modes.freight_execution = FreightExecution::Buffered;
-        let result = self.advance_with_replay();
+        let result = self.with_replay(Self::run_day);
         self.modes.freight_execution = previous_execution;
         result
     }
 
-    fn advance_with_replay(&mut self) -> Result<()> {
+    fn with_replay<T>(&mut self, mut attempt: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
         let previous_status = self.status.clone();
-        let mut result = self.run_day();
+        let mut result = attempt(self);
         while let Some(replay) = result.as_ref().err().and_then(DayReplay::from_error) {
             match replay {
                 DayReplay::Freight(records) => freight::reserve_claims_for_replay(
@@ -487,7 +501,7 @@ impl Simulation {
                 };
             })?;
             self.status = previous_status.clone();
-            result = self.run_day();
+            result = attempt(self);
         }
         result
     }
