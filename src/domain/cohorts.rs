@@ -177,7 +177,7 @@ impl CohortRows {
             .demography
             .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
         cohort.ages[band] += weight;
-        cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source % 2 == 0);
+        cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source.is_multiple_of(2));
         cohort.farmers += weight
             * u32::from(
                 plan.settlement

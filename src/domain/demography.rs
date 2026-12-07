@@ -221,7 +221,7 @@ impl DemographicPolicy {
             0 => 0,
             age if age < self.minimum_work_age_years => 1,
             age if age >= self.retirement_age_years => 4,
-            0..45 => 2,
+            1..45 => 2,
             _ => 3,
         }
     }
@@ -254,9 +254,9 @@ impl DemographicPolicy {
                 .collect(),
             people => people.to_vec(),
         };
-        self.from_seeds(state, seeds)
+        self.seeded(state, seeds)
     }
-    pub(super) fn from_seeds(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
+    pub(super) fn seeded(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
         let households = state
             .actors
             .iter()

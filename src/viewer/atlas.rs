@@ -322,7 +322,7 @@ impl Field {
                 let shade = |c| (i16::from(c) + ink).clamp(0, 255) as u8;
                 let edge = x.min(y).min(PIXELS - 1 - x).min(PIXELS - 1 - y);
                 let color = match edge {
-                    0..=2 if (x / (PIXELS / GRID) + y / (PIXELS / GRID)) % 2 == 0 => {
+                    0..=2 if (x / (PIXELS / GRID) + y / (PIXELS / GRID)).is_multiple_of(2) => {
                         [84, 72, 48, 255]
                     }
                     0..=2 => [238, 225, 190, 255],

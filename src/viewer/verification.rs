@@ -358,6 +358,12 @@ impl VerificationPresentation<'_, '_> {
     }
 }
 
+#[derive(SystemParam)]
+struct VerificationMessages<'w> {
+    exit: MessageWriter<'w, AppExit>,
+    appearances: MessageWriter<'w, WindowThemeChanged>,
+}
+
 fn verify(
     mut verification: ResMut<Verification>,
     dashboard: Option<Res<Dashboard>>,
@@ -365,8 +371,7 @@ fn verify(
     feedback: Res<feedback::Feedback>,
     mut presentation: VerificationPresentation,
     mut commands: Commands,
-    mut exit: MessageWriter<AppExit>,
-    mut appearances: MessageWriter<WindowThemeChanged>,
+    mut messages: VerificationMessages,
 ) {
     if let Some(dashboard) = dashboard {
         let display = dashboard.data.lock();
@@ -382,7 +387,7 @@ fn verify(
                     display.status.label(),
                     display.error.as_deref().unwrap_or("")
                 );
-                exit.write(AppExit::error());
+                messages.exit.write(AppExit::error());
                 verification.state = VerificationState::Complete;
             }
             _ => {
@@ -396,7 +401,7 @@ fn verify(
                             settings.window_theme.map(Theme::from).unwrap_or_default(),
                             "startup appearance should follow the primary window"
                         );
-                        appearances.write(WindowThemeChanged {
+                        messages.appearances.write(WindowThemeChanged {
                             window,
                             theme: WindowTheme::Dark,
                         });
@@ -781,7 +786,7 @@ fn verify(
                             && matches!(verification.click, VerificationClick::Idle) =>
                     {
                         assert_eq!(*presentation.theme, Theme::Dark);
-                        appearances.write(WindowThemeChanged {
+                        messages.appearances.write(WindowThemeChanged {
                             window: presentation.windows.single().expect("primary window").0,
                             theme: WindowTheme::Light,
                         });

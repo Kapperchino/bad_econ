@@ -880,20 +880,17 @@ struct ReadoutVersion {
     day: u64,
 }
 
+type TooltipNode = (
+    Entity,
+    &'static ComputedNode,
+    &'static mut Node,
+    &'static mut UiTransform,
+    &'static mut Visibility,
+);
+
 #[derive(SystemParam)]
 struct CursorTooltip<'w, 's> {
-    node: Single<
-        'w,
-        's,
-        (
-            Entity,
-            &'static ComputedNode,
-            &'static mut Node,
-            &'static mut UiTransform,
-            &'static mut Visibility,
-        ),
-        (With<ChartTooltip>, Without<Crosshair>),
-    >,
+    node: Single<'w, 's, TooltipNode, (With<ChartTooltip>, Without<Crosshair>)>,
     window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
     previous: Local<'s, Watch<Option<LineObservation>>>,
     commands: Commands<'w, 's>,
