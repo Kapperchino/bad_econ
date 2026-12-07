@@ -148,7 +148,7 @@ mod tests;
 
 use super::layout::{CompanyRecord, ROAD, RegionRecord, RouteCell};
 use crate::simulation::storage::codes::code_word;
-use capacity::{CapacityRequest, RegionCursor, WordBalance};
+use capacity::{CapacityRequest, WordBalance};
 #[cfg(test)]
 pub use dispatch::launch;
 use dispatch::{

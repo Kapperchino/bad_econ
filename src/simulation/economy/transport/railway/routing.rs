@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::codes::word_codes;
 
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation::economy) struct FreightRoute {
@@ -187,59 +188,14 @@ pub(super) struct RouteTraversal {
     pub(super) segments: u32,
 }
 
-#[derive(CubeType)]
-pub(super) struct RouteCursor {
-    node: u32,
-    origin: u32,
-    carrier: u32,
-    steps: u32,
-    pub(super) owner: u32,
-    start: u32,
-    pub(super) length: u32,
-    reverse: bool,
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RouteEvent { Pending = 0 => PENDING, Region = 1 => REGION, Toll = 2 => TOLL, Done = 3 => DONE }
 }
 
-#[cube]
-impl RouteCursor {
-    pub(super) fn new(path: &FreightRoute) -> Self {
-        RouteCursor {
-            node: path.destination,
-            origin: path.origin,
-            carrier: path.carrier,
-            steps: 0,
-            owner: ROAD,
-            start: 0,
-            length: 0,
-            reverse: false,
-        }
-    }
-
-    pub(super) fn has_next(&self, network: &RailNetwork) -> bool {
-        self.node != self.origin && self.steps < network.nodes
-    }
-
-    pub(super) fn advance(&mut self, network: &RailNetwork) -> bool {
-        let edge = network.route_word(self.carrier, self.origin, self.node, RouteCell::EDGE);
-        self.steps += 1;
-        let present = edge < network.segment_count;
-        if present {
-            self.reverse = network.segment(edge, SegmentRecord::TO) == self.node;
-            self.node = select(
-                self.reverse,
-                network.segment(edge, SegmentRecord::FROM),
-                network.segment(edge, SegmentRecord::TO),
-            );
-            self.owner = network.segment(edge, SegmentRecord::OWNER);
-            self.start = network.segment(edge, SegmentRecord::REGIONS);
-            self.length = network.segment(edge, SegmentRecord::REGION_COUNT);
-        }
-        present
-    }
-
-    pub(super) fn record(&self, network: &RailNetwork, entry: u32) -> u32 {
-        let offset = select(self.reverse, self.length - entry - 1, entry);
-        network.segment_region(self.start + offset)
-    }
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkStep { Entry = 0 => ENTRY, Segment = 1 => SEGMENT, Fallback = 2 => FALLBACK, Closing = 3 => CLOSING, Done = 4 }
 }
 
 #[derive(CubeType)]
@@ -251,23 +207,177 @@ pub(super) struct TrackAccess {
 
 #[cube]
 impl TrackAccess {
-    pub(super) fn new() -> Self {
+    fn on(owner: u32) -> Self {
         TrackAccess {
-            owner: ROAD,
+            owner,
             region: u32::MAX,
             units: 0,
         }
     }
 
-    pub(super) fn start_on(&mut self, owner: u32) {
+    fn start_on(&mut self, owner: u32) {
         self.owner = owner;
         self.region = u32::MAX;
         self.units = 0;
     }
 
-    pub(super) fn visit(&mut self, region: u32) {
+    fn visit(&mut self, region: u32) {
         self.units += u32::cast_from(self.region != u32::MAX && self.region != region);
         self.region = region;
+    }
+
+    fn take(&mut self, other: &TrackAccess) {
+        self.owner = other.owner;
+        self.units = other.units;
+    }
+
+    pub(super) fn fare(&self, network: &RailNetwork, carrier: u32) -> u32 {
+        network.access_fare(self.owner, carrier, self.units)
+    }
+}
+
+#[derive(CubeType)]
+pub(super) struct RouteWalk {
+    node: u32,
+    origin: u32,
+    carrier: u32,
+    steps: u32,
+    start: u32,
+    length: u32,
+    reverse: bool,
+    entry: u32,
+    stage: u32,
+    previous: u32,
+    pending: u32,
+    first: u32,
+    emitted: u32,
+    pub(super) record: u32,
+    access: TrackAccess,
+    pub(super) closed: TrackAccess,
+}
+
+#[cube]
+impl RouteWalk {
+    pub(super) fn new(path: &FreightRoute) -> Self {
+        RouteWalk {
+            node: path.destination,
+            origin: path.origin,
+            carrier: path.carrier,
+            steps: 0,
+            start: 0,
+            length: 0,
+            reverse: false,
+            entry: 0,
+            stage: code_word::<WalkStep>(WalkStep::Segment),
+            previous: u32::MAX,
+            pending: u32::MAX,
+            first: u32::MAX,
+            emitted: 0,
+            record: u32::MAX,
+            access: TrackAccess::on(ROAD),
+            closed: TrackAccess::on(ROAD),
+        }
+    }
+
+    pub(super) fn step(&mut self, network: &RailNetwork) -> u32 {
+        let mut event = code_word::<RouteEvent>(RouteEvent::Pending);
+        while event == RouteEvent::PENDING {
+            let walking = self.stage == WalkStep::SEGMENT;
+            let step = select(
+                walking && self.entry < self.length,
+                code_word::<WalkStep>(WalkStep::Entry),
+                select(
+                    walking && !self.has_next(network),
+                    code_word::<WalkStep>(WalkStep::Fallback),
+                    self.stage,
+                ),
+            );
+            match step {
+                WalkStep::ENTRY => event = self.enter(network),
+                WalkStep::SEGMENT => event = self.advance(network),
+                WalkStep::FALLBACK => event = self.fallback(network),
+                WalkStep::CLOSING => event = self.close(),
+                _ => event = code_word::<RouteEvent>(RouteEvent::Done),
+            }
+        }
+        event
+    }
+
+    pub(super) fn next_region(&mut self, network: &RailNetwork) -> u32 {
+        let mut event = self.step(network);
+        while event == RouteEvent::TOLL {
+            event = self.step(network);
+        }
+        select(event == RouteEvent::REGION, self.record, max_word())
+    }
+
+    fn has_next(&self, network: &RailNetwork) -> bool {
+        self.node != self.origin && self.steps < network.nodes
+    }
+
+    fn enter(&mut self, network: &RailNetwork) -> u32 {
+        let offset = select(self.reverse, self.length - self.entry - 1, self.entry);
+        let record = network.segment_region(self.start + offset);
+        let region = network.region(record, RegionRecord::REGION);
+        let left = region != self.previous && self.pending < network.region_count;
+        self.access.visit(region);
+        self.record = self.pending;
+        self.emitted += u32::cast_from(left);
+        self.first = select(self.first == u32::MAX, record, self.first);
+        self.pending = record;
+        self.previous = region;
+        self.entry += 1;
+        select(
+            left,
+            code_word::<RouteEvent>(RouteEvent::Region),
+            code_word::<RouteEvent>(RouteEvent::Pending),
+        )
+    }
+
+    fn advance(&mut self, network: &RailNetwork) -> u32 {
+        let edge = network.route_word(self.carrier, self.origin, self.node, RouteCell::EDGE);
+        let present = edge < network.segment_count;
+        let mut event = code_word::<RouteEvent>(RouteEvent::Pending);
+        self.steps += 1;
+        self.stage = select(
+            present,
+            self.stage,
+            code_word::<WalkStep>(WalkStep::Closing),
+        );
+        if present {
+            let owner = network.segment(edge, SegmentRecord::OWNER);
+            self.reverse = network.segment(edge, SegmentRecord::TO) == self.node;
+            self.node = select(
+                self.reverse,
+                network.segment(edge, SegmentRecord::FROM),
+                network.segment(edge, SegmentRecord::TO),
+            );
+            self.start = network.segment(edge, SegmentRecord::REGIONS);
+            self.length = network.segment(edge, SegmentRecord::REGION_COUNT);
+            self.entry = 0;
+            if owner != self.access.owner {
+                self.closed.take(&self.access);
+                self.access.start_on(owner);
+                event = code_word::<RouteEvent>(RouteEvent::Toll);
+            }
+        }
+        event
+    }
+
+    fn fallback(&mut self, network: &RailNetwork) -> u32 {
+        self.stage = code_word::<WalkStep>(WalkStep::Closing);
+        self.record = select(self.emitted == 0, self.first, max_word());
+        select(
+            self.record < network.region_count,
+            code_word::<RouteEvent>(RouteEvent::Region),
+            code_word::<RouteEvent>(RouteEvent::Pending),
+        )
+    }
+
+    fn close(&mut self) -> u32 {
+        self.stage = code_word::<WalkStep>(WalkStep::Done);
+        self.closed.take(&self.access);
+        code_word::<RouteEvent>(RouteEvent::Toll)
     }
 }
 
@@ -286,44 +396,44 @@ impl FreightRoute {
     }
 
     pub(super) fn traverse(&self, network: &RailNetwork) -> RouteTraversal {
-        let mut cursor = RouteCursor::new(self);
-        let mut previous = u32::new(comptime!(i64::from(u32::MAX)));
-        let mut first = u32::new(comptime!(i64::from(u32::MAX)));
-        let mut pending = u32::new(comptime!(i64::from(u32::MAX)));
-        let mut fee = 0u32;
-        let mut visits = 0u32;
+        let mut walk = RouteWalk::new(self);
+        let mut units = 0u32;
         let mut toll = 0u32;
-        let mut access = TrackAccess::new();
-        let rate = network.company(self.carrier, CompanyRecord::FREIGHT_RATE);
-        while cursor.has_next(network) {
-            if cursor.advance(network) {
-                if cursor.owner != access.owner {
-                    toll += network.access_fare(access.owner, self.carrier, access.units);
-                    access.start_on(cursor.owner);
-                }
-                for index in 0..cursor.length {
-                    let record = cursor.record(network, index);
-                    let region = network.region(record, RegionRecord::REGION);
-                    access.visit(region);
-                    first = select(first == u32::MAX, record, first);
-                    let entered = region != previous && pending < network.region_count;
-                    visits += u32::cast_from(entered);
-                    if entered {
-                        fee += rate;
-                    }
-                    pending = record;
-                    previous = region;
-                }
+        let mut event = walk.step(network);
+        while event != RouteEvent::DONE {
+            units += u32::cast_from(event == RouteEvent::REGION);
+            if event == RouteEvent::TOLL {
+                toll += walk.closed.fare(network, self.carrier);
             }
-        }
-        if fee == 0 && first < network.region_count {
-            fee = rate;
+            event = walk.step(network);
         }
         RouteTraversal {
-            fee: fee + toll + network.access_fare(access.owner, self.carrier, access.units),
-            visits: max(visits, u32::cast_from(first < network.region_count)),
-            segments: cursor.steps,
+            fee: units * network.company(self.carrier, CompanyRecord::FREIGHT_RATE) + toll,
+            visits: units,
+            segments: walk.steps,
         }
+    }
+
+    pub(super) fn units(&self, network: &RailNetwork) -> u32 {
+        let mut walk = RouteWalk::new(self);
+        let mut record = walk.next_region(network);
+        let mut total = 0u32;
+        while record < network.region_count {
+            total += 1;
+            record = walk.next_region(network);
+        }
+        total
+    }
+
+    pub(super) fn visits(&self, network: &RailNetwork, target: u32) -> u32 {
+        let mut walk = RouteWalk::new(self);
+        let mut record = walk.next_region(network);
+        let mut total = 0u32;
+        while record < network.region_count {
+            total += u32::cast_from(record == target);
+            record = walk.next_region(network);
+        }
+        total
     }
 }
 

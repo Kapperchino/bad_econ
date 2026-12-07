@@ -1,3 +1,4 @@
+use super::super::routing::RouteWalk;
 use super::*;
 use crate::domain::{Market, Scenario};
 use crate::simulation::storage::flags::CONTROL_WORDS;
@@ -183,14 +184,15 @@ impl Kernel for FitCheck {
                         .fits(&mut freight.control),
                     };
                     freight.bookings.set(4 * worker, u32::cast_from(allowed));
-                    let mut cursor = RegionCursor::new(&path);
-                    let mut record = cursor.next(&freight.config);
+                    let mut walk = RouteWalk::new(&path);
+                    let mut record = walk.next_region(&freight.config.railway);
                     let mut count = 0u32;
                     let mut multiplicity = 0u32;
                     while record < freight.config.railway.region_count {
                         count += 1;
-                        multiplicity = max(multiplicity, path.visits(&freight.config, record));
-                        record = cursor.next(&freight.config);
+                        multiplicity =
+                            max(multiplicity, path.visits(&freight.config.railway, record));
+                        record = walk.next_region(&freight.config.railway);
                     }
                     freight.bookings.set(4 * worker + 1, count);
                     let nodes = freight.config.railway.nodes;
@@ -371,14 +373,15 @@ impl Kernel for RouteGeometry {
                                     carrier: index / (nodes * nodes),
                                     foreign_distance: config.railway.routes.get(base + 5),
                                 };
-                                let mut cursor = RegionCursor::new(&path);
-                                let mut record = cursor.next(config);
+                                let mut walk = RouteWalk::new(&path);
+                                let mut record = walk.next_region(&config.railway);
                                 let mut count = 0u32;
                                 let mut multiplicity = 0u32;
                                 while record < config.railway.region_count {
                                     count += 1;
-                                    multiplicity = max(multiplicity, path.visits(config, record));
-                                    record = cursor.next(config);
+                                    multiplicity =
+                                        max(multiplicity, path.visits(&config.railway, record));
+                                    record = walk.next_region(&config.railway);
                                 }
                                 let bound = config.railway.routes.get(base + 4);
                                 let traversal = path.traverse(&config.railway);

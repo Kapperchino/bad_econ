@@ -1,3 +1,4 @@
+use super::claims::ClaimPass;
 use super::owners::ShareTotal;
 use super::*;
 use crate::simulation::storage::layout::TICK_WORDS;
@@ -234,10 +235,9 @@ impl FreightSettlementTiles {
         if invocation < self.active_bookings() {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
-            let state = self.booking_state(buyer);
-            if state == code_word::<BookingState>(BookingState::Ready) {
+            if self.booking(buyer).is(BookingState::Ready) {
                 let booking = self.ready_booking(buyer, priority);
-                emitted = self.claim_emissions(&booking);
+                emitted = self.walk_claims(&booking, 0u32, comptime!(ClaimPass::Count));
             }
         }
         emitted
@@ -279,7 +279,11 @@ impl FreightSettlementTiles {
             let priority = self.booking_priority(invocation);
             let buyer = self.booking_buyer(priority);
             let booking = self.ready_booking(buyer, priority);
-            self.emit_claims(&booking, base + prefix.inclusive - emitted);
+            self.walk_claims(
+                &booking,
+                base + prefix.inclusive - emitted,
+                comptime!(ClaimPass::Emit),
+            );
         }
         let last = ceildiv(self.active_bookings(), members.width);
         if members.unit == 0 && members.group + 1 == last {
