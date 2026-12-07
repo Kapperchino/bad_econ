@@ -166,10 +166,6 @@ impl RequestWord {
         self.0 & Self::PAYLOAD_MASK
     }
 
-    pub const fn target(self) -> usize {
-        self.payload() as usize - 1
-    }
-
     pub const fn checked_target(self) -> Option<usize> {
         (self.payload() as usize).checked_sub(1)
     }
@@ -294,7 +290,7 @@ mod tests {
             for row in [0usize, 1, 31, 0x00ff_fffe] {
                 let word = RequestWord::targeting(kind, row);
                 assert_eq!(word.bits(), (kind.code() << 24) + row as u32 + 1);
-                assert_eq!(word.target(), row);
+                assert_eq!(word.checked_target(), Some(row));
                 assert_eq!(word.retarget(7), RequestWord::targeting(kind, 7));
             }
             assert_eq!(RequestWord::bare(kind), RequestWord::new(kind, 0));
@@ -427,7 +423,7 @@ mod tests {
                     RequestWord::household(HouseholdSplit::SeparateOwner).bits(),
                     target.code(),
                     target.payload(),
-                    target.target() as u32,
+                    row,
                     1,
                 ]
             })

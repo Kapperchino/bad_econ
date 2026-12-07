@@ -1,5 +1,5 @@
 use super::{assets::SiteBook, reserve_floor, shares::ProRata};
-use crate::simulation::registry::request::{RequestKind, RequestWord};
+use crate::simulation::registry::request::{Request, RequestWord};
 use crate::{
     arithmetic::add,
     domain::{
@@ -259,14 +259,16 @@ pub(super) fn settle(
     let mut bids = requests
         .iter()
         .enumerate()
-        .filter(|(_, request)| request.is(RequestKind::Purchase))
+        .filter_map(|(bidder, request)| match request.decode() {
+            Request::Purchase(target) => Some((bidder, target)),
+            _ => None,
+        })
         .peekable();
     if bids.peek().is_some() {
         let index = CompanyIndex::new(state);
         let mut traded = BTreeSet::new();
         let mut merged = Vec::new();
-        for (bidder, request) in bids {
-            let target = request.target();
+        for (bidder, target) in bids {
             if let Some(sale) =
                 Purchase::negotiate(state, scenario, &index, &traded, bidder, target)
             {
