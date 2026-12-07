@@ -227,9 +227,9 @@ fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
     Ok(offset)
 }
 
-fn actor_index(scenario: &Scenario, identity: u64) -> Result<usize> {
+fn actor_index(scenario: &Scenario, identity: Identity) -> Result<usize> {
     scenario
-        .row_of(Identity(identity))
+        .row_of(identity)
         .map(|Row(row)| row)
         .context("unknown research actor")
 }
@@ -841,7 +841,7 @@ mod tests {
         let firms = initial.actors.firm_indices().take(2).collect::<Vec<_>>();
         let config = ResearchConfig {
             equipment: vec![Equipment {
-                firm: initial.actors.at(firms[0]).identity.0,
+                firm: initial.actors.at(firms[0]).identity,
                 remaining_service: 20,
                 condition: 500,
                 nameplate: 10,
@@ -852,7 +852,7 @@ mod tests {
                 restoration_per_tick: 100,
             }],
             natural_stocks: vec![NaturalStock {
-                firm: initial.actors.at(firms[1]).identity.0,
+                firm: initial.actors.at(firms[1]).identity,
                 stock: 8,
                 capacity: 10,
                 renewal_rate: 1000,
@@ -866,7 +866,14 @@ mod tests {
         let readback = device.readbacks.bytes();
         let mut actors = initial.actors.clone();
         let mut addition = actors.at(firms[0]);
-        addition.identity = Identity(actors.identities().iter().max().copied().unwrap_or(0) + 1);
+        addition.identity = Identity(
+            actors
+                .identities()
+                .iter()
+                .max()
+                .map_or(0, |identity| identity.0)
+                + 1,
+        );
         actors.extend([addition]);
         let grown = runtime.with_actors(&actors, actors.len() as u32)?;
         assert_eq!(grown.header.actors as usize, actors.len());

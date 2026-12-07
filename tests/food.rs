@@ -18,8 +18,8 @@ fn diet_config() -> Result<ScenarioConfig> {
     config.prices = FoodPolicy::PRICES;
     config.demography.people = (1..=3)
         .map(|household| PersonSeed {
-            identity: 100 + household,
-            household,
+            identity: PersonIdentity(100 + household),
+            household: Identity(household),
             age_days: 30 * DAYS_PER_YEAR,
             sex: Sex::Male,
         })
@@ -131,7 +131,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         }
         config
             .stores
-            .push(super::fixtures::merchant_site(6, Good::Flour));
+            .push(super::fixtures::merchant_site(Identity(6), Good::Flour));
         population.firms[2].good = Good::Flour;
         population.firms[2].cash = 10_000;
         population.firms[2].price = 3;
@@ -208,7 +208,7 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         population.firms[2].cash = 1000;
         config
             .stores
-            .push(super::fixtures::merchant_site(6, Good::Bread));
+            .push(super::fixtures::merchant_site(Identity(6), Good::Bread));
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
         let Row(store) = scenario.row_of(Identity(6)).unwrap();

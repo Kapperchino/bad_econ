@@ -1022,7 +1022,7 @@ impl Configuration {
                                 plots: region.plots,
                                 landowner: state
                                     .actors
-                                    .row_of(crate::domain::Identity(region.landowner))
+                                    .row_of(region.landowner)
                                     .expect("validated landowner")
                                     .word(),
                             })
@@ -1187,7 +1187,7 @@ mod tests {
     use super::*;
     use crate::domain::{Actor, Experiment, Position};
     use crate::domain::{Identity, Row};
-    use anyhow::Result;
+    use anyhow::{Context, Result};
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
@@ -1378,13 +1378,16 @@ mod tests {
                         _ => Good::Housing,
                     };
                     state.actors.extend([Actor {
-                        identity: Identity(state.next_identity),
+                        identity: state.next_identity.actor(),
                         position: Position { x: 2, y: 2 },
                         kind: ActorKind::Firm(kind),
                         owner: Row(3),
                         capacity: 1,
                     }]);
-                    state.next_identity += 1;
+                    state.next_identity = state
+                        .next_identity
+                        .advanced(1)
+                        .context("rental identity capacity exhausted")?;
                     state.actors.len() - 1
                 }
                 RentalChange::BuildingMigration => {

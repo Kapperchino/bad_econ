@@ -17,7 +17,7 @@ use super::{
     system::{Binder, System, Tiling},
 };
 use crate::{
-    domain::{codes::word_codes, finance::*},
+    domain::{Identity, codes::word_codes, finance::*},
     ledger::Coordinate,
 };
 use anyhow::{Context, Result};
@@ -38,7 +38,7 @@ pub enum FinancialActorKind {
 
 #[derive(Clone, Copy, Debug)]
 pub struct FinancialActor {
-    pub identity: u64,
+    pub identity: Identity,
     pub cash: Coordinate,
     pub kind: FinancialActorKind,
 }

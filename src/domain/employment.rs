@@ -38,7 +38,7 @@ impl HiringTerm {
     pub(super) fn opening_days(self, seed: u64, employer: Identity) -> u64 {
         let draw = crate::arithmetic::DrawKey::opening(
             seed,
-            employer.0,
+            employer,
             crate::arithmetic::DrawPurpose::HiringTerm,
         )
         .draw();
@@ -109,7 +109,7 @@ impl InitialEmployment {
     pub fn new(
         config: &ScenarioConfig,
         production: &StartingProduction,
-        merchants: &std::collections::BTreeMap<u64, MerchantSite>,
+        merchants: &std::collections::BTreeMap<Identity, MerchantSite>,
     ) -> Self {
         match (
             config.economy,
@@ -138,7 +138,7 @@ impl InitialEmployment {
                     .map(|firm| {
                         let good = super::scenario::generated_good(config, firm);
                         let actor = config.population_size() as usize + firm;
-                        let merchant = merchants.get(&(actor as u64 + 1));
+                        let merchant = merchants.get(&Identity(actor as u64 + 1));
                         let (output, capacity) = match (merchant, good) {
                             (Some(store), _) => (store.units_per_shift, config.capacity),
                             (None, Good::Railway) => (1, 0),
@@ -191,7 +191,7 @@ impl InitialEmployment {
         let cash = config.household_liquidity.cash(
             config.household_cash,
             config.seed,
-            household.0 as u64 + 1,
+            Identity(household.0 as u64 + 1),
         )?;
         let days = match self.employer(household).map(|firm| {
             super::scenario::generated_good(config, firm.0 - config.population_size() as usize)

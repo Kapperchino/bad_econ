@@ -665,7 +665,7 @@ pub(crate) fn dispatch(
         seed,
         day: day.into(),
         phase: Phase::ProvisionPurchase as u32,
-        actor: 0,
+        subject: crate::arithmetic::DrawSubject::Market,
         purpose: crate::arithmetic::DrawPurpose::CartageRotation,
         index: 0,
     }

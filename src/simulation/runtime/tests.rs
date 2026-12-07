@@ -42,7 +42,7 @@ fn finance_refuses_days_past_the_kernel_day_range_on_gpu() -> Result<()> {
         .clone();
     config.finance = Some(finance::FinanceConfig {
         banks: vec![finance::BankSeed {
-            identity: 10,
+            identity: finance::BankIdentity(10),
             reserves: 100,
             minimum_capital: 100,
             risk_weight: 1000,

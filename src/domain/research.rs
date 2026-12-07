@@ -10,6 +10,10 @@ pub const MAX_RESEARCH_RECORDS: usize = 200_000;
 
 pub use super::finance::Consent;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectIdentity(pub u64);
+
 super::codes::word_codes! {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AdoptionPolicy {
@@ -22,7 +26,7 @@ pub enum AdoptionPolicy {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResearchProject {
-    pub identity: u64,
+    pub identity: ProjectIdentity,
     pub prerequisites: u32,
     pub outcomes: u32,
     #[serde(deserialize_with = "super::industry::goods_array")]
@@ -42,8 +46,8 @@ pub struct ResearchProject {
 pub struct ResearchLab {
     #[serde(default)]
     pub methods: Vec<super::ProductionMethod>,
-    pub owner: u64,
-    pub researcher: u64,
+    pub owner: Identity,
+    pub researcher: Identity,
     pub discovered: u32,
     pub mastered: u32,
     pub permitted: u32,
@@ -59,7 +63,7 @@ pub struct ResearchLab {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Equipment {
-    pub firm: u64,
+    pub firm: Identity,
     pub remaining_service: u64,
     pub condition: u32,
     pub nameplate: u32,
@@ -73,7 +77,7 @@ pub struct Equipment {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NaturalStock {
-    pub firm: u64,
+    pub firm: Identity,
     pub stock: u32,
     pub capacity: u32,
     pub renewal_rate: u32,
@@ -83,7 +87,7 @@ pub struct NaturalStock {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StrikePolicy {
-    pub household: u64,
+    pub household: Identity,
     pub grievance: u32,
     pub solidarity: u32,
     pub trust: u32,
@@ -133,7 +137,7 @@ impl ResearchConfig {
             .collect::<BTreeMap<_, _>>();
         let actor = |identity| {
             identities
-                .get(&Identity(identity))
+                .get(&identity)
                 .cloned()
                 .context("institution references an unknown actor")
         };
@@ -165,7 +169,7 @@ impl ResearchConfig {
                 .context("labs require distinct firms/researchers and coherent access states")?;
             lab.projects.sort_by_key(|project| project.identity);
             for project in &lab.projects {
-                let admitted = project.identity > 0
+                let admitted = project.identity.0 > 0
                     && projects.insert(project.identity)
                     && project.labor_minutes <= 1440
                     && (1..=1_000_000).contains(&project.minimum_effort)

@@ -1,7 +1,7 @@
 use super::policy::policy_document;
 use super::{
-    ActorKind, Field, Good, Identity, PerGood, PerMille, Position, Row, Scenario, ScenarioConfig,
-    State,
+    ActorKind, Field, Good, Identity, NextIdentity, PerGood, PerMille, Position, Row, Scenario,
+    ScenarioConfig, State,
     scenario::{SourceActor, SourceIndex},
 };
 use crate::arithmetic::add;
@@ -246,19 +246,20 @@ impl Population {
     pub fn identity(&self, index: usize) -> Option<Identity> {
         self.seed(index).map(Seed::identity)
     }
-    pub fn next_identity(&self) -> u64 {
-        self.households
-            .last()
-            .map(|actor| actor.identity)
-            .unwrap_or_default()
-            .max(
-                self.firms
-                    .last()
-                    .map(|actor| actor.identity)
-                    .unwrap_or_default(),
-            )
-            .0
-            + 1
+    pub fn next_identity(&self) -> Option<NextIdentity> {
+        NextIdentity::after(
+            self.households
+                .last()
+                .map(|actor| actor.identity)
+                .unwrap_or_default()
+                .max(
+                    self.firms
+                        .last()
+                        .map(|actor| actor.identity)
+                        .unwrap_or_default(),
+                )
+                .0,
+        )
     }
     pub(super) fn actor(&self, source: SourceIndex) -> SourceActor {
         match self.seed(source.0).expect("population row") {
@@ -286,7 +287,10 @@ impl Population {
         }
     }
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
-        let mut state = scenario.empty_opening_state(self.next_identity());
+        let mut state = scenario.empty_opening_state(
+            self.next_identity()
+                .context("actor identity capacity exhausted")?,
+        );
         for (source, seed) in self.households.iter().enumerate() {
             let Row(row) = scenario.row(SourceIndex(source));
             for (field, value) in [

@@ -73,7 +73,7 @@ fn generated_grain_markets_preserve_legacy_sites_and_reject_invalid_dealers_on_g
     );
     let mut restored = Simulation::from_checkpoint(simulation.checkpoint()?, device.clone())?;
     assert_eq!(restored.download()?, prior);
-    for identity in [0, 1, u64::MAX] {
+    for identity in [0, 1, u64::MAX].map(Identity) {
         let mut config = scenario.config().clone();
         let dealer = config
             .distributors
@@ -402,8 +402,8 @@ fn threshing_and_consolidation_respect_rotation_and_seed_corn_on_gpu() -> Result
     config.population.as_mut().unwrap().firms[0].inventories[Good::Tools] = 10;
     config.research = Some(ResearchConfig {
         labs: vec![ResearchLab {
-            owner: 13,
-            researcher: 1,
+            owner: Identity(13),
+            researcher: Identity(1),
             discovered: 1,
             mastered: 1,
             permitted: 1,
@@ -514,7 +514,7 @@ fn grain_dealer_scenario(grain: u64, bread: u64) -> Result<Scenario> {
     dealer.price = 200;
     population.households[1].position.x = 500;
     config.distributors.push(enterprise::Distributor {
-        firm: dealer.identity.0,
+        firm: dealer.identity,
         good: Good::Grain,
         handling_minutes: 5,
         units_per_shift: 24,
@@ -575,7 +575,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
     let warehouse = &mut firms[0];
     warehouse.good = Good::Cotton;
     config.distributors.push(enterprise::Distributor {
-        firm: warehouse.identity.0,
+        firm: warehouse.identity,
         good: Good::Cotton,
         handling_minutes: 5,
         units_per_shift: 1,
@@ -620,15 +620,15 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
     let population = config.population.as_mut().unwrap();
     population.firms[1].position.x = 550;
     population.firms[2].good = Good::Grain;
-    let nearer = population.firms[2].identity.0;
+    let nearer = population.firms[2].identity;
     config.distributors.push(enterprise::Distributor {
         firm: nearer,
         ..original
     });
     population.firms[2].position.y = 512;
-    for identity in 18..36 {
+    for identity in (18..36).map(Identity) {
         let mut dealer = population.firms[1].clone();
-        dealer.identity = Identity(identity);
+        dealer.identity = identity;
         dealer.position = Position { x: 650, y: 500 };
         population.firms.push(dealer);
         config.distributors.push(enterprise::Distributor {
@@ -659,7 +659,7 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
             u64::from(buyer.is_some())
         );
         for dealer in [original.firm, nearer] {
-            let Row(row) = scenario.row_of(Identity(dealer)).unwrap();
+            let Row(row) = scenario.row_of(dealer).unwrap();
             assert_eq!(
                 settled.values[TRANSIT_FIELDS * settled.actors.len() + row],
                 u64::from(buyer == Some(dealer))
@@ -809,7 +809,7 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     });
     let store = config.distributors[0].clone();
     config.stores.push(enterprise::Distributor {
-        firm: 13,
+        firm: Identity(13),
         good: Good::Flour,
         reserve_days: 3,
         ..store
@@ -1047,9 +1047,10 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     let mut config = grain_dealer_scenario(1000, 100_000)?.config().clone();
     config.distributors[0].good = Good::Bread;
     let store = config.distributors[0].clone();
-    config
-        .stores
-        .push(enterprise::Distributor { firm: 15, ..store });
+    config.stores.push(enterprise::Distributor {
+        firm: Identity(15),
+        ..store
+    });
     let shop = &mut config.population.as_mut().unwrap().firms[2];
     shop.good = Good::Bread;
     shop.technique = Technique::new(60, 1, 1)?;

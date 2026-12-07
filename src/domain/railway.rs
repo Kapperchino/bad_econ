@@ -41,22 +41,22 @@ pub enum RailSharing {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RailAgreement {
-    pub owner: u64,
-    pub carrier: u64,
+    pub owner: Identity,
+    pub carrier: Identity,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RailConnection {
-    pub firm: u64,
-    pub company: u64,
+    pub firm: Identity,
+    pub company: Identity,
     pub station: Position,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RailwayCompany {
-    pub firm: u64,
+    pub firm: Identity,
     pub freight_rate: u32,
     pub access_fee: u32,
     #[serde(default)]
@@ -66,7 +66,7 @@ pub struct RailwayCompany {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RailSegment {
-    pub company: u64,
+    pub company: Identity,
     pub from: Position,
     pub to: Position,
 }
@@ -127,7 +127,7 @@ impl RailwayConfig {
         config.companies = firms
             .iter()
             .map(|firm| RailwayCompany {
-                firm: firm.identity.0,
+                firm: firm.identity,
                 freight_rate: 1,
                 access_fee: 1,
                 sharing: RailSharing::Shared,
@@ -151,7 +151,7 @@ impl RailwayConfig {
             config
                 .segments
                 .extend(destinations.into_iter().map(|to| RailSegment {
-                    company: firm.identity.0,
+                    company: firm.identity,
                     from: origin,
                     to,
                 }));
@@ -172,7 +172,7 @@ impl RailwayConfig {
                             .iter()
                             .find(|segment| segment.from == *station || segment.to == *station)
                             .map(|segment| RailConnection {
-                                firm: firm.identity.0,
+                                firm: firm.identity,
                                 company: segment.company,
                                 station: *station,
                             })
@@ -193,7 +193,7 @@ impl RailwayConfig {
         for connection in &config.connections {
             let firm = actors
                 .firm_actors()
-                .find(|actor| actor.identity == Identity(connection.firm))
+                .find(|actor| actor.identity == connection.firm)
                 .ok_or_else(|| anyhow!("rail connection requires an existing firm"))?;
             (identities.contains(&connection.company)
                 && stations.contains(&connection.station)
@@ -226,8 +226,7 @@ impl RailwayConfig {
             (1..=1000).contains(&company.freight_rate)
                 && (1..=1000).contains(&company.access_fee)
                 && actors.firm_actors().any(|actor| {
-                    actor.identity == Identity(company.firm)
-                        && actor.kind == ActorKind::Firm(Good::Railway)
+                    actor.identity == company.firm && actor.kind == ActorKind::Firm(Good::Railway)
                 })
         });
         let mut edges = BTreeSet::new();
@@ -305,12 +304,12 @@ impl RailwayConfig {
     }
 
     pub fn audit(&self, state: &State) -> Result<()> {
-        let mut counts = BTreeMap::<u64, u64>::new();
+        let mut counts = BTreeMap::<Identity, u64>::new();
         for segment in &self.segments {
             *counts.entry(segment.company).or_default() += 1;
         }
         for (index, actor) in state.actors.iter().enumerate() {
-            let segments = counts.get(&actor.identity.0).copied().unwrap_or(0);
+            let segments = counts.get(&actor.identity).copied().unwrap_or(0);
             let built = state.get(Field::RailBuilt, index);
             let operating = state.get(Field::RailOperating, index);
             (built <= segments
@@ -422,7 +421,7 @@ impl RailGeography {
             let mut path = Vec::new();
             for position in positions {
                 let key = match property {
-                    Some(property) => (property.region(position)? as u32, 0),
+                    Some(property) => (property.region(position)?.0 as u32, 0),
                     None => (
                         position.x / config.length_unit,
                         position.y / config.length_unit,
@@ -483,7 +482,7 @@ impl RailGeography {
         for (company, stock) in scenario.config().railway.companies.iter().zip(stocks) {
             let Row(firm) = state
                 .actors
-                .row_of(Identity(company.firm))
+                .row_of(company.firm)
                 .ok_or_else(|| anyhow!("unknown railway operator"))?;
             (state.get(Field::Railway, firm) == stock)
                 .then_some(())

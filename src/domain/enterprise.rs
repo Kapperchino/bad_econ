@@ -101,7 +101,7 @@ impl TryFrom<ExpansionDocument> for ExpansionPolicy {
 
 impl ExpansionPolicy {
     pub fn draw(seed: u64, owner: Identity) -> u32 {
-        (DrawKey::opening(seed, owner.0, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
+        (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
 }
 
@@ -125,7 +125,7 @@ impl EntrepreneurshipPolicy {
     }
 
     pub fn interest(self, seed: u64, household: Identity) -> EntrepreneurialInterest {
-        let draw = DrawKey::opening(seed, household.0, DrawPurpose::EntrepreneurialInterest).draw();
+        let draw = DrawKey::opening(seed, household, DrawPurpose::EntrepreneurialInterest).draw();
         if draw % 1000 < u64::from(self.interested_per_mille) {
             EntrepreneurialInterest::Interested
         } else {
@@ -375,7 +375,7 @@ policy_document! {
     #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(try_from = "MerchantDocument")]
     pub struct MerchantSite from #[serde(deny_unknown_fields)] MerchantDocument {
-        pub firm: u64,
+        pub firm: Identity,
         pub good: Good,
         pub handling_minutes: u32,
         pub units_per_shift: u32,
@@ -406,7 +406,7 @@ impl TryFrom<MerchantDocument> for MerchantSite {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FirmConditions {
-    pub firm: u64,
+    pub firm: Identity,
     pub conditions: WorkingConditions,
 }
 

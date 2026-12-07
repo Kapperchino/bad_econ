@@ -287,7 +287,7 @@ impl FitRoute {
                                 y: ys[y + 1],
                             },
                             plots: 1_000_000,
-                            landowner: 1,
+                            landowner: Identity(1),
                         })
                     })
                     .collect(),
@@ -434,7 +434,7 @@ impl FitFixture {
             let firm = state
                 .actors
                 .firm_indices()
-                .find(|&index| state.actors.at(index).identity == Identity(company.firm))
+                .find(|&index| state.actors.at(index).identity == company.firm)
                 .expect("railway operator");
             let built = scenario
                 .config()

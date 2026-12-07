@@ -23,12 +23,12 @@ use cubecl::tile::TileTensor;
 use std::collections::HashMap;
 
 enum IdentityIndex<'a> {
-    Ordered(&'a [u64]),
-    Unordered(HashMap<u64, usize>),
+    Ordered(&'a [Identity]),
+    Unordered(HashMap<Identity, usize>),
 }
 
 impl<'a> IdentityIndex<'a> {
-    fn new(identities: &'a [u64]) -> Self {
+    fn new(identities: &'a [Identity]) -> Self {
         match identities.is_sorted() {
             true => Self::Ordered(identities),
             false => Self::Unordered(
@@ -43,8 +43,8 @@ impl<'a> IdentityIndex<'a> {
 
     fn actor(&self, identity: Identity) -> Option<usize> {
         match self {
-            Self::Ordered(identities) => identities.binary_search(&identity.0).ok(),
-            Self::Unordered(identities) => identities.get(&identity.0).copied(),
+            Self::Ordered(identities) => identities.binary_search(&identity).ok(),
+            Self::Unordered(identities) => identities.get(&identity).copied(),
         }
     }
 }

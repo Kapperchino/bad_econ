@@ -1,6 +1,6 @@
 use super::codes::{Counts, word_codes};
 use super::policy::policy_document;
-use super::{Field, Good, PerMille, State};
+use super::{Field, Good, Identity, PerMille, State};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -43,11 +43,17 @@ pub enum Sex {
 }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PersonIdentity(pub u64);
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PersonSeed {
-    pub identity: u64,
-    pub household: u64,
+    pub identity: PersonIdentity,
+    pub household: Identity,
     pub age_days: u32,
     pub sex: Sex,
 }
@@ -55,12 +61,12 @@ pub struct PersonSeed {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Person {
-    pub identity: u64,
-    pub household: u64,
+    pub identity: PersonIdentity,
+    pub household: Identity,
     pub age_days: u32,
     pub sex: Sex,
     pub state: LivingState,
-    pub employer: Option<u64>,
+    pub employer: Option<Identity>,
     pub work_minutes: u32,
     pub fatigue: u32,
     pub famine_exposure: u32,
@@ -231,15 +237,17 @@ impl DemographicPolicy {
                 .actors
                 .iter()
                 .filter(|actor| actor.kind.is_household())
-                .map(|actor| actor.identity.0)
+                .map(|actor| actor.identity)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .enumerate()
                 .flat_map(|(index, household)| {
                     (0..self.initial_household_members).map(move |member| PersonSeed {
-                        identity: state.next_identity
-                            + index as u64 * u64::from(self.initial_household_members)
-                            + u64::from(member),
+                        identity: PersonIdentity(
+                            state.next_identity.word()
+                                + index as u64 * u64::from(self.initial_household_members)
+                                + u64::from(member),
+                        ),
                         household,
                         age_days: match member {
                             0..=1 => (20 + index as u32 % 25) * DAYS_PER_YEAR,
@@ -264,14 +272,14 @@ impl DemographicPolicy {
             .filter(|(_, actor)| actor.kind.is_household())
             .map(|(index, actor)| {
                 (
-                    actor.identity.0,
+                    actor.identity,
                     state.get(super::Field::Fatigue, index) as u32,
                 )
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let identities = seeds
             .iter()
-            .map(|person| person.identity)
+            .map(|person| person.identity.0)
             .collect::<BTreeSet<_>>();
         let actors = state
             .actors
@@ -281,7 +289,7 @@ impl DemographicPolicy {
         let valid = seeds.iter().all(|person| {
             households.contains_key(&person.household)
                 && person.age_days <= 150 * DAYS_PER_YEAR
-                && (1..u64::MAX).contains(&person.identity)
+                && (1..u64::MAX).contains(&person.identity.0)
         }) && identities.len() == seeds.len()
             && identities.is_disjoint(&actors);
         valid
@@ -371,7 +379,7 @@ impl PopulationObservation {
             .actors
             .iter()
             .enumerate()
-            .map(|(index, actor)| (actor.identity.0, index))
+            .map(|(index, actor)| (actor.identity, index))
             .collect::<std::collections::HashMap<_, _>>();
         state.people.iter().enumerate().fold(
             Self {
@@ -430,20 +438,20 @@ impl<'a> PersonRegistry<'a> {
         let actors = state
             .actors
             .iter()
-            .map(|actor| (actor.identity.0, actor.kind))
+            .map(|actor| (actor.identity, actor.kind))
             .collect::<std::collections::HashMap<_, _>>();
         let mut identities = actors
             .keys()
-            .copied()
+            .map(|identity| identity.0)
             .collect::<std::collections::HashSet<_>>();
         let valid = state.people.iter().all(|person| {
             let living_state = match person.state {
                 LivingState::Living => true,
                 LivingState::Deceased { day, .. } => (1..=state.day).contains(&day),
             };
-            identities.insert(person.identity)
-                && person.identity > 0
-                && person.identity < state.next_identity
+            identities.insert(person.identity.0)
+                && person.identity.0 > 0
+                && person.identity < state.next_identity.person()
                 && actors
                     .get(&person.household)
                     .is_some_and(|kind| kind.is_household())

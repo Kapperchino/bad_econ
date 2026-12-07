@@ -378,7 +378,7 @@ impl Simulation {
                 seed: self.scenario.config().seed,
                 day: self.clock.day,
                 phase: phase as u32,
-                actor: 0,
+                subject: crate::arithmetic::DrawSubject::Market,
                 purpose: crate::arithmetic::DrawPurpose::SettlementRotation,
                 index: match (market, round.index()) {
                     (Market::Input(Good::Grain), index @ MATCHING_ROUNDS..) => {

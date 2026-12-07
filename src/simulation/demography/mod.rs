@@ -21,8 +21,8 @@ use super::{
     system::{AsBufferArg, Binder, System, Tiling},
 };
 use crate::domain::{
-    ActorKind, ActorRows, Field, Phase, Scenario, ScenarioConfig, State, codes::WordCode,
-    demography::*,
+    ActorKind, ActorRows, Field, Identity, NextIdentity, Phase, Scenario, ScenarioConfig, State,
+    codes::WordCode, demography::*,
 };
 use crate::ledger::TickLayout;
 use anyhow::{Context, Result};
@@ -62,7 +62,7 @@ impl PersonLayout {
         sex as u32 | (cold_exposure << 1)
     }
 
-    fn encode(person: &Person, rows: &HashMap<u64, u32>) -> Result<Self> {
+    fn encode(person: &Person, rows: &HashMap<Identity, u32>) -> Result<Self> {
         let household = *rows
             .get(&person.household)
             .context("unknown person household")?;
@@ -71,7 +71,7 @@ impl PersonLayout {
             LivingState::Deceased { cause, day } => (cause.word(), u32::try_from(day)?),
         };
         Ok(Self {
-            identity: person.identity.into(),
+            identity: person.identity.0.into(),
             household,
             age: person.age_days,
             sex_and_cold_exposure: Self::pack_sex(person.sex, person.cold_exposure),
@@ -89,8 +89,8 @@ impl PersonLayout {
         })
     }
 
-    fn identity(&self) -> u64 {
-        self.identity.into()
+    fn identity(&self) -> PersonIdentity {
+        PersonIdentity(self.identity.into())
     }
 
     fn living(&self) -> bool {
@@ -121,14 +121,14 @@ impl PersonLayout {
     fn person(&self, actors: &ActorRows) -> Result<Person> {
         Ok(Person {
             identity: self.identity(),
-            household: actors.at(self.household as usize).identity.0,
+            household: actors.at(self.household as usize).identity,
             age_days: self.age,
             sex: self.sex(),
             state: self.living_state()?,
             employer: self
                 .employer
                 .checked_sub(1)
-                .map(|row| actors.at(row as usize).identity.0),
+                .map(|row| actors.at(row as usize).identity),
             work_minutes: self.work,
             fatigue: self.fatigue,
             famine_exposure: self.exposure,
@@ -381,7 +381,7 @@ struct EncodedPeople {
 }
 
 impl EncodedPeople {
-    fn new(state: &State, rows: &HashMap<u64, u32>) -> Result<Self> {
+    fn new(state: &State, rows: &HashMap<Identity, u32>) -> Result<Self> {
         let mut records = state
             .people
             .iter()
@@ -399,7 +399,7 @@ impl EncodedPeople {
         Ok(Self { records, order })
     }
 
-    fn restore_order(&self, state: &mut State, rows: &HashMap<u64, u32>) {
+    fn restore_order(&self, state: &mut State, rows: &HashMap<Identity, u32>) {
         match self.order {
             PersonOrder::Reordered => state
                 .people
@@ -411,13 +411,18 @@ impl EncodedPeople {
 
 #[derive(Clone, Copy)]
 enum WorkerSelection {
-    Identity(u64),
+    Identity(PersonIdentity),
     Eligible,
     Inactive,
 }
 
 impl WorkerSelection {
-    fn of(state: &State, rows: &HashMap<u64, u32>, order: PersonOrder, household: usize) -> Self {
+    fn of(
+        state: &State,
+        rows: &HashMap<Identity, u32>,
+        order: PersonOrder,
+        household: usize,
+    ) -> Self {
         let selected = state.get(Field::Worker, household);
         match (state.actors.kind(household), selected) {
             (ActorKind::Household, selected) if selected != u64::from(NO_WORKER) => {
@@ -429,12 +434,12 @@ impl WorkerSelection {
 
     fn recorded(
         state: &State,
-        rows: &HashMap<u64, u32>,
+        rows: &HashMap<Identity, u32>,
         order: PersonOrder,
         household: usize,
         selected: usize,
     ) -> Self {
-        let identity = state.actors.at(household).identity.0;
+        let identity = state.actors.at(household).identity;
         match state
             .people
             .get(selected)
@@ -448,7 +453,7 @@ impl WorkerSelection {
 
     fn reselects(
         state: &State,
-        rows: &HashMap<u64, u32>,
+        rows: &HashMap<Identity, u32>,
         order: PersonOrder,
         household: usize,
         selected: usize,
@@ -483,7 +488,7 @@ impl WorkerSelection {
 
     fn assign(
         state: &mut State,
-        rows: &HashMap<u64, u32>,
+        rows: &HashMap<Identity, u32>,
         people: &EncodedPeople,
         parameters: &DemographyParameters,
     ) {
@@ -533,7 +538,7 @@ impl DemographyRuntime {
             .actors
             .iter()
             .enumerate()
-            .map(|(row, actor)| (actor.identity.0, row as u32))
+            .map(|(row, actor)| (actor.identity, row as u32))
             .collect::<HashMap<_, _>>();
         let people = EncodedPeople::new(state, &rows)?;
         let policy = Policy::new(device, &scenario.config().demography);
@@ -855,7 +860,7 @@ impl DemographyRuntime {
         &self,
         device: &Device,
         births: &[PendingRecord],
-        next_identity: u64,
+        next_identity: NextIdentity,
         scratch: &CubeTensor,
     ) -> Result<Self> {
         let newborns = births.iter().filter(|record| record.birth.sex().is_some());
@@ -928,8 +933,8 @@ impl DemographyRuntime {
                 old_ranges: self.bind_ranges(binder),
                 new_ranges: grown.bind_ranges(binder),
                 births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
-                next_low: next_identity as u32,
-                next_high: (next_identity >> 32) as u32,
+                next_low: next_identity.word() as u32,
+                next_high: (next_identity.word() >> 32) as u32,
                 count: actors as u32,
             },
         );
@@ -1137,7 +1142,11 @@ mod tests {
                     .grow_births(
                         &constrained,
                         &records,
-                        simulation.metadata.next_identity + 3,
+                        simulation
+                            .metadata
+                            .next_identity
+                            .advanced(3)
+                            .context("identity capacity exhausted")?,
                         &simulation.market.work.scratch,
                     )
                     .is_err()

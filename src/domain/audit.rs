@@ -566,12 +566,16 @@ impl StateInvariant {
                 }
                 (None, Some(_)) => false,
             },
-            Self::Identities => state
-                .actors
-                .iter()
-                .map(|actor| actor.identity.0)
-                .chain(state.people.iter().map(|person| person.identity))
-                .all(|identity| identity < state.next_identity),
+            Self::Identities => {
+                state
+                    .actors
+                    .iter()
+                    .all(|actor| actor.identity < state.next_identity.actor())
+                    && state
+                        .people
+                        .iter()
+                        .all(|person| person.identity < state.next_identity.person())
+            }
             Self::Date => state.day <= u64::from(u32::MAX) - scenario.ring() as u64,
             Self::OpeningCash => state.initial_cash == scenario.opening_totals().cash,
             Self::OpeningGoods => state.initial_goods == scenario.opening_totals().goods,

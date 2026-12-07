@@ -1,4 +1,4 @@
-use super::PerMille;
+use super::{Identity, PerMille};
 use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ impl HouseholdLiquidity {
         *self == Self::Uniform
     }
 
-    pub(super) fn cash(self, reference: u64, seed: u64, household: u64) -> Result<u64> {
+    pub(super) fn cash(self, reference: u64, seed: u64, household: Identity) -> Result<u64> {
         let weight = match self {
             Self::Uniform => 1000,
             Self::PaycheckToPaycheck => {

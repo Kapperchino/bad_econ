@@ -3,6 +3,7 @@ use super::{
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::HouseholdProduction,
+    property::RegionIndex,
     scenario::{ScenarioBasis, SourceIndex},
 };
 use anyhow::{Context, Result, anyhow};
@@ -62,7 +63,7 @@ pub(super) struct CohortLayout {
     assignments: Vec<u32>,
     grants: BTreeMap<u32, usize>,
     population: u32,
-    pub rental_sites: BTreeMap<usize, Vec<usize>>,
+    pub rental_sites: BTreeMap<RegionIndex, Vec<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,7 +75,7 @@ struct Cell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CohortKey {
     role: Role,
-    region: usize,
+    region: RegionIndex,
     cell: Cell,
     employer: Option<SourceIndex>,
 }
@@ -96,7 +97,7 @@ struct CohortPlan<'s> {
     sizes: CohortSizes,
     settlement: InitialSettlement,
     individuals: BTreeSet<Identity>,
-    housing: BTreeSet<usize>,
+    housing: BTreeSet<RegionIndex>,
     grants: Option<BTreeSet<Identity>>,
     grant_ids: BTreeSet<Identity>,
     index: MemberIndex,
@@ -107,8 +108,8 @@ struct CohortRows {
     rows: Vec<Cohort>,
     assignments: Vec<u32>,
     open: BTreeMap<CohortKey, usize>,
-    rental_sites: BTreeMap<usize, Vec<usize>>,
-    tenants: BTreeMap<usize, usize>,
+    rental_sites: BTreeMap<RegionIndex, Vec<usize>>,
+    tenants: BTreeMap<RegionIndex, usize>,
     grants: BTreeMap<u32, usize>,
 }
 
@@ -139,7 +140,7 @@ impl CohortRows {
             .as_ref()
             .map(|property| property.region(actor.position))
             .transpose()?
-            .unwrap_or(0);
+            .unwrap_or(RegionIndex(0));
         let tenant = self.tenants.entry(region).or_default();
         let rental_site = config.rent.is_some()
             && !plan.housing.contains(&region)
@@ -250,7 +251,7 @@ impl CohortLayout {
                     .as_ref()
                     .map(|property| property.region(site.position))
                     .transpose()
-                    .map(|region| region.unwrap_or(0))
+                    .map(|region| region.unwrap_or(RegionIndex(0)))
             })
             .collect::<Result<BTreeSet<_>>>()?;
         let individuals = sites
@@ -266,38 +267,26 @@ impl CohortLayout {
                 research
                     .labs
                     .iter()
-                    .map(|lab| Identity(lab.researcher))
-                    .chain(
-                        research
-                            .strikes
-                            .iter()
-                            .map(|strike| Identity(strike.household)),
-                    )
+                    .map(|lab| lab.researcher)
+                    .chain(research.strikes.iter().map(|strike| strike.household))
             }))
             .chain(config.finance.iter().flat_map(|finance| {
-                finance
-                    .loans
-                    .iter()
-                    .map(|loan| Identity(loan.borrower))
-                    .chain(finance.support.iter().flat_map(|policy| {
+                finance.loans.iter().map(|loan| loan.borrower).chain(
+                    finance.support.iter().flat_map(|policy| {
                         policy
                             .recipients
                             .iter()
-                            .map(|recipient| Identity(recipient.household))
-                    }))
+                            .map(|recipient| recipient.household)
+                    }),
+                )
             }))
             .chain(config.property.iter().flat_map(|property| {
                 property
                     .regions
                     .iter()
-                    .map(|region| Identity(region.landowner))
-                    .chain(
-                        property
-                            .buildings
-                            .iter()
-                            .map(|building| Identity(building.site)),
-                    )
-                    .chain(property.orders.iter().map(|order| Identity(order.site)))
+                    .map(|region| region.landowner)
+                    .chain(property.buildings.iter().map(|building| building.site))
+                    .chain(property.orders.iter().map(|order| order.site))
             }))
             .collect::<BTreeSet<_>>();
         let grants = config.land_access.as_ref().map(|land| {
@@ -425,16 +414,16 @@ impl CohortLayout {
                     .actors
                     .identities()
                     .iter()
-                    .copied()
+                    .map(|identity| identity.0)
                     .collect::<BTreeSet<_>>();
                 let mut households = BTreeSet::new();
                 for seed in people {
                     let Row(row) = scenario
-                        .member_row(Identity(seed.household))
+                        .member_row(seed.household)
                         .filter(|&Row(row)| row < self.rows.len())
                         .context("unknown cohort member")?;
-                    let valid = (1..u64::MAX).contains(&seed.identity)
-                        && identities.insert(seed.identity)
+                    let valid = (1..u64::MAX).contains(&seed.identity.0)
+                        && identities.insert(seed.identity.0)
                         && households.insert(seed.household)
                         && seed.age_days <= 150 * DAYS_PER_YEAR;
                     if !valid {

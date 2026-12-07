@@ -1,4 +1,4 @@
-use super::{Experiment, Good, GoodKind, Position, ScenarioConfig};
+use super::{Experiment, Good, GoodKind, Identity, Position, ScenarioConfig};
 use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ impl ResourceGeography {
                     .map(|(good, patch)| {
                         let draw = DrawKey {
                             index: patch,
-                            ..DrawKey::opening(config.seed, good as u64, DrawPurpose::ResourcePatch)
+                            ..DrawKey::opening(config.seed, good, DrawPurpose::ResourcePatch)
                         }
                         .draw();
                         let lower = match (config.experiment, patch) {
@@ -148,7 +148,7 @@ impl ResourceGeography {
     pub fn place(
         &self,
         good: Good,
-        identity: u64,
+        identity: Identity,
         config: &ScenarioConfig,
         original: Position,
     ) -> Position {

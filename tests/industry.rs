@@ -55,8 +55,8 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
 
 fn research_lab() -> ResearchLab {
     ResearchLab {
-        owner: 100,
-        researcher: 1,
+        owner: Identity(100),
+        researcher: Identity(1),
         discovered: 0,
         mastered: 0,
         permitted: Technology::Steelmaking as u32,
@@ -66,7 +66,7 @@ fn research_lab() -> ResearchLab {
         adoption: AdoptionPolicy::MasterAndAdoptPermitted,
         methods: vec![ProductionMethod::BessemerProcess],
         projects: vec![ResearchProject {
-            identity: 900,
+            identity: ProjectIdentity(900),
             prerequisites: 0,
             outcomes: Technology::Steelmaking as u32,
             inputs: [0; Good::COUNT],
@@ -117,7 +117,7 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     config.research = Some(ResearchConfig {
         labs: vec![lab],
         equipment: vec![Equipment {
-            firm: 100,
+            firm: Identity(100),
             remaining_service: 10,
             condition: 1000,
             nameplate: 2,
@@ -232,8 +232,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
         labs: [1u64, 4, 5, 6]
             .into_iter()
             .map(|i| ResearchLab {
-                owner: 101 + i,
-                researcher: i + 1,
+                owner: Identity(101 + i),
+                researcher: Identity(i + 1),
                 discovered: steam,
                 mastered: steam,
                 permitted: steam,

@@ -35,7 +35,7 @@ pub(crate) fn transitions(
 }
 
 fn rehouse(state: &mut State, formation: &HouseholdFormation) -> Result<()> {
-    let household = state.actors.at(formation.household).identity.0;
+    let household = state.actors.at(formation.household).identity;
     let person = state
         .people
         .iter_mut()

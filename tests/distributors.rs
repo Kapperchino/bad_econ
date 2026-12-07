@@ -69,7 +69,7 @@ fn economy() -> Result<Scenario> {
         ],
     });
     config.distributors = vec![Distributor {
-        firm: 5,
+        firm: Identity(5),
         good: Good::Bread,
         handling_minutes: 60,
         units_per_shift: 24,
@@ -257,7 +257,7 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
             ..bakery.clone()
         })
         .collect();
-    let checkout = |seed, workgroup| -> Result<Vec<u64>> {
+    let checkout = |seed, workgroup| -> Result<Vec<Identity>> {
         let mut config = config.clone();
         config.seed = seed;
         let scenario = Scenario::new(config)?;
@@ -283,7 +283,7 @@ fn pooled_bread_orders_sell_through_in_seeded_family_order_on_gpu() -> Result<()
                 assert!(matches!(bread, 0 | 2));
                 paid += balance - cash;
                 if bread == 2 {
-                    winners.push(after.actors.at(actor).identity.0);
+                    winners.push(after.actors.at(actor).identity);
                 }
             } else {
                 assert_eq!(bread, 0);
@@ -348,7 +348,7 @@ fn wholesale_markdowns_survive_reopening_above_delivered_cost_on_gpu() -> Result
     config.behavior.price_response = PerMille::WHOLE;
     config
         .stores
-        .push(super::fixtures::merchant_site(4, Good::Bread));
+        .push(super::fixtures::merchant_site(Identity(4), Good::Bread));
     let scenario = Scenario::new(config)?;
     let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
     let secondary = |account: RetailAccount| {
@@ -456,7 +456,10 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
         config.version = ScenarioVersion::try_from(8)?;
         config.stores = std::mem::take(&mut config.distributors);
         let store = config.stores[0].clone();
-        config.distributors.push(Distributor { firm: 6, ..store });
+        config.distributors.push(Distributor {
+            firm: Identity(6),
+            ..store
+        });
         let population = config.population.as_mut().unwrap();
         let town = Position { x: 500, y: 0 };
         for home in &mut population.households {
@@ -523,6 +526,7 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
     config.behavior.price_response = PerMille::literal(400);
     let terms = config.distributors[0].clone();
     config.distributors = (4..=6)
+        .map(Identity)
         .map(|firm| Distributor {
             firm,
             good: Good::Grain,
@@ -593,7 +597,10 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
     config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
     let terms = config.distributors[0].clone();
-    config.distributors.push(Distributor { firm: 4, ..terms });
+    config.distributors.push(Distributor {
+        firm: Identity(4),
+        ..terms
+    });
     let population = config.population.as_mut().unwrap();
     population.households[0].position = population.firms[0].position;
     population.households[1].position = population.firms[1].position;

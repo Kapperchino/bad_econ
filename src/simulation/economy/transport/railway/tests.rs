@@ -3,7 +3,7 @@ use crate::domain::{Experiment, Scenario, company::Company};
 use crate::domain::{Identity, Row};
 use crate::simulation::Simulation;
 use crate::simulation::system::Partitioning;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 fn operators(scenario: &Scenario, state: &crate::domain::State) -> Vec<usize> {
     scenario
@@ -15,7 +15,7 @@ fn operators(scenario: &Scenario, state: &crate::domain::State) -> Vec<usize> {
             state
                 .actors
                 .firm_indices()
-                .find(|&index| state.actors.at(index).identity == Identity(company.firm))
+                .find(|&index| state.actors.at(index).identity == company.firm)
                 .expect("railway operator")
         })
         .collect()
@@ -23,12 +23,12 @@ fn operators(scenario: &Scenario, state: &crate::domain::State) -> Vec<usize> {
 
 fn unify_operators(config: &mut crate::domain::ScenarioConfig) -> Result<()> {
     let company = Company::new(Company {
-        identity: Identity(config.railway.companies[0].firm),
+        identity: config.railway.companies[0].firm,
         sites: config
             .railway
             .companies
             .iter()
-            .map(|company| Identity(company.firm))
+            .map(|company| company.firm)
             .collect(),
     })?;
     for firm in &mut config
@@ -66,7 +66,7 @@ fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()
             let firm = initial
                 .actors
                 .firm_indices()
-                .find(|&index| initial.actors.at(index).identity == Identity(company.firm))
+                .find(|&index| initial.actors.at(index).identity == company.firm)
                 .expect("railway operator");
             let built = scenario
                 .config()
@@ -112,13 +112,16 @@ fn unchanged_railway_companies_reuse_buffers_and_refresh_remapped_sites_on_gpu()
     let original = Network::new(&device, &scenario, &state);
     let retained = original.updated(&device, &scenario, &state);
     state.actors.extend([Actor {
-        identity: Identity(state.next_identity),
+        identity: state.next_identity.actor(),
         position: state.actors.at(0).position,
         kind: crate::domain::ActorKind::Firm(Good::Bread),
         owner: Row(0),
         capacity: 1,
     }]);
-    state.next_identity += 1;
+    state.next_identity = state
+        .next_identity
+        .advanced(1)
+        .context("identity capacity exhausted")?;
     let extended = retained.updated(&device, &scenario, &state);
     for cached in [&retained, &extended] {
         for (before, after) in [
@@ -316,7 +319,7 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
         let firm = state
             .actors
             .firm_indices()
-            .find(|&index| state.actors.at(index).identity == Identity(company.firm))
+            .find(|&index| state.actors.at(index).identity == company.firm)
             .expect("railway operator");
         state.set(Field::RailBuilt, firm, 1);
         state.set(Field::RailOperating, firm, 1);
@@ -331,13 +334,13 @@ fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on
     let private = RailTables::read(&simulation.device, &simulation.economy.config.railway)?;
     let previous = state.actors.clone();
     let company = Company::new(Company {
-        identity: Identity(scenario.config().railway.companies[0].firm),
+        identity: scenario.config().railway.companies[0].firm,
         sites: scenario
             .config()
             .railway
             .companies
             .iter()
-            .map(|company| Identity(company.firm))
+            .map(|company| company.firm)
             .collect(),
     })?;
     company.initialize(&mut state)?;
@@ -730,7 +733,7 @@ fn indexed_routes_match_dense_routes_quotes_and_destination_access_on_gpu() -> R
     let mut state = scenario.initial()?;
     let network = &scenario.config().railway;
     for company in &network.companies {
-        let Row(firm) = scenario.row_of(Identity(company.firm)).unwrap();
+        let Row(firm) = scenario.row_of(company.firm).unwrap();
         let built = network
             .segments
             .iter()

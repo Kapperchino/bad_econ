@@ -330,10 +330,9 @@ fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
     buyer.inventories = PerGood::default();
     buyer.cash = 1000;
     buyer.wage = 1;
-    config.distributors.push(super::fixtures::merchant_site(
-        buyer.identity.0,
-        Good::Bread,
-    ));
+    config
+        .distributors
+        .push(super::fixtures::merchant_site(buyer.identity, Good::Bread));
     Ok(())
 }
 

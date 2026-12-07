@@ -19,15 +19,15 @@ fn configuration() -> Result<ScenarioConfig> {
 fn finance() -> FinanceConfig {
     FinanceConfig {
         banks: vec![BankSeed {
-            identity: 100,
+            identity: BankIdentity(100),
             reserves: 100,
             minimum_capital: 100,
             risk_weight: 1000,
         }],
         loans: vec![LoanContract {
-            identity: 200,
-            bank: 100,
-            borrower: 4,
+            identity: LoanIdentity(200),
+            bank: BankIdentity(100),
+            borrower: Identity(4),
             requested: 80,
             target_cash: 80,
             first_day: 0,
@@ -47,7 +47,7 @@ fn finance() -> FinanceConfig {
                 .into_iter()
                 .enumerate()
                 .map(|(index, target_cash)| SupportRecipient {
-                    household: index as u64 + 1,
+                    household: Identity(index as u64 + 1),
                     target_cash,
                     consent: Consent::Granted,
                 })
@@ -114,8 +114,8 @@ fn research_configuration() -> Result<Scenario> {
     config.research = Some(ResearchConfig {
         labs: vec![ResearchLab {
             methods: Vec::new(),
-            owner: 4,
-            researcher: 1,
+            owner: Identity(4),
+            researcher: Identity(1),
             discovered: 0,
             mastered: 0,
             permitted: 1,
@@ -124,7 +124,7 @@ fn research_configuration() -> Result<Scenario> {
             consent: Consent::Granted,
             production_requirements: 1,
             projects: vec![ResearchProject {
-                identity: 300,
+                identity: ProjectIdentity(300),
                 prerequisites: 0,
                 outcomes: 1,
                 inputs: Good::food([1, 0, 0]).into_array(),
@@ -139,7 +139,7 @@ fn research_configuration() -> Result<Scenario> {
             }],
         }],
         equipment: vec![Equipment {
-            firm: 4,
+            firm: Identity(4),
             remaining_service: 2,
             condition: 1000,
             nameplate: 1,
@@ -150,14 +150,14 @@ fn research_configuration() -> Result<Scenario> {
             restoration_per_tick: 0,
         }],
         natural_stocks: vec![NaturalStock {
-            firm: 4,
+            firm: Identity(4),
             stock: 4,
             capacity: 4,
             renewal_rate: 0,
             extraction_per_packet: 1,
         }],
         strikes: vec![StrikePolicy {
-            household: 3,
+            household: Identity(3),
             grievance: 1000,
             solidarity: 1000,
             trust: 1000,
@@ -209,7 +209,7 @@ fn research_snapshot_reads_mixed_width_columns_on_gpu() -> Result<()> {
     let research = config.research.as_mut().context("research configuration")?;
     let projects = &mut research.labs[0].projects;
     projects.push(ResearchProject {
-        identity: projects[0].identity + 1,
+        identity: ProjectIdentity(projects[0].identity.0 + 1),
         exposure: 73,
         ..projects[0].clone()
     });

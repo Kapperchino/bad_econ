@@ -345,7 +345,7 @@ mod tests {
         config.distributors = distributors
             .iter()
             .map(|&firm| MerchantSite {
-                firm,
+                firm: Identity(firm),
                 good: Good::Tools,
                 handling_minutes: 60,
                 units_per_shift: 1,
@@ -435,7 +435,7 @@ mod tests {
         let relationship = state
             .trading_relationship(&scenario, buyer, Good::Tools)
             .unwrap();
-        assert_eq!(relationship.supplier, 2);
+        assert_eq!(relationship.supplier, Identity(2));
         assert_eq!(relationship.trade_volume, activity.units);
         Ok(())
     }
@@ -835,7 +835,7 @@ mod seller_feedback_canary {
             let position = Position { x: 500, y: 500 };
             config.stores = (FIRST_STORE..=THIRD_STORE)
                 .map(|row| MerchantSite {
-                    firm: row as u64 + 1,
+                    firm: Identity(row as u64 + 1),
                     good: Good::Bread,
                     handling_minutes: 1,
                     units_per_shift: 24,

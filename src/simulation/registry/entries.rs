@@ -126,7 +126,7 @@ impl EntryBatch {
         state: &CubeTensor,
         entries: &EntryRequests,
         plan: &mut RegistryPlan,
-        next_identity: u64,
+        next_identity: crate::domain::NextIdentity,
     ) -> Result<Self> {
         let selected = entries
             .entries

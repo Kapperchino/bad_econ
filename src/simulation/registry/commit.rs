@@ -5,7 +5,7 @@ use super::{
     settlement::SettlementBatch,
 };
 use crate::{
-    domain::{ActorRows, demography::PopulationObservation},
+    domain::{ActorRows, NextIdentity, demography::PopulationObservation},
     simulation::{
         Simulation, demography,
         economy::{accounting::audit::RingValidation, buffers::DeviceEconomy},
@@ -142,10 +142,10 @@ impl RegistryPlan {
 }
 
 impl Simulation {
-    pub(crate) fn identity_after_births(&self, newborns: usize) -> Result<u64> {
+    pub(crate) fn identity_after_births(&self, newborns: usize) -> Result<NextIdentity> {
         self.metadata
             .next_identity
-            .checked_add(newborns as u64)
+            .advanced(newborns)
             .context("identity capacity exhausted")
     }
 
@@ -256,13 +256,14 @@ impl Simulation {
             .iter()
             .filter_map(|record| Some((record, record.birth.sex()?)))
         {
-            let identity = state.next_identity;
-            state.next_identity = identity
-                .checked_add(1)
+            let identity = state.next_identity.person();
+            state.next_identity = state
+                .next_identity
+                .advanced(1)
                 .context("identity capacity exhausted")?;
             state.people.push(crate::domain::demography::Person {
                 identity,
-                household: state.actors.at(record.actor as usize).identity.0,
+                household: state.actors.at(record.actor as usize).identity,
                 age_days: 0,
                 sex,
                 state: crate::domain::demography::LivingState::Living,

@@ -7,7 +7,7 @@ mod version;
 use crate::{
     arithmetic::hex,
     domain::{
-        Actor, ActorKind, ActorRows, Economy, Good, Identity, InitialTotals, Market, Population,
+        Actor, ActorKind, ActorRows, Economy, Good, Identity, InitialTotals, Market, NextIdentity,
         Position, ProductionMethod, ProductionSite, Row, State, StateLayout, Technique, calendar,
         cohorts, enterprise, finance, food, industry, landlords, railway,
     },
@@ -61,7 +61,7 @@ impl Scenario {
         }
         if let Some(research) = &self.basis.config.research {
             for lab in &research.labs {
-                let Row(firm) = self.row_of(Identity(lab.owner)).expect("validated lab");
+                let Row(firm) = self.row_of(lab.owner).expect("validated lab");
                 let good = self.actor(firm).kind.good().expect("validated firm");
                 let technique = self.technique(firm);
                 inputs.extend(lab.methods.iter().flat_map(|method| {
@@ -117,7 +117,7 @@ impl Scenario {
     }
 
     pub(super) fn merchant(&self, firm: Identity) -> Option<&enterprise::MerchantSite> {
-        self.basis.merchants.get(&firm.0)
+        self.basis.merchants.get(&firm)
     }
 
     pub fn config(&self) -> &ScenarioConfig {
@@ -238,19 +238,15 @@ impl Scenario {
         .and_then(|source| self.member_source(source))
     }
     pub fn identity(&self, row: Row) -> Option<Identity> {
-        self.initial_actors
-            .identities()
-            .get(row.0)
-            .copied()
-            .map(Identity)
+        self.initial_actors.identities().get(row.0).copied()
     }
-    pub fn next_identity(&self) -> u64 {
-        self.basis
-            .config
-            .population
-            .as_ref()
-            .map(Population::next_identity)
-            .unwrap_or(u64::from(self.basis.config.population_size() + self.basis.config.firms) + 1)
+    pub fn next_identity(&self) -> Option<NextIdentity> {
+        match &self.basis.config.population {
+            Some(population) => population.next_identity(),
+            None => NextIdentity::after(u64::from(
+                self.basis.config.population_size() + self.basis.config.firms,
+            )),
+        }
     }
     pub(super) fn source(&self, row: Row) -> SourceIndex {
         setup::source_of(self.cohorts(), row)
@@ -330,9 +326,10 @@ impl Scenario {
                 .research
                 .as_ref()
                 .is_some_and(|research| {
-                    research.labs.iter().any(|lab| {
-                        Identity(lab.owner) == actor.identity && lab.methods.contains(&method)
-                    })
+                    research
+                        .labs
+                        .iter()
+                        .any(|lab| lab.owner == actor.identity && lab.methods.contains(&method))
                 })
                 .then(|| food::upgraded_recipe(&self.basis.config, method, good, technique))
                 .context("production method is not configured for this firm"),

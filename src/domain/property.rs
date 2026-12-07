@@ -1,6 +1,6 @@
 use super::codes::{StateCode, word_codes};
 use super::{
-    ActorKind, AssignedRow, Field, Good, GoodKind, Identity, Position, Row, Scenario, State,
+    ActorKind, Field, Good, GoodKind, Identity, Position, Row, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use crate::arithmetic::add;
@@ -71,6 +71,38 @@ pub enum Development {
     Extension,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RegionIndex(pub usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AssignedRegion(u64);
+
+impl AssignedRegion {
+    pub fn word(self) -> u64 {
+        self.0
+    }
+
+    pub fn region(self) -> Option<RegionIndex> {
+        self.0
+            .checked_sub(1)
+            .and_then(|region| usize::try_from(region).ok())
+            .map(RegionIndex)
+    }
+}
+
+impl From<u64> for AssignedRegion {
+    fn from(word: u64) -> Self {
+        Self(word)
+    }
+}
+
+impl From<RegionIndex> for AssignedRegion {
+    fn from(RegionIndex(region): RegionIndex) -> Self {
+        Self(region as u64 + 1)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PropertyRegion {
@@ -78,7 +110,7 @@ pub struct PropertyRegion {
     pub upper: Position,
     #[serde(alias = "space")]
     pub plots: u32,
-    pub landowner: u64,
+    pub landowner: Identity,
 }
 
 impl PropertyRegion {
@@ -91,7 +123,7 @@ impl PropertyRegion {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Building {
-    pub site: u64,
+    pub site: Identity,
     #[serde(alias = "space")]
     pub plots: u32,
 }
@@ -99,8 +131,8 @@ pub struct Building {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ConstructionOrder {
-    pub landowner: u64,
-    pub site: u64,
+    pub landowner: Identity,
+    pub site: Identity,
     #[serde(alias = "space")]
     pub plots: u32,
     pub work: u32,
@@ -125,7 +157,7 @@ impl PropertyConfig {
                 && region.upper.x <= map_size
                 && region.upper.y <= map_size
                 && region.plots > 0
-                && region.landowner > 0
+                && region.landowner.0 > 0
         });
         let separate = config.regions.iter().enumerate().all(|(index, region)| {
             config.regions[..index].iter().all(|other| {
@@ -156,7 +188,7 @@ impl PropertyConfig {
         let orders = config
             .orders
             .iter()
-            .all(|order| order.plots > 0 && order.work > 0 && order.landowner > 0);
+            .all(|order| order.plots > 0 && order.work > 0 && order.landowner.0 > 0);
         (rectangles
             && separate
             && area == u128::from(map_size).pow(2)
@@ -169,11 +201,16 @@ impl PropertyConfig {
             )
     }
 
-    pub fn region(&self, position: Position) -> Result<usize> {
+    pub fn region(&self, position: Position) -> Result<RegionIndex> {
         self.regions
             .iter()
             .position(|region| region.contains(position))
+            .map(RegionIndex)
             .context("property site is outside its regions")
+    }
+
+    pub fn at(&self, RegionIndex(region): RegionIndex) -> &PropertyRegion {
+        &self.regions[region]
     }
 
     pub fn initialize(&self, state: &mut State) -> Result<()> {
@@ -187,9 +224,7 @@ impl PropertyConfig {
             state
                 .actors
                 .iter()
-                .any(|actor| {
-                    actor.identity == Identity(region.landowner) && actor.kind.is_household()
-                })
+                .any(|actor| actor.identity == region.landowner && actor.kind.is_household())
                 .then_some(())
                 .context("property region references a missing landowner household")?;
         }
@@ -198,7 +233,7 @@ impl PropertyConfig {
             state.set(
                 Field::PropertyRegion,
                 index,
-                AssignedRow::from(Some(self.region(actor.position)?)).word(),
+                AssignedRegion::from(self.region(actor.position)?).word(),
             );
             state.set_code(index, PropertyUse::for_site(state, index));
             let plots = match (
@@ -223,22 +258,22 @@ impl PropertyConfig {
         for building in &self.buildings {
             let Row(site) = state
                 .actors
-                .row_of(Identity(building.site))
+                .row_of(building.site)
                 .context("building references a missing site")?;
             state.set(Field::OccupiedPlots, site, building.plots.into());
         }
         for order in &self.orders {
             let Row(site) = state
                 .actors
-                .row_of(Identity(order.site))
+                .row_of(order.site)
                 .context("construction order references a missing site")?;
             let actor = state.actors.at(site);
-            let region = &self.regions[self.region(actor.position)?];
+            let region = self.at(self.region(actor.position)?);
             let owner = match actor.kind {
                 ActorKind::Household => actor.identity,
                 ActorKind::Firm(_) => state.actors.at(actor.owner.0).identity,
             };
-            (region.landowner == order.landowner && owner == Identity(order.landowner))
+            (region.landowner == order.landowner && owner == order.landowner)
                 .then_some(())
                 .context("construction requires the region landowner to own its site")?;
             let plots = match order.development {
@@ -290,7 +325,8 @@ impl PropertyConfig {
         for (region_index, region) in self.regions.iter().enumerate() {
             let occupied = (0..state.actors.len())
                 .filter(|&actor| {
-                    state.assigned(Field::PropertyRegion, actor).row() == Some(region_index)
+                    AssignedRegion::from(state.get(Field::PropertyRegion, actor)).region()
+                        == Some(RegionIndex(region_index))
                 })
                 .map(|actor| state.get(Field::OccupiedPlots, actor))
                 .sum::<u64>();
@@ -360,7 +396,7 @@ impl PropertySnapshot {
             (state.get(Field::PropertyUse, index) == u64::from(usage))
                 .then_some(())
                 .context("property use does not match its site")?;
-            let number = state.assigned(Field::PropertyRegion, index);
+            let number = AssignedRegion::from(state.get(Field::PropertyRegion, index));
             let plots = state.get(Field::OccupiedPlots, index);
             let reserved = state.get(Field::ReservedPlots, index);
             let requested = state.get(Field::RequestedPlots, index);
@@ -409,8 +445,8 @@ impl PropertySnapshot {
                 .then_some(())
                 .context("invalid scale production accounting")?;
             let region = number
-                .row()
-                .and_then(|number| regions.get_mut(number))
+                .region()
+                .and_then(|RegionIndex(number)| regions.get_mut(number))
                 .context("invalid property region")?;
             match state
                 .code::<PropertyUse>(index)
@@ -422,7 +458,7 @@ impl PropertySnapshot {
                 PropertyUse::Store => region.stores = add(region.stores, plots)?,
             }
             region.reserved = add(region.reserved, reserved)?;
-            let current = config.region(state.actors.at(index).position)?;
+            let RegionIndex(current) = config.region(state.actors.at(index).position)?;
             regions[current].subsistence = add(
                 regions[current].subsistence,
                 state.get(Field::LandPlots, index),

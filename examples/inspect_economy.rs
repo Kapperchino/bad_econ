@@ -110,7 +110,7 @@ struct HouseholdSummary {
 
 fn household_summaries(
     state: &State,
-    members: &BTreeMap<u64, u64>,
+    members: &BTreeMap<Identity, u64>,
     classify: impl Fn(usize, Identity) -> HouseholdClass,
 ) -> Vec<HouseholdSummary> {
     let mut households = std::array::from_fn::<_, 5, _>(|_| Accounts::default());
@@ -124,7 +124,7 @@ fn household_summaries(
         let group = classify(index, actor.identity) as usize;
         let summary = &mut households[group];
         summary.count += 1;
-        let living = members.get(&actor.identity.0).copied().unwrap_or(0);
+        let living = members.get(&actor.identity).copied().unwrap_or(0);
         let cash = state.get(Field::Cash, index);
         summary.members += living;
         if living > 0 {
@@ -163,7 +163,7 @@ fn household_summaries(
 
 struct InitialCohorts {
     households: BTreeMap<Identity, HouseholdClass>,
-    people: BTreeMap<u64, HouseholdClass>,
+    people: BTreeMap<demography::PersonIdentity, HouseholdClass>,
 }
 
 #[derive(Serialize)]
@@ -187,7 +187,7 @@ impl InitialCohorts {
         let people = state
             .people
             .iter()
-            .map(|person| (person.identity, households[&Identity(person.household)]))
+            .map(|person| (person.identity, households[&person.household]))
             .collect();
         Self { households, people }
     }
@@ -315,7 +315,7 @@ fn main() -> Result<()> {
                 .people
                 .iter()
                 .filter(|person| matches!(person.state, demography::LivingState::Living))
-                .fold(BTreeMap::<u64, u64>::new(), |mut counts, person| {
+                .fold(BTreeMap::<Identity, u64>::new(), |mut counts, person| {
                     *counts.entry(person.household).or_default() += 1;
                     counts
                 });

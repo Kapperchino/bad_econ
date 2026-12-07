@@ -1,8 +1,9 @@
 use super::{assets::TransferableAssets, opportunities, shares::SHARE_UNITS};
 use crate::domain::{
     Actor, ActorKind, AssignedRow, Field, Identity, Row, Scenario, State,
+    demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
-    property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
+    property::{AssignedRegion, CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
 use crate::simulation::registry::request::{HouseholdSplit, RequestKind, RequestWord};
 use anyhow::{Context, Result};
@@ -47,21 +48,12 @@ fn append_actors(
 ) -> Result<Range<usize>> {
     let before = state.actors.len();
     let after = before + count;
-    let next_identity = state
+    let next_identity = state.next_identity.advanced(count).context(exhausted)?;
+    let additions = state
         .next_identity
-        .checked_add(count as u64)
-        .context(exhausted)?;
-    let additions = (state.next_identity..next_identity)
+        .actors_until(next_identity)
         .enumerate()
-        .map(|(offset, identity)| {
-            actor(
-                state,
-                NewActorSlot {
-                    offset,
-                    identity: Identity(identity),
-                },
-            )
-        })
+        .map(|(offset, identity)| actor(state, NewActorSlot { offset, identity }))
         .collect::<Vec<_>>();
     resize_values(state, scenario, after);
     state.actors.extend(additions);
@@ -119,7 +111,7 @@ fn open_enterprise(
             state.set(
                 Field::PropertyRegion,
                 firm,
-                AssignedRow::from(Some(property.region(entry.position)?)).word(),
+                AssignedRegion::from(property.region(entry.position)?).word(),
             );
             state.set_code(firm, usage);
             state.set(Field::RequestedPlots, firm, 1);
@@ -177,7 +169,7 @@ fn open_enterprise(
 pub(crate) struct HouseholdFormation {
     pub parent: usize,
     pub household: usize,
-    pub person: u64,
+    pub person: PersonIdentity,
 }
 
 pub(crate) fn form_households(
@@ -278,7 +270,7 @@ fn split_household(
     let formation = HouseholdFormation {
         parent,
         household,
-        person: state.get(Field::SplitPerson, parent),
+        person: PersonIdentity(state.get(Field::SplitPerson, parent)),
     };
     let living = state.get(Field::LivingMembers, parent);
     TransferableAssets::household().for_each(|column| {
@@ -323,7 +315,7 @@ fn split_household(
         state.set(
             Field::PropertyRegion,
             household,
-            AssignedRow::from(Some(property.region(state.actors.at(household).position)?)).word(),
+            AssignedRegion::from(property.region(state.actors.at(household).position)?).word(),
         );
         state.set_code(household, PropertyUse::Housing);
     }

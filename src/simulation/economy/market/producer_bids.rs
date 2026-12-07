@@ -1436,7 +1436,7 @@ mod tests {
                 .collect(),
         });
         config.distributors = vec![MerchantSite {
-            firm: 2,
+            firm: Identity(2),
             good: Good::Tools,
             handling_minutes: 60,
             units_per_shift: 1,

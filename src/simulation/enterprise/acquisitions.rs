@@ -5,7 +5,7 @@ use crate::{
     domain::{
         AssignedRow, Field, Identity, Row, Scenario, State,
         company::{AcquisitionScope, BusinessLine, Company, CompanySize, OwnerStubbornness},
-        enterprise::{EnterpriseState, Ownership},
+        enterprise::{EnterpriseModel, EnterpriseState, Ownership},
     },
 };
 use anyhow::Result;
@@ -78,7 +78,9 @@ impl Holdings {
         self.sites.push(site);
         if !closed(state, site) {
             let actor = state.actors.at(site);
-            let line = BusinessLine::from_site(actor.kind, state.get(Field::EnterpriseModel, site))
+            let line = state
+                .code::<EnterpriseModel>(site)
+                .and_then(|model| BusinessLine::from_site(actor.kind, model))
                 .expect("audited enterprise");
             self.size.count_site(actor.capacity);
             self.lines.insert(line);

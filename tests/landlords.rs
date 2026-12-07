@@ -95,7 +95,7 @@ fn region(plots: u32) -> PropertyConfig {
             lower: Position { x: 0, y: 0 },
             upper: Position { x: 1000, y: 1000 },
             plots,
-            landowner: 1,
+            landowner: Identity(1),
         }],
         buildings: vec![],
         orders: vec![],

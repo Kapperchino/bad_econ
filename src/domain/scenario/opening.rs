@@ -2,7 +2,7 @@ use super::Scenario;
 use crate::{
     arithmetic::add,
     domain::{
-        ActorKind, AssignedRow, Field, Good, HiringTerm, Identity, LayoutColumn, PerGood,
+        ActorKind, AssignedRow, Field, Good, HiringTerm, LayoutColumn, NextIdentity, PerGood,
         RetailAccount, Row, State, StoreNetwork, Technique, codes::WordCode, company, enterprise,
         food, industry, landlords,
     },
@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 
 impl Scenario {
-    pub(crate) fn empty_opening_state(&self, next_identity: u64) -> State {
+    pub(crate) fn empty_opening_state(&self, next_identity: NextIdentity) -> State {
         State {
             day: 0,
             next_identity,
@@ -147,7 +147,7 @@ impl Scenario {
             )
         {
             let Row(firm) = self
-                .row_of(Identity(merchant.firm))
+                .row_of(merchant.firm)
                 .context("unknown merchant identity")?;
             (state.actors.kind(firm) == ActorKind::Firm(merchant.good))
                 .then_some(())
@@ -289,7 +289,7 @@ impl Scenario {
     fn open_working_conditions(&self, mut state: State) -> Result<State> {
         for setting in &self.basis.config.working_conditions {
             let Row(firm) = self
-                .row_of(Identity(setting.firm))
+                .row_of(setting.firm)
                 .filter(|&Row(index)| state.actors.is_firm(index))
                 .context("working conditions reference a missing firm")?;
             state.set(
@@ -307,15 +307,16 @@ impl Scenario {
     }
 
     fn open_identities(&self, mut state: State) -> Result<State> {
-        state.next_identity = state
-            .people
-            .iter()
-            .map(|person| person.identity)
-            .max()
-            .unwrap_or(0)
-            .max(state.next_identity - 1)
-            .checked_add(1)
-            .context("person identity capacity exhausted")?;
+        state.next_identity = NextIdentity::after(
+            state
+                .people
+                .iter()
+                .map(|person| person.identity.0)
+                .max()
+                .unwrap_or(0)
+                .max(state.next_identity.word() - 1),
+        )
+        .context("person identity capacity exhausted")?;
         Ok(state)
     }
 

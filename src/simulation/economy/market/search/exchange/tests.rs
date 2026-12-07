@@ -322,7 +322,7 @@ fn tools_market() -> anyhow::Result<Scenario> {
     });
     settings.distributors = (8..=10)
         .map(|firm| MerchantSite {
-            firm,
+            firm: Identity(firm),
             good: Good::Tools,
             handling_minutes: 60,
             units_per_shift: 1,
@@ -812,7 +812,7 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
             state
                 .trading_relationships(&scenario, buyer, Good::Tools)
                 .iter()
-                .any(|r| r.supplier == 2 && r.trade_volume >= 20)
+                .any(|r| r.supplier == Identity(2) && r.trade_volume >= 20)
         );
     }
     Ok(())

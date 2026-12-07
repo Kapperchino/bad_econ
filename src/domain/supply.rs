@@ -1,5 +1,6 @@
 use super::{
-    Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork, calendar,
+    Economy, Field, Good, Identity, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork,
+    calendar,
     enterprise::{HouseholdProduction, MerchantSite},
     food, railway,
     scenario::{generated_firm_identity, generated_good},
@@ -124,7 +125,7 @@ pub(super) struct StartingProduction {
     pub capacities: PerGood<u32>,
     daily: PerGood<u64>,
     distributor_daily: PerGood<u64>,
-    store_ids: BTreeSet<u64>,
+    store_ids: BTreeSet<Identity>,
     general_warehouses: usize,
     store_shelves: PerGood<u64>,
     warehouse_shelves: PerGood<u64>,
@@ -132,10 +133,10 @@ pub(super) struct StartingProduction {
 }
 
 impl StartingProduction {
-    pub fn new(config: &ScenarioConfig, merchants: &BTreeMap<u64, MerchantSite>) -> Self {
+    pub fn new(config: &ScenarioConfig, merchants: &BTreeMap<Identity, MerchantSite>) -> Self {
         let mut firm_counts = PerGood::<u32>::default();
         for firm in 0..config.firms as usize {
-            if !merchants.contains_key(&(generated_firm_identity(config, firm))) {
+            if !merchants.contains_key(&generated_firm_identity(config, firm)) {
                 firm_counts[generated_good(config, firm)] += 1;
             }
         }

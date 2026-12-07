@@ -1,6 +1,7 @@
 use super::codes::StateCode;
 use super::{
-    ActorRows, AssignedRow, Good, PerGood, company, demography, enterprise, industry, research,
+    ActorRows, AssignedRow, Good, Identity, PerGood, company, demography, enterprise, industry,
+    research,
 };
 use crate::{
     arithmetic::{add, hex, mul},
@@ -60,8 +61,8 @@ impl CommercialAccount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct TradingRelationship {
-    pub supplier: u64,
-    pub buyer: u64,
+    pub supplier: Identity,
+    pub buyer: Identity,
     pub good: Good,
     pub last_trade: u32,
     pub trade_volume: u64,
@@ -429,10 +430,40 @@ impl Field {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NextIdentity(u64);
+
+impl NextIdentity {
+    pub fn after(last: u64) -> Option<Self> {
+        last.checked_add(1).map(Self)
+    }
+
+    pub fn advanced(self, count: usize) -> Option<Self> {
+        self.0.checked_add(count as u64).map(Self)
+    }
+
+    pub fn actor(self) -> Identity {
+        Identity(self.0)
+    }
+
+    pub fn person(self) -> demography::PersonIdentity {
+        demography::PersonIdentity(self.0)
+    }
+
+    pub fn actors_until(self, end: Self) -> impl Iterator<Item = Identity> {
+        (self.0..end.0).map(Identity)
+    }
+
+    pub fn word(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
     pub day: u64,
-    pub next_identity: u64,
+    pub next_identity: NextIdentity,
     pub actors: ActorRows,
     pub values: Vec<u64>,
     pub initial_cash: u64,
@@ -575,8 +606,8 @@ impl State {
                     && age < days
                     && volume > 0)
                     .then(|| TradingRelationship {
-                        supplier: self.actors.at(supplier).identity.0,
-                        buyer: self.actors.at(buyer).identity.0,
+                        supplier: self.actors.at(supplier).identity,
+                        buyer: self.actors.at(buyer).identity,
                         good,
                         last_trade: slot[2],
                         trade_volume: ((volume as u128 * u128::from(days - age)) / u128::from(days))
@@ -689,7 +720,7 @@ impl State {
         hash.update([0]);
         hash.update(self.day.to_le_bytes());
         hash.update(self.shop_discovery.per_mille().to_le_bytes());
-        hash.update(self.next_identity.to_le_bytes());
+        hash.update(self.next_identity.word().to_le_bytes());
         hash.update(self.initial_cash.to_le_bytes());
         hash.update(self.initial_population.to_le_bytes());
         self.initial_goods

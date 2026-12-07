@@ -102,21 +102,21 @@ fn development() -> Result<ScenarioConfig> {
                 lower: Position { x: 0, y: 0 },
                 upper: Position { x: 500, y: 1000 },
                 plots: 14,
-                landowner: 1,
+                landowner: Identity(1),
             },
             PropertyRegion {
                 lower: Position { x: 500, y: 0 },
                 upper: Position { x: 1000, y: 1000 },
                 plots: 5,
-                landowner: 7,
+                landowner: Identity(7),
             },
         ],
         buildings: vec![],
         orders: [1, 102, 103]
             .into_iter()
             .map(|site| ConstructionOrder {
-                landowner: 1,
-                site,
+                landowner: Identity(1),
+                site: Identity(site),
                 plots: match site {
                     1 => 1,
                     _ => 2,

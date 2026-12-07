@@ -1,11 +1,15 @@
 use super::support;
 use anyhow::Result;
-use bad_econ::{domain::finance::*, ledger::Coordinate, simulation::finance::*};
+use bad_econ::{
+    domain::{Identity, finance::*},
+    ledger::Coordinate,
+    simulation::finance::*,
+};
 
 fn actors(count: usize) -> Vec<FinancialActor> {
     (0..count)
         .map(|index| FinancialActor {
-            identity: index as u64 + 1,
+            identity: Identity(index as u64 + 1),
             cash: Coordinate(index as u32),
             kind: FinancialActorKind::Household,
         })
@@ -28,17 +32,17 @@ fn ticks(values: Vec<u32>) -> Vec<u64> {
 
 fn bank() -> BankSeed {
     BankSeed {
-        identity: 10,
+        identity: BankIdentity(10),
         reserves: 100,
         minimum_capital: 100,
         risk_weight: 1000,
     }
 }
 
-fn loan(identity: u64, borrower: u64, requested: u64) -> LoanContract {
+fn loan(identity: LoanIdentity, borrower: Identity, requested: u64) -> LoanContract {
     LoanContract {
         identity,
-        bank: 10,
+        bank: BankIdentity(10),
         borrower,
         requested,
         target_cash: 60,
@@ -61,11 +65,11 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
     let config = FinanceConfig::new(
         FinanceConfig {
             banks: vec![bank()],
-            loans: vec![loan(1, 1, 40)],
+            loans: vec![loan(LoanIdentity(1), Identity(1), 40)],
             support: None,
         },
-        &[1],
-        &[1],
+        &[Identity(1)],
+        &[Identity(1)],
     )?;
     let layout = config.layout(1)?;
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(1))?;
@@ -120,15 +124,15 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
                     .into_iter()
                     .enumerate()
                     .map(|(index, target_cash)| SupportRecipient {
-                        household: index as u64 + 1,
+                        household: Identity(index as u64 + 1),
                         target_cash,
                         consent: Consent::Granted,
                     })
                     .collect(),
             }),
         },
-        &[1, 2, 3, 4],
-        &[1, 2, 3, 4],
+        &[1, 2, 3, 4].map(Identity),
+        &[1, 2, 3, 4].map(Identity),
     )?;
     let layout = config.layout(4)?;
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(4))?;
@@ -160,7 +164,7 @@ fn loan_arithmetic_fault_restores_the_simulations_entire_audited_boundary() -> R
     let mut scenario = Scenario::baseline(3, 42, Experiment::Baseline)?
         .config()
         .clone();
-    let mut contract = loan(1, 4, 1);
+    let mut contract = loan(LoanIdentity(1), Identity(4), 1);
     contract.surplus = u64::MAX;
     contract.target_cash = u64::MAX;
     scenario.finance = Some(FinanceConfig {

@@ -1,4 +1,7 @@
-use crate::domain::{Actor, ColumnIndex, Field, Identity, enterprise::EnterpriseState};
+use crate::domain::{
+    Actor, ColumnIndex, Field, Identity,
+    enterprise::{EnterpriseModel, EnterpriseState},
+};
 use crate::simulation::{
     Simulation,
     enterprise::acquisitions::CompanyFounders,
@@ -12,7 +15,7 @@ pub(crate) struct FirmSite {
     pub actor: Actor,
     pub company: Identity,
     pub state: EnterpriseState,
-    pub model: u64,
+    pub model: EnterpriseModel,
     pub profit: i128,
 }
 
@@ -50,7 +53,7 @@ impl Simulation {
                 Ok(FirmSite {
                     company: founders.company(actor.identity),
                     state: EnterpriseState::try_from(statuses[row])?,
-                    model: models[row],
+                    model: EnterpriseModel::try_from(models[row])?,
                     profit: i128::from(closing[row]) - i128::from(opening[row]),
                     actor,
                 })

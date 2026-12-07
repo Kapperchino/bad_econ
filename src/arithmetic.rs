@@ -1,3 +1,4 @@
+use crate::domain::{Good, Identity};
 use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
 
@@ -85,21 +86,47 @@ impl DrawPurpose {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum DrawSubject {
+    Actor(Identity),
+    Good(Good),
+    Market,
+}
+impl DrawSubject {
+    fn word(self) -> u64 {
+        match self {
+            Self::Actor(identity) => identity.0,
+            Self::Good(good) => good as u64,
+            Self::Market => 0,
+        }
+    }
+}
+impl From<Identity> for DrawSubject {
+    fn from(identity: Identity) -> Self {
+        Self::Actor(identity)
+    }
+}
+impl From<Good> for DrawSubject {
+    fn from(good: Good) -> Self {
+        Self::Good(good)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct DrawKey {
     pub seed: u64,
     pub day: u64,
     pub phase: u32,
-    pub actor: u64,
+    pub subject: DrawSubject,
     pub purpose: DrawPurpose,
     pub index: u64,
 }
 impl DrawKey {
-    pub fn opening(seed: u64, actor: u64, purpose: DrawPurpose) -> Self {
+    pub fn opening(seed: u64, subject: impl Into<DrawSubject>, purpose: DrawPurpose) -> Self {
         Self {
             seed,
             day: 0,
             phase: 0,
-            actor,
+            subject: subject.into(),
             purpose,
             index: 0,
         }
@@ -110,7 +137,7 @@ impl DrawKey {
         hash.update(self.seed.to_le_bytes());
         hash.update(self.day.to_le_bytes());
         hash.update(self.phase.to_le_bytes());
-        hash.update(self.actor.to_le_bytes());
+        hash.update(self.subject.word().to_le_bytes());
         hash.update(self.purpose.word().to_le_bytes());
         hash.update(self.index.to_le_bytes());
         let bytes = hash.finalize();

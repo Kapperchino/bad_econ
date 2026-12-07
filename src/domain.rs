@@ -25,8 +25,9 @@ pub use scenario::{
 };
 pub use state::{
     BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
-    GoodAccount, LayoutColumn, PRODUCTION_FIELDS, RetailAccount, RetailHistory, STATE_HASH_VERSION,
-    State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship, USED_FIELDS,
+    GoodAccount, LayoutColumn, NextIdentity, PRODUCTION_FIELDS, RetailAccount, RetailHistory,
+    STATE_HASH_VERSION, State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship,
+    USED_FIELDS,
 };
 
 pub mod bargaining;

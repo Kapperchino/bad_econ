@@ -46,9 +46,9 @@ pub enum BusinessLine {
 }
 
 impl BusinessLine {
-    pub fn from_site(kind: ActorKind, model: u64) -> Result<Self> {
+    pub fn from_site(kind: ActorKind, model: EnterpriseModel) -> Result<Self> {
         let good = kind.good().context("households have no business line")?;
-        Ok(match EnterpriseModel::try_from(model)? {
+        Ok(match model {
             EnterpriseModel::Producer => Self::Production(good),
             EnterpriseModel::Distributor => Self::Distribution(good),
             EnterpriseModel::Store => Self::Retail(good),
@@ -102,7 +102,7 @@ impl OwnerStubbornness {
         Self(
             crate::arithmetic::DrawKey::opening(
                 seed,
-                household.0,
+                household,
                 crate::arithmetic::DrawPurpose::OwnerStubbornness,
             )
             .draw()

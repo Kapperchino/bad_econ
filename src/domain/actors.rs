@@ -201,7 +201,7 @@ pub struct Actor {
 }
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct ActorRows {
-    identity: Vec<u64>,
+    identity: Vec<Identity>,
     x: Vec<u32>,
     y: Vec<u32>,
     kind: Vec<ActorKind>,
@@ -220,17 +220,14 @@ impl ActorRows {
     pub fn is_empty(&self) -> bool {
         self.identity.is_empty()
     }
-    pub(crate) fn identities(&self) -> &[u64] {
+    pub(crate) fn identities(&self) -> &[Identity] {
         &self.identity
     }
     pub(crate) fn row_of(&self, identity: Identity) -> Option<Row> {
-        self.identity
-            .iter()
-            .position(|&id| id == identity.0)
-            .map(Row)
+        self.identity.iter().position(|&id| id == identity).map(Row)
     }
     pub(crate) fn assigned_identity(&self, assignment: AssignedRow) -> Option<Identity> {
-        self.identity.get(assignment.row()?).copied().map(Identity)
+        self.identity.get(assignment.row()?).copied()
     }
     #[inline]
     pub fn kind(&self, index: usize) -> ActorKind {
@@ -304,7 +301,7 @@ impl ActorRows {
     #[inline]
     pub fn at(&self, index: usize) -> Actor {
         Actor {
-            identity: Identity(self.identity[index]),
+            identity: self.identity[index],
             position: Position {
                 x: self.x[index],
                 y: self.y[index],
@@ -320,7 +317,7 @@ impl ActorRows {
     pub fn set(&mut self, index: usize, actor: Actor) {
         self.firms -= usize::from(self.kind[index].is_firm());
         self.firms += usize::from(actor.kind.is_firm());
-        self.identity[index] = actor.identity.0;
+        self.identity[index] = actor.identity;
         self.x[index] = actor.position.x;
         self.y[index] = actor.position.y;
         self.kind[index] = actor.kind;
@@ -347,7 +344,7 @@ impl ActorRows {
         self.capacity.reserve(additional);
         for actor in actors {
             self.firms += usize::from(actor.kind.is_firm());
-            self.identity.push(actor.identity.0);
+            self.identity.push(actor.identity);
             self.x.push(actor.position.x);
             self.y.push(actor.position.y);
             self.kind.push(actor.kind);
@@ -410,7 +407,7 @@ impl<'de> Deserialize<'de> for ActorRows {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Rows {
-            identity: Vec<u64>,
+            identity: Vec<Identity>,
             x: Vec<u32>,
             y: Vec<u32>,
             kind: Vec<ActorKind>,

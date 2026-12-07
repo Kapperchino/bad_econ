@@ -131,8 +131,8 @@ fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()
     population.firms[1].position.x = 300;
     population.households[2].position.x = 300;
     config.stores = vec![
-        super::fixtures::merchant_site(4, Good::Wood),
-        super::fixtures::merchant_site(5, Good::Coal),
+        super::fixtures::merchant_site(Identity(4), Good::Wood),
+        super::fixtures::merchant_site(Identity(5), Good::Coal),
     ];
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;

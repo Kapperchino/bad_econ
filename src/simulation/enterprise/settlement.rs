@@ -42,7 +42,7 @@ impl Claims {
                     .loans
                     .iter()
                     .enumerate()
-                    .filter(|(_, loan)| Identity(loan.borrower) == identity)
+                    .filter(|(_, loan)| loan.borrower == identity)
                     .all(|(index, _)| {
                         state.values[layout.loan(LoanField::Status, index)]
                             == LoanStatus::Repaid as u64
@@ -64,7 +64,7 @@ pub(crate) fn nearest_living_household(
 ) -> Result<Option<usize>> {
     let origin = actors.at(estate).position;
     let region = property
-        .map(|property| property.region(origin).map(|row| &property.regions[row]))
+        .map(|property| property.region(origin).map(|region| property.at(region)))
         .transpose()?;
     let colocated = actors.iter().enumerate().position(|(row, actor)| {
         actor.position == origin && actor.kind.is_household() && living(row)
@@ -277,7 +277,7 @@ impl SettlementSites {
                 .identities()
                 .iter()
                 .enumerate()
-                .map(|(row, &id)| (Identity(id), row))
+                .map(|(row, &id)| (id, row))
                 .collect(),
             issued: state
                 .ownership

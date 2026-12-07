@@ -1,9 +1,9 @@
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Identity, Position, Row, Scenario,
-    State, Technique,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, Position, Row, Scenario, State,
+    Technique,
     actors::Axis,
     enterprise::{EnterpriseState, Ownership, OwnershipShare},
-    property::PropertyUse,
+    property::{AssignedRegion, PropertyUse, RegionIndex},
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -32,7 +32,7 @@ pub struct RentalRegistry {
     pub accounts: Vec<RentalAccount>,
     assignments: Vec<Option<usize>>,
     locations: Vec<RentalLocation>,
-    regions: Arc<BTreeMap<usize, RentalRegion>>,
+    regions: Arc<BTreeMap<RegionIndex, RentalRegion>>,
 }
 
 pub(crate) enum RentalRefresh {
@@ -87,7 +87,7 @@ impl RentalTenant {
     fn assignment(
         &self,
         scenario: &Scenario,
-        regions: &BTreeMap<usize, RentalRegion>,
+        regions: &BTreeMap<RegionIndex, RentalRegion>,
     ) -> Option<usize> {
         match (self.kind, regions.get(&region(scenario, self.position))) {
             (kind, Some(sites)) if kind != ActorKind::Firm(Good::Housing) => {
@@ -214,12 +214,16 @@ impl RentalRegion {
     }
 }
 
-fn region(scenario: &Scenario, position: Position) -> usize {
-    scenario.config().property.as_ref().map_or(0, |property| {
-        property
-            .region(position)
-            .expect("validated property region")
-    })
+fn region(scenario: &Scenario, position: Position) -> RegionIndex {
+    scenario
+        .config()
+        .property
+        .as_ref()
+        .map_or(RegionIndex(0), |property| {
+            property
+                .region(position)
+                .expect("validated property region")
+        })
 }
 
 impl RentalRegistry {
@@ -385,7 +389,7 @@ impl RentalRegistry {
     }
 
     fn build(scenario: &Scenario, state: &State, history: Option<RentalHistory<'_>>) -> Self {
-        let mut buildings = BTreeMap::<usize, Vec<RentalSite>>::new();
+        let mut buildings = BTreeMap::<RegionIndex, Vec<RentalSite>>::new();
         let mut accounts = Vec::<RentalAccount>::new();
         for index in state.actors.firm_indices() {
             let actor = state.actors.at(index);
@@ -453,7 +457,7 @@ impl RentalRegistry {
 }
 
 pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
-    let mut households = BTreeMap::<usize, Vec<usize>>::new();
+    let mut households = BTreeMap::<RegionIndex, Vec<usize>>::new();
     for (index, actor) in state.actors.iter().enumerate() {
         if actor.kind.is_household() && scenario.config().rent.is_some() {
             households
@@ -484,12 +488,12 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 let owner = match &scenario.config().property {
                     Some(property) => state
                         .actors
-                        .row_of(Identity(property.regions[region_index].landowner))
+                        .row_of(property.at(region_index).landowner)
                         .context("missing landowner")?,
                     None => Row(site),
                 };
                 additions.push(Actor {
-                    identity: Identity(state.next_identity),
+                    identity: state.next_identity.actor(),
                     position: state.actors.at(site).position,
                     kind: ActorKind::Firm(Good::Housing),
                     owner,
@@ -497,7 +501,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                 });
                 state.next_identity = state
                     .next_identity
-                    .checked_add(1)
+                    .advanced(1)
                     .context("rental identity capacity exhausted")?;
             }
         }
@@ -573,7 +577,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
             state.set(
                 Field::PropertyRegion,
                 index,
-                AssignedRow::from(Some(region(scenario, actor.position))).word(),
+                AssignedRegion::from(region(scenario, actor.position)).word(),
             );
             state.set_code(index, PropertyUse::Housing);
         }
@@ -675,7 +679,7 @@ mod tests {
                         _ => ActorKind::Firm(Good::Bread),
                     };
                     state.actors.extend([Actor {
-                        identity: Identity(state.next_identity),
+                        identity: state.next_identity.actor(),
                         position: Position {
                             x: 50 + offset * 71,
                             y: 100 + step * 97,
@@ -684,7 +688,10 @@ mod tests {
                         owner: Row(2 + offset as usize),
                         capacity: 1,
                     }]);
-                    state.next_identity += 1;
+                    state.next_identity = state
+                        .next_identity
+                        .advanced(1)
+                        .context("rental identity capacity exhausted")?;
                 }
                 let selected = cached.updated(
                     &scenario,

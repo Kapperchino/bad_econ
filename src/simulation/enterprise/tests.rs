@@ -821,7 +821,7 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
             Target::OtherModel => {
                 config.distributors = [6, 7]
                     .map(|firm| Distributor {
-                        firm,
+                        firm: Identity(firm),
                         good: Good::Bread,
                         handling_minutes: 60,
                         units_per_shift: 2,

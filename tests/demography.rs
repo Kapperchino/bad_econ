@@ -5,7 +5,7 @@ use bad_econ::{domain::*, runtime::SimulationCommand, simulation::Simulation};
 
 #[test]
 fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() -> Result<()> {
-    use bad_econ::domain::demography::{PersonSeed, Sex};
+    use bad_econ::domain::demography::{PersonIdentity, PersonSeed, Sex};
     use bad_econ::domain::enterprise::{EnterpriseState, HouseholdProduction};
     let mut config = ScenarioFixture::baseline(3, 3, Experiment::Concentrated)?
         .stable_population()
@@ -18,26 +18,26 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     config.demography.mortality.famine_vulnerability_per_mille = [4000; 5];
     config.demography.people = vec![
         PersonSeed {
-            identity: 100,
-            household: 1,
+            identity: PersonIdentity(100),
+            household: Identity(1),
             age_days: 30 * 365,
             sex: Sex::Female,
         },
         PersonSeed {
-            identity: 365,
-            household: 1,
+            identity: PersonIdentity(365),
+            household: Identity(1),
             age_days: 18 * 365,
             sex: Sex::Male,
         },
         PersonSeed {
-            identity: 200,
-            household: 2,
+            identity: PersonIdentity(200),
+            household: Identity(2),
             age_days: 30 * 365,
             sex: Sex::Male,
         },
         PersonSeed {
-            identity: 300,
-            household: 3,
+            identity: PersonIdentity(300),
+            household: Identity(3),
             age_days: 30 * 365,
             sex: Sex::Female,
         },
@@ -53,15 +53,15 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
         state
             .people
             .iter()
-            .find(|person| person.identity == 365)
+            .find(|person| person.identity == PersonIdentity(365))
             .unwrap()
             .household,
-        state.actors.at(child).identity.0
+        state.actors.at(child).identity
     );
     state
         .people
         .iter_mut()
-        .find(|person| person.identity == 100)
+        .find(|person| person.identity == PersonIdentity(100))
         .unwrap()
         .famine_exposure = 90_000;
     let bread = state.get(Field::Bread, 0);

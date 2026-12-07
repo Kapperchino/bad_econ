@@ -100,8 +100,8 @@ struct CompanyRecords {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct TrackRight {
-    owner: u64,
-    carrier: u64,
+    owner: Identity,
+    carrier: Identity,
 }
 
 impl CompanyRecords {
@@ -113,16 +113,16 @@ impl CompanyRecords {
             .iter()
             .map(|company| {
                 company_identities
-                    .get(&Identity(company.firm))
+                    .get(&company.firm)
                     .copied()
-                    .unwrap_or(Identity(company.firm))
+                    .unwrap_or(company.firm)
             })
             .collect::<Vec<_>>();
         let fallback = OnceCell::new();
         let site = |identity: Identity| {
             scenario
                 .row_of(identity)
-                .filter(|&Row(row)| state.actors.identities().get(row) == Some(&identity.0))
+                .filter(|&Row(row)| state.actors.identities().get(row) == Some(&identity))
                 .map(Row::word)
                 .unwrap_or_else(|| {
                     fallback.get_or_init(|| {
@@ -139,7 +139,7 @@ impl CompanyRecords {
             .iter()
             .zip(&identities)
             .map(|(company, identity)| CompanyRecord {
-                firm: site(Identity(company.firm)),
+                firm: site(company.firm),
                 freight_rate: company.freight_rate,
                 access_fee: company.access_fee,
                 founder: site(*identity),

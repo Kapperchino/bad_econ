@@ -1,4 +1,4 @@
-use crate::domain::*;
+use crate::domain::{demography::PersonIdentity, *};
 use crate::simulation::{
     MemoryBudget, Simulation, Trace,
     economy::layout::ActorMetadataRows,
@@ -44,7 +44,7 @@ fn observed(simulation: &mut Simulation) -> Result<()> {
 
 struct WorkerReference {
     actor: usize,
-    identity: u64,
+    identity: PersonIdentity,
 }
 
 fn replace_people_preserving_workers(
@@ -60,7 +60,7 @@ fn replace_people_preserving_workers(
             state
                 .people
                 .get(state.get(Field::Worker, index) as usize)
-                .filter(|person| person.household == actor.identity.0)
+                .filter(|person| person.household == actor.identity)
                 .map(|person| WorkerReference {
                     actor: index,
                     identity: person.identity,
@@ -87,7 +87,7 @@ fn estate_fixture(scenario: &Scenario, day: u64, deceased: &[usize]) -> Result<S
     let mut living = vec![0; scenario.population_rows()];
     for person in &mut state.people {
         let Row(row) = scenario
-            .row_of(Identity(person.household))
+            .row_of(person.household)
             .context("estate fixture household")?;
         if deceased.contains(&row) {
             person.state = LivingState::Deceased {
@@ -387,7 +387,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     let borrower = &mut config.population.as_mut().context("households")?.households[0];
     borrower.cash = 100;
     let policy = config.finance.as_mut().context("finance policy")?;
-    policy.loans[0].borrower = borrower.identity.0;
+    policy.loans[0].borrower = borrower.identity;
     policy.loans[0].daily_rate = 0;
     let scenario = Scenario::new(config)?;
     let initial = estate_fixture(&scenario, 29, &[0])?;
@@ -519,14 +519,14 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         let mut initial = initial.clone();
         let mut requests = requests.clone();
         if let Some(parent) = formation {
-            let identity = initial.actors.at(parent).identity.0;
+            let identity = initial.actors.at(parent).identity;
             let person = initial
                 .people
                 .iter()
                 .find(|person| person.household == identity)
                 .context("forming household member")?
                 .identity;
-            initial.set(Field::SplitPerson, parent, person);
+            initial.set(Field::SplitPerson, parent, person.0);
             requests[parent] = RequestWord::household(HouseholdSplit::Form);
         }
         let mut births = vec![0; requests.len()];
@@ -552,7 +552,10 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
             )?
             .download(&gpu.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);
-        expected.next_identity += 1;
+        expected.next_identity = expected
+            .next_identity
+            .advanced(1)
+            .context("identity capacity exhausted")?;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
         let before = gpu.readback_bytes();
         match registry::entries::EntryGrowth::new(
@@ -610,11 +613,14 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     for person in &mut initial.people {
-        person.identity += 1 << 32;
+        person.identity = PersonIdentity(person.identity.0 + (1 << 32));
     }
-    initial.next_identity += 1 << 32;
+    initial.next_identity = initial
+        .next_identity
+        .advanced(1 << 32)
+        .context("identity capacity exhausted")?;
     for household in 0..scenario.config().households as usize {
-        let identity = initial.actors.at(household).identity.0;
+        let identity = initial.actors.at(household).identity;
         let selected = initial
             .people
             .iter()
@@ -624,7 +630,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     }
     let parents = [0, 31, 299];
     for parent in parents {
-        let identity = initial.actors.at(parent).identity.0;
+        let identity = initial.actors.at(parent).identity;
         let person = initial
             .people
             .iter()
@@ -632,7 +638,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
             .nth(parent % 3)
             .context("household member")?
             .identity;
-        initial.set(Field::SplitPerson, parent, person);
+        initial.set(Field::SplitPerson, parent, person.0);
         initial.set(
             Field::LivingMembers,
             parent,
@@ -693,7 +699,10 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         )?
         .download(&reference.device, &expected, CopyDirection::Save)?;
     replace_people_preserving_workers(&mut expected, people);
-    expected.next_identity += 3;
+    expected.next_identity = expected
+        .next_identity
+        .advanced(3)
+        .context("identity capacity exhausted")?;
     enterprise::enter(&mut expected, &scenario, &requests)?;
     enterprise::transitions(&mut expected, &scenario, &requests)?;
     reference
@@ -733,7 +742,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     let invalid = [enterprise::HouseholdFormation {
         parent: 0,
         household: gpu.actors().len(),
-        person: u64::MAX,
+        person: PersonIdentity(u64::MAX),
     }];
     assert!(
         gpu.runtimes
@@ -873,7 +882,10 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             )?
             .download(&reference.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);
-        expected.next_identity += 2;
+        expected.next_identity = expected
+            .next_identity
+            .advanced(2)
+            .context("identity capacity exhausted")?;
         enterprise::enter(&mut expected, &scenario, &requests)?;
         enterprise::transitions(&mut expected, &scenario, &requests)?;
         reference.replace(scenario.clone(), expected)?;

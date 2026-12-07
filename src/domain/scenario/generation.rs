@@ -2,12 +2,12 @@ use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
     arithmetic::add,
     domain::{
-        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, PerMille,
+        ActorKind, CohortSizes, Economy, Field, Good, HouseholdLiquidity, Identity, PerMille,
         ProductionMethod, RentPolicy, Row, State, Technology, employment, enterprise, food, prices,
         railway, research, supply,
     },
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 impl Scenario {
     pub fn industrial(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
@@ -105,7 +105,7 @@ impl Scenario {
                 _ => false,
             })
             .map(|(firm, good)| enterprise::MerchantSite {
-                firm: u64::from(households + firm + 1),
+                firm: Identity(u64::from(households + firm + 1)),
                 good,
                 handling_minutes: 5,
                 units_per_shift: 24,
@@ -118,7 +118,7 @@ impl Scenario {
             })
             .partition(|site| {
                 site.good == Good::Bread
-                    && (site.firm - u64::from(households) - 1).is_multiple_of(3)
+                    && (site.firm.0 - u64::from(households) - 1).is_multiple_of(3)
             });
         let labs = (0..config.firms.min(households))
             .filter(|&firm| {
@@ -127,11 +127,11 @@ impl Scenario {
                     Good::Housing | Good::Railway
                 ) && !config
                     .merchants()
-                    .any(|store| store.firm == u64::from(households + firm + 1))
+                    .any(|store| store.firm == Identity(u64::from(households + firm + 1)))
             })
             .map(|firm| research::ResearchLab {
-                owner: u64::from(households + firm + 1),
-                researcher: u64::from(firm + 1),
+                owner: Identity(u64::from(households + firm + 1)),
+                researcher: Identity(u64::from(firm + 1)),
                 discovered: 0,
                 mastered: 0,
                 permitted: 31,
@@ -144,7 +144,9 @@ impl Scenario {
                     .into_iter()
                     .enumerate()
                     .map(|(index, technology)| research::ResearchProject {
-                        identity: 10_000_000 + u64::from(firm) * 5 + index as u64,
+                        identity: research::ProjectIdentity(
+                            10_000_000 + u64::from(firm) * 5 + index as u64,
+                        ),
                         prerequisites: technology.prerequisites().bits(),
                         outcomes: technology as u32,
                         inputs: [0; Good::COUNT],
@@ -177,7 +179,10 @@ impl Scenario {
         let config = &self.basis.config;
         let food_reserve = supply::StartingReserves::new(config);
         let settlement = employment::InitialSettlement::new(config);
-        let mut state = self.empty_opening_state(self.next_identity());
+        let mut state = self.empty_opening_state(
+            self.next_identity()
+                .context("actor identity capacity exhausted")?,
+        );
         (0..actors).try_for_each(|actor| -> Result<()> {
             let entry = state.actors.at(actor);
             let kind = entry.kind;
@@ -252,8 +257,8 @@ impl Scenario {
     }
 }
 
-pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> u64 {
-    u64::from(config.population_size()) + firm as u64 + 1
+pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> Identity {
+    Identity(u64::from(config.population_size()) + firm as u64 + 1)
 }
 
 pub(crate) fn generated_good(config: &ScenarioConfig, firm: usize) -> Good {

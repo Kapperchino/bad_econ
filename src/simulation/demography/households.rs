@@ -19,7 +19,7 @@ impl From<&HouseholdFormation> for FormationRecord {
         Self {
             parent: formation.parent as u32,
             household: formation.household as u32,
-            person: formation.person.into(),
+            person: formation.person.0.into(),
         }
     }
 }

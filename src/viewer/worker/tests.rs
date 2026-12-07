@@ -111,7 +111,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     let request = InspectionRequest::new(Identity(4), &scenario)?;
     inspect(&mut simulation, &publisher, request.clone())?;
     app.update();
-    assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
+    assert_eq!(marker_identities(&mut app), [4, 5, 6].map(Identity));
     assert_eq!(
         publisher
             .data
@@ -131,7 +131,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     assert_eq!(simulation.actors().len(), 6);
     publish(&mut simulation, &publisher, Publication::Snapshot, None)?;
     app.update();
-    assert_eq!(marker_identities(&mut app), vec![5, 6]);
+    assert_eq!(marker_identities(&mut app), [5, 6].map(Identity));
     {
         let display = publisher.data.lock();
         assert_eq!(display.identities, [1, 2, 3, 5, 6].map(Identity));
@@ -159,12 +159,12 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     app.update();
-    assert_eq!(marker_identities(&mut app), vec![5, 6]);
+    assert_eq!(marker_identities(&mut app), [5, 6].map(Identity));
 
     simulation.command(SimulationCommand::Reset(scenario.into()))?;
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     app.update();
-    assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
+    assert_eq!(marker_identities(&mut app), [4, 5, 6].map(Identity));
     assert_eq!(
         publisher.data.lock().identities,
         [1, 2, 3, 4, 5, 6].map(Identity)
@@ -173,12 +173,12 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     Ok(())
 }
 
-fn marker_identities(app: &mut App) -> Vec<u64> {
+fn marker_identities(app: &mut App) -> Vec<Identity> {
     let world = app.world_mut();
     let mut identities = world
         .query::<&FirmMarker>()
         .iter(world)
-        .map(|marker| marker.identity.0)
+        .map(|marker| marker.identity)
         .collect::<Vec<_>>();
     identities.sort_unstable();
     identities

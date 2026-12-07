@@ -38,13 +38,13 @@ fn network() -> Result<ScenarioConfig> {
         },
         companies: vec![
             RailwayCompany {
-                firm: 11,
+                firm: Identity(11),
                 freight_rate: 2,
                 access_fee: 3,
                 sharing: RailSharing::Shared,
             },
             RailwayCompany {
-                firm: 12,
+                firm: Identity(12),
                 freight_rate: 3,
                 access_fee: 5,
                 sharing: RailSharing::Shared,
@@ -52,12 +52,12 @@ fn network() -> Result<ScenarioConfig> {
         ],
         segments: vec![
             RailSegment {
-                company: 11,
+                company: Identity(11),
                 from: Position { x: 0, y: 0 },
                 to: Position { x: 400, y: 0 },
             },
             RailSegment {
-                company: 12,
+                company: Identity(12),
                 from: Position { x: 400, y: 0 },
                 to: Position { x: 900, y: 0 },
             },
@@ -299,17 +299,17 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
     for agreements in [
         Vec::new(),
         vec![RailAgreement {
-            owner: 12,
-            carrier: 11,
+            owner: Identity(12),
+            carrier: Identity(11),
         }],
         vec![RailAgreement {
-            owner: 11,
-            carrier: 12,
+            owner: Identity(11),
+            carrier: Identity(12),
         }],
     ] {
         let shared = agreements
             .first()
-            .is_some_and(|agreement| agreement.owner == 12);
+            .is_some_and(|agreement| agreement.owner == Identity(12));
         let mut config = restocking_network(1)?;
         config.railway.companies[1].sharing = RailSharing::Private;
         config.railway.sharing_agreements = agreements;
@@ -382,7 +382,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     dealer.wage = 1;
     dealer.position = Position { x: 900, y: 0 };
     config.distributors.push(enterprise::Distributor {
-        firm: dealer.identity.0,
+        firm: dealer.identity,
         good: Good::Grain,
         handling_minutes: 5,
         units_per_shift: 24,
@@ -425,8 +425,8 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
     let working_age = config.demography.minimum_work_age_years * calendar::DAYS_PER_YEAR;
     config.demography.people = (1..=4)
         .map(|household| demography::PersonSeed {
-            identity: 100 + household,
-            household,
+            identity: demography::PersonIdentity(100 + household),
+            household: Identity(household),
             age_days: working_age - 2,
             sex: demography::Sex::Male,
         })

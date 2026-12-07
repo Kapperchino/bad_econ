@@ -20,7 +20,10 @@ pub(crate) struct GrainMarkets {
 }
 
 impl GrainMarkets {
-    fn new(config: &ScenarioConfig, merchants: &BTreeMap<u64, enterprise::MerchantSite>) -> Self {
+    fn new(
+        config: &ScenarioConfig,
+        merchants: &BTreeMap<Identity, enterprise::MerchantSite>,
+    ) -> Self {
         match (
             config.version.supports(ScenarioFeature::GrainDealers),
             config.economy,
@@ -32,7 +35,7 @@ impl GrainMarkets {
                         .filter(move |&firm| generated_good(config, firm) == good)
                         .map(move |firm| SourceIndex(config.population_size() as usize + firm))
                 };
-                let dealer = |source: &SourceIndex| merchants.get(&(source.0 as u64 + 1));
+                let dealer = |source: &SourceIndex| merchants.get(&Identity(source.0 as u64 + 1));
                 let villages = rows(Good::Grain)
                     .filter(|source| dealer(source).is_some_and(|store| store.good == Good::Grain))
                     .collect();
@@ -54,7 +57,7 @@ pub(crate) struct ScenarioBasis {
     pub resources: resources::ResourceGeography,
     pub production: supply::StartingProduction,
     pub starting_prices: prices::StartingPrices,
-    pub merchants: BTreeMap<u64, enterprise::MerchantSite>,
+    pub merchants: BTreeMap<Identity, enterprise::MerchantSite>,
     pub grain_markets: GrainMarkets,
     pub initial_employment: employment::InitialEmployment,
 }
@@ -166,7 +169,7 @@ impl ScenarioBasis {
     fn generated_source_actor(&self, source: SourceIndex) -> SourceActor {
         let config = &self.config;
         let index = source.0;
-        let identity = index as u64 + 1;
+        let identity = Identity(index as u64 + 1);
         let kind = match index.checked_sub(config.population_size() as usize) {
             None => ActorKind::Household,
             Some(firm) => ActorKind::Firm(generated_good(config, firm)),
@@ -230,7 +233,7 @@ impl ScenarioBasis {
             }
         };
         SourceActor {
-            identity: Identity(identity),
+            identity,
             position,
             kind,
             owner: SourceIndex(index % config.population_size() as usize),
@@ -308,8 +311,11 @@ impl Scenario {
             .finance
             .clone()
             .map(|config| {
-                let identities = initial_actors.identities();
-                finance::FinanceConfig::new(config, identities, &identities[..population_rows])
+                let identities = initial_actors
+                    .iter()
+                    .map(|actor| actor.identity)
+                    .collect::<Vec<_>>();
+                finance::FinanceConfig::new(config, &identities, &identities[..population_rows])
             })
             .transpose()?;
         let totals = match &finance {

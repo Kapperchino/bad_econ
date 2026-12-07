@@ -1,3 +1,4 @@
+use super::Identity;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -14,10 +15,18 @@ pub enum Consent {
 }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BankIdentity(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LoanIdentity(pub u64);
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BankSeed {
-    pub identity: u64,
+    pub identity: BankIdentity,
     pub reserves: u64,
     pub minimum_capital: u32,
     pub risk_weight: u32,
@@ -26,9 +35,9 @@ pub struct BankSeed {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LoanContract {
-    pub identity: u64,
-    pub bank: u64,
-    pub borrower: u64,
+    pub identity: LoanIdentity,
+    pub bank: BankIdentity,
+    pub borrower: Identity,
     pub requested: u64,
     pub target_cash: u64,
     pub first_day: u32,
@@ -46,7 +55,7 @@ pub struct LoanContract {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SupportRecipient {
-    pub household: u64,
+    pub household: Identity,
     pub target_cash: u64,
     pub consent: Consent,
 }
@@ -67,7 +76,7 @@ pub struct FinanceConfig {
 }
 
 impl FinanceConfig {
-    pub fn new(mut config: Self, actors: &[u64], households: &[u64]) -> Result<Self> {
+    pub fn new(mut config: Self, actors: &[Identity], households: &[Identity]) -> Result<Self> {
         config.banks.sort_by_key(|bank| bank.identity);
         config.loans.sort_by_key(|loan| (loan.bank, loan.identity));
         if let Some(support) = &mut config.support {
@@ -93,13 +102,13 @@ impl FinanceConfig {
         let actors = actors.iter().copied().collect::<BTreeSet<_>>();
         let households = households.iter().copied().collect::<BTreeSet<_>>();
         let banks = bank_ids.len() == config.banks.len()
-            && !bank_ids.contains(&0)
+            && !bank_ids.contains(&BankIdentity(0))
             && config.banks.iter().all(|bank| {
                 (1..=FINANCE_SCALE).contains(&bank.minimum_capital)
                     && (1..=10_000).contains(&bank.risk_weight)
             });
         let loans = loan_ids.len() == config.loans.len()
-            && !loan_ids.contains(&0)
+            && !loan_ids.contains(&LoanIdentity(0))
             && borrowers.len() == config.loans.len()
             && config.loans.iter().all(|loan| {
                 bank_ids.contains(&loan.bank)
@@ -335,7 +344,7 @@ impl FinanceStateView {
                     && due <= u64::from(u32::MAX)
                     && last <= u64::from(u32::MAX))
                 .then_some(())
-                .with_context(|| format!("invalid financial loan state for {}", loan.identity))?;
+                .with_context(|| format!("invalid financial loan state for {}", loan.identity.0))?;
                 principal_total += u128::from(principal);
                 risk_total += u128::from(risk);
                 view.principal = view
@@ -353,7 +362,7 @@ impl FinanceStateView {
                 && risk_total == u128::from(risk_assets)
                 && equity >= bank.reserves)
                 .then_some(())
-                .with_context(|| format!("bank balance sheet failed for {}", bank.identity))?;
+                .with_context(|| format!("bank balance sheet failed for {}", bank.identity.0))?;
             view.cash = view
                 .cash
                 .checked_add(reserve)

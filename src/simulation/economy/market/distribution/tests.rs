@@ -105,7 +105,7 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
         ],
     });
     let merchant = |firm, good| MerchantSite {
-        firm,
+        firm: Identity(firm),
         good,
         handling_minutes: 1,
         units_per_shift: 1,

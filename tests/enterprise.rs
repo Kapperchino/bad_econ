@@ -96,7 +96,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     shop.cash = 100_000;
     shop.inventories[Good::Bread] = 0;
     config.distributors = vec![enterprise::Distributor {
-        firm: shop.identity.0,
+        firm: shop.identity,
         good: Good::Bread,
         handling_minutes: 60,
         units_per_shift: 100,

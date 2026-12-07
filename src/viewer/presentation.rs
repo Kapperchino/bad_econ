@@ -815,11 +815,11 @@ fn inspection_text(display: &Display) -> String {
                                 |mill| format!("{mill} ({} t/week)", mill.weekly_flour_kg() / 1000)), i.output_ticks, i.labor_minutes
                         ),
                     };
-                    let property = match i.property_region {
-                        0 if i.subsistence_plots + i.displaced_plots > 0 => format!("\nSubsistence plots {} | displaced {}", i.subsistence_plots, i.displaced_plots),
-                        0 if i.actor.kind == crate::domain::ActorKind::Firm(Good::Grain) && i.occupied_plots > 0 => format!("\nConsolidated farmland {} plots | scale bonus {}%", i.occupied_plots, i.scale_bonus_per_mille / 10),
-                        0 => String::new(),
-                        _ => format!("\nRegion {} | plots {} (+{} reserved)\nWorkers/plot {} | scale bonus {}%\nSubsistence {} | displaced {}", i.property_region, i.occupied_plots, i.reserved_plots, i.workers_per_plot, i.scale_bonus_per_mille / 10, i.subsistence_plots, i.displaced_plots),
+                    let property = match i.property_region.region() {
+                        None if i.subsistence_plots + i.displaced_plots > 0 => format!("\nSubsistence plots {} | displaced {}", i.subsistence_plots, i.displaced_plots),
+                        None if i.actor.kind == crate::domain::ActorKind::Firm(Good::Grain) && i.occupied_plots > 0 => format!("\nConsolidated farmland {} plots | scale bonus {}%", i.occupied_plots, i.scale_bonus_per_mille / 10),
+                        None => String::new(),
+                        Some(crate::domain::property::RegionIndex(region)) => format!("\nRegion {} | plots {} (+{} reserved)\nWorkers/plot {} | scale bonus {}%\nSubsistence {} | displaced {}", region + 1, i.occupied_plots, i.reserved_plots, i.workers_per_plot, i.scale_bonus_per_mille / 10, i.subsistence_plots, i.displaced_plots),
                     };
                     let construction = match i.project_status {
                         crate::domain::property::ProjectStatus::None => String::new(),

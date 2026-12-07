@@ -437,7 +437,7 @@ fn shareholder_rows(
         |(mut indexed, mut unindexed), identity| {
             match scenario
                 .row_of(identity)
-                .filter(|&Row(row)| identities.get(row) == Some(&identity.0))
+                .filter(|&Row(row)| identities.get(row) == Some(&identity))
             {
                 Some(Row(row)) => indexed.insert(row),
                 None => unindexed.insert(identity),
@@ -450,7 +450,7 @@ fn shareholder_rows(
         false => identities.iter().enumerate().fold(
             (BTreeSet::new(), unindexed),
             |(mut scanned, mut missing), (index, identity)| {
-                if missing.remove(&Identity(*identity)) {
+                if missing.remove(identity) {
                     scanned.insert(index);
                 }
                 (scanned, missing)

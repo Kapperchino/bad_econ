@@ -136,7 +136,7 @@ impl Households {
     }
 }
 
-pub(super) fn merchant_site(firm: u64, good: Good) -> enterprise::MerchantSite {
+pub(super) fn merchant_site(firm: Identity, good: Good) -> enterprise::MerchantSite {
     enterprise::MerchantSite {
         firm,
         good,
@@ -262,7 +262,7 @@ pub(crate) fn add_bread_shops(
             price: 10,
         });
         config.distributors.push(enterprise::Distributor {
-            firm: identity,
+            firm: Identity(identity),
             good: Good::Bread,
             handling_minutes: 1,
             units_per_shift: 1,

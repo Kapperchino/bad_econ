@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
     Checkpoint, Experiment, Field,
-    demography::{LivingState, Occupation, Person, PersonSeed, Sex},
+    demography::{LivingState, Occupation, Person, PersonIdentity, PersonSeed, Sex},
 };
 use crate::simulation::{
     Simulation,
@@ -24,8 +24,8 @@ fn fixture() -> Result<Simulation> {
                 .into_iter()
                 .enumerate()
                 .map(move |(offset, age)| PersonSeed {
-                    identity: 10_000 + household * 10 + offset as u64,
-                    household: household + 1,
+                    identity: PersonIdentity(10_000 + household * 10 + offset as u64),
+                    household: Identity(household + 1),
                     age_days: age * DAYS_PER_YEAR,
                     sex: Sex::Female,
                 })
@@ -37,9 +37,9 @@ fn fixture() -> Result<Simulation> {
     Ok(simulation)
 }
 
-fn worker_identity(state: &State, household: usize) -> u64 {
+fn worker_identity(state: &State, household: usize) -> PersonIdentity {
     let person = &state.people[state.get(Field::Worker, household) as usize];
-    assert_eq!(person.household, state.actors.at(household).identity.0);
+    assert_eq!(person.household, state.actors.at(household).identity);
     person.identity
 }
 
@@ -131,7 +131,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
         let selected = original
             .people
             .iter()
-            .rposition(|person| person.household == original.actors.at(parent).identity.0)
+            .rposition(|person| person.household == original.actors.at(parent).identity)
             .expect("selected departing adult");
         original.set(Field::Worker, parent, selected as u64);
         simulation.device.write(
@@ -153,8 +153,8 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                     &births,
                 )?;
                 expected.people.push(Person {
-                    identity: expected.next_identity,
-                    household: expected.actors.at(0).identity.0,
+                    identity: expected.next_identity.person(),
+                    household: expected.actors.at(0).identity,
                     age_days: 0,
                     sex: Sex::Female,
                     state: LivingState::Living,
@@ -165,7 +165,10 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                     cold_exposure: 0,
                     birth_cooldown: 0,
                 });
-                expected.next_identity += 1;
+                expected.next_identity = expected
+                    .next_identity
+                    .advanced(1)
+                    .context("identity capacity exhausted")?;
                 simulation.runtimes.demography.grow_births(
                     &simulation.device,
                     &records,
@@ -174,7 +177,7 @@ fn formation_and_combined_births_preserve_workers_and_match_constructor_referenc
                 )?
             }
         };
-        expected.set(Field::SplitPerson, parent, identity);
+        expected.set(Field::SplitPerson, parent, identity.0);
         let mut requests =
             vec![crate::simulation::registry::request::RequestWord::NONE; original.actors.len()];
         requests[parent] = crate::simulation::registry::request::RequestWord::household(
