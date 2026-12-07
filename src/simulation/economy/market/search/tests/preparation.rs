@@ -145,14 +145,14 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                             &simulation.market.searches.dispatches,
                             count,
                         );
-                        orders::dispatch(
+                        Tiling::whole(
+                            ITEMS,
+                            count.div_ceil(workgroup as usize) * workgroup as usize,
+                            workgroup,
+                        )
+                        .indirect(
                             &simulation.market.searches.dispatches,
                             orders::PREPARATION_DISPATCH,
-                            Tiling::whole(
-                                ITEMS,
-                                count.div_ceil(workgroup as usize) * workgroup as usize,
-                                workgroup,
-                            ),
                         )
                     }
                     _ => Tiling::whole(ITEMS, count, workgroup),

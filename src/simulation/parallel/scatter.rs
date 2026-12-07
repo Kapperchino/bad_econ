@@ -2,11 +2,12 @@ use super::{
     ScanMode,
     bits::next_power_of_two,
     scan_prefix,
-    workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree},
+    search::{SortedProbe, SortedProbeExpand, partition_point},
+    sort::sort_pairs,
+    workgroup::{Reduction, TreeStorage, TreeStorageExpand, WorkgroupTree, combine},
 };
 use crate::simulation::{
     Device,
-    economy::market::sorting::sort_pairs,
     storage::tiles::Words,
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
@@ -24,16 +25,9 @@ const CELLS: u32 = STEP_TILES * BUCKET;
 const MIN_SORT: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum Fold {
-    Sum,
-    Minimum,
-    Maximum,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) struct Folds {
-    pub first: Fold,
-    pub second: Fold,
+    pub first: Reduction,
+    pub second: Reduction,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -51,27 +45,11 @@ pub(in crate::simulation) struct SinkOffsets {
 }
 
 #[cube]
-pub(in crate::simulation) fn scatter_words(items: u32, keys: u32) -> u32 {
-    let tiles = (max(items, 1) + comptime!(TILE) - 1) / comptime!(TILE);
-    let buckets = (max(keys, 1) + comptime!(BUCKET) - 1) / comptime!(BUCKET);
-    3 * max(items, 1) + 3 * tiles * comptime!(TILE) + tiles + (buckets + 1) * tiles
-}
-
-#[cube]
-fn initial(#[comptime] fold: Fold) -> u32 {
+fn initial(#[comptime] fold: Reduction) -> u32 {
     match comptime!(fold) {
-        Fold::Sum => 0u32.runtime(),
-        Fold::Minimum => u32::MAX.runtime(),
-        Fold::Maximum => 0u32.runtime(),
-    }
-}
-
-#[cube]
-fn combine(value: u32, other: u32, #[comptime] fold: Fold) -> u32 {
-    match comptime!(fold) {
-        Fold::Sum => value + other,
-        Fold::Minimum => min(value, other),
-        Fold::Maximum => max(value, other),
+        Reduction::Sum => 0u32.runtime(),
+        Reduction::Minimum => u32::MAX.runtime(),
+        Reduction::Maximum => 0u32.runtime(),
     }
 }
 
@@ -144,6 +122,13 @@ impl ScatterLayout {
     fn bound(&self, bucket: u32, tile: u32) -> u32 {
         3 * self.items + 3 * self.slots + self.tiles + bucket * self.tiles + tile
     }
+}
+
+#[cube]
+pub(in crate::simulation) fn scatter_words(items: u32, keys: u32) -> u32 {
+    let tiles = (max(items, 1) + comptime!(TILE) - 1) / comptime!(TILE);
+    let buckets = (max(keys, 1) + comptime!(BUCKET) - 1) / comptime!(BUCKET);
+    3 * max(items, 1) + 3 * tiles * comptime!(TILE) + tiles + (buckets + 1) * tiles
 }
 
 pub(in crate::simulation) struct ScatterGroups {
@@ -266,7 +251,7 @@ impl TreeStorage for RunTree {
         let open = self.flags[destination] == 0;
         self.firsts[destination] = select(
             open,
-            combine(
+            combine::<u32>(
                 self.firsts[source],
                 self.firsts[destination],
                 comptime!(folds.first),
@@ -275,7 +260,7 @@ impl TreeStorage for RunTree {
         );
         self.seconds[destination] = select(
             open,
-            combine(
+            combine::<u32>(
                 self.seconds[source],
                 self.seconds[destination],
                 comptime!(folds.second),
@@ -362,12 +347,12 @@ impl Kernel for ScatterSort {
                     first = select(
                         head,
                         value_first,
-                        combine(first, value_first, comptime!(folds.first)),
+                        combine::<u32>(first, value_first, comptime!(folds.first)),
                     );
                     second = select(
                         head,
                         value_second,
-                        combine(second, value_second, comptime!(folds.second)),
+                        combine::<u32>(second, value_second, comptime!(folds.second)),
                     );
                     opened |= u32::cast_from(head);
                     runs.keys[item as usize] = key;
@@ -410,7 +395,7 @@ impl Kernel for ScatterSort {
                             layout.first(slot),
                             select(
                                 carried,
-                                combine(
+                                combine::<u32>(
                                     carry_first,
                                     runs.firsts[item as usize],
                                     comptime!(folds.first),
@@ -422,7 +407,7 @@ impl Kernel for ScatterSort {
                             layout.second(slot),
                             select(
                                 carried,
-                                combine(
+                                combine::<u32>(
                                     carry_second,
                                     runs.seconds[item as usize],
                                     comptime!(folds.second),
@@ -440,16 +425,10 @@ impl Kernel for ScatterSort {
                 sync_cube();
                 let mut bucket = members.unit;
                 while bucket <= input.buckets {
-                    let target = bucket * comptime!(BUCKET);
-                    let mut low = 0u32;
-                    let mut high = count;
-                    while low < high {
-                        let middle = low + (high - low) / 2;
-                        let before = (pairs[middle as usize] as u32) < target;
-                        low = select(before, middle + 1, low);
-                        high = select(before, high, middle);
-                    }
-                    words.set(layout.bound(bucket, tile), low);
+                    words.set(
+                        layout.bound(bucket, tile),
+                        bucket_bound(&pairs, count, bucket * comptime!(BUCKET)),
+                    );
                     bucket += comptime!(LANES);
                 }
             }
@@ -500,8 +479,8 @@ impl KeyTotals {
 
     fn add(&mut self, key: u32, first: u32, second: u32, #[comptime] folds: Folds) {
         let at = key as usize;
-        self.firsts[at] = combine(self.firsts[at], first, comptime!(folds.first));
-        self.seconds[at] = combine(self.seconds[at], second, comptime!(folds.second));
+        self.firsts[at] = combine::<u32>(self.firsts[at], first, comptime!(folds.first));
+        self.seconds[at] = combine::<u32>(self.seconds[at], second, comptime!(folds.second));
         self.present[at] = 1u32;
     }
 }
@@ -524,17 +503,42 @@ impl BucketEntries {
     }
 }
 
+#[derive(CubeType)]
+struct KeysBelow<'a> {
+    pairs: &'a Shared<[u64]>,
+    target: u32,
+}
+
 #[cube]
-fn tile_of(starts: &Shared<[u32]>, low: u32, high: u32, entry: u32) -> u32 {
-    let mut first = low;
-    let mut last = high;
-    while first + 1 < last {
-        let middle = first + (last - first) / 2;
-        let after = starts[middle as usize] <= entry;
-        first = select(after, middle, first);
-        last = select(after, last, middle);
+impl<'a> SortedProbe for KeysBelow<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        (self.pairs[index as usize] as u32) < self.target
     }
-    first
+}
+
+#[cube]
+fn bucket_bound<'a>(pairs: &'a Shared<[u64]>, count: u32, target: u32) -> u32 {
+    let keys = KeysBelow::<'a> { pairs, target };
+    partition_point::<KeysBelow<'a>>(&keys, 0u32, count)
+}
+
+#[derive(CubeType)]
+struct StartsReached<'a> {
+    starts: &'a Shared<[u32]>,
+    entry: u32,
+}
+
+#[cube]
+impl<'a> SortedProbe for StartsReached<'a> {
+    fn precedes(&self, index: u32) -> bool {
+        self.starts[index as usize] <= self.entry
+    }
+}
+
+#[cube]
+fn tile_of<'a>(starts: &'a Shared<[u32]>, tiles: u32, entry: u32) -> u32 {
+    let reached = StartsReached::<'a> { starts, entry };
+    partition_point::<StartsReached<'a>>(&reached, 1u32, tiles) - 1
 }
 
 struct ScatterCombine;
@@ -586,7 +590,7 @@ impl Kernel for ScatterCombine {
                         let mut entry = members.unit;
                         while begin + entry < end {
                             let global = begin + entry;
-                            let local = tile_of(&starts, 0u32, last_tile, global);
+                            let local = tile_of(&starts, last_tile, global);
                             let slot = (first_tile + local) * comptime!(TILE)
                                 + lows[local as usize]
                                 + global
@@ -598,8 +602,8 @@ impl Kernel for ScatterCombine {
                             entry += comptime!(LANES);
                         }
                         sync_cube();
-                        let mut step = tile_of(&starts, 0u32, last_tile, begin);
-                        let last_step = tile_of(&starts, 0u32, last_tile, end - 1) + 1;
+                        let mut step = tile_of(&starts, last_tile, begin);
+                        let last_step = tile_of(&starts, last_tile, end - 1) + 1;
                         while step < last_step {
                             let stop_tile = min(step + comptime!(STEP_TILES), last_step);
                             let from = max(starts[step as usize], begin) - begin;
@@ -726,22 +730,22 @@ mod tests {
                 let (folds, sink) = match case {
                     Case::Minimum => (
                         Folds {
-                            first: Fold::Minimum,
-                            second: Fold::Minimum,
+                            first: Reduction::Minimum,
+                            second: Reduction::Minimum,
                         },
                         ScatterSink::Complement,
                     ),
                     Case::Totals => (
                         Folds {
-                            first: Fold::Sum,
-                            second: Fold::Maximum,
+                            first: Reduction::Sum,
+                            second: Reduction::Maximum,
                         },
                         ScatterSink::Pair,
                     ),
                     Case::Counts => (
                         Folds {
-                            first: Fold::Sum,
-                            second: Fold::Sum,
+                            first: Reduction::Sum,
+                            second: Reduction::Sum,
                         },
                         ScatterSink::CountsAndKept,
                     ),

@@ -272,10 +272,9 @@ impl MarketRound {
         );
         let shape = match device.capabilities.backend {
             Backend::Metal => tiling.persistent(device),
-            _ => orders::dispatch(
+            _ => tiling.indirect(
                 &simulation.market.searches.dispatches,
                 orders::QUEUE_DISPATCH,
-                tiling,
             ),
         };
         match settlement {

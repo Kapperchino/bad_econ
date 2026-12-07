@@ -1,8 +1,9 @@
 use crate::simulation::capabilities::PlaneOps;
 use crate::simulation::{
     Device,
-    parallel::workgroup::{self, WorkgroupTree},
+    parallel::workgroup::{self, Reduction, WorkgroupTree},
     storage::{
+        codes::Code,
         flags::{FaultFlags, KernelFaults},
         tiles::{Row, RowMut, coordinate, coordinates, coordinates3, put},
         words::ceildiv,
@@ -295,7 +296,7 @@ impl Kernel for SummaryReduction {
 
 #[derive(CubeType)]
 struct MetricSummary {
-    operation: u32,
+    operation: Code<Reduction>,
     minimum: bool,
 }
 
@@ -316,7 +317,11 @@ impl MetricSummary {
             || (metric >= S::PRICE_MAXIMA
                 && metric < S::PRICE_MAXIMA + crate::domain::Good::COUNT as u32);
         MetricSummary {
-            operation: select(minimum, 1u32, select(maximum, 2u32, 0u32)),
+            operation: Code::<Reduction>::load(select(
+                minimum,
+                Reduction::MINIMUM_WORD,
+                select(maximum, Reduction::MAXIMUM_WORD, 0u32),
+            )),
             minimum,
         }
     }
@@ -333,7 +338,7 @@ impl MetricSummary {
 #[derive(CubeType)]
 struct MetricTree {
     values: Shared<[u64]>,
-    operation: u32,
+    operation: Code<Reduction>,
     faults: KernelFaults,
 }
 
@@ -350,10 +355,10 @@ impl workgroup::TreeStorage for MetricTree {
 }
 
 #[cube]
-fn combine_metric(a: u64, b: u64, operation: u32, faults: &mut KernelFaults) -> u64 {
-    match operation {
-        1 => min(a, b),
-        2 => max(a, b),
+fn combine_metric(a: u64, b: u64, operation: Code<Reduction>, faults: &mut KernelFaults) -> u64 {
+    match operation.bits() {
+        Reduction::MINIMUM_WORD => min(a, b),
+        Reduction::MAXIMUM_WORD => max(a, b),
         _ => {
             let sum = a + b;
             faults.insert(KernelFaults::when(
@@ -378,7 +383,7 @@ pub(in crate::simulation) fn checked_sum(a: u64, b: u64, control: &mut [u32]) ->
 pub(in crate::simulation) fn combine_metrics(
     a: u64,
     b: u64,
-    operation: u32,
+    operation: Code<Reduction>,
     control: &mut [u32],
 ) -> u64 {
     let mut faults = KernelFaults::none();
@@ -390,7 +395,7 @@ pub(in crate::simulation) fn combine_metrics(
 #[cube]
 pub(in crate::simulation) fn reduce_metric(
     total: u64,
-    operation: u32,
+    operation: Code<Reduction>,
     control: &mut [u32],
     members: &Members,
 ) -> u64 {

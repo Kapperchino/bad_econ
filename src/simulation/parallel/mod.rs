@@ -10,7 +10,7 @@ pub(super) mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{System, Tiling},
+    system::{DISPATCH_WORDS, System, Tiling},
 };
 use crate::simulation::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
@@ -251,7 +251,17 @@ mod tests {
                             &dispatches,
                             capacity,
                         );
-                        scan_active(&device, &buffer, offset, bound, &control, &dispatches);
+                        scan_active(
+                            &device,
+                            &buffer,
+                            offset,
+                            bound,
+                            &control,
+                            HistogramDispatch {
+                                buffer: &dispatches,
+                                slot: crate::simulation::orders::HISTOGRAM_DISPATCH,
+                            },
+                        );
                         let actual = device.read(&buffer)?;
                         let span = workgroup as usize
                             * ActiveScanTile::new(&device, bound).items() as usize;
@@ -379,13 +389,19 @@ impl ActiveScanTile {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct HistogramDispatch<'a> {
+    pub buffer: &'a CubeTensor,
+    pub slot: usize,
+}
+
 pub(super) fn scan_active(
     device: &Device,
     buffer: &CubeTensor,
     offset: usize,
     count: usize,
     control: &CubeTensor,
-    dispatches: &CubeTensor,
+    dispatches: HistogramDispatch<'_>,
 ) {
     scan_histogram(
         device,
@@ -407,7 +423,7 @@ pub(super) fn scan_histogram(
     offset: usize,
     count: usize,
     control: &CubeTensor,
-    dispatches: &CubeTensor,
+    dispatches: HistogramDispatch<'_>,
     layout: HistogramLayout,
 ) {
     let items = ActiveScanTile::new(device, count).items();
@@ -419,17 +435,14 @@ pub(super) fn scan_histogram(
     let launch = |index: usize, level: &ScanLevel, pass| {
         HistogramKernel::launch_tiled(
             device,
-            crate::simulation::orders::dispatch(
-                dispatches,
-                crate::simulation::orders::HISTOGRAM_DISPATCH + index * 3,
-                Tiling::over(
-                    SLOT,
-                    level.blocks * device.workgroup as usize,
-                    device.workgroup,
-                )
-                .axis(WORD, words)
-                .axis(CONTROL, control_words),
-            ),
+            Tiling::over(
+                SLOT,
+                level.blocks * device.workgroup as usize,
+                device.workgroup,
+            )
+            .axis(WORD, words)
+            .axis(CONTROL, control_words)
+            .indirect(dispatches.buffer, dispatches.slot + index * DISPATCH_WORDS),
             |binder| HistogramInputLaunch {
                 buffer: binder.bind(buffer, &[WORD], &[words]),
                 control: binder.bind(control, &[CONTROL], &[control_words]),

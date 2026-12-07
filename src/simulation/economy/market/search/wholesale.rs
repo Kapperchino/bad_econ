@@ -826,7 +826,7 @@ fn rank_regions(input: &mut RankRegionsTiles, good: u32, members: &Members) {
         }
         let count = parallel::reduce::<u32>(occupied, comptime!(Reduction::Sum), members);
         sync_cube();
-        sorting::sort_pairs(&mut keys, length, members);
+        crate::simulation::parallel::sort::sort_pairs(&mut keys, length, members);
         let row = dir.row(good, origin_slot);
         if members.unit == 0 {
             input.table.set(row, count);

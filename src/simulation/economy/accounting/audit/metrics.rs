@@ -5,6 +5,7 @@ use crate::domain::{
     enterprise::EnterpriseModel,
 };
 use crate::simulation::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
+use crate::simulation::parallel::workgroup::Reduction;
 use crate::simulation::parallel::workgroup::WorkgroupTree;
 use crate::simulation::storage::codes::CodeExpand;
 use crate::simulation::system::{Kernel, Partitioning};
@@ -12,15 +13,6 @@ use bytemuck::{Pod, Zeroable};
 
 const METRIC_PLANE_WIDTH: u32 = PlaneProfile::WIDTH;
 const HOUSING_BUSINESS_TYPE: u32 = 3;
-
-word_codes! {
-    #[derive(Clone, Copy)]
-    enum MetricOperation {
-        Sum = 0,
-        Minimum = 1 => MINIMUM_WORD,
-        Maximum = 2,
-    }
-}
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -65,14 +57,13 @@ impl Metric {
     fn definition(metric: u32) -> Self {
         use SummaryLayout as S;
         let goods = Good::COUNT as u32;
-        let measured =
-            |source: Source, field, scope: MetricScope, operation: MetricOperation| Self {
-                source: source.word(),
-                field,
-                kind: scope.word(),
-                operation: operation.word(),
-            };
-        let sum = |source, field, scope| measured(source, field, scope, MetricOperation::Sum);
+        let measured = |source: Source, field, scope: MetricScope, operation: Reduction| Self {
+            source: source.word(),
+            field,
+            kind: scope.word(),
+            operation: operation.word(),
+        };
+        let sum = |source, field, scope| measured(source, field, scope, Reduction::Sum);
         let field = |coordinate: Field, scope| sum(Source::Field, coordinate as u32, scope);
         let account =
             |account: GoodAccount, offset| account.first_column() as u32 + metric - offset;
@@ -121,8 +112,8 @@ impl Metric {
             ),
             S::MINIMUM_WAGE | S::MAXIMUM_WAGE | S::MINIMUM_PRICE | S::MAXIMUM_PRICE => {
                 let operation = match metric {
-                    S::MINIMUM_WAGE | S::MINIMUM_PRICE => MetricOperation::Minimum,
-                    _ => MetricOperation::Maximum,
+                    S::MINIMUM_WAGE | S::MINIMUM_PRICE => Reduction::Minimum,
+                    _ => Reduction::Maximum,
                 };
                 match metric {
                     S::MINIMUM_WAGE | S::MAXIMUM_WAGE => measured(
@@ -150,31 +141,15 @@ impl Metric {
                     )
                 };
                 match metric - index {
-                    S::FIRMS_BY_GOOD => {
-                        quote(Field::Price, Source::QuotedFirm, MetricOperation::Sum)
-                    }
-                    S::WAGE_MINIMA => {
-                        quote(Field::Wage, Source::QuoteField, MetricOperation::Minimum)
-                    }
-                    S::WAGE_MAXIMA => {
-                        quote(Field::Wage, Source::QuoteField, MetricOperation::Maximum)
-                    }
-                    S::WAGE_TOTALS => quote(Field::Wage, Source::QuoteField, MetricOperation::Sum),
-                    S::WAGE_SQUARES => {
-                        quote(Field::Wage, Source::QuoteSquare, MetricOperation::Sum)
-                    }
-                    S::PRICE_MINIMA => {
-                        quote(Field::Price, Source::PriceField, MetricOperation::Minimum)
-                    }
-                    S::PRICE_MAXIMA => {
-                        quote(Field::Price, Source::PriceField, MetricOperation::Maximum)
-                    }
-                    S::PRICE_TOTALS => {
-                        quote(Field::Price, Source::PriceField, MetricOperation::Sum)
-                    }
-                    S::PRICE_SQUARES => {
-                        quote(Field::Price, Source::PriceSquare, MetricOperation::Sum)
-                    }
+                    S::FIRMS_BY_GOOD => quote(Field::Price, Source::QuotedFirm, Reduction::Sum),
+                    S::WAGE_MINIMA => quote(Field::Wage, Source::QuoteField, Reduction::Minimum),
+                    S::WAGE_MAXIMA => quote(Field::Wage, Source::QuoteField, Reduction::Maximum),
+                    S::WAGE_TOTALS => quote(Field::Wage, Source::QuoteField, Reduction::Sum),
+                    S::WAGE_SQUARES => quote(Field::Wage, Source::QuoteSquare, Reduction::Sum),
+                    S::PRICE_MINIMA => quote(Field::Price, Source::PriceField, Reduction::Minimum),
+                    S::PRICE_MAXIMA => quote(Field::Price, Source::PriceField, Reduction::Maximum),
+                    S::PRICE_TOTALS => quote(Field::Price, Source::PriceField, Reduction::Sum),
+                    S::PRICE_SQUARES => quote(Field::Price, Source::PriceSquare, Reduction::Sum),
                     _ => unreachable!("summary quote metric"),
                 }
             }
@@ -280,7 +255,7 @@ impl MetricSet {
             population,
             device.capabilities.plane_profile(device.workgroup),
             ids.iter()
-                .all(|&id| metrics[id as usize].operation == MetricOperation::Sum.word()),
+                .all(|&id| metrics[id as usize].operation == Reduction::Sum.word()),
         ) {
             (MetricPopulation::Actors, PlaneProfile::Wide, true)
                 if !cfg!(all(target_os = "macos", target_arch = "x86_64")) =>
@@ -485,12 +460,12 @@ impl Metric {
         }
     }
 
+    fn reduction(&self) -> Code<Reduction> {
+        Code::<Reduction>::load(self.operation)
+    }
+
     fn identity(&self) -> u64 {
-        select(
-            self.operation == MetricOperation::MINIMUM_WORD,
-            u64::MAX,
-            0u64,
-        )
+        select(self.reduction().is(Reduction::Minimum), u64::MAX, 0u64)
     }
 
     fn includes_kind(&self, kind: u32) -> bool {
@@ -728,7 +703,7 @@ impl SummaryTiles {
             if selected {
                 let value =
                     definition.value(&ledger, &actors, &mut self.control, actor, actor_kind);
-                total = combine_metrics(total, value, definition.operation, &mut self.control);
+                total = combine_metrics(total, value, definition.reduction(), &mut self.control);
             }
             if priced
                 && ledger
@@ -760,7 +735,7 @@ impl SummaryTiles {
                                 total = combine_metrics(
                                     total,
                                     amount,
-                                    definition.operation,
+                                    definition.reduction(),
                                     &mut self.control,
                                 );
                             }
@@ -772,7 +747,7 @@ impl SummaryTiles {
         }
         match comptime!(self.reduction) {
             MetricReduction::Shared => {
-                reduce_metric(total, definition.operation, &mut self.control, members)
+                reduce_metric(total, definition.reduction(), &mut self.control, members)
             }
             MetricReduction::PlaneSum => reduce_actor_sum(total, &mut self.control, members),
         }

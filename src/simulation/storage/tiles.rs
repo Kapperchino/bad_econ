@@ -215,11 +215,6 @@ impl Words {
         u64::cast_from(self.get(index)) | (u64::cast_from(self.get(index + 1)) << 32)
     }
 
-    pub fn set_wide(&mut self, index: u32, value: u64) {
-        self.set(index, u32::cast_from(value));
-        self.set(index + 1, u32::cast_from(value >> 32));
-    }
-
     pub fn amount(&self, index: u32) -> Ticks {
         ticks(
             self.get(index + LOW_WORD as u32),

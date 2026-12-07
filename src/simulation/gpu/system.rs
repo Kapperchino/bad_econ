@@ -1,5 +1,5 @@
-use crate::simulation::Device;
-use crate::simulation::storage::words::ceildiv;
+use crate::simulation::storage::{layout::WORD_BYTES, words::ceildiv};
+use crate::simulation::{Device, capabilities::Backend};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::kind::Boundary;
@@ -14,6 +14,7 @@ pub const ITEMS: Dimension = Dimension(0);
 pub const LANES: Dimension = Dimension(1);
 const PERSISTENT_GROUPS_PER_CORE: usize = 32;
 pub const WORD: Dimension = Dimension(20);
+pub const DISPATCH_WORDS: usize = 3;
 
 #[cube]
 pub trait Kernel: Send + Sync + 'static {
@@ -82,10 +83,38 @@ impl AsBufferArg for CubeTensor {
     }
 }
 
-pub enum Dispatch {
+enum Dispatch {
     Levels,
-    Device(CubeCount),
+    Indirect { dispatches: CubeTensor, slot: usize },
+}
+
+enum Route {
+    Levels,
+    Counted(CubeCount),
     Bounded { counts: BufferArg, offset: u32 },
+}
+
+impl Dispatch {
+    fn route(&self, backend: Backend) -> Route {
+        match (self, backend) {
+            (Self::Levels, _) => Route::Levels,
+            (Self::Indirect { dispatches, slot }, Backend::Metal) => Route::Bounded {
+                counts: dispatches.buffer_arg(),
+                offset: u32::try_from(*slot)
+                    .expect("dispatch offset exceeds GPU indexing capacity"),
+            },
+            (Self::Indirect { dispatches, slot }, _) => {
+                let handle = dispatches.handle.clone();
+                let size = handle.size_in_used();
+                Route::Counted(CubeCount::Dynamic(
+                    handle
+                        .offset_start((slot * WORD_BYTES) as u64)
+                        .offset_end(size - ((slot + DISPATCH_WORDS) * WORD_BYTES) as u64)
+                        .binding(),
+                ))
+            }
+        }
+    }
 }
 
 struct Work {
@@ -165,14 +194,20 @@ impl Tiling {
         }
     }
 
-    pub fn dispatched(self, dispatch: Dispatch) -> Self {
-        Self { dispatch, ..self }
+    pub fn indirect(self, dispatches: &CubeTensor, slot: usize) -> Self {
+        Self {
+            dispatch: Dispatch::Indirect {
+                dispatches: dispatches.clone(),
+                slot,
+            },
+            ..self
+        }
     }
 
     pub fn spread(self, lanes: u32) -> Self {
         match &self.dispatch {
             Dispatch::Levels => self.lanes(lanes),
-            Dispatch::Device(_) | Dispatch::Bounded { .. } => self.lanes(1),
+            Dispatch::Indirect { .. } => self.lanes(1),
         }
     }
 
@@ -218,11 +253,11 @@ impl Tiling {
         )
     }
 
-    fn launcher(&self, device: &Device) -> Launcher {
+    fn launcher(&self, device: &Device, route: &Route) -> Launcher {
         let concrete = self.partitioning();
-        let cube_count = match &self.dispatch {
-            Dispatch::Device(count) => count.clone(),
-            Dispatch::Levels | Dispatch::Bounded { .. } => concrete.cube_count(),
+        let cube_count = match route {
+            Route::Counted(count) => count.clone(),
+            Route::Levels | Route::Bounded { .. } => concrete.cube_count(),
         };
         let space = concrete.space().clone();
         Launcher::new(
@@ -243,7 +278,7 @@ pub struct Binder<'a> {
 }
 
 pub(in crate::simulation) fn word_count(tensor: &CubeTensor) -> usize {
-    tensor.handle.size_in_used() as usize / size_of::<u32>()
+    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }
 
 impl Binder<'_> {
@@ -328,19 +363,20 @@ pub trait System: Kernel + Sized {
         tiling: Tiling,
         input: impl FnOnce(&Binder<'_>) -> <Self::Input as LaunchArg>::RuntimeArg,
     ) {
-        let launcher = tiling.launcher(device);
+        let route = tiling.dispatch.route(device.capabilities.backend);
+        let launcher = tiling.launcher(device, &route);
         let input = input(&Binder {
             launcher: &launcher,
         });
-        match tiling.dispatch {
-            Dispatch::Levels | Dispatch::Device(_) => launch_tiles::launch::<Self>(
+        match route {
+            Route::Levels | Route::Counted(_) => launch_tiles::launch::<Self>(
                 &device.client,
                 launcher.cube_count(),
                 launcher.cube_dim(),
                 input,
                 launcher.partitioning_arg(),
             ),
-            Dispatch::Bounded { counts, offset } => launch_tiles_bounded::launch::<Self>(
+            Route::Bounded { counts, offset } => launch_tiles_bounded::launch::<Self>(
                 &device.client,
                 launcher.cube_count(),
                 launcher.cube_dim(),

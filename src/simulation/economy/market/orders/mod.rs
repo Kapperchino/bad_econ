@@ -1,6 +1,5 @@
 use super::sorting::preceding;
 use crate::domain::codes::word_codes;
-use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
 use crate::simulation::{
@@ -10,7 +9,7 @@ use crate::simulation::{
     },
     parallel::{
         self,
-        search::{Midpoint, SortedProbe, SortedProbeExpand, partition_point},
+        search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::{
         codes::{code_word, max_word},
@@ -22,7 +21,7 @@ use crate::simulation::{
         tiles::Words,
         words::ceildiv,
     },
-    system::{AsBufferArg, Dispatch, ITEMS, Kernel, Members, Partitioning, System, Tiling},
+    system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
 use crate::{
     domain::{ActorRows, SupplierCacheLayout},
@@ -193,29 +192,6 @@ pub(in crate::simulation) fn success_filters(actors: u32) -> u32 {
 #[cube]
 pub(in crate::simulation) fn filtered_count(actors: u32, peer: u32) -> u32 {
     success_filters(actors) + scatter_words(actors, actors) + peer
-}
-
-pub(in crate::simulation) fn dispatch(
-    control: &CubeTensor,
-    offset: usize,
-    tiling: Tiling,
-) -> Tiling {
-    match Backend::of(&control.device) {
-        Backend::Metal => tiling.dispatched(Dispatch::Bounded {
-            counts: control.buffer_arg(),
-            offset: u32::try_from(offset).expect("dispatch offset exceeds GPU indexing capacity"),
-        }),
-        _ => {
-            let handle = control.handle.clone();
-            let size = handle.size_in_used();
-            tiling.dispatched(Dispatch::Device(cubecl::CubeCount::Dynamic(
-                handle
-                    .offset_start((offset * 4) as u64)
-                    .offset_end(size - ((offset + 3) * 4) as u64)
-                    .binding(),
-            )))
-        }
-    }
 }
 
 #[cube]
@@ -526,7 +502,7 @@ fn peer_bound<'a>(
         peer,
         bound,
     };
-    partition_point::<SortedPeers<'a>>(&probe, start, end, comptime!(Midpoint::Offset))
+    partition_point::<SortedPeers<'a>>(&probe, start, end)
 }
 
 #[derive(CubeType)]

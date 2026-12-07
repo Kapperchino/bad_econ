@@ -1,8 +1,6 @@
 use super::*;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
-use crate::simulation::parallel::search::{
-    Midpoint, SortedProbe, SortedProbeExpand, partition_point,
-};
+use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use crate::simulation::storage::scratch::block_slot;
 
 #[cube]
@@ -58,7 +56,7 @@ pub(super) fn sort(input: &mut SearchTiles, #[comptime] ranges: TileRanges, memb
         i += members.width;
     }
     sync_cube();
-    sorting::sort_pairs(&mut keys, length, members);
+    crate::simulation::parallel::sort::sort_pairs(&mut keys, length, members);
     let mut i = members.unit;
     while i < items {
         let key = keys[i as usize];
@@ -169,7 +167,7 @@ fn lower_bound<'a>(scratch: &'a Words, count: u32, start: u32, end: u32, key: u6
         count,
         key,
     };
-    partition_point::<TileOrder<'a>>(&probe, start, end, comptime!(Midpoint::Offset))
+    partition_point::<TileOrder<'a>>(&probe, start, end)
 }
 
 #[cube]

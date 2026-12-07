@@ -1,3 +1,4 @@
+use crate::domain::codes::word_codes;
 use crate::simulation::system::Members;
 use crate::simulation::{
     gpu::device::MAX_WORKGROUP_SIZE,
@@ -68,11 +69,26 @@ impl WorkgroupTree {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::simulation) enum Reduction {
-    Sum,
-    Minimum,
-    Maximum,
+word_codes! {
+    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+    pub(in crate::simulation) enum Reduction {
+        Sum = 0,
+        Minimum = 1 => MINIMUM_WORD,
+        Maximum = 2 => MAXIMUM_WORD,
+    }
+}
+
+#[cube]
+pub(in crate::simulation) fn combine<T: Numeric>(
+    a: T,
+    b: T,
+    #[comptime] operation: Reduction,
+) -> T {
+    match operation {
+        Reduction::Sum => a + b,
+        Reduction::Minimum => min(a, b),
+        Reduction::Maximum => max(a, b),
+    }
 }
 
 #[derive(CubeType)]
@@ -95,13 +111,11 @@ impl<T: Numeric> WorkgroupValues<T> {
 #[cube]
 impl<T: Numeric> TreeStorage for WorkgroupValues<T> {
     fn merge(&mut self, destination: usize, source: usize) {
-        let a = self.lanes[destination];
-        let b = self.lanes[source];
-        self.lanes[destination] = match comptime!(self.operation) {
-            Reduction::Sum => a + b,
-            Reduction::Minimum => min(a, b),
-            Reduction::Maximum => max(a, b),
-        };
+        self.lanes[destination] = combine::<T>(
+            self.lanes[destination],
+            self.lanes[source],
+            comptime!(self.operation),
+        );
     }
 }
 

@@ -2,7 +2,7 @@ use super::{ScanHierarchy, ScanMode, level_scan, scan_prefix};
 use crate::simulation::{
     Device,
     gpu::tensor::word_slice,
-    storage::{tiles::Words, words::ceildiv},
+    storage::tiles::Words,
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -122,16 +122,6 @@ pub(in crate::simulation) struct KeyGroups {
 #[cube]
 pub(in crate::simulation) fn key_bits(limit: u32) -> u32 {
     32 - limit.leading_zeros()
-}
-
-#[cube]
-pub(in crate::simulation) fn sorted_region(bits: u32) -> u32 {
-    (max(ceildiv(bits, DIGIT_BITS), 1) - 1) % 2
-}
-
-#[cube]
-pub(in crate::simulation) fn group_bound(items: u32) -> u32 {
-    4 * items + 1 + 2 * comptime!(MAX_BINS as u32) * ((items + 31) / 32) + 64
 }
 
 impl KeyGroups {

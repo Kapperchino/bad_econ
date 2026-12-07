@@ -1,6 +1,7 @@
 use super::{
     capabilities::{Backend, Capabilities},
     memory::MemoryBudget,
+    system::word_count,
 };
 use crate::simulation::storage::layout::WORD_BYTES;
 use anyhow::{Context, Result, anyhow};
@@ -298,11 +299,8 @@ impl Device {
             _ => self.empty(words),
         }
     }
-    fn logical_words(tensor: &CubeTensor) -> usize {
-        tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
-    }
     pub fn read(&self, tensor: &CubeTensor) -> Result<Vec<u32>> {
-        self.read_range(tensor, 0, Self::logical_words(tensor))
+        self.read_range(tensor, 0, word_count(tensor))
     }
     pub(in crate::simulation) fn read_prefixes<const N: usize>(
         &self,
@@ -320,7 +318,7 @@ impl Device {
             .map(|(tensor, start, words)| {
                 let handle = tensor.handle.clone();
                 let bytes = handle.size_in_used();
-                let available = Self::logical_words(tensor).min(bytes as usize / WORD_BYTES);
+                let available = word_count(tensor).min(bytes as usize / WORD_BYTES);
                 let end = start
                     .checked_add(words)
                     .context("readback range overflow")?;
@@ -359,13 +357,7 @@ impl Device {
         tensor: &CubeTensor,
         ticks: &mut Vec<u64>,
     ) -> Result<()> {
-        self.read_elements(
-            tensor,
-            0,
-            Self::logical_words(tensor) / 2,
-            ticks,
-            u64::from_le_bytes,
-        )
+        self.read_elements(tensor, 0, word_count(tensor) / 2, ticks, u64::from_le_bytes)
     }
 
     fn read_elements<T, const BYTES: usize>(
@@ -378,8 +370,7 @@ impl Device {
     ) -> Result<()> {
         let handle = &tensor.handle;
         let size = handle.size_in_used();
-        let available =
-            Self::logical_words(tensor).min(size as usize / WORD_BYTES) / (BYTES / WORD_BYTES);
+        let available = word_count(tensor).min(size as usize / WORD_BYTES) / (BYTES / WORD_BYTES);
         let end = start
             .checked_add(length)
             .context("readback range overflow")?;
@@ -417,7 +408,7 @@ impl Device {
 
     pub fn write(&self, tensor: &CubeTensor, words: &[u32]) {
         assert!(
-            words.len() <= Self::logical_words(tensor)
+            words.len() <= word_count(tensor)
                 && size_of_val(words) as u64 <= tensor.handle.size_in_used(),
             "write exceeds GPU tensor bounds"
         );

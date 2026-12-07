@@ -5,26 +5,16 @@ pub(in crate::simulation) trait SortedProbe: CubeType {
     fn precedes(&self, index: u32) -> bool;
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation) enum Midpoint {
-    Sum,
-    Offset,
-}
-
 #[cube]
 pub(in crate::simulation) fn partition_point<P: SortedProbe>(
     probe: &P,
     start: u32,
     end: u32,
-    #[comptime] midpoint: Midpoint,
 ) -> u32 {
     let mut low = start;
     let mut high = end;
     while low < high {
-        let middle = match midpoint {
-            Midpoint::Sum => (low + high) / 2,
-            Midpoint::Offset => low + (high - low) / 2,
-        };
+        let middle = low + (high - low) / 2;
         let before = probe.precedes(middle);
         low = select(before, middle + 1, low);
         high = select(before, high, middle);
@@ -58,18 +48,12 @@ mod tests {
     }
 
     #[cube]
-    fn below(
-        values: &Tile,
-        count: u32,
-        target: u32,
-        start: u32,
-        #[comptime] midpoint: Midpoint,
-    ) -> u32 {
+    fn below(values: &Tile, count: u32, target: u32, start: u32) -> u32 {
         let probe = BelowTarget {
             values: Words::of(values, VALUE),
             target,
         };
-        partition_point::<BelowTarget>(&probe, start, count, midpoint)
+        partition_point::<BelowTarget>(&probe, start, count)
     }
 
     #[derive(CubeType, CubeLaunch)]
@@ -96,26 +80,8 @@ mod tests {
                     if (unit.origin(TARGET) as u32) < input.count {
                         let target = Row::of(&targets.at(&unit), TARGET_WORD).number(0usize);
                         let mut result = RowMut::of(output.at(&unit));
-                        result.set_number(
-                            0usize,
-                            below(
-                                &values,
-                                input.value_count,
-                                target,
-                                0u32,
-                                comptime!(Midpoint::Sum),
-                            ),
-                        );
-                        result.set_number(
-                            1usize,
-                            below(
-                                &values,
-                                input.value_count,
-                                target,
-                                1u32,
-                                comptime!(Midpoint::Offset),
-                            ),
-                        );
+                        result.set_number(0usize, below(&values, input.value_count, target, 0u32));
+                        result.set_number(1usize, below(&values, input.value_count, target, 1u32));
                     }
                 }
             }

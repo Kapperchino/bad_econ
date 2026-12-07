@@ -1,9 +1,8 @@
 use super::staple_feedback::{FeedbackRecord, StapleJournal, StapleOrder, unfilled_offset};
 use crate::domain::enterprise::FoodAccess;
 use crate::ledger::TickLayout;
-use crate::simulation::economy::{
-    market::sorting::sort_pairs, parameters::EmptyOrderMode, search::SearchColumn, *,
-};
+use crate::simulation::economy::{parameters::EmptyOrderMode, search::SearchColumn, *};
+use crate::simulation::parallel::sort::sort_pairs;
 use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
 use crate::simulation::storage::{codes::code_word, rows::Columns, rows::word_layout};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};

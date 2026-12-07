@@ -73,11 +73,7 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch_tiled(
             &device,
-            dispatch(
-                &dispatches,
-                SORT_DISPATCH,
-                Tiling::whole(ITEMS, 129, device.workgroup),
-            ),
+            Tiling::whole(ITEMS, 129, device.workgroup).indirect(&dispatches, SORT_DISPATCH),
             |_| DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
@@ -431,15 +427,12 @@ impl ProposalCase {
         };
         let launch = |stage| {
             let dispatch = match stage {
-                ProposalStage::RecordSearch | ProposalStage::CompactSearch => dispatch(
-                    &dispatches,
-                    SEARCH_COMPACT_DISPATCH,
-                    Tiling::whole(
-                        ITEMS,
-                        count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                        device.workgroup,
-                    ),
-                ),
+                ProposalStage::RecordSearch | ProposalStage::CompactSearch => Tiling::whole(
+                    ITEMS,
+                    count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
+                    device.workgroup,
+                )
+                .indirect(&dispatches, SEARCH_COMPACT_DISPATCH),
                 _ => Tiling::whole(ITEMS, count, device.workgroup),
             };
             ProposalSystem::launch_tiled(device, dispatch, |_| ProposalInputLaunch {

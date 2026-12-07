@@ -15,8 +15,8 @@ use self::{
 use super::{
     Device,
     gpu::control::{ControlBuffer, ControlWords},
-    storage::{codes::ConsentCode, flags::CONTROL_WORDS, layout::WORD_BYTES},
-    system::{System, Tiling},
+    storage::{codes::ConsentCode, flags::CONTROL_WORDS},
+    system::{System, Tiling, word_count},
 };
 use crate::arithmetic::hex;
 use crate::domain::{Good, Phase, ProductionMethod, Scenario, State, codes::WordCode, research::*};
@@ -210,10 +210,6 @@ struct ResearchLaunch<'a> {
     state: &'a CubeTensor,
     stage: ResearchStage,
     day: u32,
-}
-
-fn word_count(tensor: &CubeTensor) -> usize {
-    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }
 
 fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {

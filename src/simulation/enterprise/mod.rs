@@ -1,6 +1,6 @@
 use crate::simulation::DeviceEconomy;
 use crate::simulation::storage::{
-    layout::{LOW_WORD, TICK_WORDS, WORD_BYTES},
+    layout::{LOW_WORD, TICK_WORDS},
     state::*,
     tiles::Words,
 };
@@ -30,7 +30,7 @@ use super::{
         request::{HouseholdSplit, KernelRequest, RequestKind},
     },
     storage::words::*,
-    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, System, Tiling},
+    system::{AsBufferArg, Binder, ITEMS, Kernel, Members, System, Tiling, word_count},
 };
 use crate::domain::{
     ActorKind, Field, Good,
@@ -49,10 +49,6 @@ use cubecl::tile::Dimension;
 const ENTRY_CAPITAL: u32 = 10_000;
 const ITEM: Dimension = Dimension(2);
 const RECORD_WORD: Dimension = Dimension(3);
-
-fn word_count(tensor: &CubeTensor) -> usize {
-    tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
-}
 
 #[derive(CubeType)]
 struct StateWords<'a> {
@@ -505,7 +501,7 @@ pub(super) fn propose(
         records: RecordCountBuffersLaunch {
             births: records.births.buffer_arg(),
             scratch: records.scratch.buffer_arg(),
-            actors: crate::simulation::system::word_count(records.births) as u32,
+            actors: word_count(records.births) as u32,
             scan: super::parallel::ScanMode::new(device),
         },
         day,

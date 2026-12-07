@@ -7,26 +7,28 @@ pub enum LaneMode {
     Batched,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(in crate::simulation) enum LaneSlot {
-    Control,
-    Proposals,
-    Scratch,
-    Requests,
-    Successes,
-    Dispatches,
-    Spatial,
-    Prices,
-    Markets,
-    Brokers,
-    ProducerFirms,
-    ProducerBids,
-    ProducerSellers,
+enumerated! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u32)]
+    pub(in crate::simulation) enum LaneSlot {
+        Control,
+        Proposals,
+        Scratch,
+        Requests,
+        Successes,
+        Dispatches,
+        Spatial,
+        Prices,
+        Markets,
+        Brokers,
+        ProducerFirms,
+        ProducerBids,
+        ProducerSellers,
+    }
 }
 
 impl LaneSlot {
-    pub(in crate::simulation) const COUNT: usize = Self::ProducerSellers as usize + 1;
+    pub(in crate::simulation) const COUNT: usize = Self::ALL.len();
 }
 
 #[cube]

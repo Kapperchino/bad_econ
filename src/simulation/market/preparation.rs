@@ -865,18 +865,15 @@ impl OrderSearch {
                 let tiling = Tiling::whole(ITEMS, count * workgroup as usize, workgroup);
                 match device.capabilities.backend {
                     Backend::Metal => self.persistent(simulation, tiling),
-                    _ => orders::dispatch(dispatches, orders::SEARCH_DISPATCH, tiling),
+                    _ => tiling.indirect(dispatches, orders::SEARCH_DISPATCH),
                 }
             }
-            Grid::Queued(slot) => orders::dispatch(
-                dispatches,
-                slot,
-                Tiling::whole(
-                    ITEMS,
-                    count.div_ceil(workgroup as usize) * workgroup as usize,
-                    workgroup,
-                ),
-            ),
+            Grid::Queued(slot) => Tiling::whole(
+                ITEMS,
+                count.div_ceil(workgroup as usize) * workgroup as usize,
+                workgroup,
+            )
+            .indirect(dispatches, slot),
             Grid::Discovery(stage) => search::exchange::discovery_dispatch(
                 device,
                 &simulation.economy.config,
@@ -928,8 +925,9 @@ fn sort_success_region(
     collection: OrderCollection,
 ) {
     use crate::simulation::gpu::tensor::word_slice;
-    use crate::simulation::parallel::scatter::{
-        Fold, Folds, ScatterGroups, ScatterSink, SinkOffsets,
+    use crate::simulation::parallel::{
+        Reduction,
+        scatter::{Folds, ScatterGroups, ScatterSink, SinkOffsets},
     };
     let actors = simulation.economy.config.actors as usize;
     let successes = &simulation.market.searches.successes;
@@ -950,8 +948,8 @@ fn sort_success_region(
             .reduce(
                 device,
                 Folds {
-                    first: Fold::Sum,
-                    second: Fold::Maximum,
+                    first: Reduction::Sum,
+                    second: Reduction::Maximum,
                 },
                 ScatterSink::Pair,
                 successes,
@@ -973,8 +971,8 @@ fn sort_success_region(
         .reduce(
             device,
             Folds {
-                first: Fold::Sum,
-                second: Fold::Sum,
+                first: Reduction::Sum,
+                second: Reduction::Sum,
             },
             match collection {
                 OrderCollection::ConsumerMask => ScatterSink::CountsAndKept,

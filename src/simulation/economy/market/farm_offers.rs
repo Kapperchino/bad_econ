@@ -5,8 +5,9 @@ use crate::domain::{
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::*;
-use crate::simulation::parallel::scatter::{
-    Fold, Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets,
+use crate::simulation::parallel::{
+    Reduction,
+    scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
 };
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
@@ -315,8 +316,8 @@ impl CommercialOrders {
             offers.reduce(
                 device,
                 Folds {
-                    first: Fold::Minimum,
-                    second: Fold::Minimum,
+                    first: Reduction::Minimum,
+                    second: Reduction::Minimum,
                 },
                 ScatterSink::Complement,
                 &gpu.config.market_table,
