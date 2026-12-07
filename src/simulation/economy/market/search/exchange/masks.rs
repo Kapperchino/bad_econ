@@ -70,11 +70,14 @@ pub(crate) fn invalidate_topology_everywhere(simulation: &Simulation) {
 
 fn invalidate(simulation: &Simulation, routes: RouteCache) {
     let config = &simulation.economy.config;
-    let count = (config.actors - config.first_firm) as usize;
-    if count > 0 {
-        InvalidateTopology::launch_tiled(
+    match (
+        config.commercial_networks,
+        config.actors - config.first_firm,
+    ) {
+        (CommercialNetworks::Disabled, _) | (_, 0) => (),
+        (_, firms) => InvalidateTopology::launch_tiled(
             &simulation.device,
-            Tiling::whole(ITEMS, count, simulation.device.workgroup()),
+            Tiling::whole(ITEMS, firms as usize, simulation.device.workgroup()),
             |_| TopologyInputLaunch {
                 config: config.launch(),
                 tables: match routes {
@@ -83,7 +86,7 @@ fn invalidate(simulation: &Simulation, routes: RouteCache) {
                 },
                 routes,
             },
-        );
+        ),
     }
 }
 
