@@ -988,6 +988,32 @@ mod seller_feedback_canary {
         assert!(replayed == original);
         Ok(())
     }
+
+    #[test]
+    fn seller_observation_capacity_replays_recorded_phases_from_the_audited_day() -> Result<()> {
+        use crate::domain::Phase;
+        use crate::simulation::economy::market::feedback::{RECORD_WORDS, fixed_words};
+        let device = metal()?;
+        let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
+        let mut expected = Simulation::new(scenario.clone(), device.clone())?;
+        let mut actual = Simulation::new(scenario, device.clone())?;
+        let count = actual.economy.config.actors as usize;
+        let minimum_capacity = fixed_words(count) + count + 1 + RECORD_WORDS;
+        actual.market.work.feedback = device.empty(minimum_capacity);
+        Phase::ALL.into_iter().try_for_each(|phase| {
+            assert_eq!(
+                actual.phase(phase, Trace::Record)?,
+                expected.phase(phase, Trace::Record)?,
+                "{phase:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert!(actual.market.work.feedback.meta.num_elements() > minimum_capacity);
+        let replayed = serde_json::to_vec(&actual.checkpoint()?)?;
+        let original = serde_json::to_vec(&expected.checkpoint()?)?;
+        assert!(replayed == original);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
