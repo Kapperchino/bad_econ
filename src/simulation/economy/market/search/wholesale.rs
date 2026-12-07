@@ -334,7 +334,7 @@ fn list_wholesaler(input: &mut ListWholesalersInput, firm: u32) {
 
 #[derive(CubeType, CubeLaunch)]
 struct LinkWholesalersInput {
-    table: Box<[u32]>,
+    table: Words,
     groups: Words,
     config: EconomyConfig,
     items: u32,
@@ -348,7 +348,7 @@ impl Kernel for LinkWholesalers {
     type Input = LinkWholesalersInput;
 
     fn execute(input: LinkWholesalersInput, space: &Partitioning) {
-        let mut table = Words::buffer(&input.table);
+        let mut table = input.table;
         let groups = input.groups;
         let config = input.config;
         let grouped = Grouped::new(input.items, input.region);

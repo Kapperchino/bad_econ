@@ -28,7 +28,7 @@ use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct DemographyInput {
-    pub state: Box<[u32]>,
+    pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
     pub people: TileTensor<'static>,
@@ -54,7 +54,7 @@ impl Kernel for HouseholdDemography {
         let config = input.config;
         let ranges = input.ranges.tile(space);
         let tiles = HouseholdTiles {
-            state: Words::buffer(&input.state),
+            state: input.state,
             actors: input.actors,
             people: People::of(&input.people.tile_mut(space)),
             policy: PolicyTables::of(&input.policy, space),
@@ -463,8 +463,8 @@ impl Kernel for FirmRegistryExtension {
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct PopulationGrowthInput {
     pub source: TileTensor<'static>,
-    pub target: Box<[u32]>,
-    pub audited: Box<[u32]>,
+    pub target: Words,
+    pub audited: Words,
     pub old_ranges: TileTensor<'static>,
     pub new_ranges: TileTensor<'static>,
     pub words: u32,
@@ -481,8 +481,8 @@ impl Kernel for PopulationGrowth {
         let source = People::of(&words);
         let old_ranges = RangeTable::of(&input.old_ranges.tile(space));
         let new_ranges = RangeTable::of(&input.new_ranges.tile(space));
-        let mut target = Words::buffer(&input.target);
-        let mut audited = Words::buffer(&input.audited);
+        let mut target = input.target;
+        let mut audited = input.audited;
         for group in space {
             for unit in &group {
                 let word = unit.origin(PEOPLE) as u32;

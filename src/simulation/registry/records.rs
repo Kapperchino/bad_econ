@@ -151,7 +151,7 @@ pub(in crate::simulation) fn upload_requests(
 #[derive(CubeType, CubeLaunch)]
 struct RequestInput {
     records: TileTensor<'static>,
-    requests: Box<[u32]>,
+    requests: Words,
     count: u32,
 }
 
@@ -163,7 +163,7 @@ impl Kernel for RequestExpansion {
 
     fn execute(input: RequestInput, space: &Partitioning) {
         let records = input.records.tile(space);
-        let mut requests = Words::buffer(&input.requests);
+        let mut requests = input.requests;
         for group in space {
             for unit in &group {
                 if (unit.origin(ITEM) as u32) < input.count {

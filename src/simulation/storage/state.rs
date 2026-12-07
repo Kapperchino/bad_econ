@@ -203,17 +203,16 @@ impl LaunchArg for ActorTable {
 
     fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> ActorTableExpand {
         let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
-        ActorTable::__expand_buffer(&builder.scope, &buffer)
+        ActorTable::__expand_buffer(&builder.scope, buffer)
     }
 }
 
 #[cube]
 impl ActorTable {
-    pub fn buffer(buffer: &Box<[u32]>) -> ActorTable {
-        ActorTable {
-            lines: buffer.clone(),
-            actors: buffer.len() as u32 / comptime!(ActorLayout::WORDS as u32),
-        }
+    #[allow(dead_code)]
+    fn buffer(lines: Box<[u32]>) -> ActorTable {
+        let actors = lines.len() as u32 / comptime!(ActorLayout::WORDS as u32);
+        ActorTable { lines, actors }
     }
 
     fn column(&self, #[comptime] field: usize, actor: u32) -> u32 {

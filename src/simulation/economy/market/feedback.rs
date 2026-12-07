@@ -899,7 +899,7 @@ impl SegmentTotal {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RecordFeedbackInput {
     pub state: Words,
-    pub actors: Box<[u32]>,
+    pub actors: ActorTable,
     pub config: EconomyConfig,
     pub tables: MarketTables,
     pub requests: Words,
@@ -932,7 +932,7 @@ impl Kernel for RecordFeedback {
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
         let state = input.state;
-        let actors = ActorTable::buffer(&input.actors);
+        let actors = input.actors;
         let mut view = EconomyView::new(&state, &actors, &config);
         let requests = input.requests;
         let mut proposals = input.proposals;

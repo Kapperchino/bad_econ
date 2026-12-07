@@ -52,7 +52,7 @@ impl Kernel for BlockScan {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct FlatScanInput {
-    pub buffer: Box<[u32]>,
+    pub buffer: Words,
     pub offset: u32,
     pub count: u32,
     pub span: u32,
@@ -67,7 +67,7 @@ impl Kernel for FlatScan {
     type Input = FlatScanInput;
 
     fn execute(input: FlatScanInput, space: &Partitioning) {
-        let mut words = Words::buffer(&input.buffer);
+        let mut words = input.buffer;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

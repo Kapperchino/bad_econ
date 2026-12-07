@@ -214,10 +214,10 @@ struct PaymentInput {
 struct DistributionInput {
     state: Words,
     config: EconomyConfig,
-    shares: Box<[u32]>,
+    shares: Words,
     offsets: Words,
     entries: Words,
-    payments: Box<[u32]>,
+    payments: Words,
     control: Box<[u32]>,
 }
 
@@ -292,10 +292,10 @@ impl Kernel for OwnershipDistribution {
         let config = input.config;
         let mut ledger = Ledger::new(&input.state, &config);
         let accounts = ShareAccounts {
-            shares: Words::buffer(&input.shares),
+            shares: input.shares,
             offsets: input.offsets,
             entries: input.entries,
-            payments: Words::buffer(&input.payments),
+            payments: input.payments,
         };
         for group in space {
             for unit in &group {
