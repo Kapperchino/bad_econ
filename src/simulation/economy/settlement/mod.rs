@@ -1,10 +1,12 @@
+use super::market::pricing;
 use super::{ScratchRegion, SortedOrders, scratch_slot};
 use crate::domain::Field;
 use crate::simulation::parallel::{self, Reduction};
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::storage::flags::{COMPLETED_WORD, PROGRESS_WORD};
-use crate::simulation::storage::state::{Ledger, ReadLedger, ReadLedgerExpand};
+use crate::simulation::storage::state::{ActorTable, Ledger, ReadLedger, ReadLedgerExpand};
 use crate::simulation::storage::tiles::Words;
+use crate::simulation::storage::words::Ticks;
 use cubecl::prelude::*;
 
 pub(in crate::simulation) mod batch;
@@ -37,6 +39,24 @@ impl InputGoods {
         InputGoods {
             first: ledger.number(Field::FirstInput, peer),
             second: ledger.number(Field::SecondInput, peer),
+        }
+    }
+
+    pub(in crate::simulation::economy) fn record_cost(
+        ledger: &mut Ledger<'_>,
+        actors: &ActorTable,
+        buyer: u32,
+        good: u32,
+        cost: Ticks,
+    ) {
+        for input in 0u32..INPUT_SLOTS {
+            if ledger.number_at(input_good_field(input), buyer) == good {
+                ledger.set_at(input_cost_field(input), buyer, cost);
+            }
+        }
+        if pricing::merchant(&*ledger, buyer) {
+            let field = pricing::cost_field(ledger.config, actors.kind(buyer).bits(), good);
+            ledger.set_at(field, buyer, cost);
         }
     }
 }

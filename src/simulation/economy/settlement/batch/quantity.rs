@@ -6,12 +6,7 @@ use workgroup::{TreeStorage, TreeStorageExpand};
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuantityMode { Aggregate = 0, Unavailable = 1, Ordered = 2 }
-}
-
-impl QuantityMode {
-    const AGGREGATE: u32 = Self::Aggregate as u32;
-    const UNAVAILABLE: u32 = Self::Unavailable as u32;
+enum QuantityMode { Aggregate = 0 => AGGREGATE, Unavailable = 1 => UNAVAILABLE, Ordered = 2 }
 }
 
 #[derive(CubeType)]
@@ -178,15 +173,7 @@ impl Kernel for QuantitySettlement {
                             actor = input
                                 .scratch
                                 .get(SortedOrders::new(source, count).buyer(index));
-                            let base = proposal_word(actor, 0usize);
-                            quantity = ticks(
-                                input
-                                    .proposals
-                                    .get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
-                                input
-                                    .proposals
-                                    .get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
-                            );
+                            quantity = proposal_quantity(&input.proposals, actor);
 
                             prior.replace(KernelEventStatus::load(
                                 &mut input.scratch,
@@ -224,19 +211,7 @@ impl Kernel for QuantitySettlement {
                                         let actor = input.scratch.get(
                                             SortedOrders::new(source, count).buyer(cursor + offset),
                                         );
-                                        let base = proposal_word(actor, 0usize);
-                                        let quantity = ticks(
-                                            input.proposals.get(
-                                                base + comptime!(
-                                                    ProposalLayout::QUANTITY_LOW as u32
-                                                ),
-                                            ),
-                                            input.proposals.get(
-                                                base + comptime!(
-                                                    ProposalLayout::QUANTITY_HIGH as u32
-                                                ),
-                                            ),
-                                        );
+                                        let quantity = proposal_quantity(&input.proposals, actor);
 
                                         let prior = KernelEventStatus::load(
                                             &mut input.scratch,

@@ -1,6 +1,6 @@
 use super::super::layout::StationAccess;
 use super::*;
-use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
+use crate::simulation::economy::settlement::InputGoods;
 
 #[cube]
 fn booking_word(buyer: u32, #[comptime] word: usize) -> u32 {
@@ -20,20 +20,13 @@ pub(super) struct ReadyBooking {
 
 #[cube]
 impl FreightSettlementTiles {
-    fn proposal_word(&self, buyer: u32, #[comptime] word: usize) -> u32 {
-        self.proposals
-            .get(buyer * ProposalLayout::WORDS as u32 + word as u32)
-    }
-
     pub(super) fn quantity(&self, buyer: u32) -> Ticks {
-        ticks(
-            self.proposal_word(buyer, ProposalLayout::QUANTITY_LOW),
-            self.proposal_word(buyer, ProposalLayout::QUANTITY_HIGH),
-        )
+        proposal_quantity(&self.proposals, buyer)
     }
 
     pub(super) fn seller(&self, buyer: u32) -> u32 {
-        self.proposal_word(buyer, ProposalLayout::ACTOR)
+        self.proposals
+            .get(proposal_word(buyer, ProposalLayout::ACTOR))
     }
 
     fn deposit(&mut self, buyer: u32, seller: u32, quantity: Ticks) -> Ticks {
@@ -292,15 +285,7 @@ impl FreightSettlementTiles {
                 ticks(allocation.buyer_rate, 0),
             )
             .record(&mut self.control);
-            for input in 0u32..INPUT_SLOTS {
-                if ledger.number_at(input_good_field(input), buyer) == good {
-                    ledger.set_at(input_cost_field(input), buyer, price);
-                }
-            }
-            if pricing::merchant(&ledger, buyer) {
-                let field = pricing::cost_field(&self.config, actors.kind(buyer).bits(), good);
-                ledger.set_at(field, buyer, price);
-            }
+            InputGoods::record_cost(&mut ledger, actors, buyer, good, price);
             let payable = ledger.value(Field::CartagePayable, buyer);
             let waived = times(amount, cartage::rate(&self.config, booking.road_days))
                 .record(&mut self.control);

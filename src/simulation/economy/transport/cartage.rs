@@ -25,21 +25,13 @@ pub(in crate::simulation::economy) struct FreightPayment {
 }
 
 #[cube]
-pub(in crate::simulation::economy) fn merchant_pickup(
-    ledger: &Ledger<'_>,
-    buyer: u32,
-    seller: u32,
-) -> bool {
-    pricing::distributor(ledger, buyer)
-        || (pricing::shop(ledger, buyer) && !pricing::distributor(ledger, seller))
-}
-
-#[cube]
 impl FreightPayment {
     pub fn new(economy: &EconomyView<'_>, buyer: u32, seller: u32, distance: u32) -> Self {
         let ledger = &economy.ledger;
         let household = economy.actors.kind(buyer).is_household();
-        let pickup = !household && merchant_pickup(ledger, buyer, seller);
+        let pickup = !household
+            && (pricing::distributor(ledger, buyer)
+                || (pricing::shop(ledger, buyer) && !pricing::distributor(ledger, seller)));
         let delivery = !household && !pickup && pricing::distributor(ledger, seller);
         let fare = trip_rate(ledger.config, distance);
         FreightPayment {
@@ -105,15 +97,7 @@ pub(in crate::simulation::economy) struct TransportQuote {
 impl TransportQuote {
     pub fn new(economy: &EconomyView<'_>, request: &railway::DeliveryRequest) -> Self {
         let config = economy.ledger.config;
-        Self::on_route(economy, request, request.quote(config))
-    }
-
-    pub fn on_route(
-        economy: &EconomyView<'_>,
-        request: &railway::DeliveryRequest,
-        route: railway::FreightRoute,
-    ) -> Self {
-        let config = economy.ledger.config;
+        let route = request.quote(config);
         let road = FreightPayment::new(economy, request.buyer, request.seller, request.trip);
         let payment = road.allocation(request.trip, config, &route);
         TransportQuote {
@@ -170,6 +154,12 @@ pub(in crate::simulation::economy) fn booking_field(
 const FLEET_PLANE: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum PickupIndex {
+    Manifest,
+    RingGoods,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum CartageStage {
     Fleet,
     FleetPlane,
@@ -203,7 +193,7 @@ struct CartageInput {
     #[cube(comptime)]
     stage: CartageStage,
     #[cube(comptime)]
-    manifest_mode: Feature,
+    pickups: PickupIndex,
 }
 
 #[derive(CubeType)]
@@ -223,7 +213,7 @@ struct CartageTiles {
     #[cube(comptime)]
     stage: CartageStage,
     #[cube(comptime)]
-    manifest_mode: Feature,
+    pickups: PickupIndex,
 }
 
 #[cube]
@@ -243,7 +233,7 @@ impl CartageTiles {
             round: input.round,
             firms: input.firms,
             stage: comptime!(input.stage),
-            manifest_mode: comptime!(input.manifest_mode),
+            pickups: comptime!(input.pickups),
         }
     }
 }
@@ -471,7 +461,7 @@ fn collect(
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
     manifest: &Words,
-    #[comptime] manifest_mode: Feature,
+    #[comptime] pickups: PickupIndex,
     driver: u32,
     client: u32,
     day: u32,
@@ -495,9 +485,9 @@ fn collect(
         let mut minutes = time - travel;
         let mut income = zero();
         let mut days = 1u32;
-        let candidate_goods = match comptime!(manifest_mode) {
-            Feature::Enabled => 0u32,
-            Feature::Disabled => tables.ring_goods(client),
+        let candidate_goods = match comptime!(pickups) {
+            PickupIndex::Manifest => 0u32,
+            PickupIndex::RingGoods => tables.ring_goods(client),
         };
         while days < config.ring
             && !equal(waiting, zero())
@@ -506,9 +496,9 @@ fn collect(
         {
             let effort = days * comptime!(CART_MINUTES_PER_UNIT_DAY);
             let rate = rate(config, days);
-            let mut goods = match comptime!(manifest_mode) {
-                Feature::Enabled => manifest.get(pickup_word(config, days, client)),
-                Feature::Disabled => candidate_goods,
+            let mut goods = match comptime!(pickups) {
+                PickupIndex::Manifest => manifest.get(pickup_word(config, days, client)),
+                PickupIndex::RingGoods => candidate_goods,
             };
             while goods != 0
                 && !equal(waiting, zero())
@@ -573,7 +563,7 @@ fn haul_plane(
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
     manifest: &Words,
-    #[comptime] manifest_mode: Feature,
+    #[comptime] pickups: PickupIndex,
     driver: u32,
     first: u32,
     count: u32,
@@ -604,7 +594,7 @@ fn haul_plane(
                     economy,
                     control,
                     manifest,
-                    manifest_mode,
+                    pickups,
                     driver,
                     first + ((base + next + shift) % slots) * count,
                     day,
@@ -666,7 +656,7 @@ impl Kernel for Cartage {
                                         &mut economy,
                                         &mut input.control,
                                         &input.manifest,
-                                        comptime!(input.manifest_mode),
+                                        comptime!(input.pickups),
                                         driver,
                                         client,
                                         input.day,
@@ -681,7 +671,7 @@ impl Kernel for Cartage {
                             &mut economy,
                             &mut input.control,
                             &input.manifest,
-                            comptime!(input.manifest_mode),
+                            comptime!(input.pickups),
                             driver,
                             first_client(index, input.offset, input.round, count),
                             count,
@@ -726,7 +716,7 @@ pub(in crate::simulation) fn dispatch(
 ) {
     let carriers = config.cartage_accounts.meta.num_elements() as u32;
     let partners = carriers - config.cartage_firms;
-    let manifest_mode = match (
+    let pickups = match (
         config.ring_occupancy_mode(),
         config.actors,
         (config.ring as usize - 1) * config.actors as usize <= manifest.meta.num_elements(),
@@ -741,9 +731,9 @@ pub(in crate::simulation) fn dispatch(
                     manifest: manifest.buffer_arg(),
                 },
             );
-            Feature::Enabled
+            PickupIndex::Manifest
         }
-        _ => Feature::Disabled,
+        _ => PickupIndex::RingGoods,
     };
     if partners > 0 {
         let count = partners as usize;
@@ -822,7 +812,7 @@ pub(in crate::simulation) fn dispatch(
                 drivers: config.cartage_accounts.buffer_arg(),
                 roster: roster.buffer_arg(),
                 manifest: manifest.buffer_arg(),
-                manifest_mode,
+                pickups,
                 config: config.launch(),
                 tables: config.tables(),
                 control: control.buffer_arg(),

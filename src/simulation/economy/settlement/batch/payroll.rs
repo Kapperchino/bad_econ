@@ -57,16 +57,7 @@ impl Kernel for PayrollSettlement {
                                 input.config.state_stride,
                                 comptime!(Posting::CheckActor),
                             ));
-                            let base = proposal_word(actor, 0usize);
-                            quantity = u64::cast_from(
-                                input
-                                    .proposals
-                                    .get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
-                            ) | (u64::cast_from(
-                                input
-                                    .proposals
-                                    .get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
-                            ) << 32);
+                            quantity = native(proposal_quantity(&input.proposals, actor));
                         }
                         let eligible = status.contains(comptime!(EventStatus::Accepted));
                         let total = parallel::sum_wide(select(eligible, quantity, 0u64), &members);

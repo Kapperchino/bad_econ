@@ -1,9 +1,11 @@
-use super::{INPUT_SLOTS, InputGoods, input_cost_field, input_good_field};
+use super::InputGoods;
 use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::economy::*;
 
 #[cfg(test)]
 mod tests;
+
+const CHECKOUT_STOCK_LIMIT: u32 = u32::MAX / 32;
 
 #[cube]
 pub(in crate::simulation::economy) fn actor_settlement(
@@ -81,10 +83,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
     #[comptime] posting: Posting,
 ) -> KernelEventStatus {
     let good = parameters.traded_good();
-    let mut quantity = ticks(
-        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_LOW)),
-        proposals.get(proposal_word(actor, ProposalLayout::QUANTITY_HIGH)),
-    );
+    let mut quantity = proposal_quantity(proposals, actor);
     if comptime!(posting == Posting::ApplyActor)
         && market::search::exchange::commercial_input(
             economy.ledger.config,
@@ -100,14 +99,7 @@ pub(in crate::simulation::economy) fn buyer_settlement(
             other,
             quantity,
         );
-        proposals.set(
-            proposal_word(actor, ProposalLayout::QUANTITY_LOW),
-            quantity.extract(LOW_WORD),
-        );
-        proposals.set(
-            proposal_word(actor, ProposalLayout::QUANTITY_HIGH),
-            quantity.extract(HIGH_WORD),
-        );
+        set_proposal_quantity(proposals, actor, quantity);
     }
     let terms =
         household_production::TradeFields::new(&economy.actors, economy.ledger.config, other, good);
@@ -218,17 +210,7 @@ fn receive_shipment(
             price,
             cartage::road_price(config, control, price, trip, route.days),
         );
-        for input in 0u32..INPUT_SLOTS {
-            if economy.ledger.number_at(input_good_field(input), actor) == good {
-                economy
-                    .ledger
-                    .set_at(input_cost_field(input), actor, delivered);
-            }
-        }
-        if pricing::merchant(&economy.ledger, actor) {
-            let cost_field = pricing::cost_field(config, economy.actors.kind(actor).bits(), good);
-            economy.ledger.set_at(cost_field, actor, delivered);
-        }
+        InputGoods::record_cost(&mut economy.ledger, &economy.actors, actor, good, delivered);
         economy
             .ledger
             .set_good(GoodAccount::Transit, good, actor, transit_good.value);
@@ -255,13 +237,9 @@ fn empty_seller_quantity(
     parameters: &EconomyParameters,
     actor: u32,
 ) -> Ticks {
-    let base = actor as usize * ProposalLayout::WORDS;
     select(
         empty_seller_bulk(config, parameters),
-        ticks(
-            proposals.get((base + ProposalLayout::QUANTITY_LOW) as u32),
-            proposals.get((base + ProposalLayout::QUANTITY_HIGH) as u32),
-        ),
+        proposal_quantity(proposals, actor),
         ticks(1, 0),
     )
 }
@@ -415,8 +393,7 @@ impl PeerBalances {
                 if comptime!(matches!(parameters.market, MarketFlag::Input(_)))
                     && peer < parameters.count
                 {
-                    let base = peer as usize * ProposalLayout::WORDS;
-                    let supplier = proposals.get((base + ProposalLayout::ACTOR) as u32);
+                    let supplier = proposals.get(proposal_word(peer, ProposalLayout::ACTOR));
                     if supplier < economy.ledger.config.actors && supplier != peer {
                         let terms = household_production::TradeFields::new(
                             &economy.actors,
@@ -424,10 +401,7 @@ impl PeerBalances {
                             supplier,
                             good,
                         );
-                        let quantity = ticks(
-                            proposals.get((base + ProposalLayout::QUANTITY_LOW) as u32),
-                            proposals.get((base + ProposalLayout::QUANTITY_HIGH) as u32),
-                        );
+                        let quantity = proposal_quantity(proposals, peer);
                         let payment = cartage::FreightPayment::new(
                             &*economy,
                             peer,
@@ -469,7 +443,7 @@ impl PeerBalances {
     pub fn checkout_batch_fits(&self) -> bool {
         let stock = self.available_stock();
         let proceeds = times(stock, self.quote);
-        native(stock) <= u64::cast_from(u32::MAX / 32)
+        native(stock) <= u64::cast_from(CHECKOUT_STOCK_LIMIT)
             && proceeds.faults.is_empty()
             && plus(self.cash, proceeds.value).faults.is_empty()
             && plus(self.sales, stock).faults.is_empty()
@@ -496,14 +470,10 @@ impl PeerBalances {
         let actor = offer.actor;
         let peer = offer.peer;
         let prior = offer.status;
-        let base = actor as usize * ProposalLayout::WORDS;
-        let low = base + ProposalLayout::QUANTITY_LOW;
-        let high = base + ProposalLayout::QUANTITY_HIGH;
-        let mut quantity = ticks(proposals.get(low as u32), proposals.get(high as u32));
+        let mut quantity = proposal_quantity(proposals, actor);
         if comptime!(parameters.market == MarketFlag::Household) && lt(self.reserve, self.stock) {
             quantity = minimum(quantity, self.available_stock());
-            proposals.set(low as u32, quantity.extract(LOW_WORD));
-            proposals.set(high as u32, quantity.extract(HIGH_WORD));
+            set_proposal_quantity(proposals, actor, quantity);
         }
         let mut valid = prior.contains(comptime!(EventStatus::Accepted));
         let mut faults = KernelFaults::none();
