@@ -421,7 +421,7 @@ impl Kernel for ActorValidation {
 
 #[derive(CubeType)]
 struct LedgerAudit<'a> {
-    ledger: TickLedger<'a>,
+    ledger: Ledger<'a>,
     #[cube(comptime)]
     tracking: RingTracking,
     #[cube(comptime)]
@@ -488,7 +488,7 @@ impl<'a> LedgerAudit<'a> {
         #[comptime] seeding: RingSeeding,
     ) -> Self {
         LedgerAudit::<'a> {
-            ledger: TickLedger::new(state, config),
+            ledger: Ledger::new(state, config),
             tracking,
             seeding,
         }
@@ -696,7 +696,7 @@ impl<'a> LedgerAudit<'a> {
                 self.ledger.number(Field::LivingMembers, actor),
                 1,
             );
-            wealth.bin = observation::wealth_bin::<TickLedger>(&self.ledger, actor, living);
+            wealth.bin = observation::wealth_bin::<Ledger>(&self.ledger, actor, living);
             wealth.count = living;
             let shortage = self.ledger.number(Field::Shortage, actor);
             if shortage > 0 {

@@ -415,12 +415,8 @@ impl KernelEventStatus {
         faults: KernelFaults,
         control: &mut [u32],
     ) -> KernelEventStatus {
-        let mut status = KernelEventStatus::new(comptime!(EventStatus::Rejected));
-        if valid {
-            status.set(comptime!(EventStatus::Accepted));
-        }
-        if !faults.is_empty() || prior.contains(comptime!(EventStatus::Faulted)) {
-            faults.record(control);
+        let mut status = KernelEventStatus::decide(valid, faults, control);
+        if prior.contains(comptime!(EventStatus::Faulted)) {
             status.set(comptime!(EventStatus::Faulted));
         }
         status

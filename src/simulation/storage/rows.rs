@@ -88,7 +88,7 @@ macro_rules! row_layout {
 pub(crate) use row_layout;
 
 use super::tiles::Words;
-use super::words::{Ticks, read_tick_words, write_tick_words};
+use super::words::Ticks;
 use core::marker::PhantomData;
 use cubecl::prelude::*;
 
@@ -194,7 +194,7 @@ impl RecordView {
     }
 
     pub fn amount(&self, #[comptime] offset: usize) -> Ticks {
-        read_tick_words(&self.words, self.base + offset)
+        self.words.amount((self.base + offset) as u32)
     }
 }
 
@@ -219,7 +219,7 @@ impl RecordViewMut {
     }
 
     pub fn set_amount(&mut self, #[comptime] offset: usize, value: Ticks) {
-        write_tick_words(&mut self.words, self.base + offset, value);
+        self.words.set_amount((self.base + offset) as u32, value);
     }
 }
 

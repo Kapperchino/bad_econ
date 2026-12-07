@@ -146,7 +146,7 @@ impl LoanDecision {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FinanceObservation {
     pub bank_reserves: u64,
     pub support_treasury: u64,

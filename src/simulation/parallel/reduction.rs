@@ -1,6 +1,4 @@
 use crate::simulation::capabilities::PlaneOps;
-#[cfg(test)]
-use crate::simulation::storage::tiles::Words;
 use crate::simulation::{
     Device,
     parallel::workgroup::{self, WorkgroupTree},
@@ -407,141 +405,6 @@ pub(in crate::simulation) fn reduce_metric(
 }
 
 #[cfg(test)]
-pub(in crate::simulation) fn original_summary(
-    device: &Device,
-    input: &CubeTensor,
-    output: &CubeTensor,
-    control: &CubeTensor,
-    groups: usize,
-) -> Result<()> {
-    use crate::simulation::storage::layout::SummaryLayout as S;
-    let input = TensorHandle::new_contiguous(
-        [groups, S::METRICS],
-        input.handle.clone(),
-        u64::elem_type_native(),
-    );
-    let output =
-        TensorHandle::new_contiguous([S::METRICS], output.handle.clone(), u64::elem_type_native());
-    let mut start = 0;
-    while start < S::METRICS {
-        let operation = summary_operation(start as u32);
-        let width = (start..S::METRICS)
-            .take_while(|&metric| summary_operation(metric as u32) == operation)
-            .count();
-        let values = TensorHandle::new_contiguous(
-            [groups, width],
-            device
-                .client
-                .empty((groups * width).max(1) * size_of::<u64>()),
-            u64::elem_type_native(),
-        );
-        ColumnSelection::launch_tiled(
-            device,
-            Tiling::over(ELEMENT, groups * width, device.workgroup)
-                .axis(SUM_WORD, groups * S::METRICS * 2)
-                .axis(OUT_WORD, groups * width * 2),
-            |binder| ColumnInputLaunch {
-                input: binder.bind_handle(&input.handle, &[SUM_WORD], &[groups * S::METRICS * 2]),
-                output: binder.bind_handle(&values.handle, &[OUT_WORD], &[groups * width * 2]),
-                count: (groups * width) as u32,
-                start: start as u32,
-                input_columns: S::METRICS as u32,
-                columns: width as u32,
-            },
-        );
-        let total = match operation {
-            ReduceOperation::Sum => sum_ticks(device, &values, 0, control)?,
-            _ => reduce(device, &values, 0, operation, u64::elem_type_native())?,
-        };
-        ColumnStore::launch_tiled(
-            device,
-            Tiling::over(ELEMENT, width, device.workgroup)
-                .axis(SUM_WORD, width * 2)
-                .axis(OUT_WORD, S::METRICS * 2),
-            |binder| StoreInputLaunch {
-                input: binder.bind_handle(&total.handle, &[SUM_WORD], &[width * 2]),
-                output: binder.bind_handle(&output.handle, &[OUT_WORD], &[S::METRICS * 2]),
-                count: width as u32,
-                start: start as u32,
-            },
-        );
-        start += width;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[derive(CubeType, CubeLaunch)]
-struct ColumnInput {
-    input: TileTensor<'static>,
-    output: TileTensor<'static>,
-    count: u32,
-    start: u32,
-    #[cube(comptime)]
-    input_columns: u32,
-    #[cube(comptime)]
-    columns: u32,
-}
-
-#[cfg(test)]
-struct ColumnSelection;
-
-#[cfg(test)]
-#[cube]
-impl Kernel for ColumnSelection {
-    type Input = ColumnInput;
-
-    fn execute(mut input: ColumnInput, space: &Partitioning) {
-        let source = Words::of(&input.input.tile(space), SUM_WORD);
-        let mut output = Words::of(&input.output.tile_mut(space), OUT_WORD);
-        let input_columns = comptime!(input.input_columns);
-        let columns = comptime!(input.columns);
-        for group in space {
-            for unit in &group {
-                let index = unit.origin(ELEMENT) as u32;
-                if index < input.count {
-                    let selected = index / columns * input_columns + input.start + index % columns;
-                    output.set(2 * index, source.get(2 * selected));
-                    output.set(2 * index + 1, source.get(2 * selected + 1));
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(CubeType, CubeLaunch)]
-struct StoreInput {
-    input: TileTensor<'static>,
-    output: TileTensor<'static>,
-    count: u32,
-    start: u32,
-}
-
-#[cfg(test)]
-struct ColumnStore;
-
-#[cfg(test)]
-#[cube]
-impl Kernel for ColumnStore {
-    type Input = StoreInput;
-
-    fn execute(mut input: StoreInput, space: &Partitioning) {
-        let source = Words::of(&input.input.tile(space), SUM_WORD);
-        let mut output = Words::of(&input.output.tile_mut(space), OUT_WORD);
-        for group in space {
-            for unit in &group {
-                let index = unit.origin(ELEMENT) as u32;
-                if index < input.count {
-                    output.set(2 * (input.start + index), source.get(2 * index));
-                    output.set(2 * (input.start + index) + 1, source.get(2 * index + 1));
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 fn summary_operation(metric: u32) -> ReduceOperation {
     use crate::domain::Good;
     use crate::simulation::storage::layout::SummaryLayout as S;
@@ -775,8 +638,6 @@ mod tests {
         let group_counts = device.tensor(&vec![groups as u32; S::METRICS]);
         summary(&device, &input, &output, control.tensor(), &group_counts)?;
         let actual = device.read(&output)?;
-        original_summary(&device, &input, &output, control.tensor(), groups)?;
-        assert_eq!(actual, device.read(&output)?);
         for metric in 0..S::METRICS {
             let column = (0..groups).map(|group| values[group * S::METRICS + metric]);
             let expected = match summary_operation(metric as u32) {

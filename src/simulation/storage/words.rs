@@ -290,27 +290,12 @@ pub fn ceildiv(a: u32, b: u32) -> u32 {
     a / b + u32::cast_from(a % b != 0)
 }
 #[cube]
-pub fn load(values: &Words, coordinate: u32) -> Ticks {
-    read_ticks(values, coordinate)
-}
-
-#[cube]
 pub fn read_ticks(values: &Words, coordinate: u32) -> Ticks {
     values.amount(coordinate * comptime!(TICK_WORDS as u32))
 }
 #[cube]
 pub fn store(values: &mut Words, coordinate: u32, value: Ticks) {
     values.set_amount(coordinate * comptime!(TICK_WORDS as u32), value);
-}
-
-#[cube]
-pub fn read_tick_words(values: &Words, word: usize) -> Ticks {
-    values.amount(word as u32)
-}
-
-#[cube]
-pub fn write_tick_words(values: &mut Words, word: usize, value: Ticks) {
-    values.set_amount(word as u32, value);
 }
 
 #[cube]
@@ -323,17 +308,6 @@ pub fn store_tick_pair(words: &mut [u32], at: usize, #[comptime] offset: usize, 
     words[at + offset] = value.extract(LOW_WORD);
     words[at + comptime!(offset + 1)] = value.extract(HIGH_WORD);
 }
-
-#[cube]
-pub fn read_wide_words(values: &Words, word: usize) -> u64 {
-    values.wide(word as u32)
-}
-
-#[cube]
-pub fn write_wide_words(values: &mut Words, word: usize, value: u64) {
-    values.set_wide(word as u32, value);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
