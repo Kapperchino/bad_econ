@@ -566,7 +566,7 @@ impl FreightSettlementTiles {
                     remaining = minus(remaining, claim.amount);
                 } else {
                     let denied = claim.buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED;
-                    self.accounts[denied] = self.accounts[denied] | 1;
+                    self.accounts[denied] |= 1;
                 }
             }
         }

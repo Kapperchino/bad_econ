@@ -317,7 +317,7 @@ pub(in crate::simulation) fn settle(
         let cell = event.word(base + comptime!(LegLayout::COORDINATE as u32));
         let relevant = comptime!(posting == Posting::All) || cell % actors == actor;
         if cell != EMPTY && relevant {
-            if cell < balances.len() as u32 / TICK_WORDS as u32 {
+            if cell < balances.len() / TICK_WORDS as u32 {
                 let balance = read_ticks(balances, cell);
                 let debit = ticks(
                     event.word(base + comptime!(LegLayout::DEBIT_LOW as u32)),

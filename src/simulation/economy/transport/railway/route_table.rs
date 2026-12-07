@@ -6,6 +6,13 @@ fn row_cell(row: u32, node: u32) -> u32 {
 }
 
 #[derive(CubeType, Clone, Copy)]
+struct RouteRow {
+    row: u32,
+    carrier: u32,
+    origin: u32,
+}
+
+#[derive(CubeType, Clone, Copy)]
 struct RouteCandidate {
     node: u32,
     distance: u32,
@@ -150,8 +157,9 @@ impl RailNetwork {
             .is(RouteCacheState::Dirty)
     }
 
-    fn reset_route(&mut self, row: u32, node: u32, origin: u32) {
-        let cell = row_cell(row, node);
+    fn reset_route(&mut self, route: &RouteRow, node: u32) {
+        let origin = route.origin;
+        let cell = row_cell(route.row, node);
         self.routes.set(
             cell + RouteCell::DISTANCE as u32,
             select(node == origin, 0, UNREACHABLE),
@@ -174,14 +182,15 @@ impl RailNetwork {
     fn relax_route(
         &mut self,
         levels: &LedgerColumn,
-        row: u32,
-        carrier: u32,
-        origin: u32,
+        route: &RouteRow,
         nearest: &RouteCandidate,
         edge: u32,
         from: u32,
         to: u32,
     ) {
+        let carrier = route.carrier;
+        let origin = route.origin;
+        let row = route.row;
         let owner = self.segment(edge, SegmentRecord::OWNER);
         let firm = self.company(owner, CompanyRecord::FIRM);
         let operating = levels.number(firm);
@@ -210,15 +219,15 @@ impl RailNetwork {
         }
     }
 
-    fn finish_route(&mut self, row: u32, node: u32, origin: u32, carrier: u32) {
-        let cell = row_cell(row, node);
+    fn finish_route(&mut self, route: &RouteRow, node: u32) {
+        let cell = row_cell(route.row, node);
         if self.routes.get(cell + RouteCell::CARRIER as u32) < self.company_count {
             let traversal = FreightRoute {
                 days: 0,
                 fee: 0,
-                origin,
+                origin: route.origin,
                 destination: node,
-                carrier,
+                carrier: route.carrier,
                 foreign_distance: 0,
             }
             .traverse(&*self);
@@ -237,11 +246,15 @@ impl RailNetwork {
         let carrier = pair / max(nodes, 1);
         let dirty = self.carrier_dirty(carrier);
         if invocation < self.route_rows && dirty {
-            let origin = pair % nodes;
-            let row = invocation * nodes * RouteCell::WORDS as u32;
+            let route = RouteRow {
+                row: invocation * nodes * RouteCell::WORDS as u32,
+                carrier,
+                origin: pair % nodes,
+            };
+            let row = route.row;
             let incidence = self.incidence();
             for node in 0..nodes {
-                self.reset_route(row, node, origin);
+                self.reset_route(&route, node);
             }
             let mut remaining = u32::cast_from(nodes);
             while remaining > 0 {
@@ -257,12 +270,12 @@ impl RailNetwork {
                         let edge = self.table_entry(entry);
                         let from = self.segment(edge, SegmentRecord::FROM);
                         let to = self.segment(edge, SegmentRecord::TO);
-                        self.relax_route(levels, row, carrier, origin, &nearest, edge, from, to);
+                        self.relax_route(levels, &route, &nearest, edge, from, to);
                     }
                 }
             }
             for node in 0..nodes {
-                self.finish_route(row, node, origin, carrier);
+                self.finish_route(&route, node);
             }
         }
     }
@@ -275,12 +288,16 @@ impl RailNetwork {
         let carrier = pair / max(nodes, 1);
         let dirty = self.carrier_dirty(carrier);
         if invocation < self.route_rows && dirty {
-            let origin = pair % nodes;
-            let row = invocation * nodes * RouteCell::WORDS as u32;
+            let route = RouteRow {
+                row: invocation * nodes * RouteCell::WORDS as u32,
+                carrier,
+                origin: pair % nodes,
+            };
+            let row = route.row;
             let incidence = self.incidence();
             let mut owned = lane;
             while owned < nodes {
-                self.reset_route(row, owned, origin);
+                self.reset_route(&route, owned);
                 owned += comptime!(ROUTE_PLANE);
             }
             let mut remaining = u32::cast_from(nodes);
@@ -304,9 +321,7 @@ impl RailNetwork {
                         let to = self.segment(edge, SegmentRecord::TO);
                         let target = select(from == nearest.node, to, from);
                         if target % comptime!(ROUTE_PLANE) == lane {
-                            self.relax_route(
-                                levels, row, carrier, origin, &nearest, edge, from, to,
-                            );
+                            self.relax_route(levels, &route, &nearest, edge, from, to);
                         }
                     }
                 }
@@ -314,7 +329,7 @@ impl RailNetwork {
             sync_plane_storage();
             let mut node = lane;
             while node < nodes {
-                self.finish_route(row, node, origin, carrier);
+                self.finish_route(&route, node);
                 node += comptime!(ROUTE_PLANE);
             }
         }

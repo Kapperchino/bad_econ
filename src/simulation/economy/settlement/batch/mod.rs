@@ -25,7 +25,7 @@ impl JobRange {
         JobRange {
             start,
             length,
-            peer: scratch.get(SortedOrders::new(source, count).peer(start) as u32),
+            peer: scratch.get(SortedOrders::new(source, count).peer(start)),
         }
     }
 
@@ -82,7 +82,7 @@ impl Evidence {
         let progress =
             parallel::reduce::<u32>(self.progress, comptime!(Reduction::Maximum), members);
         if members.unit == 0 {
-            control[COMPLETED_WORD] = control[COMPLETED_WORD] + completed;
+            control[COMPLETED_WORD] += completed;
             control[PROGRESS_WORD] = max(control[PROGRESS_WORD], progress);
         }
     }

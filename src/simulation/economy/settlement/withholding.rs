@@ -166,8 +166,8 @@ mod tests {
         if id < gross.len() / TICK_WORDS as u32 {
             store(
                 output,
-                id as u32,
-                PayrollAccrual::new(read_ticks(gross, id as u32), 1, config, control).net,
+                id,
+                PayrollAccrual::new(read_ticks(gross, id), 1, config, control).net,
             );
         }
         if id == 0 {

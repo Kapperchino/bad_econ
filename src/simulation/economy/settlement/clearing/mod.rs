@@ -20,7 +20,7 @@ pub(in crate::simulation::economy) fn actor_settlement(
 ) {
     let mut actor = parameters.count;
     if id < control[CONSTRUCTED_EVENTS_WORD] {
-        actor = scratch.get(SortedOrders::of(parameters).buyer(id) as u32);
+        actor = scratch.get(SortedOrders::of(parameters).buyer(id));
     }
     if actor < parameters.count {
         let other = proposals.get(proposal_word(actor, ProposalLayout::ACTOR));
@@ -39,7 +39,18 @@ pub(in crate::simulation::economy) fn actor_settlement(
                 | MarketFlag::Household => buyer_settlement(
                     tables, economy, proposals, control, parameters, actor, other, posting,
                 ),
-                _ => event_settlement(economy, proposals, control, parameters, actor, posting),
+                _ => {
+                    let mut event = LocalWords::new(EVENT_WORDS);
+                    construct(economy, proposals, &mut event, control, parameters, actor);
+                    settle(
+                        &mut economy.ledger.words,
+                        &event,
+                        control,
+                        actor,
+                        economy.ledger.config.state_stride,
+                        posting,
+                    )
+                }
             };
             status.store(
                 scratch,
@@ -47,28 +58,6 @@ pub(in crate::simulation::economy) fn actor_settlement(
             );
         }
     }
-}
-
-#[cube]
-fn event_settlement(
-    economy: &mut EconomyView<'_>,
-    proposals: &mut Words,
-    control: &mut [u32],
-    parameters: &EconomyParameters,
-    id: u32,
-    #[comptime] posting: Posting,
-) -> KernelEventStatus {
-    let config = economy.ledger.config;
-    let mut event = LocalWords::new(EVENT_WORDS);
-    construct(economy, proposals, &mut event, control, parameters, id);
-    settle(
-        &mut economy.ledger.words,
-        &event,
-        control,
-        id,
-        config.state_stride,
-        posting,
-    )
 }
 
 #[cube]

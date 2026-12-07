@@ -313,11 +313,9 @@ impl FreightSettlementTiles {
             let cost = times(amount, path.fee).record(&mut self.control);
             let due = positive(cost, booking.deposit);
             let refund = positive(booking.deposit, cost);
-            if pickup {
-                ledger.increase(&mut self.control, Field::Cash, buyer, refund);
-            }
             let total = times(amount, path.units(&self.config.railway)).record(&mut self.control);
             if pickup {
+                ledger.increase(&mut self.control, Field::Cash, buyer, refund);
                 record_use(
                     &mut Ledger::new(&self.state, &self.config),
                     &mut self.control,
@@ -331,10 +329,8 @@ impl FreightSettlementTiles {
             self.set_record(buyer, BookingWords::REFUND, select(pickup, zero(), refund));
             self.set_record(buyer, BookingWords::USED, select(pickup, zero(), total));
             self.set_booking(buyer, Code::of(BookingState::Complete));
-        } else {
-            if comptime!(self.execution.wave() == Wave::Retry) {
-                self.set_booking(buyer, Code::of(BookingState::Complete));
-            }
+        } else if comptime!(self.execution.wave() == Wave::Retry) {
+            self.set_booking(buyer, Code::of(BookingState::Complete));
         }
     }
 

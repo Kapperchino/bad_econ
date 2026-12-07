@@ -176,7 +176,7 @@ impl Kernel for QuantitySettlement {
                             quantity = proposal_quantity(&input.proposals, actor);
 
                             prior.replace(KernelEventStatus::load(
-                                &mut input.scratch,
+                                &input.scratch,
                                 scratch_slot(ScratchRegion::Statuses, count, actor),
                             ));
                         }
@@ -214,7 +214,7 @@ impl Kernel for QuantitySettlement {
                                         let quantity = proposal_quantity(&input.proposals, actor);
 
                                         let prior = KernelEventStatus::load(
-                                            &mut input.scratch,
+                                            &input.scratch,
                                             scratch_slot(ScratchRegion::Statuses, count, actor),
                                         );
                                         balances.offer(quantity, prior, &mut input.control).store(

@@ -36,7 +36,7 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
         &buffers.claims,
         &updated.claims
     ));
-    assert!(updated.claims.meta.num_elements() >= claim_words + capacity + regions + 1);
+    assert!(updated.claims.meta.num_elements() > claim_words + capacity + regions);
     let retained = updated.updated(&device, capacity, regions, companies);
     assert!(crate::simulation::gpu::tensor::same_buffer(
         &updated.claims,
@@ -774,7 +774,7 @@ impl FreightLoad {
             | Self::Constrained
             | Self::CashConstrained
             | Self::Cascading => true,
-            Self::Sparse | Self::SparseConstrained => buyer % 3 == 0,
+            Self::Sparse | Self::SparseConstrained => buyer.is_multiple_of(3),
             Self::Empty => false,
         }
     }
@@ -1074,31 +1074,28 @@ fn freight_execution(
         assert_eq!(device.read(&buffers.bookings)?, expected_bookings);
         assert_eq!(device.read(&buffers.resources)?, expected_resources);
         assert_eq!(device.read(&simulation.economy.control)?, expected_control);
-        match waves {
-            0 => {
-                let active =
-                    device.read_range(&buffers.counters, Wave::Initial as usize, 1)?[0] as usize;
-                let queued = device.read_range(&buffers.queue, 0, active)?;
-                let buyers = device.read_range(
-                    &simulation.market.work.scratch,
-                    parameters.sort_source as usize + count,
-                    count,
-                )?;
-                for priority in queued {
-                    let buyer = buyers[priority as usize] as usize;
-                    let booking = buyer * FREIGHT_BOOKING_WORDS;
-                    assert_eq!(fresh[booking], BookingState::Pending as u32);
-                    fresh[booking] = BookingState::Ready as u32;
-                }
-                device.write(&buffers.bookings, &fresh);
-                device.write(&buffers.resources, &resources);
-                device.write(&simulation.economy.control, &previous_control);
-                advance(Stage::Propose);
-                assert_eq!(device.read(&buffers.bookings)?, expected_bookings);
-                assert_eq!(device.read(&buffers.resources)?, expected_resources);
-                assert_eq!(device.read(&simulation.economy.control)?, expected_control);
+        if waves == 0 {
+            let active =
+                device.read_range(&buffers.counters, Wave::Initial as usize, 1)?[0] as usize;
+            let queued = device.read_range(&buffers.queue, 0, active)?;
+            let buyers = device.read_range(
+                &simulation.market.work.scratch,
+                parameters.sort_source as usize + count,
+                count,
+            )?;
+            for priority in queued {
+                let buyer = buyers[priority as usize] as usize;
+                let booking = buyer * FREIGHT_BOOKING_WORDS;
+                assert_eq!(fresh[booking], BookingState::Pending as u32);
+                fresh[booking] = BookingState::Ready as u32;
             }
-            _ => (),
+            device.write(&buffers.bookings, &fresh);
+            device.write(&buffers.resources, &resources);
+            device.write(&simulation.economy.control, &previous_control);
+            advance(Stage::Propose);
+            assert_eq!(device.read(&buffers.bookings)?, expected_bookings);
+            assert_eq!(device.read(&buffers.resources)?, expected_resources);
+            assert_eq!(device.read(&simulation.economy.control)?, expected_control);
         }
         for stage in [
             Stage::CountClaims,
@@ -1487,19 +1484,13 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         let actual_control = device.read(&simulation.economy.control)?;
         let actual_progress = device.read(&buffers.counters)?;
         let mut expected_progress = progress;
-        match case.faults.is_empty() {
-            true => {
-                if case.count > capacity {
-                    control[FAULT_WORDS].copy_from_slice(&FaultFlags::CLAIM_CAPACITY.words());
-                    control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] =
-                        case.count as u32;
-                    control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
-                        (case.count >> 32) as u32;
-                    expected_progress[CLAIM_COUNT] = 0;
-                    expected_progress[CLAIM_COUNT + 1] = 0;
-                }
-            }
-            false => (),
+        if case.faults.is_empty() && case.count > capacity {
+            control[FAULT_WORDS].copy_from_slice(&FaultFlags::CLAIM_CAPACITY.words());
+            control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] = case.count as u32;
+            control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
+                (case.count >> 32) as u32;
+            expected_progress[CLAIM_COUNT] = 0;
+            expected_progress[CLAIM_COUNT + 1] = 0;
         }
         assert_eq!(actual_control[..control.len()], control);
         assert_eq!(actual_progress, expected_progress);
@@ -1548,7 +1539,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     let mut simulation = Simulation::new(scenario, device.clone())?;
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
-    device.write(&buffers.dispatches, &vec![0; DISPATCH_WORDS]);
+    device.write(&buffers.dispatches, &[0; DISPATCH_WORDS]);
     let parameters = simulation.parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),

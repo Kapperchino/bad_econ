@@ -470,7 +470,7 @@ impl ClaimSortProbe {
         buffers.claims = device.tensor(&initial);
         Self {
             buffers,
-            control: device.tensor(&vec![0; CONTROL_WORDS + 7]),
+            control: device.tensor(&[0; CONTROL_WORDS + 7]),
             initial,
             count,
         }
@@ -479,7 +479,7 @@ impl ClaimSortProbe {
     fn reset(&self, device: &Device) {
         device.write(&self.buffers.claims, &self.initial);
         device.write(&self.buffers.counters, &[0, 0, self.count as u32, 0, 0]);
-        device.write(&self.control, &vec![0; CONTROL_WORDS + 7]);
+        device.write(&self.control, &[0; CONTROL_WORDS + 7]);
     }
 
     fn sort(&self, device: &Device, execution: Execution) {

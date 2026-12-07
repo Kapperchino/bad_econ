@@ -266,7 +266,7 @@ fn settle_labor(
             let mut actor = 0u32;
             let mut prior = KernelEventStatus::new(comptime!(EventStatus::Inactive));
             if index < end {
-                actor = scratch.get(SortedOrders::of(parameters).buyer(index) as u32);
+                actor = scratch.get(SortedOrders::of(parameters).buyer(index));
                 prior.replace(KernelEventStatus::load(
                     scratch,
                     scratch_slot(ScratchRegion::Statuses, count, actor),
