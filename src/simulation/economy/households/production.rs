@@ -48,7 +48,7 @@ impl TradeFields {
                 select(
                     good > 0
                         && !actors.kind(seller).is_household()
-                        && actors.kind(seller).output() != good,
+                        && actors.kind(seller).bits() != good,
                     pricing::retail_field(
                         config,
                         good,
@@ -90,9 +90,9 @@ pub(in crate::simulation::economy) fn supplier(
             && economy.ledger.number(Field::GrainQuote, actor) > 0);
     let dealer = pricing::merchant(&economy.ledger, actor);
     if good == good_word(Good::Construction) {
-        k.output() == good && !dealer
+        k.bits() == good && !dealer
     } else {
-        dealer || k.output() == good || (k.is_household() && household_good)
+        dealer || k.bits() == good || (k.is_household() && household_good)
     }
 }
 
@@ -121,7 +121,7 @@ pub(in crate::simulation::economy) fn counterparty(
 ) -> bool {
     let buyer_is_dealer = pricing::distributor(&economy.ledger, buyer);
     let seller_is_dealer = pricing::distributor(&economy.ledger, seller);
-    let output = economy.actors.kind(seller).output();
+    let output = economy.actors.kind(seller).bits();
     if good == good_word(Good::Construction) {
         output == good && !seller_is_dealer
     } else if buyer_is_dealer && seller_is_dealer {
@@ -143,7 +143,7 @@ pub(in crate::simulation::economy) fn counterparty(
             !pricing::merchant(&economy.ledger, seller)
         } else if good == good_word(Good::Grain) {
             seller_is_dealer
-                || (buyer_kind.output() == good_word(Good::Flour)
+                || (buyer_kind.bits() == good_word(Good::Flour)
                     && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
         } else {
             factory || seller_is_dealer
@@ -152,7 +152,7 @@ pub(in crate::simulation::economy) fn counterparty(
         !seller_is_dealer
     } else if good == good_word(Good::Grain) {
         seller_is_dealer
-            || (economy.actors.kind(buyer).output() == good_word(Good::Flour)
+            || (economy.actors.kind(buyer).bits() == good_word(Good::Flour)
                 && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
     } else {
         output > 0 || comptime!(economy.ledger.config.home_mode == Feature::Disabled)

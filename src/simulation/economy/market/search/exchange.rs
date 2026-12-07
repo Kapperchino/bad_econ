@@ -546,7 +546,7 @@ impl ListingClasses {
         listing.resolve(tables, economy, good);
         listing.publish_terms(tables, row, slot);
         let seller = listing.seller;
-        let output = economy.actors.kind(seller).output();
+        let output = economy.actors.kind(seller).bits();
         self.distributors |= u32::cast_from(pricing::distributor(&economy.ledger, seller)) << slot;
         self.factories |=
             u32::cast_from(output > 0 && !pricing::merchant(&economy.ledger, seller)) << slot;
@@ -1397,7 +1397,7 @@ impl ListingTerms {
         let rate = relationships::commission_rate(config, tables, broker);
         let own = congestion::supply(tables, economy, broker, good);
         let cost = economy.ledger.number_at(
-            pricing::cost_field(config, economy.actors.kind(broker).output(), good),
+            pricing::cost_field(config, economy.actors.kind(broker).bits(), good),
             broker,
         );
         let basis = select(cost > 0, cost, tables.opening_price(good - 1));
@@ -4701,7 +4701,7 @@ impl Kernel for CompleteOrders {
                                     if pricing::merchant(&ledger, buyer) {
                                         let field = pricing::cost_field(
                                             &input.config,
-                                            input.actors.clone().kind(buyer).output(),
+                                            input.actors.clone().kind(buyer).bits(),
                                             good,
                                         );
                                         ledger.increase_at(

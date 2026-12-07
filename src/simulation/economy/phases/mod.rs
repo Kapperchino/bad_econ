@@ -127,7 +127,7 @@ impl ActorDay {
             &mut economy.ledger,
             control,
             id,
-            kind.output(),
+            kind.bits(),
             day,
             previous_plan,
             previous_vacancies,
@@ -154,7 +154,7 @@ impl ActorDay {
                 demand,
                 finished: economy
                     .ledger
-                    .good_value(GoodAccount::Inventory, kind.output(), id),
+                    .good_value(GoodAccount::Inventory, kind.bits(), id),
                 pipeline: economy.ledger.value(Field::Pipeline, id),
             },
             control,
@@ -162,10 +162,10 @@ impl ActorDay {
         if kind.produces(Good::Construction) {
             desired = demand;
         }
-        if farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger) {
+        if farming::FarmSite::new(id, kind.bits()).is_farm(&economy.ledger) {
             desired = farming::FarmPlan::new(
                 &economy.ledger,
-                farming::FarmSite::new(id, kind.output()),
+                farming::FarmSite::new(id, kind.bits()),
                 day,
             )
             .starts(control);
@@ -177,7 +177,7 @@ impl ActorDay {
         );
         let capacity = milling::shift_limit(&*economy, id, day);
         let mut planned = minimum(
-            maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
+            maximum(quotient, trial_packet(&economy.ledger, id, kind.bits())),
             ticks(capacity, 0u32),
         );
         let before_inputs = planned;
@@ -198,7 +198,7 @@ impl ActorDay {
         let budget = employment::ShiftBudget::new(&economy.ledger, control, id);
         let funded = farming::FarmPlan::new(
             &economy.ledger,
-            farming::FarmSite::new(id, kind.output()),
+            farming::FarmSite::new(id, kind.bits()),
             day,
         )
         .funded_shifts(control, &budget);
@@ -302,11 +302,7 @@ impl ActorDay {
             employment::finish_day(economy, control, id);
         }
         if kind.produces(Good::Grain) {
-            farming::FarmSite::new(id, kind.output()).offer_wheat(
-                &mut economy.ledger,
-                control,
-                day,
-            );
+            farming::FarmSite::new(id, kind.bits()).offer_wheat(&mut economy.ledger, control, day);
         }
         if pricing::merchant(&economy.ledger, id) {
             market::distribution::open(tables, economy, stores, control, id);
@@ -460,7 +456,7 @@ impl ActorDay {
                 let completed = economy.ledger.value(Field::Pipeline, id);
                 let mut farm = farming::FarmProduction::new(
                     &mut economy.ledger,
-                    farming::FarmSite::new(id, kind.output()),
+                    farming::FarmSite::new(id, kind.bits()),
                     day,
                 );
                 let output = farm.finish(control, completed);
@@ -473,7 +469,7 @@ impl ActorDay {
                 economy.ledger.increase_good(
                     control,
                     GoodAccount::Inventory,
-                    kind.output(),
+                    kind.bits(),
                     id,
                     output.finished,
                 );
@@ -561,7 +557,7 @@ impl ActorDay {
         let firm = enterprises::FirmPolicy::new(id);
         if kind.produces(Good::Railway) {
             firm.reserve_operating_costs(tables, control, economy);
-            employment::adjust_wage(&mut economy.ledger, control, id, kind.output(), day, zero());
+            employment::adjust_wage(&mut economy.ledger, control, id, kind.bits(), day, zero());
             if comptime!(config.home_mode == Feature::Enabled) {
                 firm.advance_lifecycle(tables, control, economy, day);
             }
@@ -578,28 +574,28 @@ impl ActorDay {
                 firm.advance_lifecycle(tables, control, economy, day);
             }
             let old = economy.ledger.value(Field::Demand, id);
-            let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.output());
+            let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.bits());
             let observed = blend(old, orders.requested, config.forecast_weight, control);
             let unsold = positive(
-                economy.ledger.value_at(kind.output(), id),
+                economy.ledger.value_at(kind.bits(), id),
                 economy.ledger.value(Field::FinishedToday, id),
             );
             let sold_out =
-                kind.output() != comptime!(Good::Construction as u32) && equal(unsold, zero());
+                kind.bits() != comptime!(Good::Construction as u32) && equal(unsold, zero());
             let demand = select(sold_out, maximum(old, observed), observed);
             economy.ledger.set(Field::Demand, id, demand);
-            let pricing = pricing::FirmPricing::new(id, kind.output());
+            let pricing = pricing::FirmPricing::new(id, kind.bits());
             let target = pricing.inventory_target(control, &*economy, demand, day);
             let stock = economy
                 .ledger
-                .good_value(GoodAccount::Inventory, kind.output(), id);
+                .good_value(GoodAccount::Inventory, kind.bits(), id);
             let mut excess = positive(stock, target);
             let mut unfilled = orders.unfilled;
             if comptime!(
                 config.economy == Economy::Industrial && config.home_mode == Feature::Enabled
             ) && config.home.harvest_days < 365
                 && kind.produces(Good::Grain)
-                && farming::FarmSite::new(id, kind.output()).is_farm(&economy.ledger)
+                && farming::FarmSite::new(id, kind.bits()).is_farm(&economy.ledger)
             {
                 let days = farming::CropCalendar::new(config).on(day).days_to_harvest();
                 let shortage = divide(positive(target, stock), days);
@@ -637,7 +633,7 @@ impl ActorDay {
                 &mut economy.ledger,
                 control,
                 id,
-                kind.output(),
+                kind.bits(),
                 day,
                 positive(stock, target),
             );

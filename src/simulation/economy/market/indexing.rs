@@ -121,7 +121,7 @@ pub(super) fn discoverable(
             let k = economy.actors.kind(firm);
             let status = economy.ledger.code::<EnterpriseState>(firm);
             let producer = !k.is_household()
-                && k.output() == good
+                && k.bits() == good
                 && status.before(EnterpriseState::Liquidating);
             match comptime!(Listing::of(market, economy.ledger.config.separate_stores)) {
                 Listing::Shops => {

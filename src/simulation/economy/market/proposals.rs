@@ -374,7 +374,7 @@ pub(in crate::simulation::economy) fn propose(
                                         seen_supply = seen_supply || (eligible && offered);
                                         let known_producer =
                                             !economy.actors.kind(firm).is_household()
-                                                && (economy.actors.kind(firm).output() == good
+                                                && (economy.actors.kind(firm).bits() == good
                                                     || pricing::merchant(&economy.ledger, firm));
                                         if eligible
                                             && firm != id

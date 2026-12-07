@@ -166,7 +166,7 @@ pub(in crate::simulation::economy) fn expands(economy: &EconomyView<'_>, firm: u
             .filter(|&good| BusinessScale::industrial_producer(good))
             .fold(0u32, |mask, good| mask | (1 << good as u32))
     );
-    let industrial_producer = industrial_goods & (1u32 << kind.output()) != 0
+    let industrial_producer = industrial_goods & (1u32 << kind.bits()) != 0
         && economy
             .ledger
             .code::<EnterpriseModel>(firm)
@@ -347,7 +347,7 @@ impl FirmPolicy {
             economy.ledger.number(Field::Wage, firm),
             economy.ledger.number(Field::LaborMinutes, firm),
         );
-        let good = economy.actors.kind(firm).output();
+        let good = economy.actors.kind(firm).bits();
         let crop = farming::FarmSite::new(firm, good).is_farm(&economy.ledger);
         let payroll = select(
             crop && !farming::CropCalendar::new(config).on(day).fieldwork(good),
@@ -359,7 +359,7 @@ impl FirmPolicy {
                 || !equal(
                     economy.ledger.good_value(
                         GoodAccount::Inventory,
-                        economy.actors.kind(firm).output(),
+                        economy.actors.kind(firm).bits(),
                         firm,
                     ),
                     zero(),
@@ -423,7 +423,7 @@ impl FirmPolicy {
                 demand: economy.ledger.value(Field::Demand, firm),
                 finished: economy.ledger.good_value(
                     GoodAccount::Inventory,
-                    economy.actors.kind(firm).output(),
+                    economy.actors.kind(firm).bits(),
                     firm,
                 ),
                 pipeline: economy.ledger.value(Field::Pipeline, firm),
@@ -530,12 +530,11 @@ impl FirmPolicy {
             ) + config.ring;
             let replacement = times(input_cost, coverage).record(control);
             let payroll_days = select(
-                farming::FarmSite::new(firm, economy.actors.kind(firm).output())
+                farming::FarmSite::new(firm, economy.actors.kind(firm).bits())
                     .is_farm(&economy.ledger),
                 max(
                     coverage,
-                    farming::CropCalendar::new(config)
-                        .paid_days(economy.actors.kind(firm).output()),
+                    farming::CropCalendar::new(config).paid_days(economy.actors.kind(firm).bits()),
                 ),
                 coverage,
             );
@@ -605,7 +604,7 @@ impl FirmPolicy {
                 let days = economy.ledger.number(Field::StockCoverage, firm) + config.ring;
                 let stock = economy
                     .ledger
-                    .stock_with_transit(economy.actors.kind(firm).output(), firm)
+                    .stock_with_transit(economy.actors.kind(firm).bits(), firm)
                     .record(control);
                 let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
                 let shifts = maximum(handling, times(packets, days).record(control));

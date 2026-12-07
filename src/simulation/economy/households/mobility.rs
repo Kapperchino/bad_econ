@@ -74,7 +74,7 @@ impl LocalNeeds {
         for sample in 0..samples {
             let offset = sample_offset(sample, length, samples);
             let seller = firms.get((offset + day + destination) % length);
-            let output = economy.actors.kind(seller).output();
+            let output = economy.actors.kind(seller).bits();
             let dealer = pricing::merchant(&economy.ledger, seller);
             #[unroll]
             for good in [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] {
@@ -276,7 +276,7 @@ pub(in crate::simulation::economy) fn work_target(
             assigned_row(employer),
             firms.get((offset + day + household) % length),
         );
-        let good = economy.actors.kind(firm).output();
+        let good = economy.actors.kind(firm).bits();
         let shifts = match comptime!(config.cohorts) {
             Feature::Enabled => select(
                 employer > 0,

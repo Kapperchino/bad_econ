@@ -223,8 +223,8 @@ impl SearchTiles {
                         let traded = parameters.traded_good();
                         let firm = economy.ledger.number(Field::FirstInput, id) == traded
                             || economy.ledger.number(Field::SecondInput, id) == traded
-                            || k.output() == traded
-                            || k.output() == good_word(Good::Railway)
+                            || k.bits() == traded
+                            || k.bits() == good_word(Good::Railway)
                             || pricing::merchant(&economy.ledger, id);
                         eligible = select(k.is_household(), searching, firm);
                     }

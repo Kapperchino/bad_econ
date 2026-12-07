@@ -388,7 +388,7 @@ pub(in crate::simulation::economy) fn construct(
                         if pricing::merchant(&economy.ledger, actor) {
                             let cost_field = pricing::cost_field(
                                 config,
-                                economy.actors.kind(actor).output(),
+                                economy.actors.kind(actor).bits(),
                                 good,
                             );
                             event.transfer(

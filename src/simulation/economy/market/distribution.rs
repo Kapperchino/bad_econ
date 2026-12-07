@@ -123,7 +123,7 @@ pub(in crate::simulation::economy) fn flour_reserve(
     let ledger = &economy.ledger;
     let mut reserve = zero();
     if good == good_word(Good::Flour) {
-        let output = economy.actors.kind(firm).output();
+        let output = economy.actors.kind(firm).bits();
         let field = pricing::retail_field(ledger.config, good, comptime!(RetailAccount::Quote));
         let ask = ledger.number_at(field, firm);
         let clearance = FlourClearance::new(tables, ledger, firm, output, good, ask);
@@ -164,7 +164,7 @@ impl RetailTerms {
         let payroll = pricing::batch_pay(ledger, firm);
         RetailTerms {
             firm,
-            output: economy.actors.kind(firm).output(),
+            output: economy.actors.kind(firm).bits(),
             handling: CheckedTicks::ceiling_ratio(
                 payroll,
                 1,
@@ -436,7 +436,7 @@ pub(in crate::simulation::economy) fn record(
 ) {
     let config = economy.ledger.config;
     if firm < config.actors && pricing::merchant(&economy.ledger, firm) {
-        let output = economy.actors.kind(firm).output();
+        let output = economy.actors.kind(firm).bits();
         let terms = household_production::TradeFields::new(&economy.actors, config, firm, good);
         let ledger = &mut economy.ledger;
         let sales = ledger.value(Field::Sales, firm);
@@ -540,7 +540,7 @@ pub(in crate::simulation::economy) fn handling_demand(
     firm: u32,
 ) -> Ticks {
     let ledger = &economy.ledger;
-    let primary = economy.actors.kind(firm).output();
+    let primary = economy.actors.kind(firm).bits();
     let stock = ledger.value_at(primary, firm);
     let mut demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
     if primary == good_word(Good::Grain) {

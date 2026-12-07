@@ -90,10 +90,6 @@ impl Code<ActorKind> {
         self.bits == comptime!(ActorKind::HOUSEHOLD_WORD)
     }
 
-    pub fn output(&self) -> u32 {
-        self.bits
-    }
-
     pub fn produces(&self, #[comptime] good: Good) -> bool {
         self.bits == comptime!(good.word())
     }
