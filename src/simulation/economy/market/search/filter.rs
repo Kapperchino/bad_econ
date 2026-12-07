@@ -55,22 +55,17 @@ pub(super) fn sample_order(
 }
 
 #[cube]
-pub(super) fn stock_limits(
-    ledger: &Ledger<'_>,
-    spatial: &Words,
-    scratch: &Words,
-    successes: &mut [u32],
-    members: &Members,
-) {
-    let config = ledger.config;
+pub(super) fn stock_limits(input: &mut SearchTiles, members: &Members) {
+    let ledger = Ledger::new(&input.state, &input.config);
+    let actors = input.config.actors;
     let member = members.item;
-    let sellers = SpatialView::new(spatial, config);
+    let sellers = SpatialView::new(&input.spatial, &input.config);
     if member < sellers.seller_count() {
         let peer = sellers.seller(member);
-        let slot = prefix_slot(&*successes, config.actors, peer);
-        let demand = successes[slot];
-        let largest = successes[slot + 1];
-        let supply = index::Supply::load(scratch, member);
+        let slot = prefix_slot(&input.successes, actors, peer);
+        let demand = input.successes[slot];
+        let largest = input.successes[slot + 1];
+        let supply = index::Supply::load(&input.scratch, member);
         let stock = supply.available.extract(LOW_WORD);
         let mut limit = max_word();
         if demand > 0
@@ -81,8 +76,8 @@ pub(super) fn stock_limits(
         {
             limit = max(stock - min(demand, stock), largest - 1);
         }
-        successes[slot] = limit;
-        successes[slot + 1] = 0;
+        input.successes[slot] = limit;
+        input.successes[slot + 1] = 0;
     }
 }
 
@@ -94,13 +89,8 @@ fn empty_order(
     actor: u32,
     peer: u32,
 ) -> bool {
-    let base = actor * comptime!(ProposalLayout::WORDS as u32);
-    let quantity = ticks(
-        proposals.get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32)),
-        proposals.get(base + comptime!(ProposalLayout::QUANTITY_HIGH as u32)),
-    );
     peer != NO_ACTOR
-        && !equal(quantity, zero())
+        && !equal(proposal_quantity(proposals, actor), zero())
         && !economy.actors.kind(peer).is_household()
         && equal(
             economy.ledger.value_at(parameters.traded_good(), peer),
@@ -110,41 +100,37 @@ fn empty_order(
 }
 
 #[cube]
-pub(super) fn buyers(
-    economy: &EconomyView<'_>,
-    proposals: &Words,
-    searches: &Words,
-    successes: &mut [u32],
-    control: &[u32],
-    parameters: &EconomyParameters,
-    members: &Members,
-) {
-    let config = economy.ledger.config;
+pub(super) fn buyers(input: &mut SearchTiles, members: &Members) {
+    let economy = EconomyView::new(&input.state, &input.actors, &input.config);
     let position = members.item;
-    let count = config.actors;
+    let count = input.config.actors;
     let mut kept = false;
     if position < count {
-        let actor =
-            SettlementRotation::new(parameters.settlement_rotation, count).wrapped_actor(position);
-        let demand = Columns::<SearchColumn>::new(searches, count);
+        let actor = SettlementRotation::new(input.parameters.settlement_rotation, count)
+            .wrapped_actor(position);
+        let demand = Columns::<SearchColumn>::new(&input.searches, count);
         let searching = (demand.get(SearchColumn::WantedLow, actor)
             | demand.get(SearchColumn::WantedHigh, actor))
             != 0;
         let filters = filter_slots(count);
-        filters.withdraw(successes, position);
+        filters.withdraw(&mut input.successes, position);
         if searching {
-            let base = actor * comptime!(ProposalLayout::WORDS as u32);
-            let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
+            let peer = input
+                .proposals
+                .get(proposal_word(actor, ProposalLayout::ACTOR));
             kept = peer != NO_ACTOR;
-            if kept && wide_orders(control) == 0 {
-                let slot = prefix_slot(&*successes, count, peer);
-                let limit = successes[slot];
-                let units = proposals.get(base + comptime!(ProposalLayout::QUANTITY_LOW as u32));
+            if kept && wide_orders(&input.control) == 0 {
+                let slot = prefix_slot(&input.successes, count, peer);
+                let limit = input.successes[slot];
+                let units = input
+                    .proposals
+                    .get(proposal_word(actor, ProposalLayout::QUANTITY_LOW));
                 let exhausted = position >= comptime!(PREFIX_BUYERS) && units > limit;
-                kept = !exhausted && !empty_order(economy, proposals, parameters, actor, peer);
+                kept = !exhausted
+                    && !empty_order(&economy, &input.proposals, &input.parameters, actor, peer);
                 if !kept || limit != u32::MAX {
                     filters.publish(
-                        successes,
+                        &mut input.successes,
                         position,
                         peer,
                         u32::cast_from(!kept),
@@ -153,48 +139,43 @@ pub(super) fn buyers(
                 }
             }
         }
-        keep_success(successes, count, position, u32::cast_from(kept));
+        keep_success(&mut input.successes, count, position, u32::cast_from(kept));
     }
 }
 
 #[cube]
-pub(super) fn orders(
-    economy: &EconomyView<'_>,
-    proposals: &Words,
-    successes: &mut [u32],
-    control: &[u32],
-    parameters: &EconomyParameters,
-    members: &Members,
-) {
-    let config = economy.ledger.config;
-    let filters = filter_slots(config.actors);
+pub(super) fn orders(input: &mut SearchTiles, members: &Members) {
+    let economy = EconomyView::new(&input.state, &input.actors, &input.config);
+    let actors = input.config.actors;
+    let count = input.parameters.count;
+    let filters = filter_slots(actors);
     #[unroll]
     for bit in 0..32u32 {
         let position = members.item * 32 + bit;
-        if position < config.actors {
-            filters.withdraw(successes, position);
+        if position < actors {
+            filters.withdraw(&mut input.successes, position);
         }
     }
-    if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
-        && wide_orders(control) == 0
-        && parameters.traded_good() != good_word(Good::Bread)
+    if comptime!(input.parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
+        && wide_orders(&input.control) == 0
+        && input.parameters.traded_good() != good_word(Good::Bread)
     {
-        let rotation = SettlementRotation::new(parameters.settlement_rotation, parameters.count);
-        let masks = SuccessBitmap::new(&*successes, parameters.count, config.actors).mask_words();
+        let rotation = SettlementRotation::new(input.parameters.settlement_rotation, count);
+        let masks = SuccessBitmap::new(&input.successes, count, actors).mask_words();
         let word = members.item;
         if word < masks {
-            let mut remaining = SuccessBitmap::new(&*successes, parameters.count, config.actors)
-                .marked(word, parameters.count);
+            let mut remaining =
+                SuccessBitmap::new(&input.successes, count, actors).marked(word, count);
             while remaining != 0 {
                 let bit = remaining.trailing_zeros();
                 let position = word * 32 + bit;
                 let actor = rotation.actor(position);
-                let base = actor * comptime!(ProposalLayout::WORDS as u32);
-                let peer = proposals.get(base + comptime!(ProposalLayout::ACTOR as u32));
-                let filtered = empty_order(economy, proposals, parameters, actor, peer);
-                if filtered {
-                    keep_success(successes, config.actors, position, 0);
-                    filters.publish(successes, position, peer, 1u32, 0u32);
+                let peer = input
+                    .proposals
+                    .get(proposal_word(actor, ProposalLayout::ACTOR));
+                if empty_order(&economy, &input.proposals, &input.parameters, actor, peer) {
+                    keep_success(&mut input.successes, actors, position, 0);
+                    filters.publish(&mut input.successes, position, peer, 1u32, 0u32);
                 }
                 remaining &= remaining - 1;
             }
@@ -203,36 +184,34 @@ pub(super) fn orders(
 }
 
 #[cube]
-pub(super) fn finish(
-    config: &EconomyConfig,
-    spatial: &Words,
-    successes: &[u32],
-    scratch: &mut Words,
-    control: &[u32],
-    parameters: &EconomyParameters,
-    #[comptime] collection: OrderCollection,
-    members: &Members,
-) {
-    if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
-        && wide_orders(control) == 0
-        && KernelFaults::load(control).is_empty()
+pub(super) fn finish(input: &mut SearchTiles, members: &Members) {
+    if comptime!(input.parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
+        && wide_orders(&input.control) == 0
+        && KernelFaults::load(&input.control).is_empty()
     {
-        let sellers = SpatialView::new(spatial, config);
+        let actors = input.config.actors;
+        let sellers = SpatialView::new(&input.spatial, &input.config);
         let member = members.item;
         let mut count = 0u32;
         let mut kept = 0u32;
         if member < sellers.seller_count() {
             let peer = sellers.seller(member);
-            count = successes[filtered_count(config.actors, peer) as usize];
-            if comptime!(collection == OrderCollection::ConsumerMask) && count > 0 {
-                kept = successes[prefix_slot(successes, config.actors, peer) + 1];
+            count = input.successes[filtered_count(actors, peer) as usize];
+            if comptime!(input.program.options.collection == OrderCollection::ConsumerMask)
+                && count > 0
+            {
+                kept = input.successes[prefix_slot(&input.successes, actors, peer) + 1];
             }
         }
         let total = parallel::reduce::<u32>(count, comptime!(Reduction::Sum), members);
         let maximum = parallel::reduce::<u32>(count + kept, comptime!(Reduction::Maximum), members);
         if members.unit == 0 {
-            scratch.set(block_slot(0u32, config.actors, members.group), total);
-            scratch.set(block_slot(1u32, config.actors, members.group), maximum);
+            input
+                .scratch
+                .set(block_slot(0u32, actors, members.group), total);
+            input
+                .scratch
+                .set(block_slot(1u32, actors, members.group), maximum);
         }
     }
 }

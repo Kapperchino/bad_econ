@@ -50,51 +50,43 @@ impl SearchTiles {
                 reserve,
             );
         }
-        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
-        let economy = &mut view;
-        let parameters = &self.parameters;
-        let spatial = &self.spatial;
-        let proposals = &mut self.proposals;
-        let searches = &mut self.searches;
-        let successes: &mut [u32] = &mut self.successes;
-        let scratch = &mut self.scratch;
-        let control: &mut [u32] = &mut self.control;
+        let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
         let status_reset = comptime!(self.status_reset);
-        let config = economy.ledger.config;
         let mut id = invocation;
         let mut searching = false;
         let mut eligible = false;
-        let masks = ceildiv(config.actors, 32);
-        if invocation < masks + ceildiv(config.actors, orders::COMPACTION_BLOCK) {
-            successes[invocation as usize] = 0;
+        let masks = ceildiv(self.config.actors, 32);
+        if invocation < masks + ceildiv(self.config.actors, orders::COMPACTION_BLOCK) {
+            self.successes[invocation as usize] = 0;
         }
-        let flags = orders::success_flag(config.actors, 0u32);
-        let cleared = config.actors + min(comptime!(orders::PREFIX_BUYERS), config.actors);
+        let flags = orders::success_flag(self.config.actors, 0u32);
+        let cleared =
+            self.config.actors + min(comptime!(orders::PREFIX_BUYERS), self.config.actors);
         let mut word = select(invocation < span, invocation, cleared);
         while word < cleared {
-            successes[(flags + word) as usize] = 0;
+            self.successes[(flags + word) as usize] = 0;
             word += span;
         }
         let count = match comptime!(round) {
-            PreparationRound::Selected => control[orders::PREPARATION_ACTORS_WORD],
-            _ => config.actors,
+            PreparationRound::Selected => self.control[orders::PREPARATION_ACTORS_WORD],
+            _ => self.config.actors,
         };
         if invocation < count {
             if comptime!(round == PreparationRound::Selected) {
-                id = Columns::<SearchColumn>::new(&*searches, config.actors)
+                id = Columns::<SearchColumn>::new(&self.searches, self.config.actors)
                     .get(SearchColumn::Prepared, invocation);
             }
             if comptime!(status_reset == StatusReset::Full) {
                 KernelEventStatus::new(comptime!(EventStatus::Inactive)).store(
-                    scratch,
-                    scratch_slot(ScratchRegion::Statuses, config.actors, invocation),
+                    &mut self.scratch,
+                    scratch_slot(ScratchRegion::Statuses, self.config.actors, invocation),
                 );
             }
-            let market = comptime!(parameters.market);
+            let market = comptime!(self.parameters.market);
             if comptime!(
                 matches!(market, MarketFlag::Consumer(_)) && round == PreparationRound::Capture
             ) {
-                ColumnsMut::<ConsumerColumn>::new(searches, config.actors).set(
+                ColumnsMut::<ConsumerColumn>::new(&mut self.searches, self.config.actors).set(
                     ConsumerColumn::CacheSummary,
                     id,
                     0,
@@ -104,20 +96,22 @@ impl SearchTiles {
                 market,
                 MarketFlag::Consumer(_) | MarketFlag::Household
             )) {
-                let mut demand = ColumnsMut::<SearchColumn>::new(searches, config.actors);
+                let mut demand =
+                    ColumnsMut::<SearchColumn>::new(&mut self.searches, self.config.actors);
                 demand.set(SearchColumn::WantedLow, id, 0);
                 demand.set(SearchColumn::WantedHigh, id, 0);
             }
             let k = economy.actors.kind(id);
-            let good = parameters.traded_good();
+            let good = self.parameters.traded_good();
             let mut wanted = ticks(0u32, 0u32);
-            let household_demand = match comptime!(parameters.market) {
+            let household_demand = match comptime!(self.parameters.market) {
                 MarketFlag::Input(_) => {
                     let farm_inputs = (good == good_word(Good::Grain)
                         || good == good_word(Good::Flour))
                         && food::HomeKitchen::available(&economy.ledger, id)
                         && economy.ledger.number(Field::LivingMembers, id) > 0;
-                    let construction = parameters.traded_good() == good_word(Good::Construction)
+                    let construction = self.parameters.traded_good()
+                        == good_word(Good::Construction)
                         && economy
                             .ledger
                             .code::<ProjectStatus>(id)
@@ -149,10 +143,10 @@ impl SearchTiles {
                         MarketFlag::Input(_) | MarketFlag::Consumer(_) | MarketFlag::Household => {
                             let order = PurchaseRequest::with_reserves(
                                 &self.tables,
-                                economy,
-                                spatial,
-                                control,
-                                parameters,
+                                &mut economy,
+                                &self.spatial,
+                                &mut self.control,
+                                &self.parameters,
                                 id,
                                 comptime!(self.program.options.quote_source),
                                 comptime!(reserves),
@@ -161,23 +155,23 @@ impl SearchTiles {
                             if comptime!(market == MarketFlag::Household) {
                                 let slot = column_word::<BreadColumn>(
                                     BreadColumn::Priority,
-                                    config.actors,
+                                    self.config.actors,
                                     id,
                                 );
                                 if comptime!(round.priority() == BreadPriority::Continue) {
-                                    searching = searches.get(slot) != 0
+                                    searching = self.searches.get(slot) != 0
                                         && !equal(order.wanted, zero())
                                         && !equal(order.purchasing_power, zero());
                                 } else {
-                                    searches.set(
+                                    self.searches.set(
                                         slot,
                                         select(
                                             searching,
                                             bread_priority(
                                                 id,
-                                                config.actors,
-                                                config.checkout_seed,
-                                                parameters.day,
+                                                self.config.actors,
+                                                self.config.checkout_seed,
+                                                self.parameters.day,
                                             ),
                                             0,
                                         ),
@@ -197,7 +191,7 @@ impl SearchTiles {
                                 MarketFlag::Input(InputMarket::Grain | InputMarket::Flour)
                             )
                     ) {
-                        let traded = parameters.traded_good();
+                        let traded = self.parameters.traded_good();
                         let firm = economy.ledger.number(Field::FirstInput, id) == traded
                             || economy.ledger.number(Field::SecondInput, id) == traded
                             || k.bits() == traded
@@ -219,16 +213,19 @@ impl SearchTiles {
                     if comptime!(
                         round == PreparationRound::Capture
                             && matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))
-                            && config.food_income == FoodIncome::PurchasingPower
+                            && self.config.food_income == FoodIncome::PurchasingPower
                     ) && !searching
                         && k.is_household()
                     {
                         let comfort = consumption::HeatingDemand::new(&economy.ledger, id).reserve(
                             &economy.ledger,
-                            control,
+                            &mut self.control,
                             good,
                         );
-                        let held = economy.ledger.stock_with_transit(good, id).record(control);
+                        let held = economy
+                            .ledger
+                            .stock_with_transit(good, id)
+                            .record(&mut self.control);
                         eligible = economy.ledger.number(Field::LivingMembers, id) > 0
                             && !lt(
                                 economy.ledger.value(Field::Bread, id),
@@ -243,24 +240,24 @@ impl SearchTiles {
                             if comptime!(self.program.options.local_shops == Feature::Enabled)
                                 && k.is_household()
                             {
-                                candidates = local::pickup_mask(&*economy, &*searches, id);
+                                candidates = local::pickup_mask(&economy, &self.searches, id);
                             }
                             local::staple(
                                 &self.tables,
-                                &*economy,
-                                spatial,
-                                control,
-                                parameters,
+                                &economy,
+                                &self.spatial,
+                                &mut self.control,
+                                &self.parameters,
                                 id,
                                 wanted,
                                 purchasing_power,
                                 candidates,
                             )
-                            .store(proposals, id);
+                            .store(&mut self.proposals, id);
                         }
                         BuyerDemand::new(wanted, purchasing_power).store(
-                            searches,
-                            config.actors,
+                            &mut self.searches,
+                            self.config.actors,
                             id,
                         );
                     }
@@ -281,7 +278,7 @@ impl SearchTiles {
                         if !equal(transit, zero()) {
                             plus(economy.ledger.value_at(good, id), transit)
                                 .faults
-                                .record(control);
+                                .record(&mut self.control);
                         }
                     }
                 }

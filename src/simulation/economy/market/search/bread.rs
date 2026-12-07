@@ -75,12 +75,7 @@ pub(super) fn list_offers(
                 member = Columns::<BreadColumn>::new(&input.searches, actors)
                     .get(BreadColumn::PriceOrder, i);
                 let offer = if comptime!(listing == OfferListing::Refresh) {
-                    let seller = shops.seller(member);
-                    let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                    let supply =
-                        index::Supply::new(&input.tables, &economy, seller, good_word(Good::Bread));
-                    supply.store(&mut input.scratch, member);
-                    supply
+                    input.refresh_supply(&shops, member, good_word(Good::Bread))
                 } else {
                     index::Supply::load(&input.scratch, member)
                 };

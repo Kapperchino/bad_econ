@@ -11,52 +11,44 @@ enum ScanPopulation {
 #[cube]
 impl SearchTiles {
     pub(super) fn match_fuel(&mut self, members: &Members) {
-        let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
-        let economy = &mut view;
-        let parameters = &self.parameters;
-        let spatial = &self.spatial;
-        let proposals = &mut self.proposals;
-        let searches = &mut self.searches;
-        let successes: &mut [u32] = &mut self.successes;
-        let scratch = &self.scratch;
-        let control: &mut [u32] = &mut self.control;
+        let mut economy = EconomyView::new(&self.state, &self.actors, &self.config);
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.options.collection);
         let pooled = comptime!(self.parameters.market == MarketFlag::Household);
-        let config = economy.ledger.config;
         let job = members.item;
-        let jobs = control[SEARCHES_WORD];
+        let jobs = self.control[SEARCHES_WORD];
         let mut lowest_price = 0u32;
         if pooled {
-            lowest_price = control[MINIMUM_QUOTE_WORD];
+            lowest_price = self.control[MINIMUM_QUOTE_WORD];
         }
-        let spatial_order = jobs > config.actors / 8;
-        let count = select(spatial_order, config.actors, jobs);
+        let spatial_order = jobs > self.config.actors / 8;
+        let count = select(spatial_order, self.config.actors, jobs);
         if job < count {
             let id = if spatial_order {
-                QueryTiles::new(spatial, config).member(job)
+                QueryTiles::new(&self.spatial, &self.config).member(job)
             } else {
-                Columns::<SearchColumn>::new(&*searches, config.actors).get(SearchColumn::Jobs, job)
+                Columns::<SearchColumn>::new(&self.searches, self.config.actors)
+                    .get(SearchColumn::Jobs, job)
             };
-            let demand_columns = Columns::<SearchColumn>::new(&*searches, config.actors);
+            let demand_columns = Columns::<SearchColumn>::new(&self.searches, self.config.actors);
             let active = !spatial_order
                 || demand_columns.get(SearchColumn::WantedLow, id) != 0
                 || demand_columns.get(SearchColumn::WantedHigh, id) != 0;
             if active {
-                let cells = indexing::market_grid(config).cell_count();
-                let sellers = SpatialView::new(spatial, config);
-                let indexed = comptime!(matches!(parameters.market, MarketFlag::Consumer(_)))
+                let cells = indexing::market_grid(&self.config).cell_count();
+                let sellers = SpatialView::new(&self.spatial, &self.config);
+                let indexed = comptime!(matches!(self.parameters.market, MarketFlag::Consumer(_)))
                     && sellers.seller_count() <= empty::LIMIT;
-                let demand = BuyerDemand::load(&*searches, config.actors, id);
+                let demand = BuyerDemand::load(&self.searches, self.config.actors, id);
                 let wanted = demand.wanted;
                 let purchasing_power = demand.purchasing_power;
-                let location = BuyerLocation::new(&economy.actors, config, id);
+                let location = BuyerLocation::new(&economy.actors, &self.config, id);
                 let px = location.x;
                 let py = location.y;
-                let radius = config.search_radius;
-                let columns = SearchAxis::for_suppliers(px, config, suppliers);
-                let rows = SearchAxis::for_suppliers(py, config, suppliers);
-                let side = config.spatial_side;
+                let radius = self.config.search_radius;
+                let columns = SearchAxis::for_suppliers(px, &self.config, suppliers);
+                let rows = SearchAxis::for_suppliers(py, &self.config, suppliers);
+                let side = self.config.spatial_side;
                 let mut chosen = no_actor();
                 let mut trip = 0u32;
                 let mut price = 0u32;
@@ -68,13 +60,17 @@ impl SearchTiles {
                 let mut empty_trip = 0u32;
                 let mut empty_price = 0u32;
                 let mut empty_score = max_word();
-                let knowledge = ShopKnowledge::in_market(&economy.ledger, parameters, id);
+                let knowledge = ShopKnowledge::in_market(&economy.ledger, &self.parameters, id);
                 let mut known_seller = no_actor();
                 let mut known_trip = 0u32;
                 let mut known_price = 0u32;
                 let mut known_available = zero();
-                let empty_suppliers =
-                    empty::EmptySuppliers::new(config, spatial, scratch, sellers.seller_count());
+                let empty_suppliers = empty::EmptySuppliers::new(
+                    &self.config,
+                    &self.spatial,
+                    &self.scratch,
+                    sellers.seller_count(),
+                );
                 let mut stocked = sellers.seller_count();
                 let mut affordable = true;
                 if indexed {
@@ -96,13 +92,17 @@ impl SearchTiles {
                         let original_length = end - begin;
                         let mut length = original_length;
                         let mut cursor =
-                            (parameters.settlement_rotation + id) % max(original_length, 1);
+                            (self.parameters.settlement_rotation + id) % max(original_length, 1);
                         if population.is(ScanPopulation::Stocked) {
                             length = stocked;
-                            cursor = empty_suppliers.stock_cursor(&*searches, stocked, cursor);
+                            cursor = empty_suppliers.stock_cursor(&self.searches, stocked, cursor);
                         }
                         let limit = begin
-                            + select(pooled, length, supplier_samples(config, parameters, length));
+                            + select(
+                                pooled,
+                                length,
+                                supplier_samples(&self.config, &self.parameters, length),
+                            );
                         let scan = CellScan {
                             begin,
                             end,
@@ -121,7 +121,7 @@ impl SearchTiles {
                             let mut skipped = 0u32;
                             if population.is(ScanPopulation::Original) {
                                 let unavailable = if indexed {
-                                    index::SupplierBlock::new(scratch, config, block)
+                                    index::SupplierBlock::new(&self.scratch, &self.config, block)
                                         .skip_stocked(&location, purchasing_power)
                                 } else {
                                     let price_limit = select(
@@ -129,21 +129,23 @@ impl SearchTiles {
                                         ticks(known_price - 1, 0),
                                         purchasing_power,
                                     );
-                                    index::SupplierBlock::new(scratch, config, block).skip(
-                                        &location,
-                                        price_limit,
-                                        chosen,
-                                        ticks(
-                                            empty_score,
-                                            select(empty_seller == NO_ACTOR, u32::MAX, 0),
-                                        ),
-                                        u32::cast_from(
-                                            seen_supply
-                                                || comptime!(
-                                                    parameters.market != MarketFlag::Household
-                                                ),
-                                        ),
-                                    )
+                                    index::SupplierBlock::new(&self.scratch, &self.config, block)
+                                        .skip(
+                                            &location,
+                                            price_limit,
+                                            chosen,
+                                            ticks(
+                                                empty_score,
+                                                select(empty_seller == NO_ACTOR, u32::MAX, 0),
+                                            ),
+                                            u32::cast_from(
+                                                seen_supply
+                                                    || comptime!(
+                                                        self.parameters.market
+                                                            != MarketFlag::Household
+                                                    ),
+                                            ),
+                                        )
                                 };
                                 skipped = select(
                                     unavailable,
@@ -162,7 +164,7 @@ impl SearchTiles {
                                 let mut offset = 0u32;
                                 while offset < min(width, limit - j) && remaining_quotes > 0 {
                                     let position = cursor + offset;
-                                    let member = match comptime!(parameters.market) {
+                                    let member = match comptime!(self.parameters.market) {
                                         MarketFlag::Household => scan.strided(cursor, offset),
                                         _ => {
                                             let slot = select(
@@ -173,8 +175,8 @@ impl SearchTiles {
                                             let mut member = begin + slot;
                                             if population.is(ScanPopulation::Stocked) {
                                                 member = Columns::<ConsumerColumn>::new(
-                                                    &*searches,
-                                                    config.actors,
+                                                    &self.searches,
+                                                    self.config.actors,
                                                 )
                                                 .get(ConsumerColumn::StockedMembers, slot);
                                             }
@@ -182,20 +184,21 @@ impl SearchTiles {
                                         }
                                     };
                                     let firm = sellers.seller(member);
-                                    let supply = index::Supply::load(scratch, member);
-                                    let distance =
-                                        if comptime!(parameters.market == MarketFlag::Household) {
-                                            let shops = Columns::<ShopColumn>::new(
-                                                &*searches,
-                                                config.actors,
-                                            );
-                                            let seller_x = shops.get(ShopColumn::X, member);
-                                            let seller_y = shops.get(ShopColumn::Y, member);
-                                            location.distance_to(seller_x, seller_y)
-                                        } else {
-                                            economy.actors.distance(id, firm)
-                                        };
-                                    if comptime!(parameters.market == MarketFlag::Household) {
+                                    let supply = index::Supply::load(&self.scratch, member);
+                                    let distance = if comptime!(
+                                        self.parameters.market == MarketFlag::Household
+                                    ) {
+                                        let shops = Columns::<ShopColumn>::new(
+                                            &self.searches,
+                                            self.config.actors,
+                                        );
+                                        let seller_x = shops.get(ShopColumn::X, member);
+                                        let seller_y = shops.get(ShopColumn::Y, member);
+                                        location.distance_to(seller_x, seller_y)
+                                    } else {
+                                        economy.actors.distance(id, firm)
+                                    };
+                                    if comptime!(self.parameters.market == MarketFlag::Household) {
                                         seen_supply =
                                             seen_supply || (distance <= radius && supply.offered);
                                     }
@@ -209,7 +212,9 @@ impl SearchTiles {
                                     {
                                         let score = supply.quote;
                                         let mut acquainted = true;
-                                        if comptime!(parameters.market == MarketFlag::Household) {
+                                        if comptime!(
+                                            self.parameters.market == MarketFlag::Household
+                                        ) {
                                             acquainted = knowledge.knows(firm);
                                         }
                                         if supply.offered {
@@ -226,8 +231,9 @@ impl SearchTiles {
                                                 available = supply.available;
                                             }
                                         }
-                                        if comptime!(parameters.market == MarketFlag::Household)
-                                            && supply.offered
+                                        if comptime!(
+                                            self.parameters.market == MarketFlag::Household
+                                        ) && supply.offered
                                             && acquainted
                                             && (known_seller == NO_ACTOR || score < known_price)
                                         {
@@ -260,7 +266,8 @@ impl SearchTiles {
                     }
                     y += 1;
                 }
-                if comptime!(parameters.market == MarketFlag::Household) && known_seller != NO_ACTOR
+                if comptime!(self.parameters.market == MarketFlag::Household)
+                    && known_seller != NO_ACTOR
                 {
                     chosen = known_seller;
                     trip = known_trip;
@@ -273,36 +280,36 @@ impl SearchTiles {
                         trip: 0u32,
                     };
                     let cacheable = cells == 1
-                        && empty_suppliers.cache_fits(&*searches)
+                        && empty_suppliers.cache_fits(&self.searches)
                         && (stocked == 0
-                            || parameters.traded_good() != good_word(Good::Bread)
+                            || self.parameters.traded_good() != good_word(Good::Bread)
                                 && empty_suppliers.compacted());
                     let mut region = 0u32;
                     let mut local = false;
                     if comptime!(collection == OrderCollection::ConsumerMask)
                         && cells == 1
-                        && config.actors >= comptime!(road::CANDIDATE_BUYERS as u32)
-                        && stocked <= 8
+                        && self.config.actors >= comptime!(road::CANDIDATE_BUYERS as u32)
+                        && stocked <= road::STOCKED_LIMIT
                     {
-                        region = road::candidates(config, px, py);
-                        local = road::available(&*searches, region);
+                        region = road::candidates(&self.config, px, py);
+                        local = road::available(&self.searches, region);
                     }
                     let buyer = empty::Buyer::new(
                         id,
                         location,
                         purchasing_power,
-                        parameters.settlement_rotation,
+                        self.parameters.settlement_rotation,
                     );
                     if local {
                         let selected = road::query(
                             &economy.actors,
-                            config,
-                            spatial,
-                            scratch,
-                            &*searches,
+                            &self.config,
+                            &self.spatial,
+                            &self.scratch,
+                            &self.searches,
                             region,
                             id,
-                            parameters.settlement_rotation,
+                            self.parameters.settlement_rotation,
                             purchasing_power,
                         );
                         offer.actor = selected.actor;
@@ -310,9 +317,9 @@ impl SearchTiles {
                     } else if cacheable {
                         let cached = empty_suppliers.cached_query(
                             &economy.actors,
-                            searches,
+                            &mut self.searches,
                             &buyer,
-                            parameters.traded_good(),
+                            self.parameters.traded_good(),
                         );
                         offer.actor = cached.actor;
                         offer.trip = cached.trip;
@@ -335,19 +342,27 @@ impl SearchTiles {
                     if missing_supply {
                         price = empty_price;
                         if indexed {
-                            price =
-                                pricing::posted_price(&*economy, chosen, parameters.traded_good());
+                            price = pricing::posted_price(
+                                &economy,
+                                chosen,
+                                self.parameters.traded_good(),
+                            );
                         }
                     }
                     let affordable = minimum(wanted, divide(purchasing_power, max(price, 1)));
                     quantity = select(missing_supply, affordable, minimum(affordable, available));
                     if comptime!(collection == OrderCollection::ConsumerMask) && !missing_supply {
                         filter::sample_order(
-                            &*economy, successes, parameters, id, chosen, quantity,
+                            &economy,
+                            &mut self.successes,
+                            &self.parameters,
+                            id,
+                            chosen,
+                            quantity,
                         );
                     }
                 }
-                if comptime!(parameters.market == MarketFlag::Household) {
+                if comptime!(self.parameters.market == MarketFlag::Household) {
                     let result = FoodSearchResult {
                         seller: chosen,
                         seen_supply,
@@ -360,18 +375,18 @@ impl SearchTiles {
                     quantity,
                     trip,
                 }
-                .store(proposals, id);
+                .store(&mut self.proposals, id);
                 if chosen != NO_ACTOR {
                     if comptime!(collection != OrderCollection::ConsumerMask) {
                         record_success(
                             economy.ledger.config.actors,
-                            &*searches,
-                            successes,
-                            parameters,
+                            &self.searches,
+                            &mut self.successes,
+                            &self.parameters,
                             id,
                         );
                     }
-                    record_wide_order(control, parameters, quantity);
+                    record_wide_order(&mut self.control, &self.parameters, quantity);
                 }
             }
         }

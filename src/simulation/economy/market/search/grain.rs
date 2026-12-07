@@ -1,53 +1,40 @@
 use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
-#[derive(CubeType)]
-pub(super) struct GrainSeller {
-    pub(super) firm: u32,
-    pub(super) quote: u32,
-}
-
 #[cube]
-pub(super) fn collect_firms(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    spatial: &Words,
-    cache: &mut Words,
-    members: &Members,
-) -> GrainSeller {
+pub(super) fn collect_firms(input: &mut SearchTiles, members: &Members) {
     let member = members.item;
-    let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
-    let mut seller = GrainSeller {
-        firm: ABSENT,
-        quote: max_word(),
-    };
-    if member < sellers.seller_count() {
+    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
+    let count = sellers.seller_count();
+    let mut firm = no_actor();
+    let mut quote = max_word();
+    if member < count {
+        input.refresh_supply(&sellers, member, good_word(Good::Grain));
         let actor = sellers.seller(member);
-        index::Supply::new(tables, economy, actor, good_word(Good::Grain)).store(cache, member);
-        let household = economy.actors.kind(actor).is_household();
-        seller.firm = select(household, ABSENT, member);
-        seller.quote = select(
+        let household = input.actors.kind(actor).is_household();
+        firm = select(household, NO_ACTOR, member);
+        quote = select(
             household,
-            economy.ledger.number(Field::GrainQuote, actor),
+            Ledger::new(&input.state, &input.config).number(Field::GrainQuote, actor),
             max_word(),
         );
     }
-    seller
+    input.append_item(
+        comptime!(AppendList::GrainFirms),
+        comptime!(AppendBlock::Group),
+        member,
+        count,
+        firm,
+        members,
+    );
+    input.append_quote(quote, members);
 }
 
 #[cube]
-pub(super) fn refresh_supply(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    spatial: &Words,
-    cache: &mut Words,
-    members: &Members,
-) {
-    let member = members.item;
-    let sellers = SpatialView::single_cell(spatial, economy.ledger.config);
-    if member < sellers.seller_count() {
-        let seller = sellers.seller(member);
-        index::Supply::new(tables, economy, seller, good_word(Good::Grain)).store(cache, member);
+pub(super) fn refresh_supply(input: &mut SearchTiles, members: &Members) {
+    let sellers = SpatialView::single_cell(&input.spatial, &input.config);
+    if members.item < sellers.seller_count() {
+        input.refresh_supply(&sellers, members.item, good_word(Good::Grain));
     }
 }
 

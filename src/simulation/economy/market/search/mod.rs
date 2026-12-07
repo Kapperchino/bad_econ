@@ -272,20 +272,21 @@ impl SearchTiles {
                 LaneMode::Single,
                 _,
             ) => exchange::discoveries(&self.config, &self.tables),
-            (SearchStage::Prepare(round), LaneMode::Single, _) => match comptime!(round) {
-                PreparationRound::Selected => {
-                    let clear = ceildiv(self.config.actors, 32)
-                        + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
-                    ceildiv(
-                        max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
-                        width,
-                    )
-                }
-                _ => u32::MAX.runtime(),
-            },
+            (SearchStage::Prepare(PreparationRound::Selected), LaneMode::Single, _) => {
+                self.selected_groups(width)
+            }
             (SearchStage::Collect(_), LaneMode::Single, _) => ceildiv(searches, width),
             _ => u32::MAX.runtime(),
         }
+    }
+
+    fn selected_groups(&self, width: u32) -> u32 {
+        let cleared =
+            ceildiv(self.config.actors, 32) + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
+        ceildiv(
+            max(cleared, self.control[orders::PREPARATION_ACTORS_WORD]),
+            width,
+        )
     }
 
     fn fold_range_evidence(&mut self, members: &Members) {
@@ -330,32 +331,8 @@ impl SearchTiles {
                 comptime!(self.parameters.scan),
                 members,
             ),
-            SupplyStep::RefreshGrain => grain::refresh_supply(
-                &self.tables,
-                &EconomyView::new(&self.state, &self.actors, &self.config),
-                &self.spatial,
-                &mut self.scratch,
-                members,
-            ),
-            SupplyStep::GrainFirms => {
-                let seller = grain::collect_firms(
-                    &self.tables,
-                    &EconomyView::new(&self.state, &self.actors, &self.config),
-                    &self.spatial,
-                    &mut self.scratch,
-                    members,
-                );
-                let sellers = SpatialView::single_cell(&self.spatial, &self.config).seller_count();
-                self.append_item(
-                    comptime!(AppendList::GrainFirms),
-                    comptime!(AppendBlock::Group),
-                    members.item,
-                    sellers,
-                    seller.firm,
-                    members,
-                );
-                self.append_quote(seller.quote, members);
-            }
+            SupplyStep::RefreshGrain => grain::refresh_supply(self, members),
+            SupplyStep::GrainFirms => grain::collect_firms(self, members),
             SupplyStep::ListInputOffers => {
                 wholesale::refresh_offers(self, members);
                 self.list_input_offers(members);
@@ -366,27 +343,14 @@ impl SearchTiles {
                 local::index_staple_shops(self, members);
             }
             SupplyStep::FoldQuotes => self.fold_quotes(members),
-            SupplyStep::RoadCandidates => road::prepare(
-                &self.actors.clone(),
-                &self.config,
-                &self.spatial,
-                &self.scratch,
-                &mut self.searches,
-                &self.control,
-                members,
-            ),
+            SupplyStep::RoadCandidates => road::prepare(self, members),
         }
     }
 
     fn prepare_buyers(&mut self, #[comptime] round: PreparationRound, members: &Members) {
         match comptime!(round) {
             PreparationRound::Selected => {
-                let clear = ceildiv(self.config.actors, 32)
-                    + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
-                let groups = ceildiv(
-                    max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
-                    members.width,
-                );
+                let groups = self.selected_groups(members.width);
                 if members.group < groups {
                     self.prepare_appended(round, groups * members.width, members);
                 }
@@ -471,40 +435,10 @@ impl SearchTiles {
 
     fn filter_orders(&mut self, #[comptime] step: FilterStep, members: &Members) {
         match comptime!(step) {
-            FilterStep::StockLimits => filter::stock_limits(
-                &Ledger::new(&self.state, &self.config),
-                &self.spatial,
-                &self.scratch,
-                &mut self.successes,
-                members,
-            ),
-            FilterStep::Buyers => filter::buyers(
-                &EconomyView::new(&self.state, &self.actors, &self.config),
-                &self.proposals,
-                &self.searches,
-                &mut self.successes,
-                &self.control,
-                &self.parameters,
-                members,
-            ),
-            FilterStep::Orders => filter::orders(
-                &EconomyView::new(&self.state, &self.actors, &self.config),
-                &self.proposals,
-                &mut self.successes,
-                &self.control,
-                &self.parameters,
-                members,
-            ),
-            FilterStep::Finish => filter::finish(
-                &self.config,
-                &self.spatial,
-                &self.successes,
-                &mut self.scratch,
-                &self.control,
-                &self.parameters,
-                comptime!(self.program.options.collection),
-                members,
-            ),
+            FilterStep::StockLimits => filter::stock_limits(self, members),
+            FilterStep::Buyers => filter::buyers(self, members),
+            FilterStep::Orders => filter::orders(self, members),
+            FilterStep::Finish => filter::finish(self, members),
             FilterStep::Fold => filter::fold_finished(
                 &self.config,
                 &self.spatial,
