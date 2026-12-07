@@ -3,7 +3,7 @@ use super::*;
 use crate::domain::{
     Experiment, FirmSeed, HouseholdSeed, Market, Phase, PhaseEvidence, Population, Position,
     Scenario, Technique,
-    commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS},
+    commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, PREVIOUS_ORDERS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
 use crate::simulation::storage::flags::CONTROL_WORDS;
@@ -779,19 +779,14 @@ impl Kernel for SubmitProfiledQuote {
             for _unit in &group {
                 mark(&input.config, &mut input.tables, input.buyer, input.broker);
                 if input.parameters.matching_round == 0 {
-                    let work =
-                        RequestedWork::of(&input.config, &input.tables, input.buyer, input.broker);
-                    let mut units = Wide::zero();
-                    let mut fees = Wide::zero();
-                    units.add(native(work.units));
-                    fees.add(native(work.fee));
+                    let mut totals = RequestTotals::none();
+                    totals.add(&input.config, &input.tables, input.buyer, input.broker);
                     post_requests(
                         &input.config,
                         &mut input.tables,
                         &mut input.control,
                         input.broker,
-                        &units,
-                        &fees,
+                        &totals,
                         1u32,
                     );
                 }
@@ -975,7 +970,7 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
     for (identity, orders, wage) in [(8, 1, 1), (9, 10, 1), (10, 10, 20)] {
         let broker = scenario.index_of(identity).unwrap();
         let row = (broker - first) * PORTFOLIO_WORDS;
-        state.commercial_history[row + 2] = orders;
+        state.commercial_history[row + SETTLED_ORDERS] = orders;
         state.commercial_history[row + crate::domain::commerce::TURNOVER] = 96000;
         state.set(Field::RetailOpen, broker, 100);
         state.set(Field::Wage, broker, wage);
@@ -1045,7 +1040,7 @@ fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyh
     );
     let mut previous = 25u32;
     for _ in 0..24 {
-        device.write(&word_slice(history, row + 2, 2), &[10, 10]);
+        device.write(&word_slice(history, row + SETTLED_ORDERS, 2), &[10, 10]);
         device.write(&word_slice(history, row + TURNOVER, 2), &[24000, 0]);
         device.write(&word_slice(history, row + REFERRAL_EXPENSE, 2), &[30, 0]);
         device.write(&units, &[60, 0]);
@@ -1071,7 +1066,7 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     let row = (broker - first) * PORTFOLIO_WORDS;
     let mut initial = scenario.initial()?;
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
-    initial.commercial_history[row + 1] = 1;
+    initial.commercial_history[row + PREVIOUS_ORDERS] = 1;
     initial.set(Field::RetailOpen, broker, 100);
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;

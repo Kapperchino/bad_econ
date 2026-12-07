@@ -5,7 +5,6 @@ use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::group::{Grouped, KeyGroups, clear_key, store_key};
 use crate::simulation::storage::rows::word_layout;
 use crate::simulation::system::{Partitioning, System, Tiling};
-use exchange::PriceTable;
 use spatial::Bounds;
 
 word_layout!(struct WarehouseListing {
@@ -239,10 +238,9 @@ impl Kernel for ResetPrices {
                 let slot = members.item;
                 let base = start(input.actors);
                 if slot < input.firms {
-                    input.quotes.set(
-                        PriceTable::quote_slot(input.radius, slot as usize) as u32,
-                        0,
-                    );
+                    input
+                        .quotes
+                        .set(quote_slot(input.radius, slot as usize) as u32, 0);
                     input
                         .table
                         .set(RegionDirectory::new(base, input.firms).site_heads + slot, 0);
@@ -809,11 +807,10 @@ fn rank_regions(input: &mut RankRegionsTiles, good: u32, members: &Members) {
                 let ask = input
                     .table
                     .get(base + comptime!(REGIONAL_ASKS as u32) + cell);
-                let freight = input.prices.get(PriceTable::region_freight(
-                    input.radius,
-                    origin as usize,
-                    source as usize,
-                ) as u32);
+                let freight =
+                    input
+                        .prices
+                        .get(freight_slot(input.radius, origin as usize, source as usize) as u32);
                 let floor = u64::cast_from(ask) + u64::cast_from(freight);
                 if floor < u64::cast_from(u32::MAX) {
                     let leader = input.first_firm + input.table.get(base + cell) - 1;
@@ -891,7 +888,7 @@ fn delivered_bid(
 ) -> u64 {
     let config = economy.ledger.config;
     let trip = economy.actors.distance(buyer, seller);
-    let freight = tables.price_table[PriceTable::fare(min(trip, config.search_radius))];
+    let freight = tables.price_table[fare_slot(min(trip, config.search_radius))];
     let key = bid_key(u64::cast_from(quote) + u64::cast_from(freight), seller);
     select(trip <= config.search_radius, key, u64::MAX)
 }
@@ -991,7 +988,7 @@ impl WarehouseRegion {
         let region = (packed >> ((slot % comptime!(REGIONS_PER_WORD as u32)) * 8)) & 255;
         let cell = index * comptime!(REGIONS as u32) + region;
         let freight = tables.price_table
-            [PriceTable::region_freight(config.search_radius, origin as usize, region as usize)];
+            [freight_slot(config.search_radius, origin as usize, region as usize)];
         let ask = config
             .market_table
             .get(base + comptime!(REGIONAL_ASKS as u32) + cell);
@@ -1046,7 +1043,7 @@ impl WarehouseRegion {
             road::farthest_axis(min_sum, max_sum, sum),
             road::farthest_axis(min_difference, max_difference, difference),
         );
-        let freight = tables.price_table[PriceTable::fare(min(max(near, 1), config.search_radius))];
+        let freight = tables.price_table[fare_slot(min(max(near, 1), config.search_radius))];
         let index = good - 1;
         let leader = config.first_firm + self.live - 1;
         let ask = config
@@ -1056,8 +1053,7 @@ impl WarehouseRegion {
         let mut best = incumbent;
         if near <= config.search_radius && bound < best {
             let uniform_fare = far <= config.search_radius
-                && tables.price_table[PriceTable::fare(min(max(far, 1), config.search_radius))]
-                    == freight;
+                && tables.price_table[fare_slot(min(max(far, 1), config.search_radius))] == freight;
             let mut offers = WarehouseOffers::new(config, base, self.cell);
             let mut competitive = true;
             while offers.has_next() && competitive {
@@ -1264,8 +1260,7 @@ pub(super) fn source(
         .market_table
         .get(start(config.actors) + comptime!(LOWEST_ASKS as u32) + good - 1);
     if lowest > 0 && u64::cast_from(lowest) <= limit {
-        let slot =
-            PriceTable::quote_slot(config.search_radius, (buyer - config.first_firm) as usize);
+        let slot = quote_slot(config.search_radius, (buyer - config.first_firm) as usize);
         let mut search_needed = true;
         let rail = config.railway.has_routes();
         let budget = min(native(cash), u64::cast_from(u32::MAX)) as u32;
@@ -1291,7 +1286,7 @@ pub(super) fn source(
                             .listing(config, good - 1, seller)
                                 + comptime!(WarehouseListing::ASK as u32),
                         );
-                        let road = tables.price_table[PriceTable::fare(trip)];
+                        let road = tables.price_table[fare_slot(trip)];
                         funds_cover = u64::cast_from(ask) + u64::cast_from(road) <= native(cash);
                     }
                     if funds_cover {
@@ -1345,10 +1340,8 @@ pub(in crate::simulation::economy) fn consider(
 ) -> bool {
     let config = economy.ledger.config;
     let mut complete = false;
-    if comptime!(matches!(
-        parameters.market,
-        MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-    )) && buyer >= config.first_firm
+    if comptime!(exchange::brokered(parameters.market))
+        && buyer >= config.first_firm
         && pricing::distributor(&economy.ledger, buyer)
     {
         let quote = source(
@@ -1410,4 +1403,22 @@ pub(in crate::simulation::economy) fn consider(
         }
     }
     complete
+}
+
+#[cube]
+fn fare_slot(trip: u32) -> usize {
+    comptime!(TRIP_FARES) + trip as usize
+}
+
+#[cube]
+fn freight_slot(radius: u32, origin: usize, source: usize) -> usize {
+    comptime!(TRIP_FARES) + radius as usize + 1 + origin * comptime!(REGIONS) + source
+}
+
+#[cube]
+pub(in crate::simulation::economy::market::search) fn quote_slot(
+    radius: u32,
+    firm: usize,
+) -> usize {
+    comptime!(TRIP_FARES + 1 + REGIONS * REGIONS) + radius as usize + firm * comptime!(QUOTE_WORDS)
 }

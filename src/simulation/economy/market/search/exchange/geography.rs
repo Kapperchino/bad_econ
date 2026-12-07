@@ -71,8 +71,8 @@ fn customer_zone(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32
     (cell % side) / (side / 2) + 2 * ((cell / side) / (side / 2))
 }
 
-pub(super) const LOCATE_LANES: u32 = 256;
-pub(super) const LOCATE_GROUPS: u32 = 64;
+const LOCATE_LANES: u32 = 256;
+const LOCATE_GROUPS: u32 = 64;
 const LOCATE_ENTRIES: u32 = 1024;
 const ABSENT_KEY: u32 = u32::MAX;
 
@@ -83,11 +83,11 @@ word_layout!(struct CustomerTally {
     log: u32 => LOG,
 });
 
-pub(super) fn tally_words(keys: usize, groups: usize) -> usize {
+fn tally_words(keys: usize, groups: usize) -> usize {
     groups.max(1) * keys.max(1) * CustomerTally::WORDS
 }
 
-pub(super) fn tally_groups(words: usize, keys: usize) -> usize {
+fn tally_groups(words: usize, keys: usize) -> usize {
     (words / (keys.max(1) * CustomerTally::WORDS)).clamp(1, LOCATE_GROUPS as usize)
 }
 
@@ -192,7 +192,7 @@ impl Customer {
             let actor = queued_buyer(searches, config.actors, slot, JobQueue::Searches);
             if actor >= config.first_firm && actor < config.actors {
                 refresh_topology(config, tables, actor);
-                let mut mask = topology(config, tables, actor, code);
+                let mut mask = FirmCells::of(config, actor).topology(tables, code);
                 customer.buyer = actor;
                 customer.zone = customer_zone(actors, config, actor);
                 customer.weight = weight(searches, config.actors, actor);
@@ -203,14 +203,11 @@ impl Customer {
                         Relationship::at(config, tables, actor, parameters.day, index, good);
                     if member.code == code
                         && member.peer >= config.first_firm
-                        && broker_slot(config, tables, member.peer) < config.brokers
-                        && topology(config, tables, member.peer, code) != 0
-                        && broker_value(
-                            config,
-                            tables,
-                            member.peer,
-                            comptime!(BrokerField::QuotedUnits),
-                        ) > 0
+                        && Broker::of(config, tables, member.peer).slot < config.brokers
+                        && FirmCells::of(config, member.peer).topology(tables, code) != 0
+                        && Broker::of(config, tables, member.peer)
+                            .get(tables, comptime!(BrokerField::QuotedUnits))
+                            > 0
                     {
                         customer.brokers |= 1u32 << index;
                     }
@@ -239,7 +236,8 @@ impl Customer {
                 index,
                 parameters.traded_good(),
             );
-            let slot = broker_slot(config, tables, member.peer) * comptime!(CUSTOMER_ZONES as u32)
+            let slot = Broker::of(config, tables, member.peer).slot
+                * comptime!(CUSTOMER_ZONES as u32)
                 + self.zone;
             key = select(slot < keys, slot, ABSENT_KEY.runtime());
         }
@@ -253,19 +251,19 @@ fn owns(key: u32, members: &Members) -> bool {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub(super) struct LocateInput {
-    pub actors: Box<[u32]>,
-    pub config: EconomySettings,
-    pub tables: MarketTables,
-    pub searches: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub tallies: Box<[u32]>,
-    pub keys: u32,
-    pub groups: u32,
-    pub parameters: EconomyParameters,
+struct LocateInput {
+    actors: Box<[u32]>,
+    config: EconomySettings,
+    tables: MarketTables,
+    searches: Box<[u32]>,
+    control: Box<[u32]>,
+    tallies: Box<[u32]>,
+    keys: u32,
+    groups: u32,
+    parameters: EconomyParameters,
 }
 
-pub(super) struct LocateCustomers;
+struct LocateCustomers;
 
 #[cube]
 impl Kernel for LocateCustomers {
@@ -335,11 +333,12 @@ impl Kernel for LocateCustomers {
                             let owned = offered[entry as usize];
                             if owns(owned, &members) {
                                 let lane = owners[entry as usize] as usize;
-                                let broker = broker_at(
+                                let broker = Broker::at(
                                     &config,
                                     &input.tables,
                                     owned / comptime!(CUSTOMER_ZONES as u32),
-                                );
+                                )
+                                .actor;
                                 let candidate = Sample::new(
                                     buyers[lane],
                                     weights[lane],
@@ -358,24 +357,13 @@ impl Kernel for LocateCustomers {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct FoldCustomersInput {
-    pub config: EconomySettings,
-    pub tables: MarketTables,
-    pub control: Box<[u32]>,
-    pub tallies: Box<[u32]>,
-    pub keys: u32,
-    pub groups: u32,
-    pub parameters: EconomyParameters,
-}
-
-pub(super) struct FoldCustomers;
+struct FoldCustomers;
 
 #[cube]
 impl Kernel for FoldCustomers {
-    type Input = FoldCustomersInput;
+    type Input = LocateInput;
 
-    fn execute(mut input: FoldCustomersInput, space: &Partitioning) {
+    fn execute(mut input: LocateInput, space: &Partitioning) {
         let tables = &mut input.tables;
         let mut config = EconomyConfig::of(input.config);
         let mut parameters = input.parameters;
@@ -400,10 +388,9 @@ impl Kernel for FoldCustomers {
                         }
                     }
                     if best.buyer != NO_ACTOR {
-                        let broker =
-                            broker_at(&config, tables, key / comptime!(CUSTOMER_ZONES as u32));
-                        let at = CustomerZones::of(broker_row(&config, tables, broker))
-                            .zone((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
+                        let at =
+                            Broker::at(&config, tables, key / comptime!(CUSTOMER_ZONES as u32))
+                                .customers((key % comptime!(CUSTOMER_ZONES as u32)) as usize);
                         let customers = &mut tables.commercial_mut().brokers;
                         customers[at] = total as u32;
                         customers[at + comptime!(CustomerZone::DEMAND + 1)] = (total >> 32) as u32;
@@ -420,13 +407,9 @@ pub(in crate::simulation) fn locate_customers(
     parameters: &EconomyParameters,
 ) {
     use crate::simulation::gpu::tensor::word_slice;
-    use geography::{
-        FoldCustomers, FoldCustomersInputLaunch, LOCATE_LANES, LocateCustomers, LocateInputLaunch,
-        tally_groups, tally_words,
-    };
     let device = &simulation.device;
     let config = &simulation.economy.config;
-    let keys = config.broker_directory.actors.len() * CUSTOMER_ZONES;
+    let keys = config.broker_directory.len() * CUSTOMER_ZONES;
     let journal = &simulation.market.work.journal;
     let groups = tally_groups(journal.meta.num_elements(), keys);
     let words = tally_words(keys, groups);
@@ -434,31 +417,24 @@ pub(in crate::simulation) fn locate_customers(
         true => word_slice(journal, 0, words),
         false => device.empty(words),
     };
+    let input = || LocateInputLaunch {
+        actors: simulation.economy.actors.buffer_arg(),
+        config: config.launch(),
+        tables: config.commercial_tables(),
+        searches: simulation.market.searches.requests.buffer_arg(),
+        control: simulation.economy.control.buffer_arg(),
+        tallies: tallies.buffer_arg(),
+        keys: keys as u32,
+        groups: groups as u32,
+        parameters: parameters.launch(),
+    };
     LocateCustomers::launch_tiled(
         device,
         Tiling::whole(ITEMS, groups * LOCATE_LANES as usize, LOCATE_LANES),
-        |_| LocateInputLaunch {
-            actors: simulation.economy.actors.buffer_arg(),
-            config: config.launch(),
-            tables: config.commercial_tables(),
-            searches: simulation.market.searches.requests.buffer_arg(),
-            control: simulation.economy.control.buffer_arg(),
-            tallies: tallies.buffer_arg(),
-            keys: keys as u32,
-            groups: groups as u32,
-            parameters: parameters.launch(),
-        },
+        |_| input(),
     );
     FoldCustomers::launch_tiled(device, Tiling::whole(ITEMS, keys, device.workgroup), |_| {
-        FoldCustomersInputLaunch {
-            config: config.launch(),
-            tables: config.commercial_tables(),
-            control: simulation.economy.control.buffer_arg(),
-            tallies: tallies.buffer_arg(),
-            keys: keys as u32,
-            groups: groups as u32,
-            parameters: parameters.launch(),
-        }
+        input()
     });
 }
 

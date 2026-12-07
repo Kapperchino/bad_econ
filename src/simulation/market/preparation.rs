@@ -815,8 +815,8 @@ impl OrderSearch {
                 search::empty_bounds_invocations(self.members, self.round.parameters.scan)
             }
             Population::SortedOrders => self.round.parameters.sort_count as usize,
-            Population::Brokers => config.broker_directory.actors.len(),
-            Population::BrokerSlots => config.broker_directory.actors.len() * PORTFOLIO_SLOTS,
+            Population::Brokers => config.broker_directory.len(),
+            Population::BrokerSlots => config.broker_directory.len() * PORTFOLIO_SLOTS,
             Population::Exchange(ExchangeSlots::Firms) => (count - homes).max(256),
             Population::Exchange(ExchangeSlots::FirmsOrHomes) => {
                 (count - homes).max(homes).max(256)

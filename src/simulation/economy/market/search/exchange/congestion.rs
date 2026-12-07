@@ -21,7 +21,7 @@ fn household_risk(config: &EconomyConfig, seller: u32) -> usize {
 #[cube]
 fn account(config: &EconomyConfig, seller: u32, good: u32) -> usize {
     if seller < config.first_firm {
-        let homes = (ceildiv(config.actors - config.first_firm, 256) * 256) as usize
+        let homes = padded_firms((config.actors - config.first_firm) as usize)
             * comptime!(crate::domain::commerce::PORTFOLIO_WORDS);
         homes
             + seller as usize * comptime!(crate::domain::commerce::HOUSEHOLD_FLOW_WORDS)
@@ -128,6 +128,7 @@ pub(in crate::simulation::economy::market::search) fn supply(
     good: u32,
 ) -> index::Supply {
     let config = economy.ledger.config;
+    let cells = FirmCells::of(config, seller);
     let mut supply = index::Supply {
         quote: 0u32,
         available: zero(),
@@ -141,9 +142,9 @@ pub(in crate::simulation::economy::market::search) fn supply(
         supply.offered = local.offered;
         supply.producer = local.producer;
     } else {
-        let flags = read(config, tables, seller, comptime!(Column::LiveFlags));
-        supply.quote = read(config, tables, seller, comptime!(Column::LiveAsk));
-        supply.available = read_wide(config, tables, seller, comptime!(WideColumn::LiveStock));
+        let flags = cells.get(tables, comptime!(Column::LiveFlags));
+        supply.quote = cells.get(tables, comptime!(Column::LiveAsk));
+        supply.available = cells.get_wide(tables, comptime!(WideColumn::LiveStock));
         supply.offered = flags & LIVE_OFFERED != 0;
         supply.producer = flags & LIVE_PRODUCER != 0;
     }
@@ -158,38 +159,19 @@ pub(super) fn refresh(
     seller: u32,
 ) {
     let config = economy.ledger.config;
+    let cells = FirmCells::of(config, seller);
     let good = parameters.traded_good();
     let day = parameters.day;
     let supply = index::Supply::new(tables, economy, seller, good);
     let stock = select(supply.offered, supply.available, zero());
     let risk = forecast(config, tables, parameters, seller, stock);
-    write(
-        config,
+    cells.set(tables, comptime!(Column::SupplierRisk), risk);
+    cells.set(tables, comptime!(Column::LiveAsk), supply.quote);
+    cells.set_wide(tables, comptime!(WideColumn::LiveStock), supply.available);
+    cells.set(
         tables,
-        seller,
-        risk,
-        comptime!(Column::SupplierRisk),
-    );
-    write(
-        config,
-        tables,
-        seller,
-        supply.quote,
-        comptime!(Column::LiveAsk),
-    );
-    write_wide(
-        config,
-        tables,
-        seller,
-        supply.available,
-        comptime!(WideColumn::LiveStock),
-    );
-    write(
-        config,
-        tables,
-        seller,
-        u32::cast_from(supply.offered) | u32::cast_from(supply.producer) << PRODUCER_SHIFT,
         comptime!(Column::LiveFlags),
+        u32::cast_from(supply.offered) | u32::cast_from(supply.producer) << PRODUCER_SHIFT,
     );
     let book = relationships::portfolio(config, seller);
     let words = &tables.commercial().portfolios;
@@ -200,19 +182,11 @@ pub(super) fn refresh(
         words[book + comptime!(FAILED_PEER)],
         no_actor(),
     );
-    write(
-        config,
+    cells.set(tables, comptime!(Column::HouseholdPeer), household);
+    cells.set(
         tables,
-        seller,
-        household,
-        comptime!(Column::HouseholdPeer),
-    );
-    write(
-        config,
-        tables,
-        seller,
-        RISK_SCALE - age * RISK_SCALE / comptime!(RECOVERY_DAYS),
         comptime!(Column::HouseholdRisk),
+        RISK_SCALE - age * RISK_SCALE / comptime!(RECOVERY_DAYS),
     );
 }
 
@@ -223,16 +197,14 @@ pub(in crate::simulation::economy) fn risk(
     buyer: u32,
     seller: u32,
 ) -> u32 {
+    let cells = FirmCells::of(config, buyer);
     let mut loss = 0u32;
     if seller >= config.first_firm && seller < config.actors {
-        loss = read(config, tables, seller, comptime!(Column::SupplierRisk));
+        loss = FirmCells::of(config, seller).get(tables, comptime!(Column::SupplierRisk));
     } else if seller < config.first_firm {
         loss = tables.price_table[household_risk(config, seller)];
-        if seller == read(config, tables, buyer, comptime!(Column::HouseholdPeer)) {
-            loss = max(
-                loss,
-                read(config, tables, buyer, comptime!(Column::HouseholdRisk)),
-            );
+        if seller == cells.get(tables, comptime!(Column::HouseholdPeer)) {
+            loss = max(loss, cells.get(tables, comptime!(Column::HouseholdRisk)));
         }
     }
     min(loss, RISK_SCALE)

@@ -1,40 +1,36 @@
 use super::*;
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn record_slots(
+pub(super) fn record_slots(
     config: &EconomyConfig,
     tables: &MarketTables,
     buyer: u32,
     key: u32,
 ) -> u32 {
-    if read(config, tables, buyer, comptime!(Column::TopologyDirty)) == 0 {
-        topology(config, tables, buyer, key)
+    let cells = FirmCells::of(config, buyer);
+    if cells.get(tables, comptime!(Column::TopologyDirty)) == 0 {
+        cells.topology(tables, key)
     } else {
         max_word()
     }
 }
 
 #[cube]
-pub(in crate::simulation::economy::market::search) fn invalidate_topology(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    actor: u32,
-) {
-    write(config, tables, actor, 1, comptime!(Column::TopologyDirty));
+pub(super) fn invalidate_topology(config: &EconomyConfig, tables: &mut MarketTables, firm: u32) {
+    FirmCells::of(config, firm).set(tables, comptime!(Column::TopologyDirty), 1);
 }
 
 #[cube]
-pub(super) fn refresh_topology(config: &EconomyConfig, tables: &mut MarketTables, broker: u32) {
+pub(super) fn refresh_topology(config: &EconomyConfig, tables: &mut MarketTables, firm: u32) {
     use crate::domain::commerce::{PORTFOLIO_HEADER, RELATIONSHIP_WORDS};
-    let dirty = firm_field(config, broker, comptime!(Column::TopologyDirty as usize));
-    if tables.price_table[dirty] != 0 {
-        tables.price_table[dirty] = 0;
-        let masks = firm_field(config, broker, comptime!(FirmRow::TOPOLOGY));
+    let cells = FirmCells::of(config, firm);
+    if cells.get(tables, comptime!(Column::TopologyDirty)) != 0 {
+        cells.set(tables, comptime!(Column::TopologyDirty), 0);
         let mut topology = Array::<u32>::new(comptime!(MASKS));
         for key in 0..comptime!(MASKS) {
             topology[key] = 0;
         }
-        let start = relationships::portfolio(config, broker) + comptime!(PORTFOLIO_HEADER);
+        let start = relationships::portfolio(config, firm) + comptime!(PORTFOLIO_HEADER);
         for slot in 0..comptime!(PORTFOLIO_SLOTS) {
             let key = tables.commercial().portfolios[start + slot * comptime!(RELATIONSHIP_WORDS)];
             if key > 0 && key <= comptime!(MASKS as u32) {
@@ -42,34 +38,50 @@ pub(super) fn refresh_topology(config: &EconomyConfig, tables: &mut MarketTables
             }
         }
         for key in 0..comptime!(MASKS) {
-            tables.price_table[masks + key * comptime!(FIRM_LANES)] = topology[key];
+            tables.price_table[cells.mask(key)] = topology[key];
         }
     }
 }
 
 #[cube]
-pub(super) fn topology(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-    broker: u32,
-    code: u32,
-) -> u32 {
-    tables.price_table[firm_field(
-        config,
-        broker,
-        comptime!(FirmRow::TOPOLOGY) + code as usize - 1,
-    )]
+fn reset_routes(config: &EconomyConfig, tables: &mut MarketTables, firm: u32) {
+    if Broker::of(config, tables, firm).slot < config.brokers {
+        for good in 1u32..comptime!(Good::COUNT as u32 + 1) {
+            let owner =
+                RouteBook::new(config, tables, firm, good).at(comptime!(RouteFields::OWNER));
+            tables.commercial_mut().brokers[owner] = 0;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum RouteCache {
+    Keep,
+    Reset,
 }
 
 pub(in crate::simulation) fn restore_topology(simulation: &Simulation) {
-    let count = (simulation.economy.config.actors - simulation.economy.config.first_firm) as usize;
+    invalidate(simulation, RouteCache::Reset);
+}
+
+pub(in crate::simulation) fn invalidate_topology_everywhere(simulation: &Simulation) {
+    invalidate(simulation, RouteCache::Keep);
+}
+
+fn invalidate(simulation: &Simulation, routes: RouteCache) {
+    let config = &simulation.economy.config;
+    let count = (config.actors - config.first_firm) as usize;
     if count > 0 {
-        InvalidatePortfolios::launch_tiled(
+        InvalidateTopology::launch_tiled(
             &simulation.device,
             Tiling::whole(ITEMS, count, simulation.device.workgroup),
             |_| TopologyInputLaunch {
-                config: simulation.economy.config.launch(),
-                tables: simulation.economy.config.commercial_tables(),
+                config: config.launch(),
+                tables: match routes {
+                    RouteCache::Keep => config.tables(),
+                    RouteCache::Reset => config.commercial_tables(),
+                },
+                routes,
             },
         );
     }
@@ -79,12 +91,14 @@ pub(in crate::simulation) fn restore_topology(simulation: &Simulation) {
 struct TopologyInput {
     config: EconomySettings,
     tables: MarketTables,
+    #[cube(comptime)]
+    routes: RouteCache,
 }
 
-struct InvalidatePortfolios;
+struct InvalidateTopology;
 
 #[cube]
-impl Kernel for InvalidatePortfolios {
+impl Kernel for InvalidateTopology {
     type Input = TopologyInput;
 
     fn execute(mut input: TopologyInput, space: &Partitioning) {
@@ -92,55 +106,14 @@ impl Kernel for InvalidatePortfolios {
         let tables = &mut input.tables;
         for group in space {
             for unit in &group {
-                let members = Members::of(space, &unit);
-                let slot = members.item;
-                if slot < config.actors - config.first_firm {
-                    let actor = config.first_firm + slot;
-                    invalidate_topology(&config, tables, actor);
-                    if broker_slot(&config, tables, actor) < config.brokers {
-                        for good in 1u32..comptime!(Good::COUNT as u32 + 1) {
-                            let owner = RouteBook::new(&config, tables, actor, good)
-                                .at(comptime!(RouteFields::OWNER));
-                            tables.commercial_mut().brokers[owner] = 0;
-                        }
+                let firm = config.first_firm + Members::of(space, &unit).item;
+                if firm < config.actors {
+                    invalidate_topology(&config, tables, firm);
+                    if comptime!(input.routes == RouteCache::Reset) {
+                        reset_routes(&config, tables, firm);
                     }
                 }
             }
         }
-    }
-}
-
-struct InvalidateFirmTopology;
-
-#[cube]
-impl Kernel for InvalidateFirmTopology {
-    type Input = TopologyInput;
-
-    fn execute(mut input: TopologyInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
-        let tables = &mut input.tables;
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let firm = config.first_firm + members.item;
-                if firm < config.actors {
-                    invalidate_topology(&config, tables, firm);
-                }
-            }
-        }
-    }
-}
-
-pub(in crate::simulation) fn invalidate_topology_everywhere(simulation: &Simulation) {
-    let count = (simulation.economy.config.actors - simulation.economy.config.first_firm) as usize;
-    if count > 0 {
-        InvalidateFirmTopology::launch_tiled(
-            &simulation.device,
-            Tiling::whole(ITEMS, count, simulation.device.workgroup),
-            |_| TopologyInputLaunch {
-                config: simulation.economy.config.launch(),
-                tables: simulation.economy.config.tables(),
-            },
-        );
     }
 }

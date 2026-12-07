@@ -1,6 +1,5 @@
 use super::*;
 use crate::domain::codes::{WordCode, word_codes};
-use crate::domain::wholesale::TRIP_FARES;
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
 
@@ -9,7 +8,6 @@ pub(super) const LISTINGS: usize = 8;
 pub(super) const FIRM_LANES: usize = 32;
 pub(super) const FIRM_BLOCK: u32 = 256;
 pub(super) const PARTNER_CAP: usize = 4;
-pub(super) const BROKER_TERMS: usize = 10;
 pub(super) const MASKS: usize = 2 * Good::COUNT;
 pub(super) const HEADER: usize = Counter::SellerSource as usize + 1;
 pub(super) const OFFER_WORDS: usize = Column::ChargeHigh as usize + 1 - Column::Venue as usize;
@@ -233,10 +231,22 @@ word_layout!(pub(super) struct ZoneDependency {
     model: u32 => MODEL,
 });
 
+word_layout!(pub(super) struct BrokerTerms {
+    quoted: u32 => QUOTED,
+    margin: u32 => MARGIN,
+    stock: TickLayout => STOCK,
+    rate: u32 => RATE,
+    administration: u32 => ADMINISTRATION,
+    x: u32 => X,
+    y: u32 => Y,
+    freight_epoch: u32 => FREIGHT_EPOCH,
+    shipment_speed: u32 => SHIPMENT_SPEED,
+});
+
 word_layout!(pub(super) struct RouteFields {
     routes: [Route; STORED_LISTINGS] => ROUTES,
     owner: u32 => OWNER,
-    terms: [u32; BROKER_TERMS] => TERMS,
+    terms: BrokerTerms => TERMS,
     enabled: u32 => ENABLED,
     partners: [PartnerDependency; PARTNER_CAP] => PARTNERS,
     sites: [SiteDependency; DIRECT_LISTINGS] => SITES,
@@ -253,6 +263,12 @@ const _: () = assert!(
         && ZoneDependency::CUSTOMERS == 0
         && RouteFields::ROUTES == 0
 );
+
+#[cube]
+pub(in crate::simulation) fn padded_firms(firms: usize) -> usize {
+    (firms + comptime!(FIRM_BLOCK as usize - 1)) / comptime!(FIRM_BLOCK as usize)
+        * comptime!(FIRM_BLOCK as usize)
+}
 
 #[cube]
 pub(in crate::simulation) fn firm_word(slot: usize, field: usize) -> usize {
@@ -325,22 +341,8 @@ impl PriceTable {
         }
     }
 
-    pub fn fare(trip: u32) -> usize {
-        comptime!(TRIP_FARES) + trip as usize
-    }
-
-    pub fn region_freight(radius: u32, origin: usize, source: usize) -> usize {
-        comptime!(TRIP_FARES) + radius as usize + 1 + origin * comptime!(REGIONS) + source
-    }
-
-    pub fn quote_slot(radius: u32, firm: usize) -> usize {
-        comptime!(TRIP_FARES + 1 + REGIONS * REGIONS)
-            + radius as usize
-            + firm * comptime!(crate::domain::wholesale::QUOTE_WORDS)
-    }
-
     pub fn base(&self) -> usize {
-        PriceTable::quote_slot(self.radius, (self.blocks * FIRM_BLOCK) as usize)
+        wholesale::quote_slot(self.radius, (self.blocks * FIRM_BLOCK) as usize)
     }
 
     pub(super) fn counter(&self, #[comptime] counter: Counter) -> usize {
@@ -462,7 +464,7 @@ pub(in crate::simulation) struct BrokerTable {
 impl BrokerTable {
     pub fn new(config: &EconomyConfig) -> BrokerTable {
         BrokerTable {
-            map: broker_map_words((config.actors - config.first_firm) as usize),
+            map: padded_firms((config.actors - config.first_firm) as usize),
             brokers: config.brokers,
             words: ceildiv(config.brokers, u32::BITS),
         }
@@ -512,7 +514,7 @@ impl BrokerTable {
 
     pub(in crate::simulation) fn sized(firms: usize, brokers: usize) -> Self {
         Self {
-            map: broker_map_words(firms),
+            map: padded_firms(firms),
             brokers: brokers as u32,
             words: brokers.div_ceil(u32::BITS as usize) as u32,
         }
@@ -521,7 +523,7 @@ impl BrokerTable {
     pub(in crate::simulation) fn of(config: &configuration::Configuration) -> Self {
         Self::sized(
             (config.actors - config.first_firm) as usize,
-            config.broker_directory.actors.len(),
+            config.broker_directory.len(),
         )
     }
 

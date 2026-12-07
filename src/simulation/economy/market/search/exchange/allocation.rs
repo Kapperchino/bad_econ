@@ -40,7 +40,7 @@ pub(in crate::simulation) fn allocate_grouped(
     buyers: SearchBuyers,
 ) {
     let device = gpu.device;
-    let brokers = gpu.config.broker_directory.actors.len();
+    let brokers = gpu.config.broker_directory.len();
     CompactRequests::launch_tiled(
         device,
         Tiling::whole(ITEMS, brokers + 1, MAX_WORKGROUP_SIZE),
@@ -149,7 +149,7 @@ impl RequestQueue {
 fn requested_broker(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> u32 {
     let mut broker = no_actor();
     if buyer >= config.first_firm && buyer < config.actors {
-        broker = read(config, tables, buyer, comptime!(Column::Matched));
+        broker = FirmCells::of(config, buyer).get(tables, comptime!(Column::Matched));
     }
     select(broker < config.actors, broker, NO_ACTOR)
 }
@@ -412,37 +412,95 @@ impl Kernel for CompactRequests {
 }
 
 #[derive(CubeType)]
-struct RequestTotals {
-    units: Wide,
-    fees: Wide,
+struct RequestedWork {
+    units: Ticks,
+    fee: Ticks,
+}
+
+#[cube]
+impl RequestedWork {
+    fn of(config: &EconomyConfig, tables: &MarketTables, buyer: u32, broker: u32) -> Self {
+        let cells = FirmCells::of(config, buyer);
+        let units = cells.get_wide(tables, comptime!(WideColumn::Quantity));
+        let gross = commission(
+            cells.get(tables, comptime!(Column::Ask)),
+            units,
+            relationships::commission_rate(config, tables, broker),
+        );
+        let fee = select(
+            cells.get(tables, comptime!(Column::Parent)) < config.actors,
+            net_of_referral(gross),
+            gross,
+        );
+        RequestedWork {
+            units,
+            fee: congestion::expected(fee, cells.get(tables, comptime!(Column::Risk))),
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct BrokerGrant {
+    broker: Broker,
+    segment: Segment,
+    labor: BrokerLabor,
+}
+
+#[derive(CubeType)]
+pub(super) struct RequestTotals {
+    pub(super) units: Wide,
+    pub(super) fees: Wide,
 }
 
 #[cube]
 impl RequestTotals {
-    fn none() -> Self {
+    pub(super) fn none() -> Self {
         RequestTotals {
             units: Wide::zero(),
             fees: Wide::zero(),
         }
     }
 
-    fn add(&mut self, config: &EconomyConfig, tables: &MarketTables, buyer: u32, broker: u32) {
+    pub(super) fn add(
+        &mut self,
+        config: &EconomyConfig,
+        tables: &MarketTables,
+        buyer: u32,
+        broker: u32,
+    ) {
         let work = RequestedWork::of(config, tables, buyer, broker);
         self.units.add(native(work.units));
         self.fees.add(native(work.fee));
     }
 
-    fn store(
-        &self,
-        config: &EconomyConfig,
-        tables: &mut MarketTables,
-        broker: u32,
-        members: &Members,
-    ) {
+    pub(super) fn load(tables: &MarketTables, broker: &Broker) -> Self {
+        let overflow = broker.get(tables, comptime!(BrokerField::RequestedOverflow));
+        let brokers = &tables.commercial().brokers;
+        RequestTotals {
+            units: Wide {
+                value: native(load_tick_pair(
+                    brokers,
+                    broker.row,
+                    comptime!(BrokerField::RequestedUnitsLow as usize),
+                )),
+                overflow,
+            },
+            fees: Wide {
+                value: native(load_tick_pair(
+                    brokers,
+                    broker.row,
+                    comptime!(BrokerField::RequestedFeesLow as usize),
+                )),
+                overflow,
+            },
+        }
+    }
+
+    fn store(&self, tables: &mut MarketTables, broker: &Broker, members: &Members) {
         let units = self.units.total(members);
         let fees = self.fees.total(members);
         if members.unit == 0 {
-            let row = broker_row(config, tables, broker);
+            let row = broker.row;
             let brokers = &mut tables.commercial_mut().brokers;
             store_tick_pair(
                 brokers,
@@ -466,13 +524,14 @@ impl RequestTotals {
 fn allocate_tile(
     config: &EconomyConfig,
     tables: &mut MarketTables,
-    segment: &Segment,
     parameters: &EconomyParameters,
-    broker: u32,
-    labor: &BrokerLabor,
+    grant: &BrokerGrant,
     totals: &mut RequestTotals,
     members: &Members,
 ) {
+    let segment = &grant.segment;
+    let labor = &grant.labor;
+    let broker = grant.broker.actor;
     let requests = PriceTable::new(config).request_groups();
     let mut priorities = Shared::<[u32]>::new_slice(comptime!(SMALL_BATCH as usize));
     let mut amounts = Shared::<[u32]>::new_slice(comptime!(SMALL_BATCH as usize));
@@ -483,7 +542,7 @@ fn allocate_tile(
     if members.unit < count {
         buyer = requests.item(tables, segment.start + members.unit);
         priority = request_priority(parameters, buyer);
-        wanted = read(config, tables, buyer, comptime!(Column::RequestQuantity));
+        wanted = FirmCells::of(config, buyer).get(tables, comptime!(Column::RequestQuantity));
         priorities[members.unit as usize] = priority;
         amounts[members.unit as usize] = wanted;
     }
@@ -513,13 +572,14 @@ fn allocate_tile(
 fn allocate_list(
     config: &EconomyConfig,
     tables: &mut MarketTables,
-    segment: &Segment,
     parameters: &EconomyParameters,
-    broker: u32,
-    labor: &BrokerLabor,
+    grant: &BrokerGrant,
     totals: &mut RequestTotals,
     members: &Members,
 ) {
+    let segment = &grant.segment;
+    let labor = &grant.labor;
+    let broker = grant.broker.actor;
     let requests = PriceTable::new(config).request_groups();
     let mut low = 0u32;
     let mut high = parameters.count;
@@ -535,12 +595,9 @@ fn allocate_list(
             let selected = request_priority(parameters, buyer) <= pivot;
             units += select(
                 selected,
-                u64::cast_from(read(
-                    config,
-                    tables,
-                    buyer,
-                    comptime!(Column::RequestQuantity),
-                )),
+                u64::cast_from(
+                    FirmCells::of(config, buyer).get(tables, comptime!(Column::RequestQuantity)),
+                ),
                 0u64,
             );
             orders += u32::cast_from(selected);
@@ -562,7 +619,7 @@ fn allocate_list(
     while index < segment.end {
         let buyer = requests.item(tables, index);
         let priority = request_priority(parameters, buyer);
-        let wanted = read(config, tables, buyer, comptime!(Column::RequestQuantity));
+        let wanted = FirmCells::of(config, buyer).get(tables, comptime!(Column::RequestQuantity));
         let partial = labor.grant(before, preceding, wanted);
         totals.add(config, tables, buyer, broker);
         apply(
@@ -649,37 +706,24 @@ fn allocate_broker(
     #[comptime] buyers: SearchBuyers,
     members: &Members,
 ) {
-    let broker = broker_at(config, tables, slot);
+    let broker = Broker::at(config, tables, slot);
+    let labor = BrokerLabor::load(tables, &broker);
     let segment = PriceTable::new(config)
         .request_groups()
         .segment(tables, slot);
-    let labor = BrokerLabor::load(config, tables, broker);
+    let grant = BrokerGrant {
+        broker,
+        segment,
+        labor,
+    };
     let mut totals = RequestTotals::none();
-    if segment.end - segment.start <= min(members.width, comptime!(SMALL_BATCH)) {
-        allocate_tile(
-            config,
-            tables,
-            &segment,
-            parameters,
-            broker,
-            &labor,
-            &mut totals,
-            members,
-        );
+    if grant.segment.end - grant.segment.start <= min(members.width, comptime!(SMALL_BATCH)) {
+        allocate_tile(config, tables, parameters, &grant, &mut totals, members);
     } else {
-        allocate_list(
-            config,
-            tables,
-            &segment,
-            parameters,
-            broker,
-            &labor,
-            &mut totals,
-            members,
-        );
+        allocate_list(config, tables, parameters, &grant, &mut totals, members);
     }
     if comptime!(buyers == SearchBuyers::Prepared) {
-        totals.store(config, tables, broker, members);
+        totals.store(tables, &grant.broker, members);
     }
 }
 
@@ -691,32 +735,22 @@ fn apply(
     broker: u32,
     accepted: u32,
 ) {
+    let cells = FirmCells::of(config, buyer);
     let amount = ticks(accepted, 0);
-    let ask = read(config, tables, buyer, comptime!(Column::Ask));
+    let ask = cells.get(tables, comptime!(Column::Ask));
     let rate = relationships::commission_rate(config, tables, broker);
-    write(config, tables, buyer, rate, comptime!(Column::Rate));
+    cells.set(tables, comptime!(Column::Rate), rate);
     let gross = commission(ask, amount, rate);
-    let requested = ticks(
-        read(config, tables, buyer, comptime!(Column::RequestQuantity)),
-        0,
-    );
+    let requested = ticks(cells.get(tables, comptime!(Column::RequestQuantity)), 0);
     let previous = unit_fee(commission(ask, requested, rate), requested);
-    let unit = read(config, tables, buyer, comptime!(Column::UnitScore));
-    write(
-        config,
+    let unit = cells.get(tables, comptime!(Column::UnitScore));
+    cells.set(
         tables,
-        buyer,
-        unit - min(unit, previous) + unit_fee(gross, amount),
         comptime!(Column::UnitScore),
+        unit - min(unit, previous) + unit_fee(gross, amount),
     );
-    write_wide(config, tables, buyer, gross, comptime!(WideColumn::Charge));
-    write_wide(
-        config,
-        tables,
-        buyer,
-        amount,
-        comptime!(WideColumn::Quantity),
-    );
+    cells.set_wide(tables, comptime!(WideColumn::Charge), gross);
+    cells.set_wide(tables, comptime!(WideColumn::Quantity), amount);
 }
 
 #[cfg(test)]

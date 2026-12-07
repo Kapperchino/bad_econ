@@ -21,7 +21,8 @@ pub(super) fn portfolio(config: &EconomyConfig, buyer: u32) -> usize {
 
 #[cube]
 pub(super) fn commission_rate(config: &EconomyConfig, tables: &MarketTables, broker: u32) -> u32 {
-    let rate = tables.commercial().portfolios[portfolio(config, broker)];
+    let rate =
+        tables.commercial().portfolios[portfolio(config, broker) + comptime!(COMMISSION_RATE)];
     if comptime!(config.commercial_networks == CommercialNetworks::Information) {
         u32::new(0)
     } else {
@@ -74,9 +75,9 @@ pub(super) fn adjust_rate(
 ) {
     let config = ledger.config;
     let row = portfolio(config, broker);
-    let previous = tables.commercial().portfolios[row + 1];
-    let orders = take(tables, row + 2);
-    let returning = take(tables, row + 3);
+    let previous = tables.commercial().portfolios[row + comptime!(PREVIOUS_ORDERS)];
+    let orders = take(tables, row + comptime!(SETTLED_ORDERS));
+    let returning = take(tables, row + comptime!(REPEAT_ORDERS));
     let turnover = take_daily(tables, row + comptime!(TURNOVER));
     let referrals = take_daily(tables, row + comptime!(REFERRAL_EXPENSE));
     let rate = commission_rate(config, tables, broker);
@@ -118,8 +119,8 @@ pub(super) fn adjust_rate(
         next = max(rate - max(rate / 10, 1), 5);
     }
     tables.commercial_mut().portfolios[row + comptime!(QUIET_DAYS)] = days;
-    tables.commercial_mut().portfolios[row] = next;
-    tables.commercial_mut().portfolios[row + 1] = orders;
+    tables.commercial_mut().portfolios[row + comptime!(COMMISSION_RATE)] = next;
+    tables.commercial_mut().portfolios[row + comptime!(PREVIOUS_ORDERS)] = orders;
 }
 
 #[cube]
@@ -151,7 +152,7 @@ pub(in crate::simulation::economy) fn staffing(
         field(config, comptime!(CommercialAccount::BrokerageUnits)),
         broker,
     );
-    let orders = history[row + 2];
+    let orders = history[row + comptime!(SETTLED_ORDERS)];
     let minutes = max(ledger.number(Field::BasicLaborMinutes, broker), 1);
     let output = max(ledger.number(Field::BasicOutputTicks, broker), 1);
     let wage = max(ledger.number(Field::Wage, broker), 1);
@@ -263,7 +264,7 @@ pub(super) fn count_customers(
     customers: u32,
 ) {
     if customers > 0 {
-        let at = portfolio(config, broker) + 2;
+        let at = portfolio(config, broker) + comptime!(SETTLED_ORDERS);
         tables.commercial_mut().portfolios[at] = tables.commercial().portfolios[at] + customers;
     }
 }

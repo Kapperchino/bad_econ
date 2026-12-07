@@ -1,17 +1,13 @@
 use super::*;
 
 #[cube]
-fn record_listings(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    broker: u32,
-    local_dirty: u32,
-    count: u32,
-) {
-    let local = broker_field(config, tables, broker, comptime!(BrokerField::LocalDirty));
-    tables.commercial_mut().brokers[local] = local_dirty;
-    let listings = broker_field(config, tables, broker, comptime!(BrokerField::Listings));
-    tables.commercial_mut().brokers[listings] = (1u32 << count) - 1;
+fn record_listings(tables: &mut MarketTables, broker: &Broker, local_dirty: u32, count: u32) {
+    broker.set(tables, comptime!(BrokerField::LocalDirty), local_dirty);
+    broker.set(
+        tables,
+        comptime!(BrokerField::Listings),
+        (1u32 << count) - 1,
+    );
 }
 
 #[cube]
@@ -51,60 +47,27 @@ pub(in crate::simulation::economy::market::search) fn reset(
     if firm < config.actors {
         let economy = EconomyView::new(&input.state, &input.actors, config);
         congestion::refresh(tables, &economy, &input.parameters, firm);
-        tables.price_table[firm_field(config, firm, comptime!(FirmRow::HELD))] = NO_ACTOR;
-        write(config, tables, firm, no_actor(), comptime!(Column::Venue));
-        write(config, tables, firm, no_actor(), comptime!(Column::Matched));
-        write(
-            config,
+        let cells = FirmCells::of(config, firm);
+        cells.clear_held(tables);
+        cells.set(tables, comptime!(Column::Venue), no_actor());
+        cells.set(tables, comptime!(Column::Matched), no_actor());
+        cells.set(tables, comptime!(Column::DirectSeller), no_actor());
+        cells.set(tables, comptime!(Column::DirectScoreLow), u32::MAX);
+        cells.set(tables, comptime!(Column::DirectScoreHigh), u32::MAX);
+        cells.set(tables, comptime!(Column::KnownVenue), no_actor());
+        cells.set(
             tables,
-            firm,
-            no_actor(),
-            comptime!(Column::DirectSeller),
-        );
-        write(
-            config,
-            tables,
-            firm,
-            u32::MAX,
-            comptime!(Column::DirectScoreLow),
-        );
-        write(
-            config,
-            tables,
-            firm,
-            u32::MAX,
-            comptime!(Column::DirectScoreHigh),
-        );
-        write(
-            config,
-            tables,
-            firm,
-            no_actor(),
-            comptime!(Column::KnownVenue),
-        );
-        write(
-            config,
-            tables,
-            firm,
-            code_word::<DiscoveryPlan>(DiscoveryPlan::Unset),
             comptime!(Column::DiscoveryPlan),
+            code_word::<DiscoveryPlan>(DiscoveryPlan::Unset),
         );
-        write(config, tables, firm, 0, comptime!(Column::Shortfall));
-        write(
-            config,
+        cells.set(tables, comptime!(Column::Shortfall), 0);
+        cells.set(
             tables,
-            firm,
-            code_word::<BrokerSettlement>(BrokerSettlement::Pending),
             comptime!(Column::Settlement),
+            code_word::<BrokerSettlement>(BrokerSettlement::Pending),
         );
         if input.parameters.matching_round == 0 {
-            write(
-                config,
-                tables,
-                firm,
-                NO_ACTOR,
-                comptime!(Column::FailedSeller),
-            );
+            cells.set(tables, comptime!(Column::FailedSeller), NO_ACTOR);
         }
     }
 }
@@ -131,13 +94,13 @@ impl ListingClasses {
         tables: &mut MarketTables,
         economy: &EconomyView<'_>,
         book: &RouteBook,
+        broker: &Broker,
         good: u32,
-        row: usize,
         slot: u32,
     ) {
         let mut listing = Listing::stored(tables, book, slot);
         listing.resolve(tables, economy, good);
-        listing.publish_terms(tables, row, slot);
+        listing.publish_terms(tables, broker, slot);
         let seller = listing.seller;
         let output = economy.actors.kind(seller).bits();
         self.distributors |= u32::cast_from(pricing::distributor(&economy.ledger, seller)) << slot;
@@ -241,7 +204,8 @@ impl DeskInputs {
     fn load(tables: &MarketTables, ledger: &Ledger<'_>, broker: u32) -> Self {
         let config = ledger.config;
         DeskInputs {
-            settled: tables.commercial().portfolios[relationships::portfolio(config, broker) + 2],
+            settled: tables.commercial().portfolios
+                [relationships::portfolio(config, broker) + comptime!(SETTLED_ORDERS)],
             minutes: ledger.number(Field::BasicLaborMinutes, broker),
             output: ledger.number(Field::BasicOutputTicks, broker),
             capacity: minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD),
@@ -257,13 +221,12 @@ impl DeskInputs {
         }
     }
 
-    fn record(&self, tables: &mut MarketTables, row: usize) {
-        let brokers = &mut tables.commercial_mut().brokers;
-        brokers[row + comptime!(BrokerField::SettledBefore as usize)] = self.settled;
-        brokers[row + comptime!(BrokerField::PriorOrders as usize)] = self.settled;
-        brokers[row + comptime!(BrokerField::LaborMinutes as usize)] = self.minutes;
-        brokers[row + comptime!(BrokerField::Output as usize)] = self.output;
-        brokers[row + comptime!(BrokerField::Capacity as usize)] = self.capacity;
+    fn record(&self, tables: &mut MarketTables, broker: &Broker) {
+        broker.set(tables, comptime!(BrokerField::SettledBefore), self.settled);
+        broker.set(tables, comptime!(BrokerField::PriorOrders), self.settled);
+        broker.set(tables, comptime!(BrokerField::LaborMinutes), self.minutes);
+        broker.set(tables, comptime!(BrokerField::Output), self.output);
+        broker.set(tables, comptime!(BrokerField::Capacity), self.capacity);
     }
 }
 
@@ -310,18 +273,19 @@ impl ListingTerms {
 
     fn words(&self, economy: &EconomyView<'_>, day: u32, quoted: u32) -> Array<u32> {
         let config = economy.ledger.config;
-        let freight_epoch = select(config.railway.has_routes(), day + 1, 0);
-        let mut values = Array::<u32>::new(comptime!(BROKER_TERMS));
-        values[0usize] = quoted;
-        values[1usize] = self.margin;
-        values[2usize] = self.own.available.extract(LOW_WORD);
-        values[3usize] = self.own.available.extract(HIGH_WORD);
-        values[4usize] = self.rate;
-        values[5usize] = self.labor.administration(self.labor.prior_orders, 1) as u32;
-        values[6usize] = economy.actors.x(self.broker);
-        values[7usize] = economy.actors.y(self.broker);
-        values[8usize] = freight_epoch;
-        values[9usize] = config.shipment_speed;
+        let mut values = Array::<u32>::new(comptime!(BrokerTerms::WORDS));
+        values[comptime!(BrokerTerms::QUOTED)] = quoted;
+        values[comptime!(BrokerTerms::MARGIN)] = self.margin;
+        values[comptime!(BrokerTerms::STOCK)] = self.own.available.extract(LOW_WORD);
+        values[comptime!(BrokerTerms::STOCK + 1)] = self.own.available.extract(HIGH_WORD);
+        values[comptime!(BrokerTerms::RATE)] = self.rate;
+        values[comptime!(BrokerTerms::ADMINISTRATION)] =
+            self.labor.administration(self.labor.prior_orders, 1) as u32;
+        values[comptime!(BrokerTerms::X)] = economy.actors.x(self.broker);
+        values[comptime!(BrokerTerms::Y)] = economy.actors.y(self.broker);
+        values[comptime!(BrokerTerms::FREIGHT_EPOCH)] =
+            select(config.railway.has_routes(), day + 1, 0);
+        values[comptime!(BrokerTerms::SHIPMENT_SPEED)] = config.shipment_speed;
         values
     }
 
@@ -426,7 +390,7 @@ fn forwarding_partner(
     relation.code == code
         && relation.peer >= config.first_firm
         && relation.peer < config.actors
-        && broker_slot(config, tables, relation.peer) < config.brokers
+        && Broker::of(config, tables, relation.peer).slot < config.brokers
 }
 
 #[derive(CubeType)]
@@ -605,43 +569,43 @@ pub(in crate::simulation::economy::market::search) fn list(
     let tables = &mut input.tables;
     let slot = members.item;
     if slot < config.brokers {
-        let broker = broker_at(config, tables, slot);
-        refresh_topology(config, tables, broker);
-        let row = broker_row(config, tables, broker);
+        let broker = Broker::at(config, tables, slot);
+        let actor = broker.actor;
+        refresh_topology(config, tables, actor);
         for field in 0..comptime!(BrokerField::COUNT) {
-            tables.commercial_mut().brokers[row + field] = 0;
+            tables.commercial_mut().brokers[broker.row + field] = 0;
         }
         if input.parameters.matching_round == 0 {
             for zone in 0..comptime!(CUSTOMER_ZONES) {
-                clear_customers(tables, CustomerZones::of(row).zone(zone));
+                broker.clear_customers(tables, zone);
             }
         }
         let good = input.parameters.traded_good();
         let day = input.parameters.day;
-        let book = RouteBook::new(config, tables, broker, good);
-        let cold = book.track(tables, comptime!(RouteFields::OWNER), broker + 1);
+        let cells = FirmCells::of(config, actor);
+        let book = RouteBook::of(config, &broker, good);
+        let cold = book.track(tables, comptime!(RouteFields::OWNER), actor + 1);
         let mut dirty = cold;
         let mut count = 0u32;
         let mut quoted_units = 0u32;
         let economy = EconomyView::new(&input.state, &input.actors, config);
         let ledger = &economy.ledger;
-        if pricing::distributor(ledger, broker) && operating(ledger, broker) {
-            let desk = DeskInputs::load(tables, ledger, broker);
-            desk.record(tables, row);
+        if pricing::distributor(ledger, actor) && operating(ledger, actor) {
+            let desk = DeskInputs::load(tables, ledger, actor);
+            desk.record(tables, &broker);
             let labor = desk.labor();
-            let quoted = labor.quote(config, tables, broker, day, desk.capacity);
-            tables.commercial_mut().brokers[row + comptime!(BrokerField::QuotedUnits as usize)] =
-                quoted;
+            let quoted = labor.quote(config, tables, actor, day, desk.capacity);
+            broker.set(tables, comptime!(BrokerField::QuotedUnits), quoted);
             quoted_units = quoted;
             let spare = ticks(quoted, 0);
             if !equal(spare, zero()) {
-                let terms = ListingTerms::new(tables, &economy, broker, good, spare, labor);
+                let terms = ListingTerms::new(tables, &economy, actor, good, spare, labor);
                 let words = terms.words(&economy, day, quoted);
-                for i in 0..BROKER_TERMS {
+                for i in 0..comptime!(BrokerTerms::WORDS) {
                     let modified = book.track(tables, comptime!(RouteFields::TERMS) + i, words[i]);
                     dirty |= modified;
                 }
-                let mask = topology(config, tables, broker, good);
+                let mask = cells.topology(tables, good);
                 let mut suppliers = SetBits::new(mask);
                 while suppliers.any() {
                     let candidate = terms.direct(tables, &economy, day, mask, suppliers.next());
@@ -667,10 +631,8 @@ pub(in crate::simulation::economy::market::search) fn list(
             u32::cast_from(quoted_units > 0),
         );
         dirty |= toggled;
-        let partners = topology(
-            config,
+        let partners = cells.topology(
             tables,
-            broker,
             relationships::code(good, comptime!(Connection::Broker)),
         );
         let mut partner_slots = SetBits::new(partners);
@@ -678,7 +640,7 @@ pub(in crate::simulation::economy::market::search) fn list(
             let changed = book.track_partner_slot(
                 config,
                 tables,
-                broker,
+                actor,
                 good,
                 day,
                 partners,
@@ -692,7 +654,7 @@ pub(in crate::simulation::economy::market::search) fn list(
             let removed = book.track_partner_vacancy(tables, member as usize);
             dirty |= removed;
         }
-        record_listings(config, tables, broker, u32::cast_from(dirty), count);
+        record_listings(tables, &broker, u32::cast_from(dirty), count);
     }
 }
 
@@ -706,24 +668,25 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
     let slot = members.item / comptime!(PORTFOLIO_SLOTS as u32);
     let lane = UNIT_POS_PLANE;
     if slot < config.brokers {
-        let broker = broker_at(config, tables, slot);
+        let broker = Broker::at(config, tables, slot);
+        let actor = broker.actor;
         if lane == 0 {
-            refresh_topology(config, tables, broker);
+            refresh_topology(config, tables, actor);
         }
-        let row = broker_row(config, tables, broker);
         if lane < comptime!(BrokerField::COUNT as u32) {
-            tables.commercial_mut().brokers[row + lane as usize] = 0u32;
+            tables.commercial_mut().brokers[broker.row + lane as usize] = 0u32;
         }
         if input.parameters.matching_round == 0 && lane < comptime!(CUSTOMER_ZONES as u32) {
-            clear_customers(tables, CustomerZones::of(row).zone(lane as usize));
+            broker.clear_customers(tables, lane as usize);
         }
         sync_plane_storage();
         let good = input.parameters.traded_good();
         let day = input.parameters.day;
-        let book = RouteBook::new(config, tables, broker, good);
+        let cells = FirmCells::of(config, actor);
+        let book = RouteBook::of(config, &broker, good);
         let mut first = false;
         if lane == 0 {
-            first = book.track(tables, comptime!(RouteFields::OWNER), broker + 1);
+            first = book.track(tables, comptime!(RouteFields::OWNER), actor + 1);
         }
         let cold = plane_any(first);
         let mut dirty = cold;
@@ -731,23 +694,22 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
         let mut quoted_units = 0u32;
         let economy = EconomyView::new(&input.state, &input.actors, config);
         let ledger = &economy.ledger;
-        if pricing::distributor(ledger, broker) && operating(ledger, broker) {
-            let desk = DeskInputs::load(tables, ledger, broker);
+        if pricing::distributor(ledger, actor) && operating(ledger, actor) {
+            let desk = DeskInputs::load(tables, ledger, actor);
             if lane == 0 {
-                desk.record(tables, row);
+                desk.record(tables, &broker);
             }
             let labor = desk.labor();
-            let quoted = labor.quote(config, tables, broker, day, desk.capacity);
+            let quoted = labor.quote(config, tables, actor, day, desk.capacity);
             if lane == 0 {
-                tables.commercial_mut().brokers
-                    [row + comptime!(BrokerField::QuotedUnits as usize)] = quoted;
+                broker.set(tables, comptime!(BrokerField::QuotedUnits), quoted);
             }
             quoted_units = quoted;
             let spare = ticks(quoted, 0);
             if !equal(spare, zero()) {
-                let terms = ListingTerms::new(tables, &economy, broker, good, spare, labor);
+                let terms = ListingTerms::new(tables, &economy, actor, good, spare, labor);
                 let words = terms.words(&economy, day, quoted);
-                if lane < comptime!(BROKER_TERMS as u32) {
+                if lane < comptime!(BrokerTerms::WORDS as u32) {
                     let modified = book.track(
                         tables,
                         comptime!(RouteFields::TERMS) + lane as usize,
@@ -755,7 +717,7 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
                     );
                     dirty |= modified;
                 }
-                let mask = topology(config, tables, broker, good);
+                let mask = cells.topology(tables, good);
                 let candidate = terms.direct(tables, &economy, day, mask, lane);
                 let rank = plane_exclusive_sum(u32::cast_from(candidate.eligible));
                 count = min(
@@ -784,13 +746,11 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
             );
             dirty |= toggled;
         }
-        let partners = topology(
-            config,
+        let partners = cells.topology(
             tables,
-            broker,
             relationships::code(good, comptime!(Connection::Broker)),
         );
-        let changed = book.track_partner_slot(config, tables, broker, good, day, partners, lane);
+        let changed = book.track_partner_slot(config, tables, actor, good, day, partners, lane);
         dirty |= changed;
         let linked = min(partners.count_ones(), comptime!(PARTNER_CAP as u32));
         dirty |= partners.count_ones() > comptime!(PARTNER_CAP as u32);
@@ -800,22 +760,68 @@ pub(in crate::simulation::economy::market::search) fn list_plane(
         }
         let rebuilt = plane_any(dirty);
         if lane == 0 {
-            record_listings(config, tables, broker, u32::cast_from(rebuilt), count);
+            record_listings(tables, &broker, u32::cast_from(rebuilt), count);
         }
     }
 }
 
 #[cube]
-fn publish_listings(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    broker: u32,
-    published: u32,
-) -> u32 {
-    let at = broker_field(config, tables, broker, comptime!(BrokerField::Listings));
-    let listings = tables.commercial().brokers[at] | published;
-    tables.commercial_mut().brokers[at] = listings;
+fn publish_listings(tables: &mut MarketTables, broker: &Broker, published: u32) -> u32 {
+    let listings = broker.get(tables, comptime!(BrokerField::Listings)) | published;
+    broker.set(tables, comptime!(BrokerField::Listings), listings);
     listings
+}
+
+#[derive(CubeType)]
+struct ShareDesk {
+    broker: Broker,
+    good: u32,
+    partners: u32,
+    available: u32,
+    book: RouteBook,
+}
+
+#[cube]
+impl ShareDesk {
+    fn at(config: &EconomyConfig, tables: &MarketTables, slot: u32, good: u32) -> ShareDesk {
+        let broker = Broker::at(config, tables, slot);
+        let partners = FirmCells::of(config, broker.actor).topology(
+            tables,
+            relationships::code(good, comptime!(Connection::Broker)),
+        );
+        let available = broker.get(tables, comptime!(BrokerField::QuotedUnits));
+        let book = RouteBook::of(config, &broker, good);
+        ShareDesk {
+            broker,
+            good,
+            partners,
+            available,
+            book,
+        }
+    }
+
+    fn forwards(&self) -> bool {
+        self.partners != 0 && self.available > 0
+    }
+
+    fn forwarding(&self, tables: &MarketTables, economy: &EconomyView<'_>, day: u32) -> Forwarding {
+        let labor = BrokerLabor::load(tables, &self.broker);
+        let terms = ListingTerms::new(
+            tables,
+            economy,
+            self.broker.actor,
+            self.good,
+            ticks(self.available, 0),
+            labor,
+        );
+        let direct = self.book.sellers(tables);
+        Forwarding {
+            terms,
+            direct,
+            partners: self.partners,
+            day,
+        }
+    }
 }
 
 #[cube]
@@ -826,42 +832,31 @@ pub(in crate::simulation::economy::market::search) fn share(
 ) {
     let config = &input.config;
     let tables = &mut input.tables;
-    let index = members.item;
-    if index < config.brokers {
-        let broker = broker_at(config, tables, index);
-        let good = input.parameters.traded_good();
-        let partners = topology(
-            config,
-            tables,
-            broker,
-            relationships::code(good, comptime!(Connection::Broker)),
-        );
-        let available = broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits));
+    if members.item < config.brokers {
+        let desk = ShareDesk::at(config, tables, members.item, input.parameters.traded_good());
+        let broker = &desk.broker;
+        let book = &desk.book;
         let economy = EconomyView::new(&input.state, &input.actors, config);
-        let book = RouteBook::new(config, tables, broker, good);
-        let mut dirty =
-            broker_value(config, tables, broker, comptime!(BrokerField::LocalDirty)) != 0;
+        let mut dirty = broker.get(tables, comptime!(BrokerField::LocalDirty)) != 0;
         if comptime!(pass == Propagation::First)
             && input.parameters.matching_round == 0
-            && partners != 0
-            && available > 0
+            && desk.forwards()
         {
-            for i in 0..comptime!(CUSTOMER_ZONES) {
-                let from = CustomerZones::of(broker_row(config, tables, broker)).zone(i);
-                let modified = book.track_zone(config, tables, &economy, from, i);
+            for zone in 0..comptime!(CUSTOMER_ZONES) {
+                let modified =
+                    book.track_zone(config, tables, &economy, broker.customers(zone), zone);
                 dirty |= modified;
             }
         }
         if comptime!(pass != Propagation::First) {
-            dirty |= broker_value(config, tables, broker, comptime!(BrokerField::FirstDirty)) != 0;
+            dirty |= broker.get(tables, comptime!(BrokerField::FirstDirty)) != 0;
         }
-        for i in 0..PARTNER_CAP {
-            let upstream = book.upstream_dirty(config, tables, i, comptime!(pass.upstream()));
+        for partner in 0..PARTNER_CAP {
+            let upstream = book.upstream_dirty(config, tables, partner, comptime!(pass.upstream()));
             dirty |= upstream;
         }
         if comptime!(pass != Propagation::Third) {
-            let downstream = broker_field(config, tables, broker, comptime!(pass.downstream()));
-            tables.commercial_mut().brokers[downstream] = u32::cast_from(dirty);
+            broker.set(tables, comptime!(pass.downstream()), u32::cast_from(dirty));
         }
         let output = comptime!(pass.output());
         if dirty {
@@ -872,17 +867,8 @@ pub(in crate::simulation::economy::market::search) fn share(
                 book.publish(tables, 0);
             }
         }
-        if partners != 0 && available > 0 && dirty {
-            let labor = BrokerLabor::load(config, tables, broker);
-            let terms =
-                ListingTerms::new(tables, &economy, broker, good, ticks(available, 0), labor);
-            let direct = book.sellers(tables);
-            let forwarding = Forwarding {
-                terms,
-                direct,
-                partners,
-                day: input.parameters.day,
-            };
+        if desk.forwards() && dirty {
+            let forwarding = desk.forwarding(tables, &economy, input.parameters.day);
             let mut held = LaneListings::new();
             for candidate in 0..forwarding.candidates(comptime!(pass)) {
                 let forwarded = forwarding.candidate(tables, &economy, candidate, comptime!(pass));
@@ -891,7 +877,7 @@ pub(in crate::simulation::economy::market::search) fn share(
                 }
             }
             for slot in 0..held.count {
-                held.store(tables, &book, output, slot);
+                held.store(tables, book, output, slot);
             }
             if comptime!(pass == Propagation::Third) {
                 book.publish(tables, ((1u32 << held.count) - 1) << output);
@@ -899,16 +885,22 @@ pub(in crate::simulation::economy::market::search) fn share(
         }
         if comptime!(pass == Propagation::Third) {
             let published = book.published(tables);
-            let all = publish_listings(config, tables, broker, published);
-            let row = broker_row(config, tables, broker);
-            mark_active(config, tables, broker, u32::cast_from(all != 0));
+            let all = publish_listings(tables, broker, published);
+            broker.set(
+                tables,
+                comptime!(BrokerField::Active),
+                u32::cast_from(all != 0),
+            );
             let mut listings = SetBits::new(all);
             let mut classes = ListingClasses::none();
             while listings.any() {
-                classes.publish(tables, &economy, &book, good, row, listings.next());
+                classes.publish(tables, &economy, book, broker, desk.good, listings.next());
             }
-            tables.commercial_mut().brokers
-                [row + comptime!(BrokerField::EligibleListings as usize)] = classes.eligible(all);
+            broker.set(
+                tables,
+                comptime!(BrokerField::EligibleListings),
+                classes.eligible(all),
+            );
         }
     }
 }
@@ -924,31 +916,22 @@ pub(in crate::simulation::economy::market::search) fn share_plane(
     let index = members.item / comptime!(PORTFOLIO_SLOTS as u32);
     let lane = UNIT_POS_PLANE;
     if index < config.brokers {
-        let broker = broker_at(config, tables, index);
-        let good = input.parameters.traded_good();
-        let partners = topology(
-            config,
-            tables,
-            broker,
-            relationships::code(good, comptime!(Connection::Broker)),
-        );
-        let available = broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits));
+        let desk = ShareDesk::at(config, tables, index, input.parameters.traded_good());
+        let broker = &desk.broker;
+        let book = &desk.book;
         let economy = EconomyView::new(&input.state, &input.actors, config);
-        let book = RouteBook::new(config, tables, broker, good);
-        let mut dirty =
-            broker_value(config, tables, broker, comptime!(BrokerField::LocalDirty)) != 0;
+        let mut dirty = broker.get(tables, comptime!(BrokerField::LocalDirty)) != 0;
         if comptime!(pass == Propagation::First)
             && input.parameters.matching_round == 0
-            && partners != 0
-            && available > 0
+            && desk.forwards()
             && lane < comptime!(CUSTOMER_ZONES as u32)
         {
-            let from = CustomerZones::of(broker_row(config, tables, broker)).zone(lane as usize);
-            let modified = book.track_zone(config, tables, &economy, from, lane as usize);
+            let zone = lane as usize;
+            let modified = book.track_zone(config, tables, &economy, broker.customers(zone), zone);
             dirty |= modified;
         }
         if comptime!(pass != Propagation::First) {
-            dirty |= broker_value(config, tables, broker, comptime!(BrokerField::FirstDirty)) != 0;
+            dirty |= broker.get(tables, comptime!(BrokerField::FirstDirty)) != 0;
         }
         if lane < comptime!(PARTNER_CAP as u32) {
             let upstream =
@@ -957,8 +940,7 @@ pub(in crate::simulation::economy::market::search) fn share_plane(
         }
         let dirty = plane_any(dirty);
         if comptime!(pass != Propagation::Third) && lane == 0 {
-            let downstream = broker_field(config, tables, broker, comptime!(pass.downstream()));
-            tables.commercial_mut().brokers[downstream] = u32::cast_from(dirty);
+            broker.set(tables, comptime!(pass.downstream()), u32::cast_from(dirty));
         }
         let output = comptime!(pass.output());
         if dirty {
@@ -969,17 +951,8 @@ pub(in crate::simulation::economy::market::search) fn share_plane(
                 book.publish(tables, 0);
             }
         }
-        if partners != 0 && available > 0 && dirty {
-            let labor = BrokerLabor::load(config, tables, broker);
-            let terms =
-                ListingTerms::new(tables, &economy, broker, good, ticks(available, 0), labor);
-            let direct = book.sellers(tables);
-            let forwarding = Forwarding {
-                terms,
-                direct,
-                partners,
-                day: input.parameters.day,
-            };
+        if desk.forwards() && dirty {
+            let forwarding = desk.forwarding(tables, &economy, input.parameters.day);
             let mut held = LaneListings::new();
             let total = forwarding.candidates(comptime!(pass));
             let mut batch = 0u32;
@@ -998,7 +971,7 @@ pub(in crate::simulation::economy::market::search) fn share_plane(
                 batch += comptime!(PORTFOLIO_SLOTS as u32);
             }
             if lane < held.count {
-                held.store(tables, &book, output, lane);
+                held.store(tables, book, output, lane);
             }
             if comptime!(pass == Propagation::Third) && lane == 0 {
                 book.publish(tables, ((1u32 << held.count) - 1) << output);
@@ -1008,21 +981,26 @@ pub(in crate::simulation::economy::market::search) fn share_plane(
             let mut all = 0u32;
             if lane == 0 {
                 let published = book.published(tables);
-                all = publish_listings(config, tables, broker, published);
-                mark_active(config, tables, broker, u32::cast_from(all != 0));
+                all = publish_listings(tables, broker, published);
+                broker.set(
+                    tables,
+                    comptime!(BrokerField::Active),
+                    u32::cast_from(all != 0),
+                );
             }
             let all = plane_broadcast(all, 0u32);
             sync_plane_storage();
-            let row = broker_row(config, tables, broker);
             let mut classes = ListingClasses::none();
             if (all >> lane) & 1 != 0 {
-                classes.publish(tables, &economy, &book, good, row, lane);
+                classes.publish(tables, &economy, book, broker, desk.good, lane);
             }
             let totals = classes.across_plane();
             if lane == 0 {
-                tables.commercial_mut().brokers
-                    [row + comptime!(BrokerField::EligibleListings as usize)] =
-                    totals.eligible(all);
+                broker.set(
+                    tables,
+                    comptime!(BrokerField::EligibleListings),
+                    totals.eligible(all),
+                );
             }
         }
     }

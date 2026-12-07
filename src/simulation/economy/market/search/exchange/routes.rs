@@ -8,18 +8,20 @@ pub(super) struct RouteBook {
 
 #[cube]
 impl RouteBook {
+    pub(super) fn of(config: &EconomyConfig, broker: &Broker, good: u32) -> Self {
+        RouteBook {
+            start: BrokerTable::new(config).route_book(broker.slot, good),
+            stride: config.brokers as usize,
+        }
+    }
+
     pub(super) fn new(
         config: &EconomyConfig,
         tables: &MarketTables,
         broker: u32,
         good: u32,
     ) -> Self {
-        let table = BrokerTable::new(config);
-        let start = table.route_book(broker_slot(config, tables, broker), good);
-        RouteBook {
-            start,
-            stride: config.brokers as usize,
-        }
+        RouteBook::of(config, &Broker::of(config, tables, broker), good)
     }
 
     pub(super) fn at(&self, field: usize) -> usize {
@@ -117,9 +119,9 @@ impl RouteBook {
         let mut dirty = false;
         if member > config.first_firm
             && member <= config.actors
-            && broker_slot(config, tables, member - 1) < config.brokers
+            && Broker::of(config, tables, member - 1).slot < config.brokers
         {
-            dirty = broker_value(config, tables, member - 1, field) != 0;
+            dirty = Broker::of(config, tables, member - 1).get(tables, field) != 0;
         }
         dirty
     }
@@ -349,17 +351,20 @@ impl Listing {
         self.stock = select(supply.offered, supply.available, zero());
     }
 
-    pub(super) fn publish_terms(&self, tables: &mut MarketTables, row: usize, slot: u32) {
-        let at =
-            row + comptime!(BrokerRow::QUOTES) + slot as usize * comptime!(ListingQuote::WORDS);
+    pub(super) fn publish_terms(&self, tables: &mut MarketTables, broker: &Broker, slot: u32) {
+        let at = broker.quote(slot);
         let terms = &mut tables.commercial_mut().brokers;
         terms[at + comptime!(ListingQuote::ASK)] = self.ask;
         store_tick_pair(terms, at, comptime!(ListingQuote::STOCK), self.stock);
     }
 
-    pub(super) fn quoted(tables: &MarketTables, book: &RouteBook, row: usize, slot: u32) -> Self {
-        let at =
-            row + comptime!(BrokerRow::QUOTES) + slot as usize * comptime!(ListingQuote::WORDS);
+    pub(super) fn quoted(
+        tables: &MarketTables,
+        book: &RouteBook,
+        broker: &Broker,
+        slot: u32,
+    ) -> Self {
+        let at = broker.quote(slot);
         let terms = &tables.commercial().brokers;
         Listing {
             seller: terms[book.at(slot as usize * comptime!(Route::WORDS))],
@@ -388,13 +393,13 @@ impl Listing {
         income: Ticks,
     ) -> u64 {
         let config = economy.ledger.config;
-        let zones = CustomerZones::of(broker_row(config, tables, broker));
+        let desk = Broker::of(config, tables, broker);
         let mut costs = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
         let mut weights = Array::<u64>::new(comptime!(CUSTOMER_ZONES));
         let mut demand = 0u64;
         let mut greatest = 0u64;
         for zone in 0..comptime!(CUSTOMER_ZONES) {
-            let at = zones.zone(zone);
+            let at = desk.customers(zone);
             let weight = native(load_tick_pair(
                 &tables.commercial().brokers,
                 at,

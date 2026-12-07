@@ -11,19 +11,16 @@ pub(in crate::simulation::economy) fn charge(
     good: u32,
     #[comptime] market: MarketFlag,
 ) -> Ticks {
+    let cells = FirmCells::of(config, buyer);
     let mut fee = zero();
     if comptime!(
-        matches!(config.commercial_networks, CommercialNetworks::Enabled)
-            && matches!(
-                market,
-                MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-            )
+        matches!(config.commercial_networks, CommercialNetworks::Enabled) && brokered(market)
     ) && buyer >= config.first_firm
         && active_good(config, tables, good)
-        && read(config, tables, buyer, comptime!(Column::Matched)) < config.actors
-        && seller == read(config, tables, buyer, comptime!(Column::Seller))
+        && cells.get(tables, comptime!(Column::Matched)) < config.actors
+        && seller == cells.get(tables, comptime!(Column::Seller))
     {
-        fee = read_wide(config, tables, buyer, comptime!(WideColumn::Charge));
+        fee = cells.get_wide(tables, comptime!(WideColumn::Charge));
     }
     fee
 }
@@ -36,13 +33,8 @@ pub(in crate::simulation::economy) fn commercial_input(
     buyer: u32,
 ) -> bool {
     let mut active = false;
-    if comptime!(
-        !config.commercial_networks.is_disabled()
-            && matches!(
-                parameters.market,
-                MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-            )
-    ) && buyer >= config.first_firm
+    if comptime!(!config.commercial_networks.is_disabled() && brokered(parameters.market))
+        && buyer >= config.first_firm
     {
         active = active_good(config, tables, parameters.traded_good());
     }
@@ -59,7 +51,8 @@ pub(in crate::simulation::economy) fn exhausted(
 ) -> bool {
     let mut unavailable = false;
     if parameters.matching_round > 0 && commercial_input(config, tables, parameters, buyer) {
-        unavailable = read(config, tables, buyer, comptime!(Column::FailedSeller)) == seller;
+        unavailable =
+            FirmCells::of(config, buyer).get(tables, comptime!(Column::FailedSeller)) == seller;
     }
     unavailable
 }
@@ -72,21 +65,10 @@ pub(in crate::simulation::economy) fn seller_shortfall(
     seller: u32,
     missing: Ticks,
 ) {
-    write(
-        config,
-        tables,
-        buyer,
-        seller,
-        comptime!(Column::FailedSeller),
-    );
-    write(config, tables, buyer, 1, comptime!(Column::Shortfall));
-    write_wide(
-        config,
-        tables,
-        buyer,
-        missing,
-        comptime!(WideColumn::Shortfall),
-    );
+    let cells = FirmCells::of(config, buyer);
+    cells.set(tables, comptime!(Column::FailedSeller), seller);
+    cells.set(tables, comptime!(Column::Shortfall), 1);
+    cells.set_wide(tables, comptime!(WideColumn::Shortfall), missing);
 }
 
 #[cube]
@@ -97,24 +79,19 @@ pub(in crate::simulation::economy) fn filled_quantity(
     seller: u32,
     requested: Ticks,
 ) -> Ticks {
+    let cells = FirmCells::of(config, buyer);
     let mut filled = requested;
     let missing = unfilled_units(config, tables, buyer, seller);
     if !equal(missing, zero()) {
         filled = positive(requested, missing);
-        if read(config, tables, buyer, comptime!(Column::Matched)) < config.actors {
+        if cells.get(tables, comptime!(Column::Matched)) < config.actors {
             let fee = commission(
-                read(config, tables, buyer, comptime!(Column::Ask)),
+                cells.get(tables, comptime!(Column::Ask)),
                 filled,
-                read(config, tables, buyer, comptime!(Column::Rate)),
+                cells.get(tables, comptime!(Column::Rate)),
             );
-            write_wide(config, tables, buyer, fee, comptime!(WideColumn::Charge));
-            write_wide(
-                config,
-                tables,
-                buyer,
-                filled,
-                comptime!(WideColumn::Quantity),
-            );
+            cells.set_wide(tables, comptime!(WideColumn::Charge), fee);
+            cells.set_wide(tables, comptime!(WideColumn::Quantity), filled);
         }
     }
     filled
@@ -127,11 +104,12 @@ pub(in crate::simulation::economy) fn unfilled_units(
     buyer: u32,
     seller: u32,
 ) -> Ticks {
+    let cells = FirmCells::of(config, buyer);
     let mut missing = zero();
-    if read(config, tables, buyer, comptime!(Column::Shortfall)) > 0
-        && read(config, tables, buyer, comptime!(Column::FailedSeller)) == seller
+    if cells.get(tables, comptime!(Column::Shortfall)) > 0
+        && cells.get(tables, comptime!(Column::FailedSeller)) == seller
     {
-        missing = read_wide(config, tables, buyer, comptime!(WideColumn::Shortfall));
+        missing = cells.get_wide(tables, comptime!(WideColumn::Shortfall));
     }
     missing
 }
@@ -404,6 +382,7 @@ impl Kernel for CompleteOrders {
                     let buyer = input
                         .scratch
                         .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
+                    let cells = FirmCells::of(&input.config, buyer);
                     if buyer >= input.config.first_firm && buyer < input.config.actors {
                         let status = KernelEventStatus::load(
                             &input.scratch,
@@ -413,15 +392,8 @@ impl Kernel for CompleteOrders {
                         let seller = input
                             .proposals
                             .get(at + comptime!(ProposalLayout::ACTOR as u32));
-                        if lead
-                            && read(&input.config, tables, buyer, comptime!(Column::Shortfall)) != 0
-                        {
-                            let failed = read(
-                                &input.config,
-                                tables,
-                                buyer,
-                                comptime!(Column::FailedSeller),
-                            );
+                        if lead && cells.get(tables, comptime!(Column::Shortfall)) != 0 {
+                            let failed = cells.get(tables, comptime!(Column::FailedSeller));
                             relationships::missed(
                                 &input.config,
                                 tables,
@@ -462,8 +434,7 @@ impl Kernel for CompleteOrders {
                                 value,
                                 comptime!(input.lanes),
                             );
-                            let broker =
-                                read(&input.config, tables, buyer, comptime!(Column::Matched));
+                            let broker = cells.get(tables, comptime!(Column::Matched));
                             let mut repeat = false;
                             if broker < input.config.actors {
                                 repeat = relationships::record_broker(
@@ -483,30 +454,17 @@ impl Kernel for CompleteOrders {
                             ) && broker < input.config.actors
                                 && lead
                             {
-                                write(
-                                    &input.config,
+                                cells.set(
                                     tables,
-                                    buyer,
+                                    comptime!(Column::Settlement),
                                     select(
                                         repeat,
                                         code_word::<BrokerSettlement>(BrokerSettlement::Repeat),
                                         code_word::<BrokerSettlement>(BrokerSettlement::New),
                                     ),
-                                    comptime!(Column::Settlement),
                                 );
-                                write_wide(
-                                    &input.config,
-                                    tables,
-                                    buyer,
-                                    value,
-                                    comptime!(WideColumn::SettledValue),
-                                );
-                                let net = read_wide(
-                                    &input.config,
-                                    tables,
-                                    buyer,
-                                    comptime!(WideColumn::Charge),
-                                );
+                                cells.set_wide(tables, comptime!(WideColumn::SettledValue), value);
+                                let net = cells.get_wide(tables, comptime!(WideColumn::Charge));
                                 let fee = unit_fee(net, amount);
                                 if fee > 0 {
                                     for slot in 0..INPUT_SLOTS {
@@ -594,7 +552,7 @@ fn seller_retry(input: &ObserveSellersTiles, slot: u32) -> u32 {
             .get(SortedOrders::of(&input.parameters).buyer(slot) as u32);
         if buyer >= config.first_firm && buyer < config.actors {
             retry = select(
-                read(config, tables, buyer, comptime!(Column::Shortfall)) != 0,
+                FirmCells::of(config, buyer).get(tables, comptime!(Column::Shortfall)) != 0,
                 buyer,
                 NO_ACTOR,
             );
@@ -899,38 +857,30 @@ impl SalesBatch {
 #[cube]
 impl BatchVisitor for SalesBatch {
     fn load(&mut self, config: &EconomyConfig, tables: &MarketTables, slot: u32, entry: u32) {
+        let cells = FirmCells::of(config, entry);
         let at = slot as usize;
-        let sale = Code::<BrokerSettlement>::load(read(
-            config,
-            tables,
-            entry,
-            comptime!(Column::Settlement),
-        ));
+        let sale = Code::<BrokerSettlement>::load(cells.get(tables, comptime!(Column::Settlement)));
         let settled = !sale.is(BrokerSettlement::Pending);
-        let net = read_wide(config, tables, entry, comptime!(WideColumn::Charge));
+        let net = cells.get_wide(tables, comptime!(WideColumn::Charge));
         let shares = ReferralShares::of(config, tables, entry, net);
         let matched = select(
             settled,
-            read(config, tables, entry, comptime!(Column::Matched)),
+            cells.get(tables, comptime!(Column::Matched)),
             NO_ACTOR,
         );
         let first = select(settled, shares.parents.first, NO_ACTOR);
         let second = select(settled, shares.parents.second, NO_ACTOR);
         let third = select(settled, shares.parents.third, NO_ACTOR);
         self.matched[at] = matched;
-        self.units[at] =
-            read_wide(config, tables, entry, comptime!(WideColumn::Quantity)).extract(LOW_WORD);
+        self.units[at] = cells
+            .get_wide(tables, comptime!(WideColumn::Quantity))
+            .extract(LOW_WORD);
         self.repeat[at] = u32::cast_from(sale.is(BrokerSettlement::Repeat));
         self.first[at] = first;
         self.second[at] = second;
         self.third[at] = third;
         self.income[at] = native(shares.income);
-        self.value[at] = native(read_wide(
-            config,
-            tables,
-            entry,
-            comptime!(WideColumn::SettledValue),
-        ));
+        self.value[at] = native(cells.get_wide(tables, comptime!(WideColumn::SettledValue)));
         self.referral[at] = native(minus(net, shares.income));
         self.first_share[at] = native(shares.first);
         self.second_share[at] = native(shares.second);
@@ -1138,7 +1088,8 @@ impl CommissionHistory {
             comptime!(crate::domain::commerce::REFERRAL_EXPENSE),
             self.referrals.value,
         );
-        history[row + 3] = history[row + 3] + sales.repeat;
+        history[row + comptime!(REPEAT_ORDERS)] =
+            history[row + comptime!(REPEAT_ORDERS)] + sales.repeat;
     }
 }
 
@@ -1175,7 +1126,7 @@ impl Kernel for PostCommissions {
                             retries.position;
                     }
                 }
-                let broker = lane_broker(&input.config, &input.tables, members.item);
+                let broker = Broker::lane(&input.config, &input.tables, members.item).actor;
                 let mut batch = SalesBatch::new(
                     broker,
                     members.group * members.width,
@@ -1208,7 +1159,8 @@ impl Kernel for PostCommissions {
 fn post_sales(input: &mut PostCommissionsTiles, broker: u32, sales: &BrokerSales) {
     let config = &input.config;
     let tables = &mut input.tables;
-    let row = broker_row(config, tables, broker);
+    let desk = Broker::of(config, tables, broker);
+    let row = desk.row;
     tables.commercial_mut().brokers[row + comptime!(BrokerField::Customers as usize)] =
         sales.customers;
     tables.commercial_mut().brokers[row + comptime!(BrokerField::SettledUnits as usize)] =
@@ -1220,20 +1172,10 @@ fn post_sales(input: &mut PostCommissionsTiles, broker: u32, sales: &BrokerSales
         let fee = sales.credit.ticks();
         let mut ledger = Ledger::new(&input.state, config);
         let settled = sales.customers;
-        let prior = broker_value(
-            config,
-            tables,
-            broker,
-            comptime!(BrokerField::SettledBefore),
-        );
-        let orders = broker_value(
-            config,
-            tables,
-            broker,
-            comptime!(BrokerField::ReservedOrders),
-        );
+        let prior = desk.get(tables, comptime!(BrokerField::SettledBefore));
+        let orders = desk.get(tables, comptime!(BrokerField::ReservedOrders));
         if orders > settled {
-            let labor = BrokerLabor::load(config, tables, broker);
+            let labor = BrokerLabor::load(tables, &desk);
             let refund = labor.administration(prior, orders) - labor.administration(prior, settled);
             ledger.increase(
                 &mut input.control,
@@ -1243,8 +1185,7 @@ fn post_sales(input: &mut PostCommissionsTiles, broker: u32, sales: &BrokerSales
             );
         }
         relationships::count_customers(config, tables, broker, settled);
-        let released =
-            broker_value(config, tables, broker, comptime!(BrokerField::Reserved)) - sales.units;
+        let released = desk.get(tables, comptime!(BrokerField::Reserved)) - sales.units;
         if released > 0 {
             let field = relationships::field(config, comptime!(CommercialAccount::BrokerageUnits));
             let reserved = ledger.value_at(field, broker);
@@ -1270,7 +1211,7 @@ pub(super) fn post_commissions(
 ) {
     let device = &simulation.device;
     let config = &simulation.economy.config;
-    let brokers = config.broker_directory.actors.len();
+    let brokers = config.broker_directory.len();
     let lanes = match recovery {
         SellerRecovery::Collect => brokers.max(1),
         SellerRecovery::Scheduled => brokers,
@@ -1302,7 +1243,7 @@ pub(in crate::simulation) fn begin_day(simulation: &Simulation) {
             device,
             Tiling::whole(
                 ITEMS,
-                simulation.economy.config.broker_directory.actors.len(),
+                simulation.economy.config.broker_directory.len(),
                 device.workgroup,
             ),
             |_| ClearAccountsInputLaunch {
@@ -1353,7 +1294,7 @@ impl Kernel for ClearAccounts {
                 let members = Members::of(space, &unit);
                 let slot = members.item;
                 if slot < input.config.brokers {
-                    let actor = broker_at(&input.config, tables, slot);
+                    let actor = Broker::at(&input.config, tables, slot).actor;
                     let mut ledger = Ledger::new(&input.state, &input.config);
                     let units = relationships::field(
                         &input.config,

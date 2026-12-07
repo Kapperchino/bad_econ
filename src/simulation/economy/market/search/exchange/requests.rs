@@ -87,14 +87,10 @@ impl RequestChoice {
         broker: u32,
     ) {
         let config = economy.ledger.config;
-        if broker != buyer.id && broker_slot(config, tables, broker) < config.brokers {
+        let desk = Broker::of(config, tables, broker);
+        if broker != buyer.id && desk.slot < config.brokers {
             let class = listing_class(economy, parameters, buyer.id);
-            let eligible = broker_value(
-                config,
-                tables,
-                broker,
-                comptime!(BrokerField::EligibleListings),
-            );
+            let eligible = desk.get(tables, comptime!(BrokerField::EligibleListings));
             self.visit_listings(
                 tables,
                 economy,
@@ -119,16 +115,15 @@ impl RequestChoice {
     ) {
         let config = economy.ledger.config;
         if mask != 0 {
-            let row = broker_row(config, tables, broker);
+            let desk = Broker::of(config, tables, broker);
             let rate = relationships::commission_rate(config, tables, broker);
-            let capacity =
-                tables.commercial().brokers[row + comptime!(BrokerField::QuotedUnits as usize)];
+            let capacity = desk.get(tables, comptime!(BrokerField::QuotedUnits));
             let wanted = minimum(buyer.demand.wanted, ticks(capacity, 0));
             let mut listings = SetBits::new(mask);
-            let book = RouteBook::new(config, tables, broker, parameters.traded_good());
+            let book = RouteBook::of(config, &desk, parameters.traded_good());
             while listings.any() {
                 let slot = listings.next();
-                let listing = Listing::quoted(tables, &book, row, slot);
+                let listing = Listing::quoted(tables, &book, &desk, slot);
                 let trip = economy.actors.distance(buyer.id, listing.seller);
                 let maximum = minimum(wanted, listing.stock);
                 let shortage = positive(buyer.input_target, maximum);
@@ -167,66 +162,46 @@ fn remember(
     buyer: &MatchingBuyer,
     choice: &RequestChoice,
 ) {
-    let id = buyer.id;
-    write(config, tables, id, choice.venue, comptime!(Column::Venue));
-    write(config, tables, id, choice.seller, comptime!(Column::Seller));
+    let cells = FirmCells::of(config, buyer.id);
+    cells.set(tables, comptime!(Column::Venue), choice.venue);
+    cells.set(tables, comptime!(Column::Seller), choice.seller);
     let venue = RouteBook::new(config, tables, choice.venue, good);
     let listing = Listing::stored(tables, &venue, choice.slot);
-    listing.referral.record(config, tables, id);
-    let risk = congestion::risk(config, tables, id, choice.seller);
-    write(config, tables, id, risk, comptime!(Column::Risk));
-    write(config, tables, id, choice.ask, comptime!(Column::Ask));
-    write(
-        config,
+    listing.referral.record(tables, &cells);
+    let risk = congestion::risk(config, tables, buyer.id, choice.seller);
+    cells.set(tables, comptime!(Column::Risk), risk);
+    cells.set(tables, comptime!(Column::Ask), choice.ask);
+    cells.set(tables, comptime!(Column::Proven), listing.proven);
+    cells.set(
         tables,
-        id,
-        listing.proven,
-        comptime!(Column::Proven),
-    );
-    write(
-        config,
-        tables,
-        id,
-        choice.amount.extract(LOW_WORD),
         comptime!(Column::RequestQuantity),
+        choice.amount.extract(LOW_WORD),
     );
-    write_wide(
-        config,
+    cells.set_wide(tables, comptime!(WideColumn::Quantity), choice.amount);
+    cells.set(
         tables,
-        id,
-        choice.amount,
-        comptime!(WideColumn::Quantity),
-    );
-    write(
-        config,
-        tables,
-        id,
-        choice.score.extract(LOW_WORD),
         comptime!(Column::UnitScore),
+        choice.score.extract(LOW_WORD),
     );
-    write_wide(
-        config,
+    cells.set_wide(
         tables,
-        id,
-        buyer.input_target,
         comptime!(WideColumn::PriceTarget),
+        buyer.input_target,
     );
 }
 
 #[cube]
 pub(super) fn quoted_score(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Ticks {
+    let cells = FirmCells::of(config, buyer);
     let mut score = ticks(u32::MAX, u32::MAX);
-    let amount = read(config, tables, buyer, comptime!(Column::QuantityLow));
-    if read(config, tables, buyer, comptime!(Column::Venue)) < config.actors && amount > 0 {
-        let target = read_wide(config, tables, buyer, comptime!(WideColumn::PriceTarget));
+    let amount = cells.get(tables, comptime!(Column::QuantityLow));
+    if cells.get(tables, comptime!(Column::Venue)) < config.actors && amount > 0 {
+        let target = cells.get_wide(tables, comptime!(WideColumn::PriceTarget));
         score = ticks(
-            read(config, tables, buyer, comptime!(Column::UnitScore)),
+            cells.get(tables, comptime!(Column::UnitScore)),
             positive(
                 target,
-                congestion::expected(
-                    ticks(amount, 0),
-                    read(config, tables, buyer, comptime!(Column::Risk)),
-                ),
+                congestion::expected(ticks(amount, 0), cells.get(tables, comptime!(Column::Risk))),
             )
             .extract(LOW_WORD),
         );
@@ -262,16 +237,15 @@ fn request_slots(
     #[comptime] stage: SearchStage,
     members: &Members,
 ) -> u32 {
+    let cells = FirmCells::of(config, actor);
     let plane = comptime!(stage == SearchStage::RequestBrokerPlane);
     let mut suppliers = 0u32;
     let mut brokers = 0u32;
     if !plane || members.unit == 0 {
         refresh_topology(config, tables, actor);
-        suppliers = topology(config, tables, actor, good);
-        brokers = topology(
-            config,
+        suppliers = cells.topology(tables, good);
+        brokers = cells.topology(
             tables,
-            actor,
             relationships::code(good, comptime!(Connection::Broker)),
         );
     }
@@ -379,6 +353,7 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
     let request_stage = comptime!(input.program.stage);
     let plane = comptime!(request_stage == SearchStage::RequestBrokerPlane);
     let config = &input.config;
+    let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
     let control: &mut [u32] = &mut input.control;
     let request_parameters = &input.parameters;
@@ -452,33 +427,13 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
     }
     let winner = DirectWinner::select(&direct, comptime!(request_stage), members);
     if members.unit == winner.lane && direct.seller != NO_ACTOR {
-        write(
-            config,
+        cells.set(tables, comptime!(Column::DirectSeller), direct.seller);
+        cells.set_wide(tables, comptime!(WideColumn::DirectQuantity), direct.amount);
+        cells.set_wide(tables, comptime!(WideColumn::DirectScore), direct.score);
+        cells.set(
             tables,
-            actor,
-            direct.seller,
-            comptime!(Column::DirectSeller),
-        );
-        write_wide(
-            config,
-            tables,
-            actor,
-            direct.amount,
-            comptime!(WideColumn::DirectQuantity),
-        );
-        write_wide(
-            config,
-            tables,
-            actor,
-            direct.score,
-            comptime!(WideColumn::DirectScore),
-        );
-        write(
-            config,
-            tables,
-            actor,
-            u32::cast_from(reliable),
             comptime!(Column::DirectReliable),
+            u32::cast_from(reliable),
         );
     }
     if best.venue < config.actors && lt(best.score, winner.score) {
@@ -489,13 +444,7 @@ fn request_listings(input: &mut SearchTiles, actor: u32, members: &Members) {
             &buyer,
             &best,
         );
-        write(
-            config,
-            tables,
-            actor,
-            best.venue,
-            comptime!(Column::KnownVenue),
-        );
+        cells.set(tables, comptime!(Column::KnownVenue), best.venue);
     }
 }
 
@@ -506,38 +455,40 @@ fn reliable_quote(
     buyer: u32,
     wanted: Ticks,
 ) -> bool {
+    let cells = FirmCells::of(config, buyer);
     let predicted = congestion::expected(
-        read_wide(config, tables, buyer, comptime!(WideColumn::Quantity)),
-        read(config, tables, buyer, comptime!(Column::Risk)),
+        cells.get_wide(tables, comptime!(WideColumn::Quantity)),
+        cells.get(tables, comptime!(Column::Risk)),
     );
-    let proven = ticks(read(config, tables, buyer, comptime!(Column::Proven)), 0);
+    let proven = ticks(cells.get(tables, comptime!(Column::Proven)), 0);
     !lt(minimum(predicted, proven), wanted)
 }
 
 #[cube]
 fn discovery_plan(input: &mut SearchTiles, actor: u32) -> u32 {
     let config = &input.config;
+    let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
     let economy = EconomyView::new(&input.state, &input.actors, config);
     let buyer = buyer(&economy, &input.searches, &input.parameters, actor);
-    let direct = read_wide(config, tables, actor, comptime!(WideColumn::DirectScore));
+    let direct = cells.get_wide(tables, comptime!(WideColumn::DirectScore));
     let offer = quoted_score(config, tables, actor);
     let known = lt(offer, direct);
     let chosen = minimum(offer, direct);
     let mut amount = zero();
     let mut reliable = false;
     if known {
-        amount = read_wide(config, tables, actor, comptime!(WideColumn::Quantity));
+        amount = cells.get_wide(tables, comptime!(WideColumn::Quantity));
         reliable = reliable_quote(config, tables, actor, buyer.demand.wanted);
-    } else if read(config, tables, actor, comptime!(Column::DirectSeller)) < config.actors {
-        amount = read_wide(config, tables, actor, comptime!(WideColumn::DirectQuantity));
-        reliable = read(config, tables, actor, comptime!(Column::DirectReliable)) == 1;
+    } else if cells.get(tables, comptime!(Column::DirectSeller)) < config.actors {
+        amount = cells.get_wide(tables, comptime!(WideColumn::DirectQuantity));
+        reliable = cells.get(tables, comptime!(Column::DirectReliable)) == 1;
     }
     let mut plan = code_word::<DiscoveryPlan>(DiscoveryPlan::Fill);
     if reliable && !lt(amount, buyer.demand.wanted) && input.parameters.matching_round == 0 {
         let venue = select(
             known,
-            read(config, tables, actor, comptime!(Column::Venue)),
+            cells.get(tables, comptime!(Column::Venue)),
             no_actor(),
         );
         plan = select(
@@ -552,13 +503,7 @@ fn discovery_plan(input: &mut SearchTiles, actor: u32) -> u32 {
             code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
         );
     }
-    write(
-        config,
-        tables,
-        actor,
-        plan,
-        comptime!(Column::DiscoveryPlan),
-    );
+    cells.set(tables, comptime!(Column::DiscoveryPlan), plan);
     select(
         plan != code_word::<DiscoveryPlan>(DiscoveryPlan::Skip),
         actor,
@@ -702,6 +647,7 @@ pub(in crate::simulation::economy::market::search) fn discover(
 #[cube]
 fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
     let config = &input.config;
+    let cells = FirmCells::of(config, actor);
     let tables = &mut input.tables;
     let retry = comptime!(input.program.stage == SearchStage::DiscoverRetryBrokers);
     let economy = EconomyView::new(&input.state, &input.actors, config);
@@ -714,7 +660,7 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
         )
     } else {
         minimum(
-            read_wide(config, tables, actor, comptime!(WideColumn::DirectScore)),
+            cells.get_wide(tables, comptime!(WideColumn::DirectScore)),
             quoted_score(config, tables, actor),
         )
     };
@@ -723,19 +669,19 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
     let side = comptime!(crate::domain::wholesale::SIDE as u32);
     let x = region % side;
     let y = region / side;
-    let known = read(config, tables, actor, comptime!(Column::KnownVenue));
-    let held = tables.price_table[firm_field(config, actor, comptime!(FirmRow::HELD))];
+    let known = cells.get(tables, comptime!(Column::KnownVenue));
+    let held = cells.held(tables, comptime!(Column::Venue));
     if retry {
         let good = input.parameters.traded_good();
         let code = relationships::code(good, comptime!(Connection::Broker));
-        let mut peers = SetBits::new(topology(config, tables, actor, code));
+        let mut peers = SetBits::new(cells.topology(tables, code));
         while peers.any() {
             let index = peers.next();
             let member = Relationship::at(config, tables, actor, input.parameters.day, index, good);
             if member.code == code
                 && member.peer >= config.first_firm
                 && member.peer != held
-                && broker_slot(config, tables, member.peer) % 32 == members.unit
+                && Broker::of(config, tables, member.peer).slot % 32 == members.unit
             {
                 best.visit(
                     tables,
@@ -760,7 +706,9 @@ fn discover_buyer(input: &mut SearchTiles, actor: u32, members: &Members) {
             let broker =
                 tables.commercial().brokers[BrokerTable::new(config).members() + entry as usize];
             let available = !retry
-                || broker_value(config, tables, broker, comptime!(BrokerField::QuotedUnits)) > 0;
+                || Broker::of(config, tables, broker)
+                    .get(tables, comptime!(BrokerField::QuotedUnits))
+                    > 0;
             let eligible =
                 tables.commercial().brokers[BrokerTable::new(config).masks() + entry as usize];
             let mask = class_listings(eligible, class);
@@ -855,6 +803,7 @@ pub(in crate::simulation::economy::market::search) fn consider(
     selection: &mut ranking::MatchSelection,
 ) -> CommercialMatch {
     let config = economy.ledger.config;
+    let cells = FirmCells::of(config, buyer.id);
     let good = parameters.traded_good();
     let mut commercial = CommercialMatch {
         broker: no_actor(),
@@ -863,35 +812,28 @@ pub(in crate::simulation::economy::market::search) fn consider(
         compare_market: false,
     };
     if buyer.id >= config.first_firm && active_good(config, tables, good) {
-        let direct = read(config, tables, buyer.id, comptime!(Column::DirectSeller));
+        let direct = cells.get(tables, comptime!(Column::DirectSeller));
         if direct < config.actors {
-            let score = read_wide(config, tables, buyer.id, comptime!(WideColumn::DirectScore));
+            let score = cells.get_wide(tables, comptime!(WideColumn::DirectScore));
             if selection.proposal.peer == NO_ACTOR || lt(score, selection.score) {
                 selection.proposal.peer = direct;
-                selection.proposal.quantity = read_wide(
-                    config,
-                    tables,
-                    buyer.id,
-                    comptime!(WideColumn::DirectQuantity),
-                );
+                selection.proposal.quantity =
+                    cells.get_wide(tables, comptime!(WideColumn::DirectQuantity));
                 selection.proposal.trip = economy.actors.distance(buyer.id, direct);
                 selection.score = score;
             }
         }
-        let venue = read(config, tables, buyer.id, comptime!(Column::Venue));
+        let venue = cells.get(tables, comptime!(Column::Venue));
         if venue < config.actors {
-            let amount = read_wide(config, tables, buyer.id, comptime!(WideColumn::Quantity));
+            let amount = cells.get_wide(tables, comptime!(WideColumn::Quantity));
             if !equal(amount, zero()) {
-                let unit = read(config, tables, buyer.id, comptime!(Column::UnitScore));
+                let unit = cells.get(tables, comptime!(Column::UnitScore));
                 let score = supply_score(
                     economy,
                     parameters,
                     buyer.id,
                     buyer.demand.wanted,
-                    congestion::expected(
-                        amount,
-                        read(config, tables, buyer.id, comptime!(Column::Risk)),
-                    ),
+                    congestion::expected(amount, cells.get(tables, comptime!(Column::Risk))),
                     ticks(unit, 0),
                 );
                 if selection.proposal.peer == NO_ACTOR || lt(score, selection.score) {
@@ -900,12 +842,7 @@ pub(in crate::simulation::economy::market::search) fn consider(
                 }
             }
         }
-        let plan = Code::<DiscoveryPlan>::load(read(
-            config,
-            tables,
-            buyer.id,
-            comptime!(Column::DiscoveryPlan),
-        ));
+        let plan = Code::<DiscoveryPlan>::load(cells.get(tables, comptime!(Column::DiscoveryPlan)));
         let assured = reliable_quote(config, tables, buyer.id, buyer.demand.wanted);
         let complete_broker = commercial.broker < config.actors
             && assured
@@ -944,11 +881,12 @@ pub(in crate::simulation::economy::market::search) fn introduction(
     buyer: u32,
     broker: u32,
 ) -> MarketProposal {
-    write(config, tables, buyer, broker, comptime!(Column::Matched));
-    let seller = read(config, tables, buyer, comptime!(Column::Seller));
+    let cells = FirmCells::of(config, buyer);
+    cells.set(tables, comptime!(Column::Matched), broker);
+    let seller = cells.get(tables, comptime!(Column::Seller));
     MarketProposal {
         peer: seller,
-        quantity: read_wide(config, tables, buyer, comptime!(WideColumn::Quantity)),
+        quantity: cells.get_wide(tables, comptime!(WideColumn::Quantity)),
         trip: actors.distance(buyer, seller),
     }
 }
@@ -960,7 +898,7 @@ pub(in crate::simulation::economy::market::search) fn mark(
     buyer: u32,
     broker: u32,
 ) {
-    write(config, tables, buyer, broker, comptime!(Column::Matched));
+    FirmCells::of(config, buyer).set(tables, comptime!(Column::Matched), broker);
 }
 
 #[cube]
@@ -973,11 +911,7 @@ pub(in crate::simulation::economy::market::search) fn list_request(
     buyer: u32,
 ) {
     if comptime!(
-        config.commercial_networks == CommercialNetworks::Enabled
-            && matches!(
-                parameters.market,
-                MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-            )
+        config.commercial_networks == CommercialNetworks::Enabled && brokered(parameters.market)
     ) {
         tables.price_table[queue(config) + job as usize] = buyer;
         if job == 0 {

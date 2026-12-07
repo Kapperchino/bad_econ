@@ -23,8 +23,9 @@ impl PublishedHoldings {
 #[cube]
 impl BatchVisitor for PublishedHoldings {
     fn load(&mut self, config: &EconomyConfig, tables: &MarketTables, slot: u32, entry: u32) {
-        self.brokers[slot as usize] = read(config, tables, entry, comptime!(Column::Matched));
-        self.units[slot as usize] = read(config, tables, entry, comptime!(Column::QuantityLow));
+        let cells = FirmCells::of(config, entry);
+        self.brokers[slot as usize] = cells.get(tables, comptime!(Column::Matched));
+        self.units[slot as usize] = cells.get(tables, comptime!(Column::QuantityLow));
     }
 
     fn consume(
@@ -53,8 +54,8 @@ pub(in crate::simulation::economy::market::search) fn reserve(
 ) {
     let config = &input.config;
     let tables = &mut input.tables;
-    let broker = lane_broker(config, tables, members.item);
-    let mut holdings = PublishedHoldings::new(broker);
+    let broker = Broker::lane(config, tables, members.item);
+    let mut holdings = PublishedHoldings::new(broker.actor);
     let published = BlockList::open(config, tables, comptime!(BrokerList::Published));
     visit_blocks::<PublishedHoldings>(
         config,
@@ -65,30 +66,26 @@ pub(in crate::simulation::economy::market::search) fn reserve(
         comptime!(input.parameters.scan),
         members,
     );
-    if broker < config.actors {
+    if broker.actor < config.actors {
         let units = holdings.held.units;
         let orders = holdings.held.orders;
-        let row = broker_row(config, tables, broker);
-        tables.commercial_mut().brokers[row + comptime!(BrokerField::Reserved as usize)] = units;
-        tables.commercial_mut().brokers[row + comptime!(BrokerField::ReservedOrders as usize)] =
-            orders;
+        broker.set(tables, comptime!(BrokerField::Reserved), units);
+        broker.set(tables, comptime!(BrokerField::ReservedOrders), orders);
         let used = ticks(units, 0);
         if !equal(used, zero()) {
             let mut ledger = Ledger::new(&input.state, config);
-            let labor = BrokerLabor::load(config, tables, broker);
-            let prior = broker_value(
-                config,
-                tables,
-                broker,
-                comptime!(BrokerField::SettledBefore),
+            let prior = broker.get(tables, comptime!(BrokerField::SettledBefore));
+            let admin = BrokerLabor::load(tables, &broker).administration(prior, orders) as u32;
+            let open = ledger.value(Field::RetailOpen, broker.actor);
+            ledger.set(
+                Field::RetailOpen,
+                broker.actor,
+                minus(open, ticks(admin, 0)),
             );
-            let admin = labor.administration(prior, orders) as u32;
-            let open = ledger.value(Field::RetailOpen, broker);
-            ledger.set(Field::RetailOpen, broker, minus(open, ticks(admin, 0)));
             ledger.increase_at(
                 &mut input.control,
                 relationships::field(config, comptime!(CommercialAccount::BrokerageUnits)),
-                broker,
+                broker.actor,
                 used,
             );
         }
@@ -102,13 +99,7 @@ pub(in crate::simulation::economy::market::search) fn save_fallback(
     buyer: u32,
     score: Ticks,
 ) {
-    write_wide(
-        config,
-        tables,
-        buyer,
-        score,
-        comptime!(WideColumn::Fallback),
-    );
+    FirmCells::of(config, buyer).set_wide(tables, comptime!(WideColumn::Fallback), score);
 }
 
 #[cube]
@@ -117,59 +108,23 @@ pub(in crate::simulation::economy::market::search) fn fallback_score(
     tables: &MarketTables,
     buyer: u32,
 ) -> Ticks {
-    read_wide(config, tables, buyer, comptime!(WideColumn::Fallback))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HeldOffer {
-    Save,
-    Restore,
-}
-
-#[cube]
-fn transfer_offer(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    buyer: u32,
-    #[comptime] action: HeldOffer,
-) {
-    for field in 0..comptime!(OFFER_WORDS) {
-        let live = firm_field(config, buyer, comptime!(Column::Venue as usize) + field);
-        let held = firm_field(config, buyer, comptime!(FirmRow::HELD) + field);
-        match comptime!(action) {
-            HeldOffer::Save => tables.price_table[held] = tables.price_table[live],
-            HeldOffer::Restore => tables.price_table[live] = tables.price_table[held],
-        };
-    }
-}
-
-#[cube]
-fn held_value(
-    config: &EconomyConfig,
-    tables: &MarketTables,
-    buyer: u32,
-    #[comptime] field: Column,
-) -> u32 {
-    tables.price_table[firm_field(
-        config,
-        buyer,
-        comptime!(FirmRow::HELD + field as usize - Column::Venue as usize),
-    )]
+    FirmCells::of(config, buyer).get_wide(tables, comptime!(WideColumn::Fallback))
 }
 
 #[cube]
 pub(super) fn held_score(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Ticks {
+    let cells = FirmCells::of(config, buyer);
     let mut score = ticks(u32::MAX, u32::MAX);
-    if held_value(config, tables, buyer, comptime!(Column::Venue)) < config.actors {
-        let amount = held_value(config, tables, buyer, comptime!(Column::QuantityLow));
-        let target = read_wide(config, tables, buyer, comptime!(WideColumn::PriceTarget));
+    if cells.held(tables, comptime!(Column::Venue)) < config.actors {
+        let amount = cells.held(tables, comptime!(Column::QuantityLow));
+        let target = cells.get_wide(tables, comptime!(WideColumn::PriceTarget));
         score = ticks(
-            held_value(config, tables, buyer, comptime!(Column::UnitScore)),
+            cells.held(tables, comptime!(Column::UnitScore)),
             positive(
                 target,
                 congestion::expected(
                     ticks(amount, 0),
-                    held_value(config, tables, buyer, comptime!(Column::Risk)),
+                    cells.held(tables, comptime!(Column::Risk)),
                 ),
             )
             .extract(LOW_WORD),
@@ -189,26 +144,25 @@ pub(in crate::simulation::economy::market::search) fn queue_shortfalls(
     let count = input.control[SEARCHES_WORD];
     if slot < count {
         let buyer = queued_buyer(&input.searches, config.actors, slot, JobQueue::Searches);
+        let cells = FirmCells::of(config, buyer);
         if buyer >= config.first_firm {
-            let broker = read(config, tables, buyer, comptime!(Column::Matched));
-            let allocated = read(config, tables, buyer, comptime!(Column::QuantityLow));
+            let broker = cells.get(tables, comptime!(Column::Matched));
+            let allocated = cells.get(tables, comptime!(Column::QuantityLow));
             if broker < config.actors
-                && allocated < read(config, tables, buyer, comptime!(Column::RequestQuantity))
+                && allocated < cells.get(tables, comptime!(Column::RequestQuantity))
             {
                 if lt(
                     quoted_score(config, tables, buyer),
                     fallback_score(config, tables, buyer),
                 ) {
-                    transfer_offer(config, tables, buyer, comptime!(HeldOffer::Save));
+                    cells.transfer(tables, comptime!(HeldOffer::Save));
                 }
-                write(config, tables, buyer, NO_ACTOR, comptime!(Column::Matched));
-                write(config, tables, buyer, NO_ACTOR, comptime!(Column::Venue));
-                write(
-                    config,
+                cells.set(tables, comptime!(Column::Matched), NO_ACTOR);
+                cells.set(tables, comptime!(Column::Venue), NO_ACTOR);
+                cells.set(
                     tables,
-                    buyer,
-                    code_word::<DiscoveryPlan>(DiscoveryPlan::Retry),
                     comptime!(Column::DiscoveryPlan),
+                    code_word::<DiscoveryPlan>(DiscoveryPlan::Retry),
                 );
             }
         }
@@ -224,25 +178,27 @@ struct Holding {
 #[cube]
 impl Holding {
     fn live(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Self {
+        let cells = FirmCells::of(config, buyer);
         Holding {
-            broker: read(config, tables, buyer, comptime!(Column::Matched)),
-            units: read(config, tables, buyer, comptime!(Column::QuantityLow)),
+            broker: cells.get(tables, comptime!(Column::Matched)),
+            units: cells.get(tables, comptime!(Column::QuantityLow)),
         }
     }
 
     fn kept(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Self {
+        let cells = FirmCells::of(config, buyer);
         let live = Holding::live(config, tables, buyer);
         let kept = live.broker < config.actors;
         Holding {
             broker: select(
                 kept,
                 live.broker,
-                held_value(config, tables, buyer, comptime!(Column::Venue)),
+                cells.held(tables, comptime!(Column::Venue)),
             ),
             units: select(
                 kept,
                 live.units,
-                held_value(config, tables, buyer, comptime!(Column::QuantityLow)),
+                cells.held(tables, comptime!(Column::QuantityLow)),
             ),
         }
     }
@@ -271,85 +227,30 @@ impl Reservations {
 }
 
 #[cube]
-fn fold_requests(
-    config: &EconomyConfig,
-    tables: &mut MarketTables,
-    control: &mut [u32],
-    broker: u32,
-) {
-    let row = broker_row(config, tables, broker);
-    let overflow =
-        tables.commercial().brokers[row + comptime!(BrokerField::RequestedOverflow as usize)];
-    let units = Wide {
-        value: native(load_tick_pair(
-            &tables.commercial().brokers,
-            row,
-            comptime!(BrokerField::RequestedUnitsLow as usize),
-        )),
-        overflow,
-    };
-    let fees = Wide {
-        value: native(load_tick_pair(
-            &tables.commercial().brokers,
-            row,
-            comptime!(BrokerField::RequestedFeesLow as usize),
-        )),
-        overflow,
-    };
-    let requests =
-        tables.commercial().brokers[row + comptime!(BrokerField::InitialRequests as usize)];
-    post_requests(config, tables, control, broker, &units, &fees, requests);
-}
-
-#[cube]
 pub(super) fn post_requests(
     config: &EconomyConfig,
     tables: &mut MarketTables,
     control: &mut [u32],
     broker: u32,
-    units: &Wide,
-    fees: &Wide,
+    totals: &RequestTotals,
     requests: u32,
 ) {
-    let orders = ticks(requests, 0);
+    use crate::domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS};
     let history = &mut tables.commercial_mut().portfolios;
     let at = relationships::portfolio(config, broker);
-    let requested = units.onto(load_tick_pair(
-        &*history,
-        at,
-        comptime!(crate::domain::commerce::REQUESTED_UNITS),
-    ));
+    let requested = totals
+        .units
+        .onto(load_tick_pair(&*history, at, comptime!(REQUESTED_UNITS)));
     let ordered = plus(
-        load_tick_pair(
-            &*history,
-            at,
-            comptime!(crate::domain::commerce::REQUESTED_ORDERS),
-        ),
-        orders,
+        load_tick_pair(&*history, at, comptime!(REQUESTED_ORDERS)),
+        ticks(requests, 0),
     );
-    let expected = fees.onto(load_tick_pair(
-        &*history,
-        at,
-        comptime!(crate::domain::commerce::EXPECTED_FEES),
-    ));
-    store_tick_pair(
-        history,
-        at,
-        comptime!(crate::domain::commerce::REQUESTED_UNITS),
-        requested.value,
-    );
-    store_tick_pair(
-        history,
-        at,
-        comptime!(crate::domain::commerce::REQUESTED_ORDERS),
-        ordered.value,
-    );
-    store_tick_pair(
-        history,
-        at,
-        comptime!(crate::domain::commerce::EXPECTED_FEES),
-        expected.value,
-    );
+    let expected = totals
+        .fees
+        .onto(load_tick_pair(&*history, at, comptime!(EXPECTED_FEES)));
+    store_tick_pair(history, at, comptime!(REQUESTED_UNITS), requested.value);
+    store_tick_pair(history, at, comptime!(REQUESTED_ORDERS), ordered.value);
+    store_tick_pair(history, at, comptime!(EXPECTED_FEES), expected.value);
     requested.faults.record(control);
     ordered.faults.record(control);
     expected.faults.record(control);
@@ -357,12 +258,9 @@ pub(super) fn post_requests(
 
 #[cube]
 fn retried(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> bool {
-    Code::<DiscoveryPlan>::load(read(
-        config,
-        tables,
-        buyer,
-        comptime!(Column::DiscoveryPlan),
-    ))
+    Code::<DiscoveryPlan>::load(
+        FirmCells::of(config, buyer).get(tables, comptime!(Column::DiscoveryPlan)),
+    )
     .is(DiscoveryPlan::Retry)
 }
 
@@ -451,7 +349,7 @@ pub(in crate::simulation::economy::market::search) fn retry_capacity(
 ) {
     let config = &input.config;
     let tables = &mut input.tables;
-    let broker = lane_broker(config, tables, members.item);
+    let broker = Broker::lane(config, tables, members.item);
     let table = PriceTable::new(config);
     let mut retries = RetryQueue::new(comptime!(input.parameters.scan));
     let requests = tables.price_table[table.requests()];
@@ -467,24 +365,38 @@ pub(in crate::simulation::economy::market::search) fn retry_capacity(
     if members.item == 0 {
         tables.price_table[counter(config, comptime!(Counter::Retries))] = retries.queued;
     }
-    if input.parameters.matching_round == 0 && broker < config.actors {
-        fold_requests(config, tables, &mut input.control, broker);
+    if input.parameters.matching_round == 0 && broker.actor < config.actors {
+        let totals = RequestTotals::load(tables, &broker);
+        let requests = broker.get(tables, comptime!(BrokerField::InitialRequests));
+        post_requests(
+            config,
+            tables,
+            &mut input.control,
+            broker.actor,
+            &totals,
+            requests,
+        );
     }
-    if retries.queued > 0 && broker < config.actors {
-        let held = request_holdings(config, tables, members.item, broker);
-        let row = broker_row(config, tables, broker);
-        let labor = BrokerLabor::load(config, tables, broker);
+    if retries.queued > 0 && broker.actor < config.actors {
+        let held = request_holdings(config, tables, members.item, broker.actor);
+        let labor = BrokerLabor::load(tables, &broker);
         let used = held.units + labor.administration(labor.prior_orders, held.orders) as u32;
-        tables.commercial_mut().brokers[row + comptime!(BrokerField::PriorOrders as usize)] =
-            labor.prior_orders + held.orders;
-        tables.commercial_mut().brokers[row + comptime!(BrokerField::Capacity as usize)] =
-            labor.capacity - used;
-        let available = BrokerLabor::load(config, tables, broker);
+        let available = BrokerLabor {
+            capacity: labor.capacity - used,
+            prior_orders: labor.prior_orders + held.orders,
+            minutes: labor.minutes,
+            output: labor.output,
+        };
+        broker.set(
+            tables,
+            comptime!(BrokerField::PriorOrders),
+            available.prior_orders,
+        );
+        broker.set(tables, comptime!(BrokerField::Capacity), available.capacity);
         let quoted = available.grant(0, 0, available.capacity);
-        tables.commercial_mut().brokers[row + comptime!(BrokerField::QuotedUnits as usize)] =
-            quoted;
+        broker.set(tables, comptime!(BrokerField::QuotedUnits), quoted);
         if quoted == 0 {
-            mark_active(config, tables, broker, 0);
+            broker.set(tables, comptime!(BrokerField::Active), 0);
         }
     }
 }
@@ -502,20 +414,16 @@ pub(in crate::simulation::economy::market::search) fn publish(
     let tables = &mut input.tables;
     if slot < count {
         let buyer = queued_buyer(&input.searches, config.actors, slot, JobQueue::Searches);
+        let cells = FirmCells::of(config, buyer);
         if buyer >= config.first_firm
-            && (read(config, tables, buyer, comptime!(Column::Matched)) < config.actors
-                || Code::<DiscoveryPlan>::load(read(
-                    config,
-                    tables,
-                    buyer,
-                    comptime!(Column::DiscoveryPlan),
-                ))
-                .is(DiscoveryPlan::Retry))
+            && (cells.get(tables, comptime!(Column::Matched)) < config.actors
+                || Code::<DiscoveryPlan>::load(cells.get(tables, comptime!(Column::DiscoveryPlan)))
+                    .is(DiscoveryPlan::Retry))
         {
             let at = buyer * comptime!(ProposalLayout::WORDS as u32);
             let actors = input.actors.clone();
-            let fresh = read(config, tables, buyer, comptime!(Column::Matched));
-            let held = held_value(config, tables, buyer, comptime!(Column::Venue));
+            let fresh = cells.get(tables, comptime!(Column::Matched));
+            let held = cells.held(tables, comptime!(Column::Venue));
             let fallback = fallback_score(config, tables, buyer);
             let incumbent = held_score(config, tables, buyer);
             let mut chosen = no_actor();
@@ -528,15 +436,15 @@ pub(in crate::simulation::economy::market::search) fn publish(
                 chosen = fresh;
             } else if held < config.actors && lt(incumbent, fallback) {
                 chosen = held;
-                transfer_offer(config, tables, buyer, comptime!(HeldOffer::Restore));
+                cells.transfer(tables, comptime!(HeldOffer::Restore));
             }
-            write(config, tables, buyer, chosen, comptime!(Column::Matched));
+            cells.set(tables, comptime!(Column::Matched), chosen);
             published = select(chosen < config.actors, buyer, NO_ACTOR);
             if chosen < config.actors {
-                let seller = read(config, tables, buyer, comptime!(Column::Seller));
+                let seller = cells.get(tables, comptime!(Column::Seller));
                 MarketProposal {
                     peer: seller,
-                    quantity: read_wide(config, tables, buyer, comptime!(WideColumn::Quantity)),
+                    quantity: cells.get_wide(tables, comptime!(WideColumn::Quantity)),
                     trip: actors.distance(buyer, seller),
                 }
                 .store(&mut input.proposals, buyer);

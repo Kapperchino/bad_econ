@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
     CommercialAccount,
-    commerce::{PORTFOLIO_SLOTS, listings::*},
+    commerce::{PORTFOLIO_SLOTS, REPEAT_ORDERS, SETTLED_ORDERS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
 use crate::simulation::Simulation;
@@ -29,6 +29,7 @@ mod reservation;
 mod routes;
 #[cfg(test)]
 mod tests;
+use allocation::RequestTotals;
 pub(in crate::simulation) use allocation::{allocate_grouped, discovery_dispatch};
 use cells::queue;
 use cells::*;
@@ -36,11 +37,11 @@ pub(in crate::simulation) use commissions::{SellerRecovery, begin_day, finish};
 pub(in crate::simulation::economy) use commissions::{
     charge, commercial_input, exhausted, filled_quantity, seller_shortfall, unfilled_units,
 };
-pub(in crate::simulation) use directory::{BrokerDirectory, broker_map_words};
+pub(in crate::simulation) use directory::BrokerDirectory;
 pub(in crate::simulation) use geography::locate_customers;
 pub(in crate::simulation::economy) use labor::capacity;
 use labor::*;
-pub(super) use layout::PriceTable;
+pub(in crate::simulation) use layout::padded_firms;
 use layout::*;
 use lists::*;
 use masks::*;
@@ -67,6 +68,13 @@ pub(in crate::simulation) fn words(
         CommercialNetworks::Disabled => 0,
         _ => PriceTable::exchange_words(firms, households),
     }
+}
+
+pub(in crate::simulation::economy) const fn brokered(market: MarketFlag) -> bool {
+    matches!(
+        market,
+        MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
+    )
 }
 
 pub(in crate::simulation) fn applies(

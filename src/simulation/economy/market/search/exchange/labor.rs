@@ -29,15 +29,12 @@ pub(super) struct BrokerLabor {
 
 #[cube]
 impl BrokerLabor {
-    pub(super) fn load(config: &EconomyConfig, tables: &MarketTables, broker: u32) -> Self {
+    pub(super) fn load(tables: &MarketTables, broker: &Broker) -> Self {
         BrokerLabor {
-            capacity: broker_value(config, tables, broker, comptime!(BrokerField::Capacity)),
-            prior_orders: broker_value(config, tables, broker, comptime!(BrokerField::PriorOrders)),
-            minutes: max(
-                broker_value(config, tables, broker, comptime!(BrokerField::LaborMinutes)),
-                1,
-            ),
-            output: broker_value(config, tables, broker, comptime!(BrokerField::Output)),
+            capacity: broker.get(tables, comptime!(BrokerField::Capacity)),
+            prior_orders: broker.get(tables, comptime!(BrokerField::PriorOrders)),
+            minutes: max(broker.get(tables, comptime!(BrokerField::LaborMinutes)), 1),
+            output: broker.get(tables, comptime!(BrokerField::Output)),
         }
     }
 
@@ -196,29 +193,17 @@ impl Referral {
         self.first == broker || self.second == broker || self.third == broker
     }
 
-    pub(super) fn record(&self, config: &EconomyConfig, tables: &mut MarketTables, buyer: u32) {
-        write(config, tables, buyer, self.first, comptime!(Column::Parent));
-        write(
-            config,
-            tables,
-            buyer,
-            self.second,
-            comptime!(Column::ParentSecond),
-        );
-        write(
-            config,
-            tables,
-            buyer,
-            self.third,
-            comptime!(Column::ParentThird),
-        );
+    pub(super) fn record(&self, tables: &mut MarketTables, buyer: &FirmCells) {
+        buyer.set(tables, comptime!(Column::Parent), self.first);
+        buyer.set(tables, comptime!(Column::ParentSecond), self.second);
+        buyer.set(tables, comptime!(Column::ParentThird), self.third);
     }
 
-    fn of(config: &EconomyConfig, tables: &MarketTables, buyer: u32) -> Self {
+    fn of(tables: &MarketTables, buyer: &FirmCells) -> Self {
         Referral {
-            first: read(config, tables, buyer, comptime!(Column::Parent)),
-            second: read(config, tables, buyer, comptime!(Column::ParentSecond)),
-            third: read(config, tables, buyer, comptime!(Column::ParentThird)),
+            first: buyer.get(tables, comptime!(Column::Parent)),
+            second: buyer.get(tables, comptime!(Column::ParentSecond)),
+            third: buyer.get(tables, comptime!(Column::ParentThird)),
         }
     }
 }
@@ -240,7 +225,7 @@ impl ReferralShares {
         buyer: u32,
         gross: Ticks,
     ) -> Self {
-        let parents = Referral::of(config, tables, buyer);
+        let parents = Referral::of(tables, &FirmCells::of(config, buyer));
         let first = parents.first < config.actors;
         let second = first && parents.second < config.actors;
         let third = second && parents.third < config.actors;
@@ -306,37 +291,5 @@ impl Wide {
             )));
         }
         sum
-    }
-}
-
-#[derive(CubeType)]
-pub(super) struct RequestedWork {
-    pub(super) units: Ticks,
-    pub(super) fee: Ticks,
-}
-
-#[cube]
-impl RequestedWork {
-    pub(super) fn of(
-        config: &EconomyConfig,
-        tables: &MarketTables,
-        buyer: u32,
-        broker: u32,
-    ) -> Self {
-        let units = read_wide(config, tables, buyer, comptime!(WideColumn::Quantity));
-        let gross = commission(
-            read(config, tables, buyer, comptime!(Column::Ask)),
-            units,
-            relationships::commission_rate(config, tables, broker),
-        );
-        let fee = select(
-            read(config, tables, buyer, comptime!(Column::Parent)) < config.actors,
-            net_of_referral(gross),
-            gross,
-        );
-        RequestedWork {
-            units,
-            fee: congestion::expected(fee, read(config, tables, buyer, comptime!(Column::Risk))),
-        }
     }
 }

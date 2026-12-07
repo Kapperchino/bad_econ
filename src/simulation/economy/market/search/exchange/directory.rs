@@ -4,11 +4,6 @@ use crate::simulation::parallel::bits::SetBits;
 use std::sync::Arc;
 
 #[cube]
-pub(in crate::simulation) fn broker_map_words(firms: usize) -> usize {
-    (firms + 255) / 256 * 256
-}
-
-#[cube]
 pub(super) fn index(input: &mut SearchTiles, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
@@ -34,14 +29,10 @@ pub(super) fn index(input: &mut SearchTiles, members: &Members) {
             let mut bits = SetBits::new(mask);
             while bits.any() {
                 let slot = word * 32 + bits.next();
-                let broker = broker_at(config, tables, slot);
+                let broker = Broker::at(config, tables, slot).actor;
                 tables.commercial_mut().brokers[list + rank as usize] = broker;
-                let eligible = broker_value(
-                    config,
-                    tables,
-                    broker,
-                    comptime!(BrokerField::EligibleListings),
-                );
+                let eligible = Broker::of(config, tables, broker)
+                    .get(tables, comptime!(BrokerField::EligibleListings));
                 tables.commercial_mut().brokers[table.masks() + rank as usize] = eligible;
                 rank += 1;
             }
@@ -73,6 +64,10 @@ pub(in crate::simulation) struct BrokerDirectory {
 }
 
 impl BrokerDirectory {
+    pub(in crate::simulation) fn len(&self) -> usize {
+        self.actors.len()
+    }
+
     pub(in crate::simulation) fn new(
         state: &State,
         map: u32,
@@ -147,7 +142,7 @@ impl BrokerDirectory {
         first: usize,
         firms: usize,
     ) -> burn_wgpu::CubeTensor {
-        let buffer = device.empty(BrokerTable::sized(firms, self.actors.len()).length());
+        let buffer = device.empty(BrokerTable::sized(firms, self.len()).length());
         device.clear(&buffer);
         self.write_members(device, &buffer, first, firms);
         buffer
@@ -160,9 +155,9 @@ impl BrokerDirectory {
         first: usize,
         firms: usize,
     ) {
-        let table = BrokerTable::sized(firms, self.actors.len());
+        let table = BrokerTable::sized(firms, self.len());
         let directory = table.directory();
-        let mut words = vec![u32::MAX; directory + self.actors.len()];
+        let mut words = vec![u32::MAX; directory + self.len()];
         words[table.region_starts()..directory].copy_from_slice(&self.starts);
         words[directory..].copy_from_slice(&self.actors);
         for (slot, &actor) in self.actors.iter().enumerate() {

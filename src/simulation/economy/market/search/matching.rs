@@ -127,13 +127,7 @@ impl SearchTiles {
             let mut broker_score = zero();
             let mut compare_market = false;
             if comptime!(
-                !config.commercial_networks.is_disabled()
-                    && matches!(
-                        parameters.market,
-                        MarketFlag::Input(
-                            InputMarket::Grain | InputMarket::Flour | InputMarket::Other
-                        )
-                    )
+                !config.commercial_networks.is_disabled() && exchange::brokered(parameters.market)
             ) {
                 let commercial =
                     exchange::consider(&self.tables, &*economy, parameters, &buyer, &mut selection);
@@ -447,10 +441,8 @@ pub(super) fn record_purchase(
     quantity: Ticks,
     #[comptime] collection: OrderCollection,
 ) {
-    if comptime!(matches!(
-        parameters.market,
-        MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-    )) && config.railway.has_routes()
+    if comptime!(exchange::brokered(parameters.market))
+        && config.railway.has_routes()
         && !actors.kind(id).is_household()
         && control[INPUT_RAIL_WORD] == 0
         && delivery.may_book(config)
