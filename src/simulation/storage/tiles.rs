@@ -133,7 +133,7 @@ impl TileWindow {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::large_enum_variant)]
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
 enum Backing {
@@ -181,11 +181,13 @@ impl Words {
         }
     }
 
-    pub fn buffer(buffer: &Box<[u32]>) -> Words {
+    #[allow(dead_code)]
+    fn buffer(buffer: Box<[u32]>) -> Words {
+        let len = buffer.len() as u32;
         Words {
-            backing: Backing::new_Buffer(buffer.clone()),
+            backing: Backing::new_Buffer(buffer),
             base: 0u32,
-            len: buffer.len() as u32,
+            len,
         }
     }
 
@@ -231,6 +233,20 @@ impl Words {
     pub fn set_amount(&mut self, index: u32, value: Ticks) {
         self.set(index + LOW_WORD as u32, value.extract(LOW_WORD));
         self.set(index + HIGH_WORD as u32, value.extract(HIGH_WORD));
+    }
+}
+
+impl LaunchArg for Words {
+    type RuntimeArg = <Box<[u32]> as LaunchArg>::RuntimeArg;
+    type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
+
+    fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
+        <Box<[u32]> as LaunchArg>::register(arg, launcher)
+    }
+
+    fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> WordsExpand {
+        let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
+        Words::__expand_buffer(&builder.scope, buffer)
     }
 }
 

@@ -9,10 +9,7 @@ use super::{
 use crate::simulation::capabilities::Backend;
 use crate::simulation::economy::flags::{ConsumerMarket, MarketFlag};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::ITEMS;
-use crate::simulation::system::Members;
-use crate::simulation::system::Partitioning;
-use crate::simulation::system::Tiling;
+use crate::simulation::system::{ITEMS, Members, Partitioning, Tiling};
 use crate::{
     domain::{Good, Market, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{
@@ -625,30 +622,10 @@ impl LaneTables {
 
 #[derive(CubeType, CubeLaunch)]
 struct BroadcastInput {
-    source: Box<[u32]>,
-    backing: Box<[u32]>,
-    stride: u32,
-    lanes: u32,
-}
-
-#[derive(CubeType)]
-struct BroadcastTiles {
     source: Words,
     backing: Words,
     stride: u32,
     lanes: u32,
-}
-
-#[cube]
-impl BroadcastTiles {
-    fn of(input: BroadcastInput) -> BroadcastTiles {
-        BroadcastTiles {
-            source: Words::buffer(&input.source),
-            backing: Words::buffer(&input.backing),
-            stride: input.stride,
-            lanes: input.lanes,
-        }
-    }
 }
 
 struct BroadcastWords;
@@ -657,8 +634,7 @@ struct BroadcastWords;
 impl Kernel for BroadcastWords {
     type Input = BroadcastInput;
 
-    fn execute(input: BroadcastInput, space: &Partitioning) {
-        let mut input = BroadcastTiles::of(input);
+    fn execute(mut input: BroadcastInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

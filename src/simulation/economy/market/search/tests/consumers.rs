@@ -11,24 +11,8 @@ const FUEL_ROTATION_WIDTH: usize = HOUSEHOLD_SEARCH_SAMPLES as usize;
 
 #[derive(CubeType, CubeLaunch)]
 struct FuelRotationInput {
-    cases: Box<[u32]>,
-    members: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct FuelRotationTiles {
     cases: Words,
     members: Words,
-}
-
-#[cube]
-impl FuelRotationTiles {
-    fn of(input: FuelRotationInput) -> FuelRotationTiles {
-        FuelRotationTiles {
-            cases: Words::buffer(&input.cases),
-            members: Words::buffer(&input.members),
-        }
-    }
 }
 
 struct FuelRotationCheck;
@@ -37,8 +21,7 @@ struct FuelRotationCheck;
 impl Kernel for FuelRotationCheck {
     type Input = FuelRotationInput;
 
-    fn execute(input: FuelRotationInput, space: &Partitioning) {
-        let mut input = FuelRotationTiles::of(input);
+    fn execute(mut input: FuelRotationInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -133,17 +116,6 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
 
 #[derive(CubeType, CubeLaunch)]
 struct CompareFirmQuotesInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    spatial: Box<[u32]>,
-    prices: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct CompareFirmQuotesTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -153,29 +125,13 @@ struct CompareFirmQuotesTiles {
     parameters: EconomyParameters,
 }
 
-#[cube]
-impl CompareFirmQuotesTiles {
-    fn of(input: CompareFirmQuotesInput) -> CompareFirmQuotesTiles {
-        CompareFirmQuotesTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            spatial: Words::buffer(&input.spatial),
-            prices: Words::buffer(&input.prices),
-            parameters: input.parameters,
-        }
-    }
-}
-
 struct CompareFirmQuotes;
 
 #[cube]
 impl Kernel for CompareFirmQuotes {
     type Input = CompareFirmQuotesInput;
 
-    fn execute(input: CompareFirmQuotesInput, space: &Partitioning) {
-        let mut input = CompareFirmQuotesTiles::of(input);
+    fn execute(mut input: CompareFirmQuotesInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -297,29 +253,10 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
 
 #[derive(CubeType, CubeLaunch)]
 struct BuildTestMasksInput {
-    spatial: Box<[u32]>,
-    firms: u32,
-    #[cube(comptime)]
-    market: MarketFlag,
-}
-
-#[derive(CubeType)]
-struct BuildTestMasksTiles {
     spatial: Words,
     firms: u32,
     #[cube(comptime)]
     market: MarketFlag,
-}
-
-#[cube]
-impl BuildTestMasksTiles {
-    fn of(input: BuildTestMasksInput) -> BuildTestMasksTiles {
-        BuildTestMasksTiles {
-            spatial: Words::buffer(&input.spatial),
-            firms: input.firms,
-            market: comptime!(input.market),
-        }
-    }
 }
 
 struct BuildTestMasks;
@@ -328,8 +265,7 @@ struct BuildTestMasks;
 impl Kernel for BuildTestMasks {
     type Input = BuildTestMasksInput;
 
-    fn execute(input: BuildTestMasksInput, space: &Partitioning) {
-        let mut input = BuildTestMasksTiles::of(input);
+    fn execute(mut input: BuildTestMasksInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -346,18 +282,6 @@ impl Kernel for BuildTestMasks {
 
 #[derive(CubeType, CubeLaunch)]
 struct SampledOffersInput {
-    spatial: Box<[u32]>,
-    results: Box<[u32]>,
-    firms: u32,
-    origin: u32,
-    #[cube(comptime)]
-    market: MarketFlag,
-    #[cube(comptime)]
-    source: QuoteSource,
-}
-
-#[derive(CubeType)]
-struct SampledOffersTiles {
     spatial: Words,
     results: Words,
     firms: u32,
@@ -368,28 +292,13 @@ struct SampledOffersTiles {
     source: QuoteSource,
 }
 
-#[cube]
-impl SampledOffersTiles {
-    fn of(input: SampledOffersInput) -> SampledOffersTiles {
-        SampledOffersTiles {
-            spatial: Words::buffer(&input.spatial),
-            results: Words::buffer(&input.results),
-            firms: input.firms,
-            origin: input.origin,
-            market: comptime!(input.market),
-            source: comptime!(input.source),
-        }
-    }
-}
-
 struct SampledOffers;
 
 #[cube]
 impl Kernel for SampledOffers {
     type Input = SampledOffersInput;
 
-    fn execute(input: SampledOffersInput, space: &Partitioning) {
-        let mut input = SampledOffersTiles::of(input);
+    fn execute(mut input: SampledOffersInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

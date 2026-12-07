@@ -196,13 +196,26 @@ pub(in crate::simulation) struct ActorTable {
     actors: u32,
 }
 
+impl LaunchArg for ActorTable {
+    type RuntimeArg = <Box<[u32]> as LaunchArg>::RuntimeArg;
+    type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
+
+    fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
+        <Box<[u32]> as LaunchArg>::register(arg, launcher)
+    }
+
+    fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> ActorTableExpand {
+        let buffer = <Box<[u32]> as LaunchArg>::expand(arg, builder);
+        ActorTable::__expand_buffer(&builder.scope, buffer)
+    }
+}
+
 #[cube]
 impl ActorTable {
-    pub fn buffer(buffer: &Box<[u32]>) -> ActorTable {
-        ActorTable {
-            lines: buffer.clone(),
-            actors: buffer.len() as u32 / comptime!(ActorLayout::WORDS as u32),
-        }
+    #[allow(dead_code)]
+    fn buffer(lines: Box<[u32]>) -> ActorTable {
+        let actors = lines.len() as u32 / comptime!(ActorLayout::WORDS as u32);
+        ActorTable { lines, actors }
     }
 
     fn column(&self, #[comptime] field: usize, actor: u32) -> u32 {

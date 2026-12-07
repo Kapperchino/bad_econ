@@ -3,7 +3,7 @@ use super::*;
 use crate::simulation::enterprise::HouseholdFormation;
 use crate::simulation::storage::tiles::{CellMut, Row, Words};
 use crate::simulation::storage::words::*;
-use crate::simulation::system::{AsBufferArg, Kernel, Partitioning};
+use crate::simulation::system::{AsBufferArg, HOUSEHOLD, Kernel, PEOPLE, Partitioning, RANGE_WORD};
 use cubecl::tile::TileTensor;
 
 word_layout!(
@@ -116,7 +116,7 @@ struct FormationInput {
     target: TileTensor<'static>,
     previous: TileTensor<'static>,
     ranges: TileTensor<'static>,
-    formations: Box<[u32]>,
+    formations: Words,
     faults: TileTensor<'static>,
     count: u32,
     formations_count: u32,
@@ -161,7 +161,7 @@ impl Kernel for HouseholdFormationSystem {
     fn execute(mut input: FormationInput, space: &Partitioning) {
         let previous = input.previous.tile(space);
         let ranges = RangeTable::of(&input.ranges.tile(space));
-        let records = Words::buffer(&input.formations);
+        let records = input.formations;
         let source = People::of(&input.source.tile(space));
         let target = People::of(&input.target.tile_mut(space));
         let faults = input.faults.tile_mut(space);

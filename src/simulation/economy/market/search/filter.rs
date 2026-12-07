@@ -55,7 +55,7 @@ pub(super) fn sample_order(
 }
 
 #[cube]
-pub(super) fn stock_limits(input: &mut SearchTiles, members: &Members) {
+pub(super) fn stock_limits(input: &mut SearchInput, members: &Members) {
     let ledger = Ledger::new(&input.state, &input.config);
     let actors = input.config.actors;
     let member = members.item;
@@ -100,7 +100,7 @@ fn empty_order(
 }
 
 #[cube]
-pub(super) fn buyers(input: &mut SearchTiles, members: &Members) {
+pub(super) fn buyers(input: &mut SearchInput, members: &Members) {
     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
     let position = members.item;
     let count = input.config.actors;
@@ -144,7 +144,7 @@ pub(super) fn buyers(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn orders(input: &mut SearchTiles, members: &Members) {
+pub(super) fn orders(input: &mut SearchInput, members: &Members) {
     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
     let actors = input.config.actors;
     let count = input.parameters.count;
@@ -184,7 +184,7 @@ pub(super) fn orders(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn finish(input: &mut SearchTiles, members: &Members) {
+pub(super) fn finish(input: &mut SearchInput, members: &Members) {
     if comptime!(input.parameters.empty_orders == EmptyOrderMode::FeedbackOnly)
         && wide_orders(&input.control) == 0
         && KernelFaults::load(&input.control).is_empty()
@@ -253,11 +253,11 @@ pub(super) fn fold_finished(
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct FilteredBoundaryInput {
-    pub config: EconomySettings,
-    pub spatial: Box<[u32]>,
-    pub scratch: Box<[u32]>,
+    pub config: EconomyConfig,
+    pub spatial: Words,
+    pub scratch: Words,
     pub control: Box<[u32]>,
-    pub dispatches: Box<[u32]>,
+    pub dispatches: Words,
     pub parameters: EconomyParameters,
     pub preparation_resets: u32,
     #[cube(comptime)]
@@ -271,14 +271,14 @@ impl Kernel for FilteredBoundary {
     type Input = FilteredBoundaryInput;
 
     fn execute(input: FilteredBoundaryInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
-        let spatial = Words::buffer(&input.spatial);
-        let scratch = Words::buffer(&input.scratch);
+        let spatial = input.spatial;
+        let scratch = input.scratch;
         let mut tiles = DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );

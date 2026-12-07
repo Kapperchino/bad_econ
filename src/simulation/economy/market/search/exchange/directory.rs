@@ -4,7 +4,7 @@ use crate::simulation::parallel::bits::SetBits;
 use std::sync::Arc;
 
 #[cube]
-pub(super) fn index(input: &mut SearchTiles, members: &Members) {
+pub(super) fn index(input: &mut SearchInput, members: &Members) {
     let config = &input.config;
     let tables = &mut input.tables;
     if members.group == 0 && config.brokers > 0 {

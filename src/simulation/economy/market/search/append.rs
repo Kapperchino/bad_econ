@@ -171,7 +171,7 @@ pub(super) fn open_purchases(
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn append_purchase(&mut self, slot: u32, limit: u32, buyer: u32, members: &Members) {
         if comptime!(matches!(
             self.program.options.collection,
@@ -212,7 +212,7 @@ pub(super) fn stage_purchase(
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn append_domain(&self, #[comptime] set: AppendSet) -> u32 {
         match comptime!(set) {
             AppendSet::Prepared | AppendSet::Candidates => self.config.actors,
@@ -757,10 +757,10 @@ fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct BoundaryInput {
-    pub scratch: Box<[u32]>,
-    pub searches: Box<[u32]>,
+    pub scratch: Words,
+    pub searches: Words,
     pub control: Box<[u32]>,
-    pub dispatches: Box<[u32]>,
+    pub dispatches: Words,
     pub actors: u32,
     pub preparation_resets: u32,
     #[cube(comptime)]
@@ -784,11 +784,11 @@ impl Kernel for AppendBoundary {
         reason = "CubeCL expands match on comptime options but not if let"
     )]
     fn execute(input: BoundaryInput, space: &Partitioning) {
-        let scratch = Words::buffer(&input.scratch);
-        let mut searches = Words::buffer(&input.searches);
+        let scratch = input.scratch;
+        let mut searches = input.searches;
         let mut tiles = orders::DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );

@@ -240,7 +240,7 @@ pub(in crate::simulation) fn preparation_resets(capacity: usize) -> u32 {
 #[derive(CubeType, CubeLaunch)]
 struct DispatchInput {
     control: Box<[u32]>,
-    dispatches: Box<[u32]>,
+    dispatches: Words,
     preparation_resets: u32,
     #[cube(comptime)]
     shape: DispatchShape,
@@ -284,7 +284,7 @@ impl Kernel for DispatchPreparation {
     fn execute(input: DispatchInput, space: &Partitioning) {
         let mut tiles = DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );
@@ -321,8 +321,8 @@ pub(in crate::simulation) fn prepare_folded_dispatch(
 #[derive(CubeType, CubeLaunch)]
 struct FoldedDispatchInput {
     control: Box<[u32]>,
-    dispatches: Box<[u32]>,
-    scratch: Box<[u32]>,
+    dispatches: Words,
+    scratch: Words,
     count: u32,
     preparation_resets: u32,
     #[cube(comptime)]
@@ -336,11 +336,11 @@ impl Kernel for FoldedDispatch {
     type Input = FoldedDispatchInput;
 
     fn execute(input: FoldedDispatchInput, space: &Partitioning) {
-        let mut scratch = Words::buffer(&input.scratch);
+        let mut scratch = input.scratch;
         let count = input.count;
         let mut tiles = DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );
@@ -766,11 +766,11 @@ impl<'a> OrderRanges<'a> {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RangeBoundaryInput {
-    pub config: crate::simulation::economy::configuration::EconomySettings,
-    pub spatial: Box<[u32]>,
-    pub scratch: Box<[u32]>,
+    pub config: crate::simulation::economy::configuration::EconomyConfig,
+    pub spatial: Words,
+    pub scratch: Words,
     pub control: Box<[u32]>,
-    pub dispatches: Box<[u32]>,
+    pub dispatches: Words,
     pub parameters: EconomyParameters,
     pub preparation_resets: u32,
     #[cube(comptime)]
@@ -784,14 +784,14 @@ impl Kernel for RangeBoundary {
     type Input = RangeBoundaryInput;
 
     fn execute(input: RangeBoundaryInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
-        let spatial = Words::buffer(&input.spatial);
-        let mut scratch = Words::buffer(&input.scratch);
+        let spatial = input.spatial;
+        let mut scratch = input.scratch;
         let mut tiles = DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );

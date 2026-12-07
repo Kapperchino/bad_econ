@@ -1,4 +1,4 @@
-use super::super::views::{ITEM, SelectedWords, WORD};
+use super::super::views::SelectedWords;
 use super::super::{Device, Ticks, Words, zero};
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::{self, ScanHierarchy, ScanMode};
@@ -6,7 +6,7 @@ use crate::simulation::storage::layout::TICK_WORDS;
 #[cfg(test)]
 use crate::simulation::storage::layout::decode;
 use crate::simulation::storage::layout::encode;
-use crate::simulation::system::{Kernel, Members, Partitioning, System, Tiling};
+use crate::simulation::system::{ITEM, Kernel, Members, Partitioning, System, Tiling, WORD};
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;

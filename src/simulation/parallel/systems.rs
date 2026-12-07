@@ -1,4 +1,5 @@
 use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
+use crate::simulation::system::{CONTROL, SLOT, WORD};
 use crate::simulation::{
     economy::flags::LATCH_WORD,
     storage::{
@@ -8,11 +9,7 @@ use crate::simulation::{
     system::{Kernel, Members, Partitioning},
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-pub(super) const SLOT: Dimension = Dimension(2);
-pub(super) const WORD: Dimension = Dimension(3);
-pub(super) const CONTROL: Dimension = Dimension(4);
+use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BlockScanInput {
@@ -56,7 +53,7 @@ impl Kernel for BlockScan {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct FlatScanInput {
-    pub buffer: Box<[u32]>,
+    pub buffer: Words,
     pub offset: u32,
     pub count: u32,
     pub span: u32,
@@ -71,7 +68,7 @@ impl Kernel for FlatScan {
     type Input = FlatScanInput;
 
     fn execute(input: FlatScanInput, space: &Partitioning) {
-        let mut words = Words::buffer(&input.buffer);
+        let mut words = input.buffer;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

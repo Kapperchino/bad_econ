@@ -1,5 +1,6 @@
 use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::configuration::{Configuration, Feature};
+use crate::simulation::system::{ITEM, WORD};
 mod commit;
 pub(super) mod entries;
 mod growth;
@@ -28,7 +29,7 @@ use records::PendingRecord;
 use request::{KernelRequest, Request, RequestKind};
 use std::collections::BTreeMap;
 use systems::*;
-use views::{ActorColumns, ITEM, StateWords, WORD};
+use views::{ActorColumns, StateWords};
 
 #[derive(Clone, Default)]
 pub(super) struct MigrationRegistry {

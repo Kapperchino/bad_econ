@@ -89,25 +89,6 @@ pub(in crate::simulation) fn empty_bounds_invocations(
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct SearchInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomySettings,
-    pub tables: MarketTables,
-    pub spatial: Box<[u32]>,
-    pub proposals: Box<[u32]>,
-    pub searches: Box<[u32]>,
-    pub successes: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub parameters: EconomyParameters,
-    #[cube(comptime)]
-    pub status_reset: StatusReset,
-    #[cube(comptime)]
-    pub program: SearchProgram,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct SearchTiles {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -125,31 +106,10 @@ pub(in crate::simulation) struct SearchTiles {
     pub program: SearchProgram,
 }
 
-#[cube]
-impl SearchTiles {
-    pub(in crate::simulation) fn of(input: SearchInput) -> SearchTiles {
-        SearchTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            spatial: Words::buffer(&input.spatial),
-            proposals: Words::buffer(&input.proposals),
-            searches: Words::buffer(&input.searches),
-            successes: input.successes,
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            status_reset: comptime!(input.status_reset),
-            program: comptime!(input.program),
-        }
-    }
-}
-
 pub(in crate::simulation) struct MarketSearch;
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     fn rebase_lane(&mut self, lane: u32) {
         let lanes = self.config.lane_table().clone();
         rebase_lane_buffer(&mut self.control, &lanes, lane, LaneSlot::Control);
@@ -167,8 +127,7 @@ impl SearchTiles {
 impl Kernel for MarketSearch {
     type Input = SearchInput;
 
-    fn execute(input: SearchInput, space: &Partitioning) {
-        let mut input = SearchTiles::of(input);
+    fn execute(mut input: SearchInput, space: &Partitioning) {
         if comptime!(input.config.lane_mode == LaneMode::Batched) {
             input.rebase_lane(space.walk().region(0usize).coord(LANES) as u32);
         }
@@ -230,7 +189,7 @@ impl Kernel for MarketSearch {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     fn active_groups(&self, space: &Partitioning) -> u32 {
         let work = comptime!(space.levels()[0].dimensions()[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);

@@ -1,4 +1,5 @@
 use crate::simulation::capabilities::PlaneOps;
+use crate::simulation::system::{ELEMENT, LANE, METRIC, OUT_WORD, ROW, SUM_WORD, TICK_WORD};
 use crate::simulation::{
     Device,
     parallel::workgroup::{self, Reduction, WorkgroupTree},
@@ -10,17 +11,9 @@ use crate::simulation::{
     },
     system::{AsBufferArg, Kernel, Members, Partitioning, System, Tiling},
 };
-use cubecl::tile::{Dimension, Level, TileTensor};
-
-const LANE: Dimension = Dimension(2);
-const ROW: Dimension = Dimension(3);
-const METRIC: Dimension = Dimension(4);
-const TICK_WORD: Dimension = Dimension(5);
-const ELEMENT: Dimension = Dimension(2);
-const SUM_WORD: Dimension = Dimension(3);
-const OUT_WORD: Dimension = Dimension(4);
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
+use cubecl::tile::{Level, TileTensor};
 use cubecl::{
     ir::{FloatKind, UIntKind},
     prelude::*,

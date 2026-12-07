@@ -12,32 +12,11 @@ enum DeliveryScoreCase {
 
 #[derive(CubeType, CubeLaunch)]
 struct DeliveryScoreFixtureInput {
-    config: EconomySettings,
-    buyer: u32,
-    seller: u32,
-    #[cube(comptime)]
-    case: DeliveryScoreCase,
-}
-
-#[derive(CubeType)]
-struct DeliveryScoreFixtureTiles {
     config: EconomyConfig,
     buyer: u32,
     seller: u32,
     #[cube(comptime)]
     case: DeliveryScoreCase,
-}
-
-#[cube]
-impl DeliveryScoreFixtureTiles {
-    fn of(input: DeliveryScoreFixtureInput) -> DeliveryScoreFixtureTiles {
-        DeliveryScoreFixtureTiles {
-            config: EconomyConfig::of(input.config),
-            buyer: input.buyer,
-            seller: input.seller,
-            case: comptime!(input.case),
-        }
-    }
 }
 
 struct DeliveryScoreFixture;
@@ -46,8 +25,7 @@ struct DeliveryScoreFixture;
 impl Kernel for DeliveryScoreFixture {
     type Input = DeliveryScoreFixtureInput;
 
-    fn execute(input: DeliveryScoreFixtureInput, space: &Partitioning) {
-        let mut input = DeliveryScoreFixtureTiles::of(input);
+    fn execute(mut input: DeliveryScoreFixtureInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -262,27 +240,9 @@ fn consumer_score_bounds_preserve_eight_offer_quota_ties_wrapping_and_rail_acces
 
 #[derive(CubeType, CubeLaunch)]
 struct DeliveryFloorInput {
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    findings: Box<[u32]>,
-}
-
-#[derive(CubeType)]
-struct DeliveryFloorTiles {
     actors: ActorTable,
     config: EconomyConfig,
     findings: Words,
-}
-
-#[cube]
-impl DeliveryFloorTiles {
-    fn of(input: DeliveryFloorInput) -> DeliveryFloorTiles {
-        DeliveryFloorTiles {
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            findings: Words::buffer(&input.findings),
-        }
-    }
 }
 
 struct DeliveryFloorCheck;
@@ -291,8 +251,7 @@ struct DeliveryFloorCheck;
 impl Kernel for DeliveryFloorCheck {
     type Input = DeliveryFloorInput;
 
-    fn execute(input: DeliveryFloorInput, space: &Partitioning) {
-        let mut input = DeliveryFloorTiles::of(input);
+    fn execute(mut input: DeliveryFloorInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

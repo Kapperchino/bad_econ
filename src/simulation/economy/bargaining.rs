@@ -414,7 +414,7 @@ pub fn negotiate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::economy::configuration::{Configuration, EconomySettings, TaxBracket};
+    use crate::simulation::economy::configuration::{Configuration, TaxBracket};
     use crate::simulation::storage::layout::TICK_WORDS;
     use crate::simulation::storage::rows::{RecordView, word_layout};
     use crate::simulation::storage::tiles::Words;
@@ -436,30 +436,10 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct IncomeProbeInput {
-        input: Box<[u32]>,
-        output: Box<[u32]>,
-        config: EconomySettings,
-        control: Box<[u32]>,
-    }
-
-    #[derive(CubeType)]
-    struct IncomeProbeTiles {
         input: Words,
         output: Words,
         config: EconomyConfig,
         control: Box<[u32]>,
-    }
-
-    #[cube]
-    impl IncomeProbeTiles {
-        fn of(input: IncomeProbeInput) -> IncomeProbeTiles {
-            IncomeProbeTiles {
-                input: Words::buffer(&input.input),
-                output: Words::buffer(&input.output),
-                config: EconomyConfig::of(input.config),
-                control: input.control,
-            }
-        }
     }
 
     struct IncomeProbe;
@@ -468,8 +448,7 @@ mod tests {
     impl Kernel for IncomeProbe {
         type Input = IncomeProbeInput;
 
-        fn execute(probe: IncomeProbeInput, space: &Partitioning) {
-            let mut probe = IncomeProbeTiles::of(probe);
+        fn execute(mut probe: IncomeProbeInput, space: &Partitioning) {
             let cases = probe.input.len() as usize / IncomeCase::WORDS;
             for group in space {
                 for unit in &group {

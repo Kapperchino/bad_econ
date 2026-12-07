@@ -1,8 +1,8 @@
-use super::views::{ITEM, SelectedWords, WORD};
+use super::views::SelectedWords;
 use super::*;
 use crate::simulation::capabilities::Backend;
 use crate::simulation::gpu::device::WordRange;
-use crate::simulation::system::{Kernel, Members, Partitioning};
+use crate::simulation::system::{ITEM, Kernel, Members, Partitioning, WORD};
 use crate::simulation::{
     parallel,
     storage::{

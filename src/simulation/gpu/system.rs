@@ -10,11 +10,53 @@ use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, TileTensorLaunch,
 
 pub use cubecl::tile::Partitioning;
 
+const PERSISTENT_GROUPS_PER_CORE: usize = 32;
+pub const DISPATCH_WORDS: usize = 3;
+
 pub const ITEMS: Dimension = Dimension(0);
 pub const LANES: Dimension = Dimension(1);
-const PERSISTENT_GROUPS_PER_CORE: usize = 32;
-pub const WORD: Dimension = Dimension(20);
-pub const DISPATCH_WORDS: usize = 3;
+pub const BLOCK: Dimension = Dimension(2);
+pub const BOUND: Dimension = Dimension(3);
+pub const CASE: Dimension = Dimension(4);
+pub const CASE_WORD: Dimension = Dimension(5);
+pub const CELL: Dimension = Dimension(6);
+pub const COLUMN: Dimension = Dimension(7);
+pub const CONTROL: Dimension = Dimension(8);
+pub const DRAW: Dimension = Dimension(9);
+pub const ELEMENT: Dimension = Dimension(10);
+pub const EXPOSURE: Dimension = Dimension(11);
+pub const FIELD: Dimension = Dimension(12);
+pub const FLAG: Dimension = Dimension(13);
+pub const HOUSEHOLD: Dimension = Dimension(14);
+pub const INDEX: Dimension = Dimension(15);
+pub const ITEM: Dimension = Dimension(16);
+pub const ITEM_WORD: Dimension = Dimension(17);
+pub const LANE: Dimension = Dimension(18);
+pub const LOAN: Dimension = Dimension(19);
+pub const LOAN_WORD: Dimension = Dimension(20);
+pub const METRIC: Dimension = Dimension(21);
+pub const NODE: Dimension = Dimension(22);
+pub const OUTCOME_WORD: Dimension = Dimension(23);
+pub const OUT_WORD: Dimension = Dimension(24);
+pub const PEOPLE: Dimension = Dimension(25);
+pub const PERSON: Dimension = Dimension(26);
+pub const PERSON_WORD: Dimension = Dimension(27);
+pub const PROBE: Dimension = Dimension(28);
+pub const RANGE_WORD: Dimension = Dimension(29);
+pub const RECORD: Dimension = Dimension(30);
+pub const RECORD_WORD: Dimension = Dimension(31);
+pub const RESULT_WORD: Dimension = Dimension(32);
+pub const ROW: Dimension = Dimension(33);
+pub const SLOT: Dimension = Dimension(34);
+pub const SUM_WORD: Dimension = Dimension(35);
+pub const TABLE: Dimension = Dimension(36);
+pub const TARGET: Dimension = Dimension(37);
+pub const TARGET_WORD: Dimension = Dimension(38);
+pub const TICK_WORD: Dimension = Dimension(39);
+pub const VALUE: Dimension = Dimension(40);
+pub const VALUE_WORD: Dimension = Dimension(41);
+pub const WORD: Dimension = Dimension(42);
+pub const WORK: Dimension = Dimension(43);
 
 #[cube]
 pub trait Kernel: Send + Sync + 'static {

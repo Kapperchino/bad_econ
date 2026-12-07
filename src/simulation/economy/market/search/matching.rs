@@ -1,7 +1,7 @@
 use super::{ranking::MatchSelection, *};
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn match_suppliers(&mut self, #[comptime] plan: MatchPlan, members: &Members) {
         let source = comptime!(plan.source);
         let economy = EconomyView::new(&self.state, &self.actors, &self.config);

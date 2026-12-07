@@ -2,7 +2,7 @@ use super::*;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 
 #[cube]
-pub(super) fn collect_firms(input: &mut SearchTiles, members: &Members) {
+pub(super) fn collect_firms(input: &mut SearchInput, members: &Members) {
     let member = members.item;
     let sellers = SpatialView::single_cell(&input.spatial, &input.config);
     let count = sellers.seller_count();
@@ -31,7 +31,7 @@ pub(super) fn collect_firms(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn refresh_supply(input: &mut SearchTiles, members: &Members) {
+pub(super) fn refresh_supply(input: &mut SearchInput, members: &Members) {
     let sellers = SpatialView::single_cell(&input.spatial, &input.config);
     if members.item < sellers.seller_count() {
         input.refresh_supply(&sellers, members.item, good_word(Good::Grain));

@@ -248,16 +248,6 @@ impl<'a> TileOrders for InputTileOrders<'a> {
 
 #[derive(CubeType, CubeLaunch)]
 struct InputTileInput {
-    searches: Box<[u32]>,
-    proposals: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    clock: Box<[u32]>,
-    count: u32,
-}
-
-#[derive(CubeType)]
-struct InputTileTiles {
     searches: Words,
     proposals: Words,
     scratch: Words,
@@ -266,28 +256,13 @@ struct InputTileTiles {
     count: u32,
 }
 
-#[cube]
-impl InputTileTiles {
-    fn of(input: InputTileInput) -> InputTileTiles {
-        InputTileTiles {
-            searches: Words::buffer(&input.searches),
-            proposals: Words::buffer(&input.proposals),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            clock: Words::buffer(&input.clock),
-            count: input.count,
-        }
-    }
-}
-
 struct InputTile;
 
 #[cube]
 impl Kernel for InputTile {
     type Input = InputTileInput;
 
-    fn execute(input: InputTileInput, space: &Partitioning) {
-        let mut input = InputTileTiles::of(input);
+    fn execute(mut input: InputTileInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -360,27 +335,9 @@ impl TileOrders for CheckoutTileOrders {
 
 #[derive(CubeType, CubeLaunch)]
 struct CheckoutTileInput {
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    count: u32,
-}
-
-#[derive(CubeType)]
-struct CheckoutTileTiles {
     scratch: Words,
     control: Box<[u32]>,
     count: u32,
-}
-
-#[cube]
-impl CheckoutTileTiles {
-    fn of(input: CheckoutTileInput) -> CheckoutTileTiles {
-        CheckoutTileTiles {
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            count: input.count,
-        }
-    }
 }
 
 struct CheckoutTile;
@@ -389,8 +346,7 @@ struct CheckoutTile;
 impl Kernel for CheckoutTile {
     type Input = CheckoutTileInput;
 
-    fn execute(input: CheckoutTileInput, space: &Partitioning) {
-        let mut input = CheckoutTileTiles::of(input);
+    fn execute(mut input: CheckoutTileInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -537,17 +493,6 @@ pub(in crate::simulation) fn sort_keys(
 #[derive(CubeType, CubeLaunch)]
 struct SortDispatchInput {
     control: Box<[u32]>,
-    dispatches: Box<[u32]>,
-    bins: u32,
-    #[cube(comptime)]
-    source_workgroup: u32,
-    #[cube(comptime)]
-    histogram_span: u32,
-}
-
-#[derive(CubeType)]
-struct SortDispatchTiles {
-    control: Box<[u32]>,
     dispatches: Words,
     bins: u32,
     #[cube(comptime)]
@@ -556,27 +501,13 @@ struct SortDispatchTiles {
     histogram_span: u32,
 }
 
-#[cube]
-impl SortDispatchTiles {
-    fn of(input: SortDispatchInput) -> SortDispatchTiles {
-        SortDispatchTiles {
-            control: input.control,
-            dispatches: Words::buffer(&input.dispatches),
-            bins: input.bins,
-            source_workgroup: comptime!(input.source_workgroup),
-            histogram_span: comptime!(input.histogram_span),
-        }
-    }
-}
-
 struct SortDispatch;
 
 #[cube]
 impl Kernel for SortDispatch {
     type Input = SortDispatchInput;
 
-    fn execute(input: SortDispatchInput, space: &Partitioning) {
-        let mut input = SortDispatchTiles::of(input);
+    fn execute(mut input: SortDispatchInput, space: &Partitioning) {
         for group in space {
             for _unit in &group {
                 let active = input.control[CONSTRUCTED_EVENTS_WORD];
@@ -622,22 +553,6 @@ enum SortStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct SortInput {
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    stage: SortStage,
-    #[cube(comptime)]
-    digit_bits: u32,
-    #[cube(comptime)]
-    histogram_span: u32,
-    histogram_bound: u32,
-    histogram_bins: u32,
-    key_base: u32,
-}
-
-#[derive(CubeType)]
-struct SortTiles {
     scratch: Words,
     control: Box<[u32]>,
     parameters: EconomyParameters,
@@ -652,31 +567,13 @@ struct SortTiles {
     key_base: u32,
 }
 
-#[cube]
-impl SortTiles {
-    fn of(input: SortInput) -> SortTiles {
-        SortTiles {
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            stage: comptime!(input.stage),
-            digit_bits: comptime!(input.digit_bits),
-            histogram_span: comptime!(input.histogram_span),
-            histogram_bound: input.histogram_bound,
-            histogram_bins: input.histogram_bins,
-            key_base: input.key_base,
-        }
-    }
-}
-
 struct RadixSort;
 
 #[cube]
 impl Kernel for RadixSort {
     type Input = SortInput;
 
-    fn execute(input: SortInput, space: &Partitioning) {
-        let mut input = SortTiles::of(input);
+    fn execute(mut input: SortInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -690,7 +587,7 @@ impl Kernel for RadixSort {
 }
 
 #[cube]
-impl SortTiles {
+impl SortInput {
     fn sort(&mut self, id: u32, size: &orders::RadixPassSize, members: &Members) {
         match comptime!(self.stage) {
             SortStage::Local => orders::radix_local_digits(

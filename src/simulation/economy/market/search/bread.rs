@@ -6,7 +6,7 @@ use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high}
 const SHOP_LIMIT: usize = 2048;
 
 #[cube]
-pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
+pub(super) fn order_shops(input: &mut SearchInput, members: &Members) {
     let count = SpatialView::single_cell(&input.spatial, &input.config).seller_count();
     if members.unit == 0 {
         input.control[BREAD_INDEX_WORD] = 0;
@@ -49,7 +49,7 @@ pub(super) fn order_shops(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn indexed(input: &SearchTiles) -> bool {
+pub(super) fn indexed(input: &SearchInput) -> bool {
     SpatialView::single_cell(&input.spatial, &input.config).seller_count()
         <= comptime!(SHOP_LIMIT as u32)
         && Columns::<BreadColumn>::new(&input.searches, input.config.actors)
@@ -59,7 +59,7 @@ pub(super) fn indexed(input: &SearchTiles) -> bool {
 
 #[cube]
 pub(super) fn list_offers(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     #[comptime] listing: OfferListing,
     members: &Members,
 ) {
@@ -181,7 +181,7 @@ impl Pickup {
 
 #[cube]
 fn cheapest(
-    input: &SearchTiles,
+    input: &SearchInput,
     location: &BuyerLocation,
     buyer: u32,
     budget: Ticks,
@@ -230,7 +230,7 @@ fn cheapest(
 }
 
 #[cube]
-pub(super) fn search(input: &mut SearchTiles, members: &Members) {
+pub(super) fn search(input: &mut SearchInput, members: &Members) {
     let actors = input.config.actors;
     let jobs = input.control[SEARCHES_WORD];
     let job = members.item;
@@ -253,7 +253,7 @@ pub(super) fn search(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-fn pickup(input: &mut SearchTiles, buyer: u32, demand: &BuyerDemand) -> MarketProposal {
+fn pickup(input: &mut SearchInput, buyer: u32, demand: &BuyerDemand) -> MarketProposal {
     let location = BuyerLocation::new(&input.actors, &input.config, buyer);
     let regular = Ledger::new(&input.state, &input.config).number(Field::BreadShop, buyer);
     let knowledge = ShopKnowledge::new(&input.config, &input.parameters, regular, buyer);
@@ -304,14 +304,14 @@ fn pickup(input: &mut SearchTiles, buyer: u32, demand: &BuyerDemand) -> MarketPr
 }
 
 #[cube]
-pub(super) fn refresh(input: &mut SearchTiles, members: &Members) {
+pub(super) fn refresh(input: &mut SearchInput, members: &Members) {
     if input.control[flags::PREPARATION_ACTORS_WORD] > 0 {
         list_offers(input, comptime!(OfferListing::Refresh), members);
     }
 }
 
 #[cube]
-pub(super) fn place(input: &mut SearchTiles, members: &Members) {
+pub(super) fn place(input: &mut SearchInput, members: &Members) {
     let actors = input.config.actors;
     let candidates = input.control[flags::PREPARATION_ACTORS_WORD];
     let slot = members.item;
@@ -382,7 +382,7 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
+pub(super) fn fill(input: &mut SearchInput, members: &Members) {
     let group = members.group;
     let groups = input.control[flags::RANGE_SLOTS_WORD];
     let count = input.config.actors;
@@ -484,7 +484,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
 }
 
 #[cube]
-pub(super) fn post(input: &mut SearchTiles, members: &Members) {
+pub(super) fn post(input: &mut SearchInput, members: &Members) {
     let slot = members.item;
     if slot < input.control[CONSTRUCTED_EVENTS_WORD] {
         let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);

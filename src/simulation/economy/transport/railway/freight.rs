@@ -376,37 +376,6 @@ impl FreightParameters {
 
 #[derive(CubeType, CubeLaunch)]
 struct FreightSettlementInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    spatial: Box<[u32]>,
-    config: EconomySettings,
-    proposals: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    resources: Box<[u32]>,
-    accounts: Box<[u32]>,
-    bookings: Box<[u32]>,
-    queue: Box<[u32]>,
-    claims: Box<[u32]>,
-    claim_source: u32,
-    claim_capacity: u32,
-    progress: Box<[u32]>,
-    share_start: u32,
-    share_chunks: u32,
-    terms: AdmissionTerms,
-    parameters: FreightParameters,
-    #[cube(comptime)]
-    stage: KernelStage,
-    #[cube(comptime)]
-    fusion: DispatchFusion,
-    #[cube(comptime)]
-    resource_selection: ResourceSelection,
-    #[cube(comptime)]
-    execution: Execution,
-}
-
-#[derive(CubeType)]
-struct FreightSettlementTiles {
     state: Words,
     actors: ActorTable,
     spatial: Words,
@@ -437,42 +406,10 @@ struct FreightSettlementTiles {
 }
 
 #[cube]
-impl FreightSettlementTiles {
-    fn of(input: FreightSettlementInput) -> FreightSettlementTiles {
-        FreightSettlementTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            spatial: Words::buffer(&input.spatial),
-            config: EconomyConfig::of(input.config),
-            proposals: Words::buffer(&input.proposals),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            resources: input.resources,
-            accounts: input.accounts,
-            bookings: Words::buffer(&input.bookings),
-            queue: Words::buffer(&input.queue),
-            claims: Words::buffer(&input.claims),
-            claim_source: input.claim_source,
-            claim_capacity: input.claim_capacity,
-            progress: input.progress,
-            share_start: input.share_start,
-            share_chunks: input.share_chunks,
-            terms: input.terms,
-            parameters: input.parameters,
-            stage: comptime!(input.stage),
-            fusion: comptime!(input.fusion),
-            resource_selection: comptime!(input.resource_selection),
-            execution: comptime!(input.execution),
-        }
-    }
-}
-
-#[cube]
 impl Kernel for SettleFreight {
     type Input = FreightSettlementInput;
 
-    fn execute(input: FreightSettlementInput, space: &Partitioning) {
-        let mut input = FreightSettlementTiles::of(input);
+    fn execute(mut input: FreightSettlementInput, space: &Partitioning) {
         input.parameters.refresh(&input.config);
         for group in space {
             for unit in &group {
@@ -487,7 +424,7 @@ impl Kernel for SettleFreight {
 }
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     fn tally_claims(&mut self, invocation: u32, members: &Members) {
         let shared = self.shared_bookings(members) > 0;
         if shared && self.claims_counted() {

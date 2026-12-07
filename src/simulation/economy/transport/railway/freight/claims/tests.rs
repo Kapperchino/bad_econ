@@ -16,30 +16,10 @@ struct ClaimRecord {
 
 #[derive(CubeType, CubeLaunch)]
 struct TotalsInput {
-    records: Box<[u32]>,
-    resources: Box<[u32]>,
-    count: u32,
-    owners: u32,
-}
-
-#[derive(CubeType)]
-struct TotalsTiles {
     records: Words,
     resources: Box<[u32]>,
     count: u32,
     owners: u32,
-}
-
-#[cube]
-impl TotalsTiles {
-    fn of(input: TotalsInput) -> TotalsTiles {
-        TotalsTiles {
-            records: Words::buffer(&input.records),
-            resources: input.resources,
-            count: input.count,
-            owners: input.owners,
-        }
-    }
 }
 
 struct RequestTotals;
@@ -48,8 +28,7 @@ struct RequestTotals;
 impl Kernel for RequestTotals {
     type Input = TotalsInput;
 
-    fn execute(input: TotalsInput, space: &Partitioning) {
-        let mut input = TotalsTiles::of(input);
+    fn execute(mut input: TotalsInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -60,7 +39,7 @@ impl Kernel for RequestTotals {
 }
 
 #[cube]
-fn request_totals(input: &mut TotalsTiles, members: &Members) {
+fn request_totals(input: &mut TotalsInput, members: &Members) {
     let resource = members.item;
     if resource < input.owners {
         let mut total = ShareTotal::empty();

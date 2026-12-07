@@ -353,7 +353,7 @@ mod tests {
     };
     use anyhow::Result;
     use bytemuck::{Pod, Zeroable};
-    use cubecl::tile::{Dimension, TileTensor};
+    use cubecl::tile::TileTensor;
     use std::mem::offset_of;
 
     #[repr(C)]
@@ -397,9 +397,7 @@ mod tests {
         const WORDS: usize = size_of::<Self>() / WORD_BYTES;
     }
 
-    const CASE: Dimension = Dimension(2);
-    const CASE_WORD: Dimension = Dimension(3);
-    const RESULT_WORD: Dimension = Dimension(4);
+    use crate::simulation::system::{CASE, CASE_WORD, RESULT_WORD};
 
     #[derive(CubeType, CubeLaunch)]
     struct ArithmeticTiles {

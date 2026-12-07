@@ -1,6 +1,6 @@
 use super::ANALYTICAL_PROFILE;
 use super::control::{AnalyticControl, intervals, items, reduced, single};
-use super::kernels::{CELL, CertificateWords, FIELD, ITEM, WORD};
+use super::kernels::CertificateWords;
 use super::model::{
     ApproximateValues, Contraction, Diagnostic, Interval, MAX_DIMENSION, Scale, SolveBudget,
     SparseMatrix, TickEstimate,
@@ -12,6 +12,7 @@ use super::systems::{
     SolutionBounds, SolutionBoundsTilesLaunch, SolutionError, SolutionErrorTilesLaunch,
     SolutionResidual, VectorAddition, VectorNormalization, VectorRescaling,
 };
+use crate::simulation::system::{CELL, FIELD, ITEM, WORD};
 use crate::simulation::{
     Device,
     gpu::floats,

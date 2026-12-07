@@ -902,16 +902,16 @@ impl SegmentTotal {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RecordFeedbackInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomySettings,
+    pub state: Words,
+    pub actors: ActorTable,
+    pub config: EconomyConfig,
     pub tables: MarketTables,
-    pub requests: Box<[u32]>,
-    pub proposals: Box<[u32]>,
-    pub outcomes: Box<[u32]>,
+    pub requests: Words,
+    pub proposals: Words,
+    pub outcomes: Words,
     pub feedback: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub journal: Box<[u32]>,
+    pub control: Words,
+    pub journal: Words,
     pub tiles: u32,
     pub ids: u32,
     pub parameters: EconomyParameters,
@@ -932,18 +932,18 @@ impl Kernel for RecordFeedback {
     type Input = RecordFeedbackInput;
 
     fn execute(mut input: RecordFeedbackInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
-        let state = Words::buffer(&input.state);
-        let actors = ActorTable::buffer(&input.actors);
+        let state = input.state;
+        let actors = input.actors;
         let mut view = EconomyView::new(&state, &actors, &config);
-        let requests = Words::buffer(&input.requests);
-        let mut proposals = Words::buffer(&input.proposals);
-        let mut outcomes = Words::buffer(&input.outcomes);
-        let control = Words::buffer(&input.control);
+        let requests = input.requests;
+        let mut proposals = input.proposals;
+        let mut outcomes = input.outcomes;
+        let control = input.control;
         let tile = comptime!(input.tile);
-        let mut journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
+        let mut journal = FeedbackJournal::new(input.journal, input.tiles, tile);
         let span = comptime!(tile.entries());
         let tracking = comptime!(input.tracking);
         let context =
@@ -1009,7 +1009,7 @@ impl Kernel for RecordFeedback {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct FoldFeedbackInput {
     pub feedback: Box<[u32]>,
-    pub journal: Box<[u32]>,
+    pub journal: Words,
     pub tiles: u32,
     pub actors: u32,
     #[cube(comptime)]
@@ -1032,7 +1032,7 @@ impl Kernel for FoldFeedback {
 
     fn execute(mut input: FoldFeedbackInput, space: &Partitioning) {
         let tile = comptime!(input.tile);
-        let journal = FeedbackJournal::new(Words::buffer(&input.journal), input.tiles, tile);
+        let journal = FeedbackJournal::new(input.journal, input.tiles, tile);
         let staple = StapleJournal::new(input.actors);
         let events = journal.header(comptime!(JournalHeader::EVENTS));
         let tiles = ceildiv(events, comptime!(tile.entries()));
@@ -1268,7 +1268,7 @@ impl StapleJournal {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct ObservationInput {
     pub feedback: Box<[u32]>,
-    pub keys: Box<[u32]>,
+    pub keys: Words,
     pub actors: u32,
 }
 
@@ -1280,7 +1280,7 @@ impl Kernel for PublishStapleObservations {
 
     fn execute(input: ObservationInput, space: &Partitioning) {
         let feedback = &input.feedback;
-        let mut keys = Words::buffer(&input.keys);
+        let mut keys = input.keys;
         let journal = StapleJournal::new(input.actors);
         for group in space {
             for unit in &group {
@@ -1306,7 +1306,7 @@ impl Kernel for PublishStapleObservations {
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct FoldObservationsInput {
     pub feedback: Box<[u32]>,
-    pub groups: Box<[u32]>,
+    pub groups: Words,
     pub items: u32,
     pub region: u32,
     pub actors: u32,
@@ -1416,7 +1416,7 @@ impl Kernel for FoldObservations {
 
     fn execute(mut input: FoldObservationsInput, space: &Partitioning) {
         let feedback = &mut input.feedback;
-        let mut groups = Words::buffer(&input.groups);
+        let mut groups = input.groups;
         let grouped = Grouped::new(input.items, input.region);
         let journal = StapleJournal::new(input.actors);
         for group in space {

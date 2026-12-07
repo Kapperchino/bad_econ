@@ -1,3 +1,4 @@
+use crate::simulation::system::{ITEM, ITEM_WORD, LOAN, LOAN_WORD, OUTCOME_WORD, TICK_WORD, WORD};
 mod bank;
 mod credit;
 mod scan;
@@ -28,7 +29,6 @@ use support::{
     SupportNeedTilesLaunch, SupportNeeds, SupportPlanTilesLaunch, SupportPlanning,
     SupportPostTilesLaunch, SupportPosting,
 };
-use systems::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinancialActorKind {

@@ -5,7 +5,7 @@ use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high,
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 
 #[cube]
-fn buyer_at(input: &SearchTiles, priority: u32) -> u32 {
+fn buyer_at(input: &SearchInput, priority: u32) -> u32 {
     let count = input.config.actors;
     match comptime!(input.parameters.market) {
         MarketFlag::Household => Columns::<BreadColumn>::new(&input.searches, count)
@@ -21,7 +21,7 @@ pub(super) enum TileRanges {
 }
 
 #[cube]
-pub(super) fn sort(input: &mut SearchTiles, #[comptime] ranges: TileRanges, members: &Members) {
+pub(super) fn sort(input: &mut SearchInput, #[comptime] ranges: TileRanges, members: &Members) {
     let count = input.config.actors;
     let orders = input.control[CONSTRUCTED_EVENTS_WORD];
     let origin = input.control[flags::RANGE_SLOTS_WORD];
@@ -95,7 +95,7 @@ fn range_head(keys: &Shared<[u64]>, i: u32) -> bool {
     reason = "CubeCL lowers explicit integer remainder"
 )]
 fn tile_ranges(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     keys: &Shared<[u64]>,
     items: u32,
     origin: u32,
@@ -176,7 +176,7 @@ fn lower_bound<'a>(scratch: &'a Words, count: u32, start: u32, end: u32, key: u6
 }
 
 #[cube]
-pub(super) fn merge(input: &mut SearchTiles, members: &Members) {
+pub(super) fn merge(input: &mut SearchInput, members: &Members) {
     let i = members.item;
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let orders = input.control[CONSTRUCTED_EVENTS_WORD];

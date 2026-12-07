@@ -7,8 +7,7 @@ pub(in crate::simulation) struct PayrollSettlement;
 impl Kernel for PayrollSettlement {
     type Input = SettlementInput;
 
-    fn execute(input: SettlementInput, space: &Partitioning) {
-        let mut input = SettlementTiles::of(input);
+    fn execute(mut input: SettlementInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
         for group in active_walk(space, active) {

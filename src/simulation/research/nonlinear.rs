@@ -53,14 +53,11 @@ pub fn sigmoid(score: i32, table: &Words) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
+    use crate::simulation::system::{EXPOSURE, Kernel, Partitioning, System, Tiling, WORD};
     use crate::{arithmetic::hex, domain::research::RESEARCH_TABLE_HASH, simulation::Device};
     use anyhow::Result;
-    use cubecl::tile::{Dimension, TileTensor};
+    use cubecl::tile::TileTensor;
     use sha2::{Digest, Sha256};
-
-    const EXPOSURE: Dimension = Dimension(2);
-    const WORD: Dimension = Dimension(3);
     const EXPOSURES: usize = 16001;
     const OUTPUT_WORDS: usize = 25002;
 

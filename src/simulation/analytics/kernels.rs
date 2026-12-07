@@ -16,11 +16,7 @@ use cubecl::tile::{Dimension, Tile};
 
 pub(super) const BOUNDS: usize = 2;
 
-pub(super) const ITEM: Dimension = Dimension(2);
-pub(super) const BOUND: Dimension = Dimension(3);
-pub(super) const WORD: Dimension = Dimension(4);
-pub(super) const FIELD: Dimension = Dimension(5);
-pub(super) const CELL: Dimension = Dimension(6);
+use crate::simulation::system::{BOUND, WORD};
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

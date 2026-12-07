@@ -14,7 +14,7 @@ fn base(config: &EconomyConfig, tile: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn prepare(input: &mut SearchTiles, members: &Members) {
+pub(super) fn prepare(input: &mut SearchInput, members: &Members) {
     let tile = members.group;
     let radius = input.config.search_radius;
     let map = input.config.map_size;

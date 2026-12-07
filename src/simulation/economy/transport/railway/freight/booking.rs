@@ -19,7 +19,7 @@ pub(super) struct ReadyBooking {
 }
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn quantity(&self, buyer: u32) -> Ticks {
         proposal_quantity(&self.proposals, buyer)
     }

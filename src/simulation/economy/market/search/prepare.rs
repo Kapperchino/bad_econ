@@ -27,7 +27,7 @@ pub(super) struct PreparedBuyer {
 }
 
 #[cube]
-impl SearchTiles {
+impl SearchInput {
     pub(super) fn prepare_buyer(
         &mut self,
         invocation: u32,

@@ -2,7 +2,7 @@ use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
 use crate::domain::{Field, State, enterprise::EstateStatus};
 use crate::ledger::TickLayout;
 use crate::simulation::economy::buffers::DeviceEconomy;
-use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
+use crate::simulation::economy::configuration::EconomyConfig;
 use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::{
     Device,
@@ -200,9 +200,9 @@ impl OwnershipRuntime {
 
 #[derive(CubeType, CubeLaunch)]
 struct PaymentInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
+    state: Words,
+    actors: ActorTable,
+    config: EconomyConfig,
     shares: TileTensor<'static>,
     beneficiaries: TileTensor<'static>,
     payments: TileTensor<'static>,
@@ -212,12 +212,12 @@ struct PaymentInput {
 
 #[derive(CubeType, CubeLaunch)]
 struct DistributionInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    shares: Box<[u32]>,
-    offsets: Box<[u32]>,
-    entries: Box<[u32]>,
-    payments: Box<[u32]>,
+    state: Words,
+    config: EconomyConfig,
+    shares: Words,
+    offsets: Words,
+    entries: Words,
+    payments: Words,
     control: Box<[u32]>,
 }
 
@@ -258,9 +258,9 @@ impl Kernel for OwnershipPayments {
     type Input = PaymentInput;
 
     fn execute(mut input: PaymentInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
-        let ledger = Ledger::new(&Words::buffer(&input.state), &config);
-        let actors = ActorTable::buffer(&input.actors);
+        let config = input.config;
+        let ledger = Ledger::new(&input.state, &config);
+        let actors = input.actors;
         let shares = input.shares.tile(space);
         let beneficiaries = Words::of(&input.beneficiaries.tile(space), ITEM);
         let payments = input.payments.tile_mut(space);
@@ -289,13 +289,13 @@ impl Kernel for OwnershipDistribution {
     type Input = DistributionInput;
 
     fn execute(mut input: DistributionInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
-        let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
+        let config = input.config;
+        let mut ledger = Ledger::new(&input.state, &config);
         let accounts = ShareAccounts {
-            shares: Words::buffer(&input.shares),
-            offsets: Words::buffer(&input.offsets),
-            entries: Words::buffer(&input.entries),
-            payments: Words::buffer(&input.payments),
+            shares: input.shares,
+            offsets: input.offsets,
+            entries: input.entries,
+            payments: input.payments,
         };
         for group in space {
             for unit in &group {

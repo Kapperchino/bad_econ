@@ -1,5 +1,5 @@
-use super::views::{ITEM, ITEM_WORD, WORD};
 use crate::domain::{ActorRows, Scenario};
+use crate::simulation::system::{ITEM, ITEM_WORD, WORD};
 use crate::simulation::{
     Device,
     economy::layout::ActorLayout,

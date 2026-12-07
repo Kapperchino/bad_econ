@@ -21,7 +21,7 @@ use super::{
     registry::{
         records::{
             ProposedRecord, RecordBuffers, RecordCountBuffers, RecordCountBuffersLaunch,
-            RecordCountTiles, count_records,
+            count_records,
         },
         request::{HouseholdSplit, KernelRequest, RequestKind},
     },
@@ -32,19 +32,15 @@ use crate::domain::{
     ActorKind, Field, Good, MOVING_FARE,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
-use crate::simulation::economy::configuration::{
-    EconomyConfig, EconomySettings, Feature, MarketTables,
-};
+use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::economy::policy::{POLICY_SCALE, REVIEW_DAYS};
 use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::Dimension;
 
 const ENTRY_CAPITAL: u32 = 10_000;
-const ITEM: Dimension = Dimension(2);
-const RECORD_WORD: Dimension = Dimension(3);
+use crate::simulation::system::{ITEM, RECORD_WORD};
 
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
@@ -127,45 +123,15 @@ pub(in crate::simulation) fn founder_shares(economy: &EconomyView<'_>, household
 
 #[derive(CubeType, CubeLaunch)]
 struct ProposalInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    spatial: Box<[u32]>,
-    output: Box<[u32]>,
-    records: RecordCountBuffers,
-    day: u32,
-    entrepreneurship: u32,
-}
-
-#[derive(CubeType)]
-struct ProposalTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
     tables: MarketTables,
     spatial: Words,
     output: Words,
-    records: RecordCountTiles,
+    records: RecordCountBuffers,
     day: u32,
     entrepreneurship: u32,
-}
-
-#[cube]
-impl ProposalTiles {
-    fn of(input: ProposalInput) -> ProposalTiles {
-        ProposalTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            spatial: Words::buffer(&input.spatial),
-            output: Words::buffer(&input.output),
-            records: RecordCountTiles::of(input.records),
-            day: input.day,
-            entrepreneurship: input.entrepreneurship,
-        }
-    }
 }
 
 struct EnterpriseProposals;
@@ -175,8 +141,7 @@ struct EntryQuotes;
 impl Kernel for EntryQuotes {
     type Input = ProposalInput;
 
-    fn execute(input: ProposalInput, space: &Partitioning) {
-        let mut input = ProposalTiles::of(input);
+    fn execute(mut input: ProposalInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -211,8 +176,7 @@ impl Kernel for EnterpriseProposals {
 }
 
 #[cube]
-fn propose_enterprises(input: ProposalInput, space: &Partitioning) -> ProposedRecord {
-    let mut input = ProposalTiles::of(input);
+fn propose_enterprises(mut input: ProposalInput, space: &Partitioning) -> ProposedRecord {
     let mut request = 0u32;
     for group in space {
         for unit in &group {

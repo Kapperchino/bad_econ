@@ -1,9 +1,10 @@
 use super::control::{AnalyticControl, intervals, single};
 use super::device::{DeviceOperator, DeviceSolution, DeviceVector};
-use super::kernels::{ComparisonWords, FIELD, ITEM, SignedIntervalWords, SignedWords, WORD};
+use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
 use super::model::{Contraction, Diagnostic, Scale, SolveBudget, SparseMatrix, TickEstimate};
 use super::request::AnalysisRequest;
 use super::systems::{ComparisonTilesLaunch, ValueComparison};
+use crate::simulation::system::{FIELD, ITEM, WORD};
 use crate::simulation::{Device, system::System};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

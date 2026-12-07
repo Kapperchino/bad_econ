@@ -1,9 +1,9 @@
 use super::request::{KernelRequest, RequestKind};
-use super::views::{ActorColumns, ITEM, StateWords, WORD};
+use super::views::{ActorColumns, StateWords};
 use super::*;
 use crate::domain::MOVING_FARE;
 use crate::simulation::storage::tiles::CellMut;
-use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::system::{ITEM, Kernel, Partitioning, WORD};
 use cubecl::tile::TileTensor;
 use cubecl::tile::launch::AccumulateArg;
 

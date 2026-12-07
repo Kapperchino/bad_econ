@@ -48,17 +48,6 @@ word_layout!(
 
 #[derive(CubeType, CubeLaunch)]
 struct PropertyInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    spatial: Box<[u32]>,
-    config: EconomySettings,
-    control: Box<[u32]>,
-    #[cube(comptime)]
-    stage: PropertyStage,
-}
-
-#[derive(CubeType)]
-struct PropertyTiles {
     state: Words,
     actors: ActorTable,
     spatial: Words,
@@ -68,28 +57,13 @@ struct PropertyTiles {
     stage: PropertyStage,
 }
 
-#[cube]
-impl PropertyTiles {
-    fn of(input: PropertyInput) -> PropertyTiles {
-        PropertyTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            spatial: Words::buffer(&input.spatial),
-            config: EconomyConfig::of(input.config),
-            control: input.control,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct PropertySystem;
 
 #[cube]
 impl Kernel for PropertySystem {
     type Input = PropertyInput;
 
-    fn execute(input: PropertyInput, space: &Partitioning) {
-        let mut input = PropertyTiles::of(input);
+    fn execute(mut input: PropertyInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

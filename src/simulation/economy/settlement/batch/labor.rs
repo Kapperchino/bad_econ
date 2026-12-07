@@ -162,18 +162,6 @@ pub(in crate::simulation) enum LaborExecution {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct LaborInput {
-    pub state: Box<[u32]>,
-    pub config: EconomySettings,
-    pub proposals: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub parameters: EconomyParameters,
-    #[cube(comptime)]
-    pub execution: LaborExecution,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct LaborTiles {
     pub state: Words,
     pub config: EconomyConfig,
     pub proposals: Words,
@@ -184,29 +172,13 @@ pub(in crate::simulation) struct LaborTiles {
     pub execution: LaborExecution,
 }
 
-#[cube]
-impl LaborTiles {
-    pub(in crate::simulation) fn of(input: LaborInput) -> LaborTiles {
-        LaborTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            proposals: Words::buffer(&input.proposals),
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            execution: comptime!(input.execution),
-        }
-    }
-}
-
 pub(in crate::simulation) struct LaborSettlement;
 
 #[cube]
 impl Kernel for LaborSettlement {
     type Input = LaborInput;
 
-    fn execute(input: LaborInput, space: &Partitioning) {
-        let mut input = LaborTiles::of(input);
+    fn execute(mut input: LaborInput, space: &Partitioning) {
         input.parameters.refresh(&mut input.config);
         let active = orders::job_count(&input.control, RANGE_SLOTS_WORD);
         for group in active_walk(space, active) {

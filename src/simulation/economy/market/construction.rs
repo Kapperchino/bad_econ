@@ -11,17 +11,6 @@ enum QuoteStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct QuoteInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    cells: Box<[u32]>,
-    #[cube(comptime)]
-    stage: QuoteStage,
-}
-
-#[derive(CubeType)]
-struct QuoteTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -31,28 +20,13 @@ struct QuoteTiles {
     stage: QuoteStage,
 }
 
-#[cube]
-impl QuoteTiles {
-    fn of(input: QuoteInput) -> QuoteTiles {
-        QuoteTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            cells: Words::buffer(&input.cells),
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct LowestConstructionQuote;
 
 #[cube]
 impl Kernel for LowestConstructionQuote {
     type Input = QuoteInput;
 
-    fn execute(input: QuoteInput, space: &Partitioning) {
-        let mut input = QuoteTiles::of(input);
+    fn execute(mut input: QuoteInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

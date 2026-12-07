@@ -7,7 +7,7 @@ use crate::simulation::storage::layout::TICK_WORDS;
 const QUEUE_RUN: u32 = 16;
 
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn group_sum(&self, value: u32, members: &Members) -> u32 {
         parallel::scan_prefix(value, comptime!(self.parameters.scan), members).total
     }

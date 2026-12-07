@@ -291,81 +291,6 @@ impl<'a> From<&'a mut MarketTablesExpand> for &'a MarketTablesExpand {
 }
 
 #[derive(CubeType, CubeLaunch)]
-pub struct LaneTableArgument {
-    pub table: Box<[u32]>,
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct EconomySettings {
-    pub heating_per_person: u32,
-    pub actors: u32,
-    pub state_stride: u32,
-    pub fields: u32,
-    pub ring: u32,
-    pub grain_rounds: u32,
-    pub first_firm: u32,
-    pub brokers: u32,
-    pub retail_rotation: u32,
-    #[cube(comptime)]
-    pub separate_stores: Feature,
-    #[cube(comptime)]
-    pub historical_mills: Feature,
-    pub search_radius: u32,
-    pub map_size: u32,
-    pub checkout_seed: u32,
-    pub commute_speed: u32,
-    pub shipment_speed: u32,
-    pub railway: railway::RailSettings,
-    pub household_need: u32,
-    pub food: FoodConfig,
-    #[cube(comptime)]
-    pub economy: Economy,
-    #[cube(comptime)]
-    pub cohorts: Feature,
-    pub home: HomeProduction,
-    pub market_table: Box<[u32]>,
-    #[cube(comptime)]
-    pub commercial_networks: CommercialNetworks,
-    pub work_cap: u32,
-    pub reserved_minutes: u32,
-    pub forecast_weight: u32,
-    pub coverage: u32,
-    pub distribution_rate: u32,
-    pub minimum_price: u32,
-    pub maximum_price: u32,
-    pub delivery_penalty: u32,
-    pub reserve_low: u32,
-    pub reserve_high: u32,
-    pub spatial_side: u32,
-    pub fatigue: FatigueConfig,
-    pub wage_increment: u32,
-    pub starting_wage: u32,
-    pub price_response: u32,
-    pub shop_discovery: u32,
-    #[cube(comptime)]
-    pub payroll: Feature,
-    pub tax_base_rate: u32,
-    pub employee_charge: u32,
-    pub household_rent: u32,
-    pub firm_rent: u32,
-    pub bargaining: BargainingConfig,
-    lanes: ComptimeOption<LaneTableArgument>,
-    #[cube(comptime)]
-    pub lane_mode: LaneMode,
-    #[cube(comptime)]
-    pub home_mode: Feature,
-    pub tax_brackets: Sequence<TaxBracket>,
-    #[cube(comptime)]
-    pub property_mode: Feature,
-    pub property_regions: Box<[u32]>,
-    pub grain_farms: Box<[u32]>,
-    pub rental_accounts: Box<[u32]>,
-    pub rental_businesses: u32,
-    pub small_business_expansion: u32,
-    pub industrial_expansion: u32,
-}
-
-#[derive(CubeType)]
 pub struct EconomyConfig {
     pub heating_per_person: u32,
     pub actors: u32,
@@ -419,7 +344,7 @@ pub struct EconomyConfig {
     pub household_rent: u32,
     pub firm_rent: u32,
     pub bargaining: BargainingConfig,
-    lanes: Words,
+    lanes: ComptimeOption<Words>,
     #[cube(comptime)]
     pub lane_mode: LaneMode,
     #[cube(comptime)]
@@ -435,75 +360,6 @@ pub struct EconomyConfig {
     pub industrial_expansion: u32,
 }
 
-#[cube]
-impl EconomyConfig {
-    pub fn of(settings: EconomySettings) -> EconomyConfig {
-        let market_table = Words::buffer(&settings.market_table);
-        let lanes = match comptime!(settings.lane_mode) {
-            LaneMode::Batched => Words::buffer(&settings.lanes.as_ref().unwrap().table),
-            LaneMode::Single => market_table.clone(),
-        };
-        EconomyConfig {
-            heating_per_person: settings.heating_per_person,
-            actors: settings.actors,
-            state_stride: settings.state_stride,
-            fields: settings.fields,
-            ring: settings.ring,
-            grain_rounds: settings.grain_rounds,
-            first_firm: settings.first_firm,
-            brokers: settings.brokers,
-            retail_rotation: settings.retail_rotation,
-            separate_stores: comptime!(settings.separate_stores),
-            historical_mills: comptime!(settings.historical_mills),
-            search_radius: settings.search_radius,
-            map_size: settings.map_size,
-            checkout_seed: settings.checkout_seed,
-            commute_speed: settings.commute_speed,
-            shipment_speed: settings.shipment_speed,
-            railway: railway::RailNetwork::of(settings.railway),
-            household_need: settings.household_need,
-            food: settings.food,
-            economy: comptime!(settings.economy),
-            cohorts: comptime!(settings.cohorts),
-            home: settings.home,
-            market_table,
-            commercial_networks: comptime!(settings.commercial_networks),
-            work_cap: settings.work_cap,
-            reserved_minutes: settings.reserved_minutes,
-            forecast_weight: settings.forecast_weight,
-            coverage: settings.coverage,
-            distribution_rate: settings.distribution_rate,
-            minimum_price: settings.minimum_price,
-            maximum_price: settings.maximum_price,
-            delivery_penalty: settings.delivery_penalty,
-            reserve_low: settings.reserve_low,
-            reserve_high: settings.reserve_high,
-            spatial_side: settings.spatial_side,
-            fatigue: settings.fatigue,
-            wage_increment: settings.wage_increment,
-            starting_wage: settings.starting_wage,
-            price_response: settings.price_response,
-            shop_discovery: settings.shop_discovery,
-            payroll: comptime!(settings.payroll),
-            tax_base_rate: settings.tax_base_rate,
-            employee_charge: settings.employee_charge,
-            household_rent: settings.household_rent,
-            firm_rent: settings.firm_rent,
-            bargaining: settings.bargaining,
-            lanes,
-            lane_mode: comptime!(settings.lane_mode),
-            home_mode: comptime!(settings.home_mode),
-            tax_brackets: settings.tax_brackets,
-            property_mode: comptime!(settings.property_mode),
-            property_regions: Words::buffer(&settings.property_regions),
-            grain_farms: Words::buffer(&settings.grain_farms),
-            rental_accounts: Words::buffer(&settings.rental_accounts),
-            rental_businesses: settings.rental_businesses,
-            small_business_expansion: settings.small_business_expansion,
-            industrial_expansion: settings.industrial_expansion,
-        }
-    }
-}
 struct CartageAccounts {
     accounts: CubeTensor,
     firms: u32,
@@ -547,11 +403,11 @@ struct ConfigurationTables {
 #[cube]
 impl EconomyConfig {
     pub fn lane_table(&self) -> &Words {
-        &self.lanes
+        self.lanes.as_ref().unwrap()
     }
 
     pub fn rebase_market_table(&mut self, lane: u32) {
-        let lanes = self.lanes.clone();
+        let lanes = self.lane_table().clone();
         rebase_lane_words(&mut self.market_table, &lanes, lane, LaneSlot::Markets);
     }
 }
@@ -1296,8 +1152,8 @@ impl Configuration {
         }
     }
 
-    pub fn launch(&self) -> EconomySettingsLaunch {
-        launch_copy!(self => EconomySettingsLaunch {
+    pub fn launch(&self) -> EconomyConfigLaunch {
+        launch_copy!(self => EconomyConfigLaunch {
             heating_per_person,
             small_business_expansion,
             industrial_expansion,
@@ -1355,9 +1211,7 @@ impl Configuration {
             bargaining: self.bargaining.launch(),
             lanes: match self.lanes.mode {
                 LaneMode::Single => None,
-                LaneMode::Batched => Some(LaneTableArgumentLaunch {
-                    table: self.lanes.table.buffer_arg(),
-                }),
+                LaneMode::Batched => Some(self.lanes.table.buffer_arg()),
             }
             .into(),
             lane_mode: self.lanes.mode,

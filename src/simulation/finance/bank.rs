@@ -9,7 +9,7 @@ use crate::simulation::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     tiles::{Row, RowMut, Words},
 };
-use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::system::{ITEM, ITEM_WORD, Kernel, LOAN, LOAN_WORD, Partitioning};
 use cubecl::tile::{Level, TileTensor};
 
 #[derive(CubeType, CubeLaunch)]

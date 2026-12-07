@@ -253,6 +253,7 @@ impl WordWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::system::{COLUMN, INDEX, RECORD_WORD, ROW};
     use crate::simulation::{
         storage::{
             tiles::{Row, RowMut, Words, coordinates},
@@ -260,12 +261,7 @@ mod tests {
         },
         system::{Kernel, Partitioning, System, Tiling},
     };
-    use cubecl::tile::{Dimension, TileTensor};
-
-    const ROW: Dimension = Dimension(2);
-    const COLUMN: Dimension = Dimension(3);
-    const RECORD_WORD: Dimension = Dimension(4);
-    const INDEX: Dimension = Dimension(5);
+    use cubecl::tile::TileTensor;
     const COLUMNS: usize = 3;
 
     #[repr(u32)]

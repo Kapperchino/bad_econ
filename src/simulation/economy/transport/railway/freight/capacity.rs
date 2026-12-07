@@ -237,7 +237,7 @@ impl<'a> CapacityRequest<'a> {
     }
 }
 #[cube]
-impl FreightSettlementTiles {
+impl FreightSettlementInput {
     pub(super) fn budget(&self, resource: u32) -> Ticks {
         load_tick_pair(
             &self.resources,

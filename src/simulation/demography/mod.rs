@@ -1,4 +1,7 @@
 use crate::simulation::economy::buffers::DeviceEconomy;
+use crate::simulation::system::{
+    DRAW, HOUSEHOLD, METRIC, PEOPLE, PERSON, PERSON_WORD, RANGE_WORD, TABLE, WORD,
+};
 mod cohorts;
 mod households;
 mod kernels;

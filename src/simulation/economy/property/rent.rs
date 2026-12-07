@@ -212,30 +212,10 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct RentInput {
-        state: Box<[u32]>,
-        actors: Box<[u32]>,
-        config: EconomySettings,
-        control: Box<[u32]>,
-    }
-
-    #[derive(CubeType)]
-    struct RentTiles {
         state: Words,
         actors: ActorTable,
         config: EconomyConfig,
         control: Box<[u32]>,
-    }
-
-    #[cube]
-    impl RentTiles {
-        fn of(input: RentInput) -> RentTiles {
-            RentTiles {
-                state: Words::buffer(&input.state),
-                actors: ActorTable::buffer(&input.actors),
-                config: EconomyConfig::of(input.config),
-                control: input.control,
-            }
-        }
     }
 
     struct RentCollection;
@@ -244,8 +224,7 @@ mod tests {
     impl Kernel for RentCollection {
         type Input = RentInput;
 
-        fn execute(input: RentInput, space: &Partitioning) {
-            let mut input = RentTiles::of(input);
+        fn execute(mut input: RentInput, space: &Partitioning) {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);

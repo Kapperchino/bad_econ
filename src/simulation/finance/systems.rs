@@ -1,16 +1,8 @@
 use super::*;
 use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::Members;
-use cubecl::tile::{Dimension, Tile};
-
-pub(super) const ITEM: Dimension = Dimension(2);
-pub(super) const ITEM_WORD: Dimension = Dimension(3);
-pub(super) const LOAN: Dimension = Dimension(4);
-pub(super) const LOAN_WORD: Dimension = Dimension(5);
-pub(super) const WORD: Dimension = Dimension(6);
-pub(super) const OUTCOME_WORD: Dimension = Dimension(7);
-pub(super) const TICK_WORD: Dimension = Dimension(8);
+use crate::simulation::system::{Members, WORD};
+use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 pub(super) struct Balances {

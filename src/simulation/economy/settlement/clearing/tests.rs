@@ -8,18 +8,6 @@ use anyhow::Result;
 
 #[derive(CubeType, CubeLaunch)]
 struct BuyerProbeInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    proposals: Box<[u32]>,
-    control: Box<[u32]>,
-    statuses: Box<[u32]>,
-    parameters: EconomyParameters,
-}
-
-#[derive(CubeType)]
-struct BuyerProbeTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -28,22 +16,6 @@ struct BuyerProbeTiles {
     control: Box<[u32]>,
     statuses: Words,
     parameters: EconomyParameters,
-}
-
-#[cube]
-impl BuyerProbeTiles {
-    fn of(input: BuyerProbeInput) -> BuyerProbeTiles {
-        BuyerProbeTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            proposals: Words::buffer(&input.proposals),
-            control: input.control,
-            statuses: Words::buffer(&input.statuses),
-            parameters: input.parameters,
-        }
-    }
 }
 
 struct BuyerProbe;
@@ -59,8 +31,7 @@ struct BuyerOutcome {
 impl Kernel for BuyerProbe {
     type Input = BuyerProbeInput;
 
-    fn execute(input: BuyerProbeInput, space: &Partitioning) {
-        let mut input = BuyerProbeTiles::of(input);
+    fn execute(mut input: BuyerProbeInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -95,20 +66,6 @@ enum EmptySellerExecution {
 
 #[derive(CubeType, CubeLaunch)]
 struct EmptySellerProbeInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
-    config: EconomySettings,
-    tables: MarketTables,
-    proposals: Box<[u32]>,
-    control: Box<[u32]>,
-    statuses: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    execution: EmptySellerExecution,
-}
-
-#[derive(CubeType)]
-struct EmptySellerProbeTiles {
     state: Words,
     actors: ActorTable,
     config: EconomyConfig,
@@ -121,31 +78,13 @@ struct EmptySellerProbeTiles {
     execution: EmptySellerExecution,
 }
 
-#[cube]
-impl EmptySellerProbeTiles {
-    fn of(input: EmptySellerProbeInput) -> EmptySellerProbeTiles {
-        EmptySellerProbeTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            proposals: Words::buffer(&input.proposals),
-            control: input.control,
-            statuses: Words::buffer(&input.statuses),
-            parameters: input.parameters,
-            execution: comptime!(input.execution),
-        }
-    }
-}
-
 struct EmptySellerProbe;
 
 #[cube]
 impl Kernel for EmptySellerProbe {
     type Input = EmptySellerProbeInput;
 
-    fn execute(input: EmptySellerProbeInput, space: &Partitioning) {
-        let mut input = EmptySellerProbeTiles::of(input);
+    fn execute(mut input: EmptySellerProbeInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

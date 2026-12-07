@@ -252,12 +252,12 @@ fn owns(key: u32, members: &Members) -> bool {
 
 #[derive(CubeType, CubeLaunch)]
 struct LocateInput {
-    actors: Box<[u32]>,
-    config: EconomySettings,
+    actors: ActorTable,
+    config: EconomyConfig,
     tables: MarketTables,
-    searches: Box<[u32]>,
+    searches: Words,
     control: Box<[u32]>,
-    tallies: Box<[u32]>,
+    tallies: Words,
     keys: u32,
     groups: u32,
     parameters: EconomyParameters,
@@ -270,12 +270,12 @@ impl Kernel for LocateCustomers {
     type Input = LocateInput;
 
     fn execute(mut input: LocateInput, space: &Partitioning) {
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
-        let actors = ActorTable::buffer(&input.actors);
-        let searches = Words::buffer(&input.searches);
-        let mut tallies = Words::buffer(&input.tallies);
+        let actors = input.actors;
+        let searches = input.searches;
+        let mut tallies = input.tallies;
         let table = CustomerTallies { keys: input.keys };
         let good = parameters.traded_good();
         for group in space {
@@ -365,10 +365,10 @@ impl Kernel for FoldCustomers {
 
     fn execute(mut input: LocateInput, space: &Partitioning) {
         let tables = &mut input.tables;
-        let mut config = EconomyConfig::of(input.config);
+        let mut config = input.config;
         let mut parameters = input.parameters;
         parameters.refresh(&mut config);
-        let tallies = Words::buffer(&input.tallies);
+        let tallies = input.tallies;
         let table = CustomerTallies { keys: input.keys };
         for group in space {
             for unit in &group {
@@ -444,30 +444,10 @@ mod tests {
 
     #[derive(CubeType, CubeLaunch)]
     struct SamplePairsInput {
-        results: Box<[u32]>,
-        seed: u32,
-        good: u32,
-        day: u32,
-    }
-
-    #[derive(CubeType)]
-    struct SamplePairsTiles {
         results: Words,
         seed: u32,
         good: u32,
         day: u32,
-    }
-
-    #[cube]
-    impl SamplePairsTiles {
-        fn of(input: SamplePairsInput) -> SamplePairsTiles {
-            SamplePairsTiles {
-                results: Words::buffer(&input.results),
-                seed: input.seed,
-                good: input.good,
-                day: input.day,
-            }
-        }
     }
 
     struct SamplePairs;
@@ -476,8 +456,7 @@ mod tests {
     impl Kernel for SamplePairs {
         type Input = SamplePairsInput;
 
-        fn execute(input: SamplePairsInput, space: &Partitioning) {
-            let mut input = SamplePairsTiles::of(input);
+        fn execute(mut input: SamplePairsInput, space: &Partitioning) {
             for group in space {
                 for unit in &group {
                     let members = Members::of(space, &unit);

@@ -6,10 +6,11 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
+use crate::simulation::system::{HOUSEHOLD, WORD};
 use crate::simulation::{
     Device,
     economy::{
-        configuration::{Configuration, EconomySettings},
+        configuration::{Configuration, EconomyConfig},
         state::*,
     },
     storage::{
@@ -250,8 +251,8 @@ pub(super) fn advance(
 #[derive(CubeType, CubeLaunch)]
 struct CohortObservationInput {
     state: TileTensor<'static>,
-    config: EconomySettings,
-    partials: Box<[u32]>,
+    config: EconomyConfig,
+    partials: Words,
     #[cube(comptime)]
     lanes: PartialLanes,
 }
@@ -264,7 +265,7 @@ impl Kernel for CohortObservation {
 
     fn execute(input: CohortObservationInput, space: &Partitioning) {
         let state = StateTiles::of(&input.state.tile(space), input.config.state_stride);
-        let mut partials = Words::buffer(&input.partials);
+        let mut partials = input.partials;
         for group in space {
             for unit in &group {
                 let row = unit.origin(HOUSEHOLD) as u32;

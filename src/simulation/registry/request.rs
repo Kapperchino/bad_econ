@@ -250,9 +250,8 @@ impl KernelRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::registry::views::{ITEM, ITEM_WORD};
     use crate::simulation::storage::tiles::{Row, RowMut};
-    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
+    use crate::simulation::system::{ITEM, ITEM_WORD, Kernel, Partitioning, System, Tiling};
     use cubecl::tile::TileTensor;
 
     #[test]

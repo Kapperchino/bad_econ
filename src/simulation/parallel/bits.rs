@@ -46,12 +46,10 @@ impl SetBits {
 mod tests {
     use super::*;
     use crate::simulation::storage::tiles::{Row, RowMut};
-    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
-    use cubecl::tile::{Dimension, TileTensor};
-
-    const VALUE: Dimension = Dimension(2);
-    const VALUE_WORD: Dimension = Dimension(3);
-    const RESULT_WORD: Dimension = Dimension(4);
+    use crate::simulation::system::{
+        Kernel, Partitioning, RESULT_WORD, System, Tiling, VALUE, VALUE_WORD,
+    };
+    use cubecl::tile::TileTensor;
     const RESULT_WORDS: usize = 5;
 
     #[derive(CubeType, CubeLaunch)]

@@ -2,9 +2,7 @@ use super::*;
 use crate::simulation::economy::scratch::scratch_words;
 use crate::simulation::gpu::control::ControlWords;
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::ITEMS;
-use crate::simulation::system::Members;
-use crate::simulation::system::{Partitioning, Tiling};
+use crate::simulation::system::{ITEMS, Members, Partitioning, Tiling};
 use crate::{
     domain::Phase,
     simulation::{
@@ -33,7 +31,7 @@ pub(in crate::simulation::economy) fn search_control<const N: usize>(
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchProbeInput {
-    executed: Box<[u32]>,
+    executed: Words,
 }
 
 struct DispatchProbe;
@@ -43,7 +41,7 @@ impl Kernel for DispatchProbe {
     type Input = DispatchProbeInput;
 
     fn execute(input: DispatchProbeInput, space: &Partitioning) {
-        let mut executed = Words::buffer(&input.executed);
+        let mut executed = input.executed;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -259,18 +257,6 @@ enum ProposalStage {
 
 #[derive(CubeType, CubeLaunch)]
 struct ProposalInput {
-    proposals: Box<[u32]>,
-    searches: Box<[u32]>,
-    successes: Box<[u32]>,
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    stage: ProposalStage,
-}
-
-#[derive(CubeType)]
-struct ProposalTiles {
     proposals: Words,
     searches: Words,
     successes: Box<[u32]>,
@@ -281,29 +267,13 @@ struct ProposalTiles {
     stage: ProposalStage,
 }
 
-#[cube]
-impl ProposalTiles {
-    fn of(input: ProposalInput) -> ProposalTiles {
-        ProposalTiles {
-            proposals: Words::buffer(&input.proposals),
-            searches: Words::buffer(&input.searches),
-            successes: input.successes,
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            parameters: input.parameters,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct ProposalSystem;
 
 #[cube]
 impl Kernel for ProposalSystem {
     type Input = ProposalInput;
 
-    fn execute(input: ProposalInput, space: &Partitioning) {
-        let mut input = ProposalTiles::of(input);
+    fn execute(mut input: ProposalInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -520,8 +490,8 @@ fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu(
 
 #[derive(CubeType, CubeLaunch)]
 struct SuccessOffsetsInput {
-    actors: Box<[u32]>,
-    offsets: Box<[u32]>,
+    actors: Words,
+    offsets: Words,
 }
 
 struct SuccessOffsets;
@@ -531,8 +501,8 @@ impl Kernel for SuccessOffsets {
     type Input = SuccessOffsetsInput;
 
     fn execute(input: SuccessOffsetsInput, space: &Partitioning) {
-        let counts = Words::buffer(&input.actors);
-        let mut offsets = Words::buffer(&input.offsets);
+        let counts = input.actors;
+        let mut offsets = input.offsets;
         for group in space {
             for unit in &group {
                 let item = Members::of(space, &unit).item;

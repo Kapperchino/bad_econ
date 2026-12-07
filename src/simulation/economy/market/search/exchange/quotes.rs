@@ -12,7 +12,7 @@ fn record_listings(tables: &mut MarketTables, broker: &Broker, local_dirty: u32,
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn reset(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let slot = members.item;
@@ -602,7 +602,7 @@ impl Partners {
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn list(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let config = &input.config;
@@ -689,7 +689,7 @@ pub(in crate::simulation::economy::market::search) fn list(
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn list_plane(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     members: &Members,
 ) {
     let config = &input.config;
@@ -852,7 +852,7 @@ impl ShareDesk {
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn share(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     #[comptime] pass: Propagation,
     members: &Members,
 ) {
@@ -933,7 +933,7 @@ pub(in crate::simulation::economy::market::search) fn share(
 
 #[cube]
 pub(in crate::simulation::economy::market::search) fn share_plane(
-    input: &mut SearchTiles,
+    input: &mut SearchInput,
     #[comptime] pass: Propagation,
     members: &Members,
 ) {

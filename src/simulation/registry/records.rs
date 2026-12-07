@@ -1,9 +1,8 @@
 use super::request::RequestWord;
-use super::views::{ITEM, ITEM_WORD};
 use super::*;
 use crate::domain::demography::Sex;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::system::{AsBufferArg, Kernel, Members, Partitioning};
+use crate::simulation::system::{AsBufferArg, ITEM, ITEM_WORD, Kernel, Members, Partitioning};
 use crate::simulation::{
     parallel,
     storage::{rows::word_layout, tiles::Row},
@@ -152,7 +151,7 @@ pub(in crate::simulation) fn upload_requests(
 #[derive(CubeType, CubeLaunch)]
 struct RequestInput {
     records: TileTensor<'static>,
-    requests: Box<[u32]>,
+    requests: Words,
     count: u32,
 }
 
@@ -164,7 +163,7 @@ impl Kernel for RequestExpansion {
 
     fn execute(input: RequestInput, space: &Partitioning) {
         let records = input.records.tile(space);
-        let mut requests = Words::buffer(&input.requests);
+        let mut requests = input.requests;
         for group in space {
             for unit in &group {
                 if (unit.origin(ITEM) as u32) < input.count {
@@ -181,15 +180,6 @@ impl Kernel for RequestExpansion {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RecordCountBuffers {
-    pub births: Box<[u32]>,
-    pub scratch: Box<[u32]>,
-    pub actors: u32,
-    #[cube(comptime)]
-    pub scan: parallel::ScanMode,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct RecordCountTiles {
     pub births: Words,
     pub scratch: Words,
     pub actors: u32,
@@ -197,21 +187,9 @@ pub(in crate::simulation) struct RecordCountTiles {
     pub scan: parallel::ScanMode,
 }
 
-#[cube]
-impl RecordCountTiles {
-    pub(in crate::simulation) fn of(input: RecordCountBuffers) -> RecordCountTiles {
-        RecordCountTiles {
-            births: Words::buffer(&input.births),
-            scratch: Words::buffer(&input.scratch),
-            actors: input.actors,
-            scan: comptime!(input.scan),
-        }
-    }
-}
-
 #[derive(CubeType)]
 pub(in crate::simulation) struct ProposedRecord {
-    pub buffers: RecordCountTiles,
+    pub buffers: RecordCountBuffers,
     pub request: u32,
 }
 
@@ -219,8 +197,8 @@ pub(in crate::simulation) struct ProposedRecord {
 struct RecordCompactionInput {
     requests: TileTensor<'static>,
     births: TileTensor<'static>,
-    scratch: Box<[u32]>,
-    output: Box<[u32]>,
+    scratch: Words,
+    output: Words,
     count: u32,
 }
 
@@ -258,8 +236,8 @@ impl Kernel for RecordCompaction {
     fn execute(input: RecordCompactionInput, space: &Partitioning) {
         let requests = Words::of(&input.requests.tile(space), ITEM);
         let births = Words::of(&input.births.tile(space), ITEM);
-        let scratch = Words::buffer(&input.scratch);
-        let mut output = Words::buffer(&input.output);
+        let scratch = input.scratch;
+        let mut output = input.output;
         let count = input.count;
         for group in space {
             for unit in &group {
@@ -317,7 +295,7 @@ mod tests {
             }
         }
         ProposedRecord {
-            buffers: RecordCountTiles::of(input.records),
+            buffers: input.records,
             request,
         }
     }

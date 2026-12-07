@@ -202,7 +202,7 @@ impl ScatterGroups {
 
 #[derive(CubeType, CubeLaunch)]
 struct ScatterInput {
-    words: Box<[u32]>,
+    words: Words,
     items: u32,
     tiles: u32,
     buckets: u32,
@@ -279,7 +279,7 @@ impl Kernel for ScatterSort {
     type Input = ScatterInput;
 
     fn execute(input: ScatterInput, space: &Partitioning) {
-        let mut words = Words::buffer(&input.words);
+        let mut words = input.words;
         let layout = ScatterLayout::new(input.items, input.tiles);
         let folds = comptime!(input.folds);
         for group in space {
@@ -438,8 +438,8 @@ impl Kernel for ScatterSort {
 
 #[derive(CubeType, CubeLaunch)]
 struct CombineInput {
-    words: Box<[u32]>,
-    output: Box<[u32]>,
+    words: Words,
+    output: Words,
     items: u32,
     tiles: u32,
     keys: u32,
@@ -548,8 +548,8 @@ impl Kernel for ScatterCombine {
     type Input = CombineInput;
 
     fn execute(input: CombineInput, space: &Partitioning) {
-        let words = Words::buffer(&input.words);
-        let mut output = Words::buffer(&input.output);
+        let words = input.words;
+        let mut output = input.output;
         let layout = ScatterLayout::new(input.items, input.tiles);
         let folds = comptime!(input.folds);
         for group in space {

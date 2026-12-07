@@ -1,4 +1,5 @@
 use crate::domain::Field;
+use crate::simulation::system::WORD;
 use crate::simulation::{
     economy::layout::ActorLayout,
     storage::{
@@ -8,11 +9,7 @@ use crate::simulation::{
     },
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, Tile};
-
-pub(super) const ITEM: Dimension = Dimension(2);
-pub(super) const ITEM_WORD: Dimension = Dimension(3);
-pub(super) const WORD: Dimension = Dimension(4);
+use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 pub(super) struct WordSpan {

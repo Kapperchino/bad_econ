@@ -89,7 +89,7 @@ fn invalidate(simulation: &Simulation, routes: RouteCache) {
 
 #[derive(CubeType, CubeLaunch)]
 struct TopologyInput {
-    config: EconomySettings,
+    config: EconomyConfig,
     tables: MarketTables,
     #[cube(comptime)]
     routes: RouteCache,
@@ -102,7 +102,7 @@ impl Kernel for InvalidateTopology {
     type Input = TopologyInput;
 
     fn execute(mut input: TopologyInput, space: &Partitioning) {
-        let config = EconomyConfig::of(input.config);
+        let config = input.config;
         let tables = &mut input.tables;
         for group in space {
             for unit in &group {

@@ -5,21 +5,6 @@ use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct EconomyInput {
-    pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
-    pub config: EconomySettings,
-    pub tables: MarketTables,
-    pub spatial: Box<[u32]>,
-    pub proposals: Box<[u32]>,
-    pub bundles: Box<[u32]>,
-    pub control: Box<[u32]>,
-    pub parameters: EconomyParameters,
-    #[cube(comptime)]
-    pub stage: EconomyStage,
-}
-
-#[derive(CubeType)]
-pub(in crate::simulation) struct EconomyTiles {
     pub state: Words,
     pub actors: ActorTable,
     pub config: EconomyConfig,
@@ -33,32 +18,13 @@ pub(in crate::simulation) struct EconomyTiles {
     pub stage: EconomyStage,
 }
 
-#[cube]
-impl EconomyTiles {
-    pub fn of(input: EconomyInput) -> EconomyTiles {
-        EconomyTiles {
-            state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
-            config: EconomyConfig::of(input.config),
-            tables: input.tables,
-            spatial: Words::buffer(&input.spatial),
-            proposals: Words::buffer(&input.proposals),
-            bundles: Words::buffer(&input.bundles),
-            control: input.control,
-            parameters: input.parameters,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 pub(in crate::simulation) struct EconomySystem;
 
 #[cube]
 impl Kernel for EconomySystem {
     type Input = EconomyInput;
 
-    fn execute(input: EconomyInput, space: &Partitioning) {
-        let mut economy = EconomyTiles::of(input);
+    fn execute(mut economy: EconomyInput, space: &Partitioning) {
         economy.parameters.refresh(&mut economy.config);
         for group in space {
             for unit in &group {
@@ -70,7 +36,7 @@ impl Kernel for EconomySystem {
 }
 
 #[cube]
-impl EconomyTiles {
+impl EconomyInput {
     fn dispatch(&mut self, id: u32, members: &Members) {
         match comptime!(self.stage.gate()) {
             StageGate::Always => self.run(id, members),

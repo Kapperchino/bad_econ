@@ -52,16 +52,6 @@ pub(in crate::simulation) fn launch(
 
 #[derive(CubeType, CubeLaunch)]
 struct OpeningInput {
-    state: Box<[u32]>,
-    config: EconomySettings,
-    control: Box<[u32]>,
-    day: u32,
-    #[cube(comptime)]
-    stage: OpeningStage,
-}
-
-#[derive(CubeType)]
-struct OpeningTiles {
     state: Words,
     config: EconomyConfig,
     control: Box<[u32]>,
@@ -70,27 +60,13 @@ struct OpeningTiles {
     stage: OpeningStage,
 }
 
-#[cube]
-impl OpeningTiles {
-    fn of(input: OpeningInput) -> OpeningTiles {
-        OpeningTiles {
-            state: Words::buffer(&input.state),
-            config: EconomyConfig::of(input.config),
-            control: input.control,
-            day: input.day,
-            stage: comptime!(input.stage),
-        }
-    }
-}
-
 struct OpeningSystem;
 
 #[cube]
 impl Kernel for OpeningSystem {
     type Input = OpeningInput;
 
-    fn execute(input: OpeningInput, space: &Partitioning) {
-        let mut input = OpeningTiles::of(input);
+    fn execute(mut input: OpeningInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

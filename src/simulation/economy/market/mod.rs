@@ -78,17 +78,6 @@ impl MarketStart {
 #[derive(CubeType, CubeLaunch)]
 struct MarketStartInput {
     control: Box<[u32]>,
-    outcomes: Box<[u32]>,
-    clock: Box<[u32]>,
-    parameters: EconomyParameters,
-    heating: u32,
-    #[cube(comptime)]
-    start: MarketStart,
-}
-
-#[derive(CubeType)]
-struct MarketStartTiles {
-    control: Box<[u32]>,
     outcomes: Words,
     clock: Words,
     parameters: EconomyParameters,
@@ -97,28 +86,13 @@ struct MarketStartTiles {
     start: MarketStart,
 }
 
-#[cube]
-impl MarketStartTiles {
-    fn of(input: MarketStartInput) -> MarketStartTiles {
-        MarketStartTiles {
-            control: input.control,
-            outcomes: Words::buffer(&input.outcomes),
-            clock: Words::buffer(&input.clock),
-            parameters: input.parameters,
-            heating: input.heating,
-            start: comptime!(input.start),
-        }
-    }
-}
-
 struct StartMarket;
 
 #[cube]
 impl Kernel for StartMarket {
     type Input = MarketStartInput;
 
-    fn execute(input: MarketStartInput, space: &Partitioning) {
-        let mut input = MarketStartTiles::of(input);
+    fn execute(mut input: MarketStartInput, space: &Partitioning) {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

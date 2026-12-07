@@ -1,9 +1,8 @@
-use super::{
-    systems::{GroupOutcome, WORD},
-    *,
-};
+use super::{systems::GroupOutcome, *};
 use crate::simulation::storage::{flags::FaultFlags, tiles::Words};
-use crate::simulation::system::{Binder, Kernel, Members, Partitioning, System, Tiling};
+use crate::simulation::system::{
+    Binder, Kernel, LANE, Members, Partitioning, System, Tiling, WORD,
+};
 use crate::simulation::{
     parallel::{
         ScanHierarchy, ScanLevel, ScanMode,
@@ -11,9 +10,7 @@ use crate::simulation::{
     },
     storage::flags::KernelFaults,
 };
-use cubecl::tile::{Dimension, TileTensor};
-
-const LANE: Dimension = Dimension(2);
+use cubecl::tile::TileTensor;
 
 pub(super) struct Scan {
     shape: ScanShape,
