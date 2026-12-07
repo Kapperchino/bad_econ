@@ -294,7 +294,7 @@ impl LaneBatch {
             (
                 Trace::Discard,
                 Backend::Metal,
-                MarketScale::Large(LargeTier::Batchable | LargeTier::Crossover),
+                MarketScale::Large(LargeTier::Batchable),
                 2..,
                 Some(()),
             ) => Some(Self { plan, goods }),

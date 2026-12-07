@@ -195,19 +195,17 @@ enum MarketScale {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LargeTier {
     Batchable,
-    Crossover,
     Regional,
 }
 
 impl MarketScale {
     const LARGE: usize = 4096;
-    const REGIONAL: usize = 262_144;
+    const REGIONAL: usize = search::road::CANDIDATE_BUYERS;
 
     fn of(actors: usize) -> Self {
         match actors {
             ..Self::LARGE => Self::Small,
             Self::LARGE..Self::REGIONAL => Self::Large(LargeTier::Batchable),
-            Self::REGIONAL => Self::Large(LargeTier::Crossover),
             _ => Self::Large(LargeTier::Regional),
         }
     }

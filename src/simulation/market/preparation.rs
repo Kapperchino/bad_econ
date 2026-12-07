@@ -535,11 +535,7 @@ impl OrderSearch {
             .closing()
             .iter()
             .for_each(|&step| self.launch(simulation, SearchStage::Exchange(step)));
-        if let (
-            OrderCollection::ConsumerMask,
-            MarketScale::Large(LargeTier::Crossover | LargeTier::Regional),
-            1,
-        ) = (
+        if let (OrderCollection::ConsumerMask, MarketScale::Large(LargeTier::Regional), 1) = (
             self.collection,
             self.round.scale,
             simulation.economy.config.spatial_side,
@@ -562,10 +558,7 @@ impl OrderSearch {
             (Market::Input(Good::Flour | Good::Grain), GrainSearch::Standard, _)
                 if matches!(
                     (self.round.scale, simulation.device.capabilities.backend),
-                    (
-                        MarketScale::Large(LargeTier::Crossover | LargeTier::Regional),
-                        Backend::Metal
-                    )
+                    (MarketScale::Large(LargeTier::Regional), Backend::Metal)
                 ) =>
             {
                 self.launch(simulation, SearchStage::Collect(LocalCollection::Local));
