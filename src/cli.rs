@@ -1,10 +1,8 @@
 use crate::domain::CohortSizes;
-#[cfg(feature = "compute")]
 use crate::{runtime::PhaseTiming, simulation::Simulation};
 use anyhow::Result;
 use clap::Args;
 use serde::Serialize;
-#[cfg(feature = "compute")]
 use std::time::Duration;
 use std::{num::NonZeroU32, ops::Range, path::Path, time::Instant};
 
@@ -62,7 +60,6 @@ impl Trials {
     }
 }
 
-#[cfg(feature = "compute")]
 #[derive(Clone, Debug, Serialize)]
 pub struct DayTiming {
     pub day: u64,
@@ -71,7 +68,6 @@ pub struct DayTiming {
     pub phases: Vec<PhaseTiming>,
 }
 
-#[cfg(feature = "compute")]
 impl DayTiming {
     pub fn measure(
         simulation: &mut Simulation,
@@ -96,7 +92,6 @@ impl DayTiming {
     }
 }
 
-#[cfg(feature = "compute")]
 #[derive(Serialize)]
 pub struct DayRecord {
     #[serde(flatten)]
@@ -104,7 +99,6 @@ pub struct DayRecord {
     pub memory: cubecl::MemoryUsage,
 }
 
-#[cfg(feature = "compute")]
 fn seconds<S: serde::Serializer>(
     duration: &Duration,
     serializer: S,

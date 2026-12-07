@@ -175,7 +175,6 @@ impl<'a> CompanyRegistry<'a> {
 }
 
 impl State {
-    #[cfg(feature = "compute")]
     pub(crate) fn company_founders(&self) -> BTreeMap<u64, u64> {
         self.companies
             .iter()

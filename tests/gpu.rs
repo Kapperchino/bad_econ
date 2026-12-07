@@ -1,4 +1,3 @@
-#![cfg(feature = "compute")]
 mod support;
 
 use anyhow::{Context, Result};

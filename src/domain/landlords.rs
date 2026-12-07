@@ -663,7 +663,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "compute"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::Experiment;

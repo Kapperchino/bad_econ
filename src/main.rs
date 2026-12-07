@@ -63,7 +63,6 @@ enum Mode {
     Analyze,
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "compute"), allow(dead_code))]
 struct CheckpointInterval(Option<NonZeroU32>);
 impl From<u32> for CheckpointInterval {
     fn from(days: u32) -> Self {
@@ -111,19 +110,11 @@ fn main() -> Result<()> {
     match args.mode {
         Mode::Scenario => output(args.output.as_deref(), args.launch_scenario()?.config()),
         Mode::View | Mode::ViewCheck => view(args.launch_scenario()?, args.workgroup, args.mode),
-        #[cfg(feature = "compute")]
         Mode::Run => workloads::run(args.launch_scenario()?, &args),
-        #[cfg(feature = "compute")]
         Mode::Benchmark => workloads::benchmark(args.launch_scenario()?, &args),
-        #[cfg(feature = "compute")]
         Mode::Analyze => workloads::analyze(&args),
-        #[cfg(not(feature = "compute"))]
-        Mode::Run | Mode::Benchmark | Mode::Analyze => {
-            Err(anyhow::anyhow!("build with the compute feature"))
-        }
     }
 }
-#[cfg(feature = "compute")]
 mod workloads {
     use super::{CheckpointInterval, Cli, output};
     use anyhow::{Context, Result, anyhow};

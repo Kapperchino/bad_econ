@@ -213,7 +213,6 @@ impl ActorRows {
     pub fn is_firm(&self, index: usize) -> bool {
         self.kind[index].is_firm()
     }
-    #[cfg(feature = "compute")]
     pub(crate) fn clone_for_growth(&self, additions: usize) -> Self {
         fn column<T: Copy>(values: &[T], capacity: usize) -> Vec<T> {
             let mut column = Vec::with_capacity(capacity);
@@ -232,7 +231,7 @@ impl ActorRows {
             first_firm: self.first_firm,
         }
     }
-    #[cfg(all(test, feature = "compute"))]
+    #[cfg(test)]
     pub(crate) fn growth_capacity(&self) -> usize {
         [
             self.identity.capacity(),
@@ -272,7 +271,6 @@ impl ActorRows {
                 .collect()
         }
     }
-    #[cfg(feature = "compute")]
     pub(crate) fn firms(&self) -> usize {
         self.firms
     }
@@ -346,7 +344,6 @@ impl ActorRows {
     pub(crate) fn iter_from(&self, start: usize) -> impl ExactSizeIterator<Item = Actor> + '_ {
         (start..self.len()).map(|index| self.at(index))
     }
-    #[cfg(feature = "compute")]
     pub(crate) fn transfer_firm_ownership(&mut self, previous: u32, successor: u32) {
         for (owner, &kind) in self.owner[self.first_firm..]
             .iter_mut()

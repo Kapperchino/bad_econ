@@ -70,7 +70,6 @@ pub(crate) fn quote_words(firms: usize) -> usize {
     QUOTE_WORDS * firms.next_multiple_of(256)
 }
 
-#[cfg(feature = "compute")]
 pub(crate) fn price_table(config: &super::ScenarioConfig) -> Vec<u32> {
     let side = SIDE as u32;
     let mut table = Vec::with_capacity(TRIP_FARES + fare_words(config.search_radius));

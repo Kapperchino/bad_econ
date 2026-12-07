@@ -1,4 +1,3 @@
-#![cfg(feature = "compute")]
 mod analytics;
 mod bargaining;
 mod calendar;
