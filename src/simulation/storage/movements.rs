@@ -2,7 +2,7 @@ use super::{
     state::{Ledger, LedgerExpand, ReadLedger, ReadLedgerExpand, good_column},
     words::*,
 };
-use crate::domain::{Field, Good, GoodAccount};
+use crate::domain::{Field, GoodAccount};
 use cubecl::prelude::*;
 
 #[cube]
@@ -11,14 +11,6 @@ pub(in crate::simulation) fn indexed_good_column(
     index: u32,
 ) -> u32 {
     comptime!(account.first_column() as u32) + index
-}
-
-#[cube]
-pub(in crate::simulation) fn fixed_good_column(
-    #[comptime] account: GoodAccount,
-    #[comptime] good: Good,
-) -> u32 {
-    comptime!(account.column(good).index() as u32)
 }
 
 #[cube]

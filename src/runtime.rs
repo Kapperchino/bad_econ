@@ -45,7 +45,6 @@ enumerated! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ProfileChannel {
         Stages,
-        Commercial,
         Freight,
         Frozen,
         Device,
@@ -58,7 +57,6 @@ enumerated! {
         DaySpan,
         StapleProcurement,
         StapleSupply,
-        StapleProduction,
         StapleHouseholds,
     }
 }
@@ -67,7 +65,6 @@ impl ProfileChannel {
     pub const fn variable(self) -> &'static str {
         match self {
             Self::Stages => "BAD_ECON_PROFILE_STAGES",
-            Self::Commercial => "BAD_ECON_PROFILE_COMMERCIAL",
             Self::Freight => "BAD_ECON_PROFILE_FREIGHT",
             Self::Frozen => "BAD_ECON_PROFILE_FROZEN",
             Self::Device => "BAD_ECON_PROFILE_DEVICE",
@@ -80,7 +77,6 @@ impl ProfileChannel {
             Self::DaySpan => "BAD_ECON_PROFILE_DAY_SPAN",
             Self::StapleProcurement => "BAD_ECON_PROFILE_STAPLE_PROCUREMENT",
             Self::StapleSupply => "BAD_ECON_PROFILE_STAPLE_SUPPLY",
-            Self::StapleProduction => "BAD_ECON_PROFILE_STAPLE_PRODUCTION",
             Self::StapleHouseholds => "BAD_ECON_PROFILE_STAPLE_HOUSEHOLDS",
         }
     }

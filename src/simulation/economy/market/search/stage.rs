@@ -133,7 +133,6 @@ pub(in crate::simulation) struct SearchProgram {
     pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
     pub(in crate::simulation) input_offers: SupplySource,
-    pub(in crate::simulation) commercial_metrics: Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
     pub(super) collection: OrderCollection,
     pub(super) stage: SearchStage,
@@ -148,7 +147,6 @@ pub(in crate::simulation) struct ProgramOptions {
     pub(in crate::simulation) local_shops: Feature,
     pub(in crate::simulation) quote_source: QuoteSource,
     pub(in crate::simulation) input_offers: SupplySource,
-    pub(in crate::simulation) commercial_metrics: Feature,
     pub(in crate::simulation) consumer_reserves: ConsumerReserves,
 }
 
@@ -161,7 +159,6 @@ impl Default for ProgramOptions {
             local_shops: Feature::Disabled,
             quote_source: QuoteSource::FromLedger,
             input_offers: SupplySource::Listed,
-            commercial_metrics: Feature::Disabled,
             consumer_reserves: ConsumerReserves::Ledger,
         }
     }
@@ -201,7 +198,6 @@ impl SearchStage {
             local_shops: staged.local_shops,
             quote_source: options.quote_source,
             input_offers: staged.input_offers,
-            commercial_metrics: options.commercial_metrics,
             consumer_reserves: staged.consumer_reserves,
             collection: options.collection,
             stage: self,

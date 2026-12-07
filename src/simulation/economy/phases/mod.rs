@@ -1,12 +1,10 @@
 pub(in crate::simulation) mod opening;
-pub(in crate::simulation) mod production_profile;
 #[cfg(test)]
 pub(in crate::simulation) mod reference;
 
 use crate::domain::{Economy, codes::word_codes};
 use crate::simulation::economy::*;
-use crate::simulation::storage::{codes::CodeExpand, rows::RecordViewMut};
-use production_profile::ProducerPlanRecord;
+use crate::simulation::storage::codes::CodeExpand;
 
 const CONSTRUCTION_KIND: u32 = Good::Construction as u32;
 
@@ -30,17 +28,6 @@ impl Code<ActorKind> {
 }
 
 #[derive(CubeType)]
-struct ProducerShifts {
-    capacity: u32,
-    demand: Ticks,
-    funded: Ticks,
-    with_inputs: Ticks,
-    stocked: Ticks,
-    payroll_cash: Ticks,
-    shift_payroll: u32,
-}
-
-#[derive(CubeType)]
 pub(super) struct ActorDay {
     actor: u32,
     day: u32,
@@ -58,15 +45,11 @@ impl ActorDay {
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
         stores: &Words,
-        proposals: &mut Words,
         #[comptime] phase: Phase,
-        #[comptime] metrics: Feature,
     ) {
         if self.actor < economy.ledger.config.actors {
             match comptime!(phase) {
-                Phase::Proposal => {
-                    self.plan_production(tables, control, economy, proposals, metrics)
-                }
+                Phase::Proposal => self.plan_production(tables, control, economy),
                 Phase::WorkPayment => self.finish_work(tables, control, economy, stores),
                 Phase::PhysicalClose => self.close_production(control, economy),
                 Phase::AccountsDecisions => self.update_accounts(tables, control, economy),
@@ -80,8 +63,6 @@ impl ActorDay {
         tables: &mut MarketTables,
         control: &mut [u32],
         economy: &mut EconomyView<'_>,
-        proposals: &mut Words,
-        #[comptime] metrics: Feature,
     ) {
         let id = self.actor;
         let day = self.day;
@@ -89,12 +70,6 @@ impl ActorDay {
         let kind = economy.actors.kind(id);
         let previous_plan = economy.ledger.number(Field::Plan, id);
         let previous_vacancies = economy.ledger.number(Field::Slots, id);
-        if comptime!(metrics == Feature::Enabled) && id >= config.first_firm {
-            let at = (id - config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
-            for word in 0..comptime!(ProducerPlanRecord::WORDS) {
-                proposals.set((at + word) as u32, 0);
-            }
-        }
         if !kind.is_household() {
             let cash = economy.ledger.value(Field::Cash, id);
             let rent = economy.ledger.value(Field::RentalIncome, id);
@@ -114,11 +89,7 @@ impl ActorDay {
             let planned = if pricing::merchant(&economy.ledger, id) {
                 market::distribution::plan_shifts(tables, economy, control, id, day)
             } else {
-                let plan = self.producer_shifts(control, economy);
-                if comptime!(metrics == Feature::Enabled) {
-                    self.record_producer_plan(&*economy, proposals, &plan);
-                }
-                plan.stocked
+                self.producer_shifts(control, economy)
             };
             let status = economy.ledger.code::<EnterpriseState>(id);
             let planned = select(status.is(EnterpriseState::Operating), planned, zero());
@@ -136,11 +107,7 @@ impl ActorDay {
         );
     }
 
-    fn producer_shifts(
-        &self,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-    ) -> ProducerShifts {
+    fn producer_shifts(&self, control: &mut [u32], economy: &mut EconomyView<'_>) -> Ticks {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
@@ -182,7 +149,6 @@ impl ActorDay {
             maximum(quotient, trial_packet(&economy.ledger, id, kind.output())),
             ticks(capacity, 0u32),
         );
-        let before_inputs = planned;
         for input in 0u32..2 {
             let good = economy
                 .ledger
@@ -204,79 +170,7 @@ impl ActorDay {
             day,
         )
         .funded_shifts(control, &budget);
-        ProducerShifts {
-            capacity,
-            demand: before_inputs,
-            funded: minimum(before_inputs, funded),
-            with_inputs: planned,
-            stocked: minimum(planned, funded),
-            payroll_cash: budget.cash,
-            shift_payroll: budget.pay,
-        }
-    }
-
-    fn record_producer_plan(
-        &self,
-        economy: &EconomyView<'_>,
-        proposals: &mut Words,
-        plan: &ProducerShifts,
-    ) {
-        let id = self.actor;
-        let ledger = &economy.ledger;
-        let status = ledger.code::<EnterpriseState>(id);
-        let output = ledger.number(Field::OutputTicks, id);
-        let start = (id - ledger.config.first_firm) as usize * comptime!(ProducerPlanRecord::WORDS);
-        let mut record = RecordViewMut::at(proposals, start);
-        if status.is(EnterpriseState::Operating) {
-            let lost = times(minus(plan.funded, plan.stocked), output).value;
-            record.set_amount(ProducerPlanRecord::INPUT_LOSS, lost);
-        }
-        if economy.actors.kind(id).produces(Good::Bread) {
-            record.set_number(ProducerPlanRecord::BAKERY_STATUS, status.bits() + 1);
-            record.set_number(ProducerPlanRecord::OUTPUT_PER_SHIFT, output);
-            record.set_number(ProducerPlanRecord::CAPACITY_SHIFTS, plan.capacity);
-            record.set_number(
-                ProducerPlanRecord::DEMAND_SHIFTS,
-                plan.demand.extract(LOW_WORD),
-            );
-            record.set_number(
-                ProducerPlanRecord::FUNDED_SHIFTS,
-                plan.funded.extract(LOW_WORD),
-            );
-            record.set_number(
-                ProducerPlanRecord::INPUT_SHIFTS,
-                plan.with_inputs.extract(LOW_WORD),
-            );
-            record.set_number(
-                ProducerPlanRecord::STOCKED_SHIFTS,
-                plan.stocked.extract(LOW_WORD),
-            );
-            record.set_number(ProducerPlanRecord::SHIFT_PAYROLL, plan.shift_payroll);
-            record.set_number(
-                ProducerPlanRecord::ACTIVE_METHOD,
-                ledger.number(Field::ActiveMethod, id),
-            );
-            record.set_number(
-                ProducerPlanRecord::EQUIPPED,
-                u32::cast_from(
-                    !equal(ledger.value(Field::Tools, id), zero())
-                        || ledger.number(Field::InstalledCapital, id) > 0,
-                ),
-            );
-            record.set_amount(
-                ProducerPlanRecord::FLOUR_STOCK,
-                ledger.value(Field::Flour, id),
-            );
-            record.set_amount(
-                ProducerPlanRecord::FLOUR_TRANSIT,
-                ledger.value_at(fixed_good_column(GoodAccount::Transit, Good::Flour), id),
-            );
-            record.set_amount(
-                ProducerPlanRecord::OPENING_CASH,
-                ledger.value(Field::BusinessOpeningCash, id),
-            );
-            record.set_amount(ProducerPlanRecord::CASH_AFTER_RENT, plan.payroll_cash);
-        }
+        minimum(planned, funded)
     }
 
     fn finish_work(

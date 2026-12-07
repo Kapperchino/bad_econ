@@ -4,7 +4,6 @@ use crate::simulation::economy::proposals::MarketProposalExpand;
 #[derive(CubeType, Clone, Copy)]
 pub(in crate::simulation::economy) struct Candidate {
     pub eligible: bool,
-    pub(super) margin_rejected: bool,
     pub seen_supply: bool,
     pub empty: bool,
     pub quantity: Ticks,
@@ -17,7 +16,6 @@ impl Candidate {
     pub(super) fn empty() -> Self {
         Candidate {
             eligible: false,
-            margin_rejected: false,
             seen_supply: false,
             empty: false,
             quantity: zero(),
@@ -28,7 +26,6 @@ impl Candidate {
 
     pub(super) fn replace(&mut self, other: Candidate) {
         self.eligible = other.eligible;
-        self.margin_rejected = other.margin_rejected;
         self.seen_supply = other.seen_supply;
         self.empty = other.empty;
         self.quantity = other.quantity;
@@ -715,7 +712,6 @@ impl OfferRequest {
         let config = economy.ledger.config;
         let market = comptime!(parameters.market);
         let mut eligible = false;
-        let mut margin_rejected = false;
         let mut seen_supply = false;
         let mut empty_seller = no_actor();
         let mut empty_quantity = zero();
@@ -849,7 +845,6 @@ impl OfferRequest {
                 }
                 amount = minimum(affordable, supply.available);
                 let usable = firm != id && offered && quote > 0 && !equal(amount, zero());
-                margin_rejected = !eligible && usable;
                 eligible = eligible && usable;
                 let mut expected = amount;
                 if exchange::commercial_input(config, tables, parameters, id) {
@@ -863,7 +858,6 @@ impl OfferRequest {
         let empty = empty_seller != NO_ACTOR;
         Candidate {
             eligible,
-            margin_rejected,
             seen_supply,
             empty,
             quantity: select(empty, empty_quantity, amount),
@@ -895,7 +889,6 @@ impl OfferRequest {
         }
         Candidate {
             eligible,
-            margin_rejected: false,
             seen_supply,
             empty,
             quantity: zero(),

@@ -82,7 +82,7 @@ impl MarketRound<'_> {
             (
                 Trace::Discard,
                 4096..,
-                MarketProfile::Disabled | MarketProfile::Frozen | MarketProfile::Commercial(_),
+                MarketProfile::Disabled | MarketProfile::Frozen,
                 StageTiming::Disabled,
                 Backend::Wgpu | Backend::Metal,
             ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {

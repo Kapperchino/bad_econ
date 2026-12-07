@@ -51,47 +51,11 @@ pub(super) enum ListingClass {
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SettlementOutcome {
-    Unsettled = 0,
-    Discovered = 1,
-    Known = 2,
-}
-}
-
-const _: () = assert!(SettlementOutcome::Known as u32 == SettlementOutcome::Discovered as u32 + 1);
-
-impl SettlementOutcome {
-    pub(super) fn lenient(word: u32) -> Self {
-        Self::try_from(word).unwrap_or(Self::Discovered)
-    }
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SellerConstraint {
-    Inventory = 1,
-    FreightFunds = 2,
-    Handling = 4,
-    Brokerage = 8,
-    ProtectedStock = 16,
-}
-}
-
-pub(super) const SELLER_DECIDED: u32 = 1;
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BrokerSettlement {
     Pending = 0,
     New = 1,
     Repeat = 2,
 }
-}
-
-impl SellerConstraint {
-    pub(super) const fn mask(self) -> usize {
-        self as usize
-    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -122,17 +86,12 @@ pub(super) enum Column {
     PriceTarget,
     PriceTargetHigh,
     KnownVenue,
-    ListingsEvaluated,
-    Settled,
     FallbackLow,
     FallbackHigh,
-    SellerDecision,
-    AuthorizedUnits,
     Shortfall,
     ShortfallLow,
     ShortfallHigh,
     FailedSeller,
-    Administration,
     SupplierRisk,
     HouseholdRisk,
     HouseholdPeer,
@@ -140,9 +99,6 @@ pub(super) enum Column {
     LiveStockLow,
     LiveStockHigh,
     LiveFlags,
-    EarlyRelease,
-    FreshRelease,
-    HeldRelease,
     Settlement,
     SettledValueLow,
     SettledValueHigh,
@@ -211,7 +167,6 @@ pub(super) enum BrokerField {
     LaborMinutes,
     Output,
     Listings,
-    RebuiltPasses,
     LocalDirty,
     FirstDirty,
     SecondDirty,

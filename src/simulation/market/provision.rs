@@ -86,13 +86,6 @@ impl ProvisionMarket {
             simulation.report_bakery_flour_demand()?;
         }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
-        use economy::market::search::diagnostics::Procurement;
-        simulation.market.procurement_profile = match market {
-            Market::Input(_) if simulation.profiling(ProfileChannel::Commercial) => {
-                Some(Procurement::new(simulation))
-            }
-            _ => None,
-        };
         (0..rounds).try_fold(MatchingState::Searching, |state, round| {
             match (state, self.provisioning, market, round + 1 == rounds) {
                 (MatchingState::Searching, _, _, _)
@@ -144,11 +137,6 @@ impl ProvisionMarket {
                     },
                 );
             }
-        }
-        if let (Some(profile), Market::Input(good)) =
-            (simulation.market.procurement_profile.take(), market)
-        {
-            profile.report(simulation, good)?;
         }
         Ok(())
     }
@@ -288,12 +276,9 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        use crate::simulation::runtime::profiling::commercial_stage;
-        commercial_stage(self, "DailyBrokerAccounts", || exchange::begin_day(self));
-        commercial_stage(self, "FreightQuotes", || self.refresh_freight_quotes());
-        commercial_stage(self, "WholesaleQuotes", || {
-            economy::market::search::wholesale::publish(self.gpu())
-        });
+        exchange::begin_day(self);
+        self.refresh_freight_quotes();
+        economy::market::search::wholesale::publish(self.gpu());
         self.modes.freight_activity = match self.modes.freight_activity {
             #[cfg(test)]
             FreightActivity::Unconditional => FreightActivity::Unconditional,

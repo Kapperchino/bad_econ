@@ -39,7 +39,7 @@ use super::{
             MarketFlag, PROGRESS_WORD,
         },
         layout::*,
-        movements::{fixed_good_column, indexed_good_column},
+        movements::indexed_good_column,
         rows::{WordWindow, offset_word},
         scratch::{ScratchRegion, SortedOrders, alternate_source, scratch_slot},
         spatial::{QueryTiles, SegmentCells, SpatialView},

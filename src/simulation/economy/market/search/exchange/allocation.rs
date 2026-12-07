@@ -91,29 +91,6 @@ impl BrokerOrders {
         )
     }
 
-    pub(in crate::simulation) fn profile_fulfillment(
-        &self,
-        simulation: &Simulation,
-        parameters: &EconomyParameters,
-    ) -> anyhow::Result<Vec<u32>> {
-        FulfilledOrders::launch_tiled(
-            &simulation.device,
-            Tiling::whole(
-                ITEMS,
-                simulation.device.workgroup as usize,
-                simulation.device.workgroup,
-            ),
-            |_| FulfilledOrdersInputLaunch {
-                scratch: simulation.market.work.scratch.buffer_arg(),
-                control: simulation.economy.control.buffer_arg(),
-                result: self.scratch.buffer_arg(),
-                count: parameters.count,
-                source: parameters.sort_source,
-            },
-        );
-        simulation.device.read_range(&self.scratch, 0, 2)
-    }
-
     pub(in crate::simulation) fn allocate_grouped(
         &self,
         gpu: DeviceEconomy<'_>,
@@ -283,72 +260,6 @@ impl BrokerOrders {
                 control: self.control.buffer_arg(),
                 source,
             });
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct FulfilledOrdersInput {
-    scratch: Box<[u32]>,
-    control: Box<[u32]>,
-    result: Box<[u32]>,
-    count: u32,
-    source: u32,
-}
-
-#[derive(CubeType)]
-struct FulfilledOrdersTiles {
-    scratch: Words,
-    control: Box<[u32]>,
-    result: Words,
-    count: u32,
-    source: u32,
-}
-
-#[cube]
-impl FulfilledOrdersTiles {
-    fn of(input: FulfilledOrdersInput) -> FulfilledOrdersTiles {
-        FulfilledOrdersTiles {
-            scratch: Words::buffer(&input.scratch),
-            control: input.control,
-            result: Words::buffer(&input.result),
-            count: input.count,
-            source: input.source,
-        }
-    }
-}
-
-struct FulfilledOrders;
-
-#[cube]
-impl Kernel for FulfilledOrders {
-    type Input = FulfilledOrdersInput;
-
-    fn execute(input: FulfilledOrdersInput, space: &Partitioning) {
-        let mut input = FulfilledOrdersTiles::of(input);
-        for group in space {
-            for unit in &group {
-                let members = Members::of(space, &unit);
-                let constructed = input.control[CONSTRUCTED_EVENTS_WORD];
-                let mut slot = members.unit;
-                let mut accepted = 0u32;
-                while slot < constructed {
-                    let actor = input
-                        .scratch
-                        .get(SortedOrders::new(input.source, input.count).buyer(slot) as u32);
-                    let status = KernelEventStatus::load(
-                        &input.scratch,
-                        scratch_slot(ScratchRegion::Statuses, input.count, actor),
-                    );
-                    accepted += u32::cast_from(status.contains(comptime!(EventStatus::Accepted)));
-                    slot += members.width;
-                }
-                let filled = parallel::reduce::<u32>(accepted, comptime!(Reduction::Sum), &members);
-                if members.unit == 0 {
-                    input.result.set(0u32, constructed);
-                    input.result.set(1u32, filled);
-                }
-            }
         }
     }
 }

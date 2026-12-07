@@ -18,7 +18,6 @@ mod append;
 mod bread;
 mod candidates;
 mod demand;
-pub(in crate::simulation) mod diagnostics;
 mod matching;
 use matching::record_purchase;
 mod prepare;

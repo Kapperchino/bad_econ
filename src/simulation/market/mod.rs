@@ -28,7 +28,7 @@ use crate::{
             transport::railway::{RouteAvailability, settlement::ResourceSelection},
         },
         gpu::control::ControlWords,
-        runtime::profiling::{MarketProfile, commercial_stage},
+        runtime::profiling::MarketProfile,
         storage::{
             buffers::PhaseBuffers,
             flags::{self, ControlLayout, EventStatus},
@@ -45,7 +45,6 @@ pub(in crate::simulation) struct MarketWork {
     pub(in crate::simulation) work: PhaseBuffers,
     pub(in crate::simulation) searches: orders::SearchBuffers,
     pub(in crate::simulation) lanes: LaneStore,
-    pub(in crate::simulation) procurement_profile: Option<search::diagnostics::Procurement>,
 }
 
 impl MarketWork {
@@ -54,7 +53,6 @@ impl MarketWork {
             work,
             searches,
             lanes: LaneStore::default(),
-            procurement_profile: None,
         }
     }
 
@@ -71,7 +69,6 @@ impl MarketWork {
             work: self.work.resized(device, actors, batch_limit, stores),
             searches,
             lanes: std::mem::take(&mut self.lanes),
-            procurement_profile: None,
         }
     }
 }
@@ -269,7 +266,6 @@ pub(super) enum BidRequest {
 #[derive(Clone, Copy)]
 pub(super) enum BidTiming<'p> {
     Untimed,
-    Daily,
     Round(&'p MarketProfile),
 }
 
@@ -324,7 +320,6 @@ impl Simulation {
             };
             match timing {
                 BidTiming::Untimed => collect(),
-                BidTiming::Daily => commercial_stage(self, "ProducerOrders", collect),
                 BidTiming::Round(profile) => {
                     profile.measure(&self.device, "COMMERCIAL", "ProducerOrders", collect)
                 }
@@ -366,7 +361,7 @@ impl Simulation {
         trace: Trace,
         evidence: &mut PhaseEvidence,
     ) -> Result<MatchingState> {
-        self.collect_producer_bids(market, BidRequest::Open(phase), BidTiming::Daily)?;
+        self.collect_producer_bids(market, BidRequest::Open(phase), BidTiming::Untimed)?;
         match self.modes.market_execution {
             _ if self.market_has_freight(market) => {
                 self.device_market(market, phase, trace, evidence)
@@ -542,11 +537,6 @@ impl<'a> MarketRound<'a> {
         let count = simulation.metadata.actors.len();
         let mut parameters = simulation.parameters(phase, market, 0, count)?;
         parameters.discovery = Discovery::Indexed;
-        if matches!(profile, MarketProfile::Commercial(_))
-            && search::exchange::applies(simulation.economy.config.commercial_networks, market)
-        {
-            parameters.commercial_metrics = Feature::Enabled;
-        }
         if market == Market::Household {
             parameters.sort_count = count as u32;
         }
@@ -824,11 +814,10 @@ impl<'a> MarketRound<'a> {
     }
 
     fn finish_commercial(self, simulation: &mut Simulation) -> Result<()> {
-        use crate::simulation::economy::{configuration::Feature, market::search::exchange};
+        use crate::simulation::economy::market::search::exchange;
         if exchange::applies(simulation.economy.config.commercial_networks, self.market)
             && self.parameters.discovery.indexed()
         {
-            let metrics = self.parameters.commercial_metrics;
             let recovery = match (self.index, simulation.modes.provisioning) {
                 (0, Provisioning::Standard) => exchange::SellerRecovery::for_market(
                     simulation.economy.config.commercial_networks,
@@ -837,30 +826,7 @@ impl<'a> MarketRound<'a> {
                 ),
                 _ => exchange::SellerRecovery::Scheduled,
             };
-            exchange::finish(
-                simulation,
-                &self.parameters,
-                metrics,
-                recovery,
-                self.profile,
-            );
-            if metrics == Feature::Enabled {
-                exchange::report(simulation, self.market, self.index)?;
-            }
-        }
-        if matches!(self.profile, MarketProfile::Commercial(_)) {
-            if let Some(profile) = &simulation.market.procurement_profile {
-                profile.record(simulation, &self.parameters);
-            }
-            let volume = simulation
-                .economy
-                .config
-                .commercial_orders
-                .profile_fulfillment(simulation, &self.parameters)?;
-            eprintln!(
-                "FULFILLMENT {:?} {} constructed={} fulfilled={}",
-                self.market, self.index, volume[0], volume[1]
-            );
+            exchange::finish(simulation, &self.parameters, recovery, self.profile);
         }
         Ok(())
     }

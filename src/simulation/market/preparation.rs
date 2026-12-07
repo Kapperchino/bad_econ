@@ -881,7 +881,6 @@ impl<'a> OrderSearch<'a> {
             input_offers: self
                 .input_offers(simulation)
                 .unwrap_or(search::SupplySource::Listed),
-            commercial_metrics: self.round.parameters.commercial_metrics,
             consumer_reserves: self.round.consumer_reserves(simulation),
         }
     }

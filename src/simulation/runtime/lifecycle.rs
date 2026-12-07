@@ -5,7 +5,6 @@ use crate::simulation::{
     economy::{
         self, EconomyStage,
         market::staple_feedback,
-        phases::production_profile::ProducerPlanRecord,
         policy::{self, MATCHING_ROUNDS},
     },
     finance,
@@ -49,7 +48,6 @@ enum LocalStep {
     InputQuotes,
     ClearFeedback,
     Economy,
-    BakeryReport,
     FirmRent,
     RailInfrastructure,
     Property,
@@ -66,7 +64,7 @@ impl LocalStep {
                 Self::Property,
             ],
             Phase::AccountsDecisions => &[Self::InputQuotes, Self::Economy, Self::Property],
-            Phase::PhysicalClose => &[Self::Economy, Self::BakeryReport, Self::Property],
+            Phase::PhysicalClose => &[Self::Economy, Self::Property],
             Phase::WorkPayment => &[
                 Self::Economy,
                 Self::FirmRent,
@@ -350,26 +348,12 @@ impl Simulation {
                 self.clock.day,
             )?;
         }
-        let previous_output = self.snapshot.produced;
         self.snapshot =
             self.observe_with_control(economy::accounting::audit::RingValidation::Occupied)?;
         timer.report(format_args!(
             "AUDIT {} InitialObservation",
             self.clock.day + 1
         ));
-        if self.profiling(ProfileChannel::Commercial) {
-            for good in crate::domain::Good::ALL {
-                let i = good as usize - 1;
-                let produced = self.snapshot.produced[i]
-                    .checked_sub(previous_output[i])
-                    .ok_or_else(|| anyhow::anyhow!("cumulative output decreased for {good:?}"))?;
-                eprintln!(
-                    "OUTPUT day={} good={good:?} produced={produced} reference_price={}",
-                    self.clock.day + 1,
-                    self.scenario.initial_price(good)
-                );
-            }
-        }
         self.report_staple_supply()?;
         self.clock.day = add(self.clock.day, 1)?;
         self.snapshot.day = self.clock.day;
@@ -423,27 +407,12 @@ impl Simulation {
                 },
                 parameters,
             ),
-            LocalStep::Economy => {
-                let mut local = *parameters;
-                let firms = (self.economy.config.actors - self.economy.config.first_firm) as usize;
-                let loss = (phase == Phase::Proposal
-                    && firms > 0
-                    && (self.profiling(ProfileChannel::Commercial)
-                        || self.profiling(ProfileChannel::StapleProduction)))
-                .then(|| self.device.empty(ProducerPlanRecord::WORDS * firms));
-                if loss.is_some() {
-                    local.commercial_metrics = economy::configuration::Feature::Enabled;
-                }
-                self.run_stage(
-                    EconomyStage::Local,
-                    self.metadata.actors.len(),
-                    &local,
-                    loss.as_ref().unwrap_or(&self.market.work.proposals),
-                );
-                loss.map(|loss| self.report_producer_plans(&loss))
-                    .transpose()?;
-            }
-            LocalStep::BakeryReport => self.report_bakery_production()?,
+            LocalStep::Economy => self.run_stage(
+                EconomyStage::Local,
+                self.metadata.actors.len(),
+                parameters,
+                &self.market.work.proposals,
+            ),
             LocalStep::FirmRent => match self.scenario.config().rent {
                 Some(_) => self.run_stage(
                     EconomyStage::FirmRent,

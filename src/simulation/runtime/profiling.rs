@@ -73,7 +73,6 @@ pub(in crate::simulation) enum MarketProfile {
     Disabled,
     Frozen,
     Enabled(RefCell<Vec<Measurement>>),
-    Commercial(RefCell<Vec<Measurement>>),
     Freight(RefCell<FreightProfile>),
 }
 
@@ -142,9 +141,6 @@ impl MarketProfile {
                 }))
             }
             Market::Input(_) if ProfileChannel::Frozen.on_day(day) => Self::Frozen,
-            Market::Input(_) if ProfileChannel::Commercial.on_day(day) => {
-                Self::Commercial(RefCell::default())
-            }
             _ if ProfileChannel::Device.on_day(day) => Self::Enabled(RefCell::default()),
             _ => Self::Disabled,
         }
@@ -193,9 +189,7 @@ impl MarketProfile {
     pub(in crate::simulation) fn start(&self, device: &Device) -> DeviceTimer {
         match self {
             Self::Disabled | Self::Frozen | Self::Freight(_) => Timer::Silent,
-            Self::Enabled(_) | Self::Commercial(_) => {
-                DeviceTimer::device(device).expect("device stage profiling start")
-            }
+            Self::Enabled(_) => DeviceTimer::device(device).expect("device stage profiling start"),
         }
     }
 
@@ -206,7 +200,7 @@ impl MarketProfile {
         family: &'static str,
         stage: impl Debug,
     ) {
-        if let (Self::Enabled(measurements) | Self::Commercial(measurements), Some(span)) = (
+        if let (Self::Enabled(measurements), Some(span)) = (
             self,
             timer.stop(device).expect("device stage profiling end"),
         ) {
@@ -233,7 +227,7 @@ impl MarketProfile {
                 Ok(())
             }
             Self::Disabled | Self::Frozen | Self::Freight(_) => Ok(()),
-            Self::Enabled(measurements) | Self::Commercial(measurements) => {
+            Self::Enabled(measurements) => {
                 for measurement in measurements.into_inner() {
                     let method = measurement.span.method();
                     match measurement.span.elapsed() {
@@ -251,31 +245,6 @@ impl MarketProfile {
                 }
                 Ok(())
             }
-        }
-    }
-}
-
-pub(in crate::simulation) fn commercial_stage(
-    simulation: &crate::simulation::Simulation,
-    stage: &str,
-    launch: impl FnOnce(),
-) {
-    let day = simulation.clock.day + 1;
-    let timer = simulation
-        .device_timer(ProfileChannel::Commercial)
-        .expect("commercial profile start");
-    launch();
-    if let Some(span) = timer
-        .stop(&simulation.device)
-        .expect("commercial profile end")
-    {
-        let method = span.method();
-        match span.elapsed() {
-            Some(elapsed) => eprintln!(
-                "GPU COMMERCIAL day={day} {stage} {method} {:.3}",
-                milliseconds(elapsed)
-            ),
-            None => eprintln!("GPU COMMERCIAL day={day} {stage} unmeasured"),
         }
     }
 }
