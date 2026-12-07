@@ -254,7 +254,7 @@ impl Simulation {
         economy::transport::cartage::dispatch(
             self.gpu(),
             &self.economy.control,
-            self.clock.day as u32,
+            self.clock.kernel_day()?,
             self.scenario.config().seed,
             &self.market.searches.requests,
             &self.market.work.proposals,

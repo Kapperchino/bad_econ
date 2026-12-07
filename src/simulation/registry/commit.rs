@@ -183,7 +183,7 @@ impl Simulation {
             self.gpu(),
             &self.economy.spatial,
             records,
-            self.clock.day as u32,
+            self.clock.kernel_day()?,
         );
         let pending = records.read(&self.device, &self.market.searches.requests)?;
         let records = pending.as_slice();

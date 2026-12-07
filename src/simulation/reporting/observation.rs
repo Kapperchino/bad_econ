@@ -102,7 +102,7 @@ impl Simulation {
             .finance
             .as_ref()
             .map(|finance| {
-                finance.observe(&self.device, &self.economy.state, self.clock.day as u32)
+                finance.observe(&self.device, &self.economy.state, self.clock.kernel_day()?)
             })
             .transpose()?
             .unwrap_or_default();

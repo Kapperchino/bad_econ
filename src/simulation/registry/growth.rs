@@ -239,7 +239,7 @@ impl Simulation {
             &next.runtimes.enterprise_requests,
             &next.market.work.scratch,
             &next.economy.control,
-            next.clock.day as u32,
+            next.clock.kernel_day()?,
         );
         let rings = ring_validation(Some(&ring_indices), settlement.as_ref());
         next.runtimes.demography.remap_workers_from(

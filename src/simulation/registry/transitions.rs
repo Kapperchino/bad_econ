@@ -210,7 +210,7 @@ impl Simulation {
             &self.runtimes.enterprise_requests,
             &self.market.work.scratch,
             &self.economy.control,
-            self.clock.day as u32,
+            self.clock.kernel_day()?,
         );
         let population = grown
             .as_ref()

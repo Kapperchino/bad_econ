@@ -741,15 +741,9 @@ impl ResearchRuntime {
         control: &CubeTensor,
         phase: Phase,
         slot: PhaseSlot,
-        day: u64,
+        day: u32,
     ) -> Result<()> {
-        self.enqueue(
-            device,
-            main,
-            control,
-            Self::stages(phase, slot),
-            u32::try_from(day)?,
-        )
+        self.enqueue(device, main, control, Self::stages(phase, slot), day)
     }
 
     fn summarize_state(&self, device: &Device, state: &CubeTensor) -> Result<ResearchSummary> {
