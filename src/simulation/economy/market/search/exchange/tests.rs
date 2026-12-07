@@ -175,6 +175,80 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
     Ok(())
 }
 
+#[derive(CubeType, CubeLaunch)]
+struct RecordMissInput {
+    config: EconomyConfig,
+    tables: MarketTables,
+    owner: u32,
+    peer: u32,
+    good: u32,
+}
+
+struct RecordMiss;
+
+#[cube]
+impl Kernel for RecordMiss {
+    type Input = RecordMissInput;
+
+    fn execute(mut input: RecordMissInput, space: &Partitioning) {
+        for group in space {
+            for _unit in &group {
+                relationships::missed(
+                    &input.config,
+                    &mut input.tables,
+                    input.owner,
+                    input.peer,
+                    input.good,
+                    90,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn missed_shortfalls_ignore_peers_past_the_firm_rows_on_gpu() -> anyhow::Result<()> {
+    use crate::domain::commerce::{FAILED_DAY, FAILED_GOOD, FAILED_PEER};
+    let scenario = tools_market()?;
+    let first = scenario.population_rows();
+    let owner = scenario.index_of(11).unwrap();
+    let device = crate::tests::support::device(64)?;
+    let simulation = Simulation::new(scenario, device.clone())?;
+    let portfolios = &simulation.economy.config.portfolios;
+    let before = device.read(portfolios)?;
+    let live = before.len() / 2;
+    let peer = (first + live / PORTFOLIO_WORDS + 1) as u32;
+    let tools = Good::Tools as u32;
+    RecordMiss::launch_tiled(&device, Tiling::whole(ITEMS, 1, 1), |_| {
+        RecordMissInputLaunch {
+            config: simulation.economy.config.launch(),
+            tables: simulation.economy.config.commercial_tables(),
+            owner: owner as u32,
+            peer,
+            good: tools,
+        }
+    });
+    let after = device.read(portfolios)?;
+    let changed = after
+        .iter()
+        .zip(&before)
+        .enumerate()
+        .filter(|(_, (word, previous))| word != previous)
+        .map(|(at, (&word, _))| (at, word))
+        .collect::<Vec<_>>();
+    let book = (owner - first) * PORTFOLIO_WORDS;
+    assert!(peer > simulation.economy.config.actors);
+    assert_eq!(
+        changed,
+        [
+            (book + FAILED_GOOD, tools),
+            (book + FAILED_PEER, peer),
+            (book + FAILED_DAY, 91),
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn topology_invalidation_stays_inside_a_price_table_without_exchange_rows_on_gpu()
 -> anyhow::Result<()> {

@@ -248,7 +248,7 @@ pub(super) fn missed(
     history[book + comptime!(FAILED_GOOD)] = good;
     history[book + comptime!(FAILED_PEER)] = peer;
     history[book + comptime!(FAILED_DAY)] = day + 1;
-    if peer >= config.first_firm {
+    if peer >= config.first_firm && peer < config.actors {
         history[portfolio(config, peer) + comptime!(SUPPLY_SHORTFALLS) + good as usize - 1] =
             day + 1;
     }
