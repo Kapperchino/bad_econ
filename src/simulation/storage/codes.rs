@@ -1,6 +1,6 @@
 use super::layout::NO_ACTOR;
-use crate::domain::codes::{OrderedCode, WordCode, word_codes};
-use crate::domain::{ActorKind, Field, Good};
+use crate::domain::codes::{WordCode, word_codes};
+use crate::domain::{ActorKind, Field, Good, enterprise::EnterpriseState};
 use crate::domain::{finance::Consent, research::ResearchConsent};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
@@ -72,12 +72,12 @@ impl<E: WordCode> Code<E> {
 }
 
 #[cube]
-impl<E: OrderedCode> Code<E> {
-    pub fn before(&self, #[comptime] code: E) -> bool {
+impl Code<EnterpriseState> {
+    pub fn before(&self, #[comptime] code: EnterpriseState) -> bool {
         self.bits < comptime!(code.word())
     }
 
-    pub fn at_least(&self, #[comptime] code: E) -> bool {
+    pub fn at_least(&self, #[comptime] code: EnterpriseState) -> bool {
         self.bits >= comptime!(code.word())
     }
 }

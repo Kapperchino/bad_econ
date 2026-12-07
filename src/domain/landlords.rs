@@ -5,7 +5,7 @@ use super::{
     property::PropertyUse,
 };
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ pub const MAINTENANCE_DAYS: u32 = 30;
 pub const DEFAULT_HOUSING_UNITS: u32 = 8;
 pub const EXPANSION_OCCUPANCY_PERCENT: u32 = 95;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RentalBusiness {
     pub homes: u64,
     pub income: u64,

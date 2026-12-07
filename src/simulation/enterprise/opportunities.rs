@@ -1,6 +1,6 @@
 use super::ENTRY_CAPITAL;
 use crate::domain::{
-    Field, Good, Scenario, State, Technique,
+    Field, Good, MillModel, Scenario, State, Technique,
     enterprise::{EnterpriseModel, EnterpriseState},
     food::FlourMill,
     industry::Recipe,
@@ -63,7 +63,7 @@ impl EntryPlan {
             position: state.actors.at(owner).position,
             model: EnterpriseModel::Producer,
             recipe: match good {
-                Good::Flour if config.historical_mills() => {
+                Good::Flour if config.historical_mills() == MillModel::Historical => {
                     FlourMill::TraditionalWindmill.recipe(config)
                 }
                 _ => Recipe {
@@ -106,7 +106,9 @@ impl EntryPlan {
                 technique: Technique::new(60, 0, 24)?,
                 inputs: [None, None],
             },
-            EnterpriseModel::Producer if good == Good::Flour && config.historical_mills() => {
+            EnterpriseModel::Producer
+                if good == Good::Flour && config.historical_mills() == MillModel::Historical =>
+            {
                 FlourMill::TraditionalWindmill.recipe(config)
             }
             EnterpriseModel::Producer => {

@@ -4,9 +4,9 @@ use super::{
 };
 use crate::arithmetic::add;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct QuoteDistribution {
     pub count: u64,
     pub minimum: u64,
@@ -33,18 +33,16 @@ impl QuoteDistribution {
         self.total as f64 / self.count.max(1) as f64
     }
 }
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct MarketObservation {
     pub wages: QuoteDistribution,
     pub prices: QuoteDistribution,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct ObservationSnapshot {
-    #[serde(default)]
     pub economy: diagnostics::EconomyObservation,
     pub day: u64,
-    #[serde(default)]
     pub weather: calendar::Weather,
     pub cash: u64,
     pub payroll_reserves: u64,

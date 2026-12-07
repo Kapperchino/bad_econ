@@ -5,9 +5,9 @@ use super::{
 };
 use crate::arithmetic::add;
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct BusinessAccount {
     pub opening_cash: u64,
     pub closing_cash: u64,
@@ -36,46 +36,22 @@ impl BusinessAccount {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct EconomyObservation {
     pub workforce: u64,
     pub subsistence: u64,
     pub inactive: u64,
-    #[serde(default)]
     pub rural_employed: u64,
-    #[serde(default)]
     pub transport_workers: u64,
-    #[serde(default)]
     pub cartage_minutes: u64,
-    #[serde(default)]
     pub cartage_receipts: u64,
-    #[serde(default)]
     pub awaiting_pickup: u64,
     pub household_cash: u64,
     pub active_by_good: [u64; Good::COUNT],
-    #[serde(deserialize_with = "read_business_types")]
     pub business_types: [u64; 4],
     pub business_states: [u64; 4],
     pub firm_cash: [u64; Good::COUNT],
     pub accounts: [BusinessAccount; Good::COUNT],
-}
-
-fn read_business_types<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<[u64; 4], D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Counts {
-        Current([u64; 4]),
-        Legacy([u64; 3]),
-    }
-
-    Ok(match Counts::deserialize(deserializer)? {
-        Counts::Current(counts) => counts,
-        Counts::Legacy([producers, distributors, landlords]) => {
-            [producers, distributors, 0, landlords]
-        }
-    })
 }
 
 impl EconomyObservation {

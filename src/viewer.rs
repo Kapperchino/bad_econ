@@ -418,12 +418,8 @@ fn controls(
                     };
                     selected.and_then(|identity| {
                         dashboard.selected = identity;
-                        InspectionRequest::from_registry(
-                            identity,
-                            &dashboard.data.lock().identities,
-                        )
-                        .ok()
-                        .map(Control::Inspect)
+                        InspectionRequest::find(identity, &dashboard.data.lock().identities)
+                            .map(Control::Inspect)
                     })
                 }
                 UiAction::Atlas(_)

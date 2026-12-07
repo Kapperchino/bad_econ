@@ -3,7 +3,7 @@ use crate::{
     arithmetic::add,
     domain::{
         ActorKind, AssignedRow, Field, Good, HiringTerm, RetailAccount, State, StateColumn,
-        Technique, codes::WordCode, company, enterprise, food, industry, landlords,
+        StoreNetwork, Technique, codes::WordCode, company, enterprise, food, industry, landlords,
     },
 };
 use anyhow::{Context, Result};
@@ -168,7 +168,9 @@ impl Scenario {
                     }
                 },
             );
-            if self.config.population.is_none() && self.config.separate_stores() {
+            if self.config.population.is_none()
+                && self.config.separate_stores() == StoreNetwork::Separate
+            {
                 let demand = self.production.shelf_demand(&self.config, merchant);
                 let fields = self.fields();
                 for (good, &daily) in demand.iter() {

@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, anyhow};
-pub use config::{Experiment, ScenarioConfig};
+pub use config::{Experiment, MillModel, ScenarioConfig, StoreNetwork};
 pub(super) use generation::{generated_firm_identity, generated_good};
 use sha2::{Digest, Sha256};
 pub use version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
@@ -259,7 +259,8 @@ impl Scenario {
         let actor = self.actor(index);
         match actor.kind {
             ActorKind::Firm(Good::Flour)
-                if self.config.historical_mills() && self.merchant(actor.identity).is_none() =>
+                if self.config.historical_mills() == MillModel::Historical
+                    && self.merchant(actor.identity).is_none() =>
             {
                 food::FlourMill::TraditionalWindmill
                     .recipe(&self.config)
@@ -310,7 +311,7 @@ impl Scenario {
                 inputs: good.inputs(),
             }),
             Some(ProductionMethod::SteamMilling)
-                if self.config.historical_mills()
+                if self.config.historical_mills() == MillModel::Historical
                     && actor.capacity < food::FlourMill::MEDIUM_CAPACITY =>
             {
                 Err(anyhow!("steam milling requires a medium or large mill"))

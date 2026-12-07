@@ -29,8 +29,6 @@ pub trait WordCode: Copy + 'static {
     }
 }
 
-pub trait OrderedCode: WordCode {}
-
 pub trait StateCode: WordCode {
     const FIELD: Field;
 }

@@ -307,7 +307,8 @@ impl FirmPolicy {
         let config = ledger.config;
         let sales = ledger.value(Field::Sales, firm);
         let replacement = ledger.value_at(
-            config.fields - comptime!(crate::domain::RetailAccount::REPLACEMENT_EXPENSE as u32),
+            config.fields
+                - comptime!(crate::domain::RetailHistory::ReplacementExpense.offset() as u32),
             firm,
         );
         let shifts = ledger.number(Field::Plan, firm) - ledger.number(Field::Slots, firm);

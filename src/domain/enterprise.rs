@@ -1,5 +1,5 @@
 use super::Good;
-use super::codes::{OrderedCode, StateCode, word_codes};
+use super::codes::{StateCode, word_codes};
 use super::policy::policy_document;
 use super::{Field, PerMille, State};
 use crate::arithmetic::{DrawKey, DrawPurpose};
@@ -24,7 +24,7 @@ pub enum EntrepreneurialInterest {
 }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum BusinessScale {
     SmallBusiness,
     Industrial,
@@ -144,8 +144,6 @@ pub enum EnterpriseState {
     Closed = 4,
 }
 }
-
-impl OrderedCode for EnterpriseState {}
 
 impl StateCode for EnterpriseState {
     const FIELD: Field = Field::EnterpriseStatus;

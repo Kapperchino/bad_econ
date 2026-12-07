@@ -1,6 +1,7 @@
 use super::policy::policy_document;
 use super::{
-    Good, ProductionMethod, ScenarioConfig, Technique, enterprise::LandAccess, industry::Recipe,
+    Good, MillModel, ProductionMethod, ScenarioConfig, Technique, enterprise::LandAccess,
+    industry::Recipe,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -102,7 +103,7 @@ impl MillCalibration {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum FlourMill {
     TraditionalWindmill,
     TowerWindmill,
@@ -304,8 +305,8 @@ pub fn upgraded_recipe(
     good: Good,
     base: Technique,
 ) -> Recipe {
-    match method {
-        ProductionMethod::SteamMilling if good == Good::Flour && config.historical_mills() => {
+    match (method, good, config.historical_mills()) {
+        (ProductionMethod::SteamMilling, Good::Flour, MillModel::Historical) => {
             FlourMill::SteamMill.recipe(config)
         }
         _ => configured_upgrade(config, method, good, base),

@@ -15,6 +15,18 @@ pub enum Experiment {
     Concentrated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MillModel {
+    Historical,
+    Generic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreNetwork {
+    Separate,
+    Combined,
+}
+
 macro_rules! scenario_config {
     ($($field:tt)*) => {
         #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,17 +141,28 @@ impl ScenarioConfig {
         self.distributors.iter().chain(&self.stores)
     }
 
-    pub fn historical_mills(&self) -> bool {
-        self.economy == Economy::Industrial
-            && self.food.is_some_and(|food| {
-                self.population.is_none() || food.milling == food::MillCalibration::Historical
-            })
+    pub fn historical_mills(&self) -> MillModel {
+        match (
+            self.economy,
+            self.food.map(|food| food.milling),
+            &self.population,
+        ) {
+            (Economy::Industrial, Some(_), None)
+            | (Economy::Industrial, Some(food::MillCalibration::Historical), Some(_)) => {
+                MillModel::Historical
+            }
+            _ => MillModel::Generic,
+        }
     }
 
-    pub fn separate_stores(&self) -> bool {
-        !self.stores.is_empty()
+    pub fn separate_stores(&self) -> StoreNetwork {
+        match !self.stores.is_empty()
             || (self.version.supports(ScenarioFeature::SeparateStores)
                 && (self.economy == Economy::Industrial || !self.distributors.is_empty()))
+        {
+            true => StoreNetwork::Separate,
+            false => StoreNetwork::Combined,
+        }
     }
 
     pub fn population_size(&self) -> u32 {

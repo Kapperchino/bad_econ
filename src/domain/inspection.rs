@@ -1,20 +1,18 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, ProductionMethod,
-    Scenario, State, calendar, diagnostics, enterprise, industry, landlords, property, railway,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, MillModel,
+    ProductionMethod, Scenario, State, calendar, diagnostics, enterprise, industry, landlords,
+    property, railway,
 };
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Clone, Debug)]
 pub struct InspectionRequest {
     identity: u64,
 }
 impl InspectionRequest {
-    pub fn from_registry(identity: u64, identities: &[u64]) -> Result<Self> {
-        Self::find(identity, identities).context("unknown actor identity")
-    }
-    pub(crate) fn find(identity: u64, identities: &[u64]) -> Option<Self> {
+    pub fn find(identity: u64, identities: &[u64]) -> Option<Self> {
         identities.contains(&identity).then_some(Self { identity })
     }
     pub fn new(identity: u64, scenario: &Scenario) -> Result<Self> {
@@ -33,18 +31,17 @@ impl InspectionRequest {
         self.identity
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Inspection {
     pub railway_business: Option<railway::RailwayBusiness>,
     pub business_account: Option<diagnostics::BusinessAccount>,
     pub production_method: Option<ProductionMethod>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flour_mill: Option<super::food::FlourMill>,
     pub labor_minutes: u64,
     pub output_ticks: u64,
     pub actor: Actor,
     pub day: u64,
-    #[serde(default)]
     pub weather: calendar::Weather,
     pub cash: u64,
     pub gross_income: u64,
@@ -62,7 +59,6 @@ pub struct Inspection {
     pub fatigue: u64,
     pub employer: u64,
     pub contract_employer: Option<u64>,
-    #[serde(default)]
     pub job_days_remaining: u64,
     pub owner_identity: u64,
     pub company_identity: u64,
@@ -71,9 +67,7 @@ pub struct Inspection {
     pub scale_bonus_per_mille: u32,
     pub available_minutes: u64,
     pub living_members: u64,
-    #[serde(default)]
     pub heating_need: u64,
-    #[serde(default)]
     pub heating_served: u64,
     pub equipment_condition: u64,
     pub safety_provision: u64,
@@ -81,7 +75,6 @@ pub struct Inspection {
     pub business_scale: Option<enterprise::BusinessScale>,
     pub enterprise_state: Option<enterprise::EnterpriseState>,
     pub construction_minutes_remaining: u64,
-    #[serde(default)]
     pub construction_days_remaining: u64,
     pub property_region: u64,
     pub occupied_plots: u64,
@@ -123,15 +116,19 @@ impl Inspection {
         let enterprise_model = enterprise::EnterpriseModel::try_from(value(Field::EnterpriseModel))
             .unwrap_or_default();
         let production_method = ProductionMethod::optional(value(Field::ActiveMethod))?;
-        let flour_mill = match (enterprise_model, actor.kind) {
-            (enterprise::EnterpriseModel::Producer, ActorKind::Firm(Good::Flour))
-                if scenario.config().historical_mills() =>
-            {
-                Some(super::food::FlourMill::installed(
-                    actor.capacity,
-                    production_method,
-                ))
-            }
+        let flour_mill = match (
+            enterprise_model,
+            actor.kind,
+            scenario.config().historical_mills(),
+        ) {
+            (
+                enterprise::EnterpriseModel::Producer,
+                ActorKind::Firm(Good::Flour),
+                MillModel::Historical,
+            ) => Some(super::food::FlourMill::installed(
+                actor.capacity,
+                production_method,
+            )),
             _ => None,
         };
         Ok(Inspection {

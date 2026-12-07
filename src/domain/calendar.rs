@@ -162,7 +162,7 @@ impl TryFrom<CalendarDateDocument> for CalendarDate {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum Season {
     Spring,
     Summer,
@@ -187,7 +187,7 @@ impl fmt::Display for Season {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum HarvestSeason {
     Dormant,
     Growing,
@@ -210,7 +210,7 @@ impl HarvestSeason {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct Weather {
     pub date: CalendarDate,
     pub season: Season,

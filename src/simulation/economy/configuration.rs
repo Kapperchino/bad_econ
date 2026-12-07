@@ -2,7 +2,7 @@ use super::{
     LaneSlot, market::search::exchange::BrokerDirectory, property::PropertyRegionRecord,
     rebase_lane_buffer, rebase_lane_words, transport::railway,
 };
-use crate::domain::{ActorKind, Good, Scenario, State};
+use crate::domain::{ActorKind, Good, MillModel, Scenario, State, StoreNetwork};
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     Device,
@@ -59,6 +59,24 @@ impl From<bool> for Feature {
         match enabled {
             true => Self::Enabled,
             false => Self::Disabled,
+        }
+    }
+}
+
+impl From<MillModel> for Feature {
+    fn from(mills: MillModel) -> Self {
+        match mills {
+            MillModel::Historical => Self::Enabled,
+            MillModel::Generic => Self::Disabled,
+        }
+    }
+}
+
+impl From<StoreNetwork> for Feature {
+    fn from(stores: StoreNetwork) -> Self {
+        match stores {
+            StoreNetwork::Separate => Self::Enabled,
+            StoreNetwork::Combined => Self::Disabled,
         }
     }
 }

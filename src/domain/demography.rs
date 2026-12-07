@@ -332,35 +332,16 @@ impl Occupation {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct PopulationObservation {
-    #[serde(default)]
     pub occupations: [u64; 6],
     pub living: u64,
     pub dependents: u64,
     pub births: u64,
-    #[serde(deserialize_with = "death_counts")]
     pub deaths: [u64; 4],
     pub work_minutes: u64,
     pub famine_exposure: u64,
-    #[serde(default)]
     pub cold_exposure: u64,
-}
-
-fn death_counts<'de, D>(deserializer: D) -> std::result::Result<[u64; 4], D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let counts = Vec::<u64>::deserialize(deserializer)?;
-    match counts.as_slice() {
-        [background, occupational, famine] => Ok([*background, *occupational, *famine, 0]),
-        [background, occupational, famine, cold] => {
-            Ok([*background, *occupational, *famine, *cold])
-        }
-        _ => Err(serde::de::Error::custom(
-            "expected three or four death causes",
-        )),
-    }
 }
 
 impl PopulationObservation {

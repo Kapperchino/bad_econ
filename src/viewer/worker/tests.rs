@@ -135,7 +135,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     {
         let display = publisher.data.lock();
         assert_eq!(display.identities, vec![1, 2, 3, 5, 6]);
-        assert!(InspectionRequest::from_registry(4, &display.identities).is_err());
+        assert!(InspectionRequest::find(4, &display.identities).is_none());
         assert!(display.inspection.is_none());
         assert_eq!(display.snapshot.firms, 2);
         assert_eq!(display.history.back().unwrap().firms, 2);

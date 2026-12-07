@@ -1,6 +1,6 @@
 use super::staple_feedback::{FeedbackRecord, StapleJournal};
 use crate::domain::codes::word_codes;
-use crate::domain::{Economy, RetailAccount, enterprise::EnterpriseState};
+use crate::domain::{Economy, RetailAccount, RetailHistory, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 
@@ -372,13 +372,21 @@ pub(in crate::simulation::economy) fn open(
     }
     let ledger = &mut economy.ledger;
     let config = ledger.config;
-    for field in [
-        RetailAccount::PRIOR_SALES as u32,
-        RetailAccount::PRIOR_UNFILLED as u32,
-        RetailAccount::REPLACEMENT_EXPENSE as u32,
-    ] {
-        ledger.set_number_at(config.fields - field, firm, 0);
-    }
+    ledger.set_number_at(
+        config.fields - comptime!(RetailHistory::PriorSales.offset() as u32),
+        firm,
+        0,
+    );
+    ledger.set_number_at(
+        config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32),
+        firm,
+        0,
+    );
+    ledger.set_number_at(
+        config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
+        firm,
+        0,
+    );
     ledger.set_number(Field::BusinessRevenue, firm, 0);
     ledger.set_number(Field::PrimaryRetailUnfilled, firm, 0);
     for good in 1..Good::COUNT as u32 + 1 {
@@ -440,12 +448,13 @@ pub(in crate::simulation::economy) fn record(
         let terms = household_production::TradeFields::new(&economy.actors, config, firm, good);
         let ledger = &mut economy.ledger;
         let sales = ledger.value(Field::Sales, firm);
-        let prior_sales = config.fields - comptime!(RetailAccount::PRIOR_SALES as u32);
+        let prior_sales = config.fields - comptime!(RetailHistory::PriorSales.offset() as u32);
         let units = minus(sales, ledger.value_at(prior_sales, firm));
         ledger.set_at(prior_sales, firm, sales);
         let unfilled =
             FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(&*feedback);
-        let prior_unfilled = config.fields - comptime!(RetailAccount::PRIOR_UNFILLED as u32);
+        let prior_unfilled =
+            config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));
         let rejected = if comptime!(config.separate_stores == Feature::Enabled) {
             StapleJournal::new(config.actors).corrected(feedback, firm, legacy)
@@ -466,7 +475,7 @@ pub(in crate::simulation::economy) fn record(
         let expense = times(units, cost).record(feedback);
         ledger.increase_at(
             feedback,
-            config.fields - comptime!(RetailAccount::REPLACEMENT_EXPENSE as u32),
+            config.fields - comptime!(RetailHistory::ReplacementExpense.offset() as u32),
             firm,
             expense,
         );

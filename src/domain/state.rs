@@ -13,6 +13,7 @@ pub const USED_FIELDS: usize = Field::BreadShop as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
 pub const PRODUCTION_FIELDS: usize = CONSUMPTION_FIELDS + Good::COUNT;
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetailAccount {
@@ -21,23 +22,38 @@ pub enum RetailAccount {
     Demand,
     Orders,
 }
-
-impl RetailAccount {
-    pub const FIELDS: usize = 4 * Good::COUNT + 3;
-    pub const PRIOR_SALES: usize = 3;
-    pub const PRIOR_UNFILLED: usize = 2;
-    pub const REPLACEMENT_EXPENSE: usize = 1;
 }
 
+impl RetailAccount {
+    pub const FIELDS: usize = Self::ALL.len() * Good::COUNT + RetailHistory::ALL.len();
+}
+
+enumerated! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetailHistory {
+    PriorSales,
+    PriorUnfilled,
+    ReplacementExpense,
+}
+}
+
+impl RetailHistory {
+    pub const fn offset(self) -> usize {
+        Self::ALL.len() - self as usize
+    }
+}
+
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommercialAccount {
     BrokerageUnits,
     Commission,
 }
+}
 
 impl CommercialAccount {
-    pub const FIELDS: usize = 2;
+    pub const FIELDS: usize = Self::ALL.len();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -112,10 +128,6 @@ pub enum StateColumn {
         good: Good,
         fields: usize,
     },
-    RetailHistory {
-        offset: usize,
-        fields: usize,
-    },
     Commercial {
         account: CommercialAccount,
         fields: usize,
@@ -150,7 +162,6 @@ impl StateColumn {
                 good,
                 fields,
             } => fields - RetailAccount::FIELDS + account as usize * Good::COUNT + good.index(),
-            Self::RetailHistory { offset, fields } => fields - offset,
             Self::Commercial { account, fields } => {
                 fields - RetailAccount::FIELDS - CommercialAccount::FIELDS + account as usize
             }

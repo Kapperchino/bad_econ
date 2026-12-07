@@ -351,7 +351,7 @@ pub enum RailStatus {
     Suspended,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RailwayBusiness {
     pub built_segments: u64,
     pub operating_segments: u64,
@@ -370,6 +370,7 @@ impl RailwayBusiness {
     }
 }
 
+enumerated! {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug)]
 pub enum RailCapacityField {
@@ -377,9 +378,10 @@ pub enum RailCapacityField {
     Available,
     Demand,
 }
+}
 
 impl RailCapacityField {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = Self::ALL.len();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
