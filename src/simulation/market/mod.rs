@@ -545,7 +545,7 @@ impl Simulation {
             (Market::Household, _) => FeedbackTiming::During,
             _ => FeedbackTiming::Terminal,
         };
-        round.record_feedback(self, feedback);
+        round.record_feedback(self, feedback)?;
         if let Trace::Record = turn.trace {
             self.fault_check()?;
             self.record_market_decisions(round.count, evidence)?;
@@ -557,7 +557,7 @@ impl Simulation {
         let mut round = MarketRound::reopen_input(self, turn)?;
         round.parameters.sort_source = round.submit_input_continuation(self, capacity)?;
         round.finish_commercial(self);
-        round.record_feedback(self, FeedbackTiming::Terminal);
+        round.record_feedback(self, FeedbackTiming::Terminal)?;
         Ok(MatchingState::DeviceInput { capacity })
     }
 

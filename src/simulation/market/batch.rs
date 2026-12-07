@@ -1063,7 +1063,7 @@ fn settle(simulation: &mut Simulation, search: LaneSearch) -> Result<MatchingSta
         _ => round.complete_matching(simulation, submission.activity)?,
     };
     round.finish_commercial(simulation);
-    round.record_feedback(simulation, FeedbackTiming::Terminal);
+    round.record_feedback(simulation, FeedbackTiming::Terminal)?;
     simulation.retail_feedback(round.market, round.round, round.provisioning)?;
     Ok(matching)
 }

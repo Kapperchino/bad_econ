@@ -167,7 +167,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     }
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let initial = scenario.initial()?;
-    let simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
+    let mut simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
     let count = initial.actors.len();
     let firm = 97;
     let mut parameters =
@@ -227,7 +227,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
             count,
             &parameters,
             FeedbackOrigin::Boundary(FeedbackSource::Constructed),
-        );
+        )?;
         let actual = simulation.device.read(&simulation.market.work.feedback)?;
         let expected = match case {
             FeedbackCase::Active => [16, 0, 0],
@@ -243,6 +243,42 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
             expected
         );
     }
+    Ok(())
+}
+
+#[test]
+fn undersized_feedback_journal_grows_once_and_keeps_feedback_on_gpu() -> Result<()> {
+    use crate::{
+        domain::{Experiment, Market, Scenario},
+        simulation::{
+            Simulation,
+            economy::market::feedback::{FeedbackOrder, FeedbackTile},
+        },
+    };
+    let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
+    let count = scenario.initial()?.actors.len();
+    let device = crate::tests::support::device(64)?;
+    let mut simulation = Simulation::new(scenario, device.clone())?;
+    let mut parameters =
+        simulation.first_round_parameters(Phase::ProvisionPurchase, Market::Household, count)?;
+    parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
+    let words = FeedbackTile::of(FeedbackOrder::of(&parameters), device.workgroup()).words(count);
+    let opening = device.read(&simulation.market.work.feedback)?;
+    let record = |simulation: &mut Simulation| -> Result<Vec<u32>> {
+        device.write(&simulation.market.work.feedback, &opening);
+        simulation.record_feedback(
+            count,
+            &parameters,
+            FeedbackOrigin::Boundary(FeedbackSource::Constructed),
+        )?;
+        device.read(&simulation.market.work.feedback)
+    };
+    let expected = record(&mut simulation)?;
+    simulation.market.work.journal = device.empty(1);
+    assert_eq!(record(&mut simulation)?, expected);
+    assert_eq!(simulation.market.work.journal.meta.num_elements(), words);
+    assert_eq!(record(&mut simulation)?, expected);
+    assert_eq!(simulation.market.work.journal.meta.num_elements(), words);
     Ok(())
 }
 

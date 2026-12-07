@@ -20,6 +20,7 @@ use crate::simulation::{
     },
     gpu::{device::MAX_WORKGROUP_SIZE, tensor::word_slice},
     parallel::group::KeyGroups,
+    storage::layout::WORD_BYTES,
     system::{AsBufferArg, ITEMS, System, Tiling, word_count},
 };
 use anyhow::Result;
@@ -71,21 +72,18 @@ impl Simulation {
     }
 
     pub(crate) fn record_feedback(
-        &self,
+        &mut self,
         count: usize,
         parameters: &EconomyParameters,
         origin: FeedbackOrigin,
-    ) {
+    ) -> Result<()> {
+        let order = FeedbackOrder::of(parameters);
+        let tile = FeedbackTile::of(order, self.device.workgroup());
+        let tiles = tile.tiles(count);
+        self.reserve_journal(tile.words(count))?;
         let device = &self.device;
         let config = &self.economy.config;
-        let order = FeedbackOrder::of(parameters);
-        let tile = FeedbackTile::of(order, device.workgroup());
-        let tiles = tile.tiles(count);
-        let words = tile.words(count);
-        let journal = match self.market.work.journal.meta.num_elements() >= words {
-            true => self.market.work.journal.clone(),
-            false => device.empty(words),
-        };
+        let journal = &self.market.work.journal;
         let staples = StapleRequests::of(config.store_network, parameters.market);
         let tiling = || Tiling::whole(ITEMS, tiles * tile.lanes as usize, tile.lanes);
         RecordFeedback::launch_tiled(device, tiling(), |_| RecordFeedbackInputLaunch {
@@ -118,6 +116,19 @@ impl Simulation {
             stores: config.store_network,
             staples,
         });
+        Ok(())
+    }
+
+    fn reserve_journal(&mut self, words: usize) -> Result<()> {
+        match self.market.work.journal.meta.num_elements() >= words {
+            true => Ok(()),
+            false => {
+                self.device
+                    .admit("market feedback journal", (words * WORD_BYTES) as u64)?;
+                self.market.work.journal = self.device.empty(words);
+                Ok(())
+            }
+        }
     }
 
     pub(super) fn staple_requests(&self, market: Market) -> StapleRequests {
@@ -177,7 +188,11 @@ impl MarketRound {
         }
     }
 
-    pub(super) fn record_feedback(self, simulation: &Simulation, timing: FeedbackTiming) {
+    pub(super) fn record_feedback(
+        self,
+        simulation: &mut Simulation,
+        timing: FeedbackTiming,
+    ) -> Result<()> {
         let source = match (
             timing,
             self.market_feedback(simulation),
@@ -192,17 +207,21 @@ impl MarketRound {
             (_, _, StapleRequests::Observed) => Some(FeedbackSource::ObserveStaples),
             _ => None,
         };
-        if let Some(source) = source {
-            self.record_feedback_from(simulation, source);
-        }
+        source.map_or(Ok(()), |source| {
+            self.record_feedback_from(simulation, source)
+        })
     }
 
-    pub(super) fn record_feedback_from(mut self, simulation: &Simulation, source: FeedbackSource) {
+    pub(super) fn record_feedback_from(
+        mut self,
+        simulation: &mut Simulation,
+        source: FeedbackSource,
+    ) -> Result<()> {
         self.parameters.status_start = ScratchRegion::Statuses.start(self.count) as u32;
         simulation.record_feedback(
             self.count,
             &self.parameters,
             FeedbackOrigin::Boundary(source),
-        );
+        )
     }
 }

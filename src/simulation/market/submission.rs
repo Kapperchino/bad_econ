@@ -196,7 +196,7 @@ impl MarketRound {
                 (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
             };
             if let Some(source) = source {
-                round.record_feedback_from(simulation, source);
+                round.record_feedback_from(simulation, source)?;
             }
         }
         Ok(())
