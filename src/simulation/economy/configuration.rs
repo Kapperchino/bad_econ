@@ -119,6 +119,25 @@ struct PortfolioCopy {
     dest: usize,
     count: usize,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PortfolioSpan {
+    size: usize,
+    homes: usize,
+}
+
+impl PortfolioSpan {
+    fn new(size: usize, households: usize) -> Self {
+        Self {
+            size,
+            homes: households * HOUSEHOLD_FLOW_WORDS,
+        }
+    }
+
+    fn firms(self) -> usize {
+        self.size - self.homes
+    }
+}
 scalar_launch! {
     #[derive(CubeType, CubeLaunch, Clone, Copy, Default)]
     pub struct TaxBracket => TaxBracketLaunch {
@@ -665,25 +684,28 @@ impl Configuration {
         device.tensor(&words)
     }
 
-    fn grown_portfolios(&self, device: &Device, size: usize) -> CubeTensor {
-        let old = self.portfolios.meta.num_elements() / 2;
-        match size == old {
+    fn grown_portfolios(&self, device: &Device, size: usize, households: usize) -> CubeTensor {
+        let old = PortfolioSpan::new(
+            self.portfolios.meta.num_elements() / 2,
+            self.first_firm as usize,
+        );
+        let new = PortfolioSpan::new(size, households);
+        match old == new {
             true => self.portfolios.clone(),
             false => {
                 let grown = device.empty((2 * size).max(1));
                 device.clear(&grown);
-                let homes = self.first_firm as usize * HOUSEHOLD_FLOW_WORDS;
-                let copies = (size > 0 && old > 0).then(|| {
+                let copies = (new.size > 0 && old.size > 0).then(|| {
                     [
                         PortfolioCopy {
                             start: 0,
                             dest: 0,
-                            count: old.min(size) - homes,
+                            count: old.firms().min(new.firms()),
                         },
                         PortfolioCopy {
-                            start: old - homes,
-                            dest: size - homes,
-                            count: homes,
+                            start: old.firms(),
+                            dest: new.firms(),
+                            count: old.homes.min(new.homes),
                         },
                     ]
                 });
@@ -695,10 +717,10 @@ impl Configuration {
                             device,
                             &tensor::word_slice(
                                 &self.portfolios,
-                                version * old + copy.start,
+                                version * old.size + copy.start,
                                 copy.count,
                             ),
-                            &tensor::word_slice(&grown, version * size + copy.dest, copy.count),
+                            &tensor::word_slice(&grown, version * new.size + copy.dest, copy.count),
                         )
                     });
                 grown
@@ -881,6 +903,7 @@ impl Configuration {
                         firms,
                         scenario.population_rows(),
                     ),
+                    scenario.population_rows(),
                 ),
                 broker_table: match same_firm_blocks && directory == self.broker_directory {
                     true => self.broker_table.clone(),
@@ -1282,6 +1305,43 @@ mod tests {
                     .expect("ring mask")
             )?,
             tracked_mask
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn grown_portfolios_keep_household_rows_when_population_rows_change_on_gpu() -> Result<()> {
+        use crate::domain::commerce::{HOUSEHOLD_FLOW_WORDS, PORTFOLIO_WORDS};
+        let device = crate::tests::support::device(64)?;
+        let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.commercial_networks = CommercialNetworks::Relationships;
+        let before = Scenario::new(config.clone())?;
+        config.households += 2;
+        let after = Scenario::new(config)?;
+        let mut state = before.initial()?;
+        let firm_words = (state.actors.len() - before.population_rows()) * PORTFOLIO_WORDS;
+        let flows = (1..=before.population_rows() * HOUSEHOLD_FLOW_WORDS)
+            .map(|word| word as u32)
+            .collect::<Vec<_>>();
+        state.commercial_history = std::iter::repeat_n(7, firm_words)
+            .chain(flows.iter().copied())
+            .collect();
+        let cached = Configuration::new(&device, &before, &state);
+        let grown = after.initial()?;
+        assert_eq!(
+            grown.actors.len() - after.population_rows(),
+            state.actors.len() - before.population_rows()
+        );
+        let updated = cached.updated(&device, &after, &state.actors, &grown);
+        let expected = std::iter::repeat_n(7, firm_words)
+            .chain(flows)
+            .chain(std::iter::repeat_n(0, 2 * HOUSEHOLD_FLOW_WORDS))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            updated.commercial_history(&device, CopyDirection::Save)?,
+            expected
         );
         Ok(())
     }
