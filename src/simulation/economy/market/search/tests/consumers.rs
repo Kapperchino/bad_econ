@@ -1,4 +1,8 @@
 use super::*;
+use crate::simulation::economy::market::search::quotes::{
+    FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples, index_offer_prices, index_quote_masks,
+};
+use crate::simulation::storage::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{COMPLETED_WORD, FAULT_KINDS, FAULT_WORD};
 use crate::simulation::system::Partitioning;
@@ -43,7 +47,7 @@ impl Kernel for FuelRotationCheck {
                     let length = input.cases.get(index * 3);
                     let day = input.cases.get(index * 3 + 1);
                     let household = input.cases.get(index * 3 + 2);
-                    let rotation = pricing::QuoteSamples::new(length, day + household);
+                    let rotation = QuoteSamples::new(length, day + household);
                     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
                     for sample in 0..samples {
                         let offset =
@@ -176,7 +180,7 @@ impl Kernel for CompareFirmQuotes {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let economy = EconomyView::new(&input.state, &input.actors, &input.config);
-                pricing::index_offer_prices(
+                index_offer_prices(
                     &input.tables,
                     &economy,
                     &mut input.spatial,
@@ -187,11 +191,11 @@ impl Kernel for CompareFirmQuotes {
                 let member = members.item;
                 if member < firms.firm_count() {
                     let actor = firms.firm(member);
-                    let quote = comptime!(pricing::QuotePair::WORDS as u32) * member;
+                    let quote = comptime!(QuotePair::WORDS as u32) * member;
                     match comptime!(input.parameters.market) {
                         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
                             input.prices.set(
-                                offset_word(quote, pricing::QuotePair::PRIMARY),
+                                offset_word(quote, QuotePair::PRIMARY),
                                 pricing::offer_price(
                                     &input.tables,
                                     &economy,
@@ -200,7 +204,7 @@ impl Kernel for CompareFirmQuotes {
                                 ),
                             );
                             input.prices.set(
-                                offset_word(quote, pricing::QuotePair::SECONDARY),
+                                offset_word(quote, QuotePair::SECONDARY),
                                 pricing::offer_price(
                                     &input.tables,
                                     &economy,
@@ -210,7 +214,7 @@ impl Kernel for CompareFirmQuotes {
                             );
                         }
                         _ => input.prices.set(
-                            offset_word(quote, pricing::QuotePair::PRIMARY),
+                            offset_word(quote, QuotePair::PRIMARY),
                             pricing::offer_price(
                                 &input.tables,
                                 &economy,
@@ -329,7 +333,7 @@ impl Kernel for BuildTestMasks {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                pricing::index_quote_masks(
+                index_quote_masks(
                     &mut input.spatial,
                     input.firms,
                     comptime!(input.market),
@@ -391,20 +395,15 @@ impl Kernel for SampledOffers {
                 let members = Members::of(space, &unit);
                 let start = members.item;
                 if start < HOUSEHOLD_SEARCH_SAMPLES {
-                    let rotation = pricing::QuoteSamples::new(input.firms, input.origin);
+                    let rotation = QuoteSamples::new(input.firms, input.origin);
                     let samples = min(input.firms, HOUSEHOLD_SEARCH_SAMPLES);
                     let mut next = rotation.next(&input.spatial, start, comptime!(input.source));
                     let mut found = samples;
                     while next < samples && found == samples {
-                        let slot =
-                            pricing::FirmQuotes::new(1, input.firms).offer(rotation.member(next));
-                        let mut price = input
-                            .spatial
-                            .get(offset_word(slot, pricing::QuotePair::PRIMARY));
+                        let slot = FirmQuotes::new(1, input.firms).offer(rotation.member(next));
+                        let mut price = input.spatial.get(offset_word(slot, QuotePair::PRIMARY));
                         if comptime!(input.market == MarketFlag::Consumer(ConsumerMarket::Fuel)) {
-                            price |= input
-                                .spatial
-                                .get(offset_word(slot, pricing::QuotePair::SECONDARY));
+                            price |= input.spatial.get(offset_word(slot, QuotePair::SECONDARY));
                         }
                         if price > 0 {
                             found = next;
@@ -723,7 +722,7 @@ fn filtered_empty_consumer_orders_preserve_state_feedback_and_diagnostics_on_gpu
             removed += expected[CONSTRUCTED_EVENTS_WORD] - observed[CONSTRUCTED_EVENTS_WORD];
             if let (Orders::Wide, 3) = (orders, round) {
                 assert_eq!(
-                    device.read_range(&filtered.economy.control, orders::WIDE_ORDERS_WORD, 1)?,
+                    device.read_range(&filtered.economy.control, flags::WIDE_ORDERS_WORD, 1)?,
                     [1]
                 );
                 assert_eq!(

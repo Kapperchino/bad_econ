@@ -1,7 +1,8 @@
 use crate::domain::food::FoodIncome;
+use crate::simulation::economy::market::search::quotes::{
+    FirmQuotes, QuoteSamples, QuoteSource, SearchLanes,
+};
 use crate::simulation::economy::{market::demand::ConsumerReserves, *};
-
-use pricing::QuoteSource;
 
 #[cube]
 pub(in crate::simulation::economy) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
@@ -175,7 +176,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 household,
                 good,
                 comptime!(quotes),
-                comptime!(pricing::SearchLanes::Single),
+                comptime!(SearchLanes::Single),
             );
             let price = select(quote > 0, quote, config.maximum_price);
             let interval = config.market_table.get(good - 1);
@@ -205,7 +206,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let sites = SpatialView::new(spatial, config);
         let length = sites.firm_count();
         let firms = sites.firms();
-        let samples = pricing::QuoteSamples::new(length, parameters.day + household);
+        let samples = QuoteSamples::new(length, parameters.day + household);
         let cash = economy.ledger.value(Field::Cash, household);
         let mut selected = good;
         let mut best = u32::new(comptime!(i64::from(u32::MAX)));
@@ -218,7 +219,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 let price = match comptime!(quotes) {
                     QuoteSource::Indexed | QuoteSource::Masked => WordWindow::at(
                         spatial,
-                        pricing::FirmQuotes::new(sites.cells(), length).offer(rotated),
+                        FirmQuotes::new(sites.cells(), length).offer(rotated),
                     )
                     .get(u32::cast_from(output == Good::Wood as u32)),
                     QuoteSource::FromLedger => {
@@ -378,7 +379,7 @@ impl ConsumerFoodReserve {
 
 #[cube]
 fn mailbox_slot(actor: u32) -> u32 {
-    comptime!(market::farm_offers::MAILBOX_START as u32) + actor
+    comptime!(market::producer_bids::MAILBOX_START as u32) + actor
 }
 
 #[derive(CubeType)]

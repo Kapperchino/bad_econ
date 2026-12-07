@@ -2,7 +2,6 @@ pub(super) mod accounting;
 pub(super) mod configuration;
 pub(super) mod households;
 pub(super) mod market;
-pub(in crate::simulation) use market::pricing::{REPLACEMENT_QUOTES, SEARCH_PLANE};
 pub(super) mod parameters;
 pub(super) mod phases;
 pub(super) mod policy;
@@ -38,8 +37,8 @@ use super::{
         },
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, ConsumerMarket, EventStatus, FaultFlags,
-            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, MarketFlag,
-            PROGRESS_WORD,
+            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, LATCH_WORD,
+            MarketFlag, PROGRESS_WORD, RANGE_SLOTS_WORD,
         },
         layout::*,
         movements::indexed_good_column,
@@ -64,7 +63,6 @@ use configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 use cubecl::prelude::*;
 use events::{Posting, apply, construct, settle};
 use market::demand::{PurchaseRequest, trial_packet};
-use market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 use parameters::EconomyParameters;
 use policy::*;
 use proposals::MarketProposal;

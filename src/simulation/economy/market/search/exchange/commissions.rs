@@ -1,4 +1,6 @@
 use super::*;
+use crate::simulation::economy::market::search::quotes::{SEARCH_PLANE, SearchLanes};
+use crate::simulation::storage::flags;
 
 const PRESSURE_SCALE: u32 = 1000;
 
@@ -239,7 +241,7 @@ impl Kernel for PrepareSellerRetries {
                     );
                 }
                 if members.item == 0 {
-                    input.control[orders::PREPARATION_ACTORS_WORD] = input.retries;
+                    input.control[flags::PREPARATION_ACTORS_WORD] = input.retries;
                 }
             }
         }
@@ -253,14 +255,12 @@ pub(in crate::simulation) fn finish(
 ) {
     let device = &simulation.device;
     let lanes = match (device.capabilities.plane_width(), parameters.market) {
-        (PlaneWidth::Fixed(32), MarketFlag::Input(InputMarket::Other)) => {
-            pricing::SearchLanes::Plane
-        }
-        _ => pricing::SearchLanes::Single,
+        (PlaneWidth::Fixed(32), MarketFlag::Input(InputMarket::Other)) => SearchLanes::Plane,
+        _ => SearchLanes::Single,
     };
     let lanes_per_order = match lanes {
-        pricing::SearchLanes::Plane => pricing::SEARCH_PLANE as usize,
-        pricing::SearchLanes::Single => 1,
+        SearchLanes::Plane => SEARCH_PLANE as usize,
+        SearchLanes::Single => 1,
     };
     let groups = (parameters.count as usize * lanes_per_order)
         .div_ceil(device.workgroup as usize)
@@ -310,7 +310,7 @@ struct CompleteOrdersInput {
     #[cube(comptime)]
     recovery: SellerRecovery,
     #[cube(comptime)]
-    lanes: pricing::SearchLanes,
+    lanes: SearchLanes,
 }
 
 #[derive(CubeType)]
@@ -326,7 +326,7 @@ struct CompleteOrdersTiles {
     #[cube(comptime)]
     recovery: SellerRecovery,
     #[cube(comptime)]
-    lanes: pricing::SearchLanes,
+    lanes: SearchLanes,
 }
 
 #[cube]
@@ -365,17 +365,17 @@ impl Kernel for CompleteOrders {
                         input.parameters.sort_source;
                 }
                 let width = comptime!(match input.lanes {
-                    pricing::SearchLanes::Single => 1u32,
-                    pricing::SearchLanes::Plane => pricing::SEARCH_PLANE,
+                    SearchLanes::Single => 1u32,
+                    SearchLanes::Plane => SEARCH_PLANE,
                 });
                 let mut lead = true;
-                if comptime!(input.lanes == pricing::SearchLanes::Plane) {
+                if comptime!(input.lanes == SearchLanes::Plane) {
                     lead = UNIT_POS_PLANE == 0;
                 }
                 let slot = members.item / width;
                 let count = input.control[CONSTRUCTED_EVENTS_WORD];
                 let mut clear = KernelFaults::load(&input.control).is_empty();
-                if comptime!(input.lanes == pricing::SearchLanes::Plane) {
+                if comptime!(input.lanes == SearchLanes::Plane) {
                     clear = plane_all(clear);
                 }
                 if slot < count && clear {

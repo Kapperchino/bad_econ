@@ -1,6 +1,7 @@
 use super::*;
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::ScanMode;
+use crate::simulation::storage::flags;
 use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::system::{Kernel, Partitioning};
 
@@ -68,7 +69,7 @@ impl AppendList {
     const fn word(self) -> usize {
         match self {
             Self::Jobs => SEARCHES_WORD,
-            Self::Candidates => orders::PREPARATION_ACTORS_WORD,
+            Self::Candidates => flags::PREPARATION_ACTORS_WORD,
             Self::Unmatched => UNMATCHED_WORD,
             Self::InputBuyers | Self::Placed => CONSTRUCTED_EVENTS_WORD,
             Self::GrainFirms => GRAIN_FIRMS_WORD,
@@ -219,9 +220,7 @@ impl SearchTiles {
     pub(super) fn append_domain(&self, #[comptime] set: AppendSet) -> u32 {
         match comptime!(set) {
             AppendSet::Prepared | AppendSet::Candidates => self.config.actors,
-            AppendSet::Selected | AppendSet::Placed => {
-                self.control[orders::PREPARATION_ACTORS_WORD]
-            }
+            AppendSet::Selected | AppendSet::Placed => self.control[flags::PREPARATION_ACTORS_WORD],
             AppendSet::Local => self.control[SEARCHES_WORD],
             AppendSet::Purchases | AppendSet::Published => {
                 orders::job_count(&self.control, SEARCHES_WORD)
@@ -752,7 +751,7 @@ impl BoundarySet {
 #[cube]
 fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -> u32 {
     match comptime!(set) {
-        BoundarySet::Selected => control[orders::PREPARATION_ACTORS_WORD],
+        BoundarySet::Selected => control[flags::PREPARATION_ACTORS_WORD],
         BoundarySet::Prepared | BoundarySet::Candidates => actors,
     }
 }

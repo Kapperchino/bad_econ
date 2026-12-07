@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high};
+use crate::simulation::storage::flags;
 
 const SHOP_LIMIT: usize = 2048;
 
@@ -302,7 +303,7 @@ fn pickup(input: &mut SearchTiles, buyer: u32, demand: &BuyerDemand) -> MarketPr
 
 #[cube]
 pub(super) fn refresh(input: &mut SearchTiles, members: &Members) {
-    if input.control[orders::PREPARATION_ACTORS_WORD] > 0 {
+    if input.control[flags::PREPARATION_ACTORS_WORD] > 0 {
         list_offers(input, comptime!(OfferListing::Refresh), members);
     }
 }
@@ -310,7 +311,7 @@ pub(super) fn refresh(input: &mut SearchTiles, members: &Members) {
 #[cube]
 pub(super) fn place(input: &mut SearchTiles, members: &Members) {
     let actors = input.config.actors;
-    let candidates = input.control[orders::PREPARATION_ACTORS_WORD];
+    let candidates = input.control[flags::PREPARATION_ACTORS_WORD];
     let slot = members.item;
     let mut placed = max_word();
     if slot < candidates {
@@ -381,7 +382,7 @@ pub(super) fn place(input: &mut SearchTiles, members: &Members) {
 #[cube]
 pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
     let group = members.group;
-    let groups = input.control[orders::RANGE_SLOTS_WORD];
+    let groups = input.control[flags::RANGE_SLOTS_WORD];
     let count = input.config.actors;
     let source = input.parameters.sort_source;
     if group < groups {
@@ -464,7 +465,7 @@ pub(super) fn fill(input: &mut SearchTiles, members: &Members) {
                     if sold > 0 {
                         shop.sell_bread(sold);
                         shop.store(&mut economy, &input.parameters, seller);
-                        input.control[orders::BREAD_FILLED_WORD] = 1;
+                        input.control[flags::BREAD_FILLED_WORD] = 1;
                     }
                     ColumnsMut::<ScratchRegion>::new(&mut input.scratch, count).set(
                         ScratchRegion::FILL_CURSORS,

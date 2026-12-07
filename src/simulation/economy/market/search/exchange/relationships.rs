@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::{
     CommercialAccount, RetailAccount, commerce::*, enterprise::CommercialNetworks,
 };
+use crate::simulation::economy::market::search::quotes::SearchLanes;
 
 pub(super) const DESK_MINUTES: u64 = 15;
 
@@ -402,7 +403,7 @@ impl Relationship {
         trade: &Trade,
         peer: u32,
         key: u32,
-        #[comptime] lanes: pricing::SearchLanes,
+        #[comptime] lanes: SearchLanes,
     ) -> bool {
         let mut existing = max_word();
         let mut weakest = 0u32;
@@ -447,7 +448,7 @@ impl Relationship {
         }
         if existing == u32::MAX && same < comptime!(RELATIONSHIPS_PER_GOOD) {
             match comptime!(lanes) {
-                pricing::SearchLanes::Single => {
+                SearchLanes::Single => {
                     let mut slot = 0u32;
                     while slot < comptime!(PORTFOLIO_SLOTS as u32)
                         && !equal(weakest_importance, zero())
@@ -468,7 +469,7 @@ impl Relationship {
                         slot += 1;
                     }
                 }
-                pricing::SearchLanes::Plane => {
+                SearchLanes::Plane => {
                     let relation = Self::load(
                         config,
                         tables,
@@ -496,7 +497,7 @@ impl Relationship {
         let replace = select(full_good, weakest_same, weakest);
         let threshold = select(full_good, same_importance, weakest_importance);
         let mut writer = true;
-        if comptime!(lanes == pricing::SearchLanes::Plane) {
+        if comptime!(lanes == SearchLanes::Plane) {
             writer = UNIT_POS_PLANE == 0;
         }
         if (full || !lt(trade.value, threshold)) && writer {

@@ -45,10 +45,10 @@ impl QuoteTiles {
     }
 }
 
-struct ConstructionQuotes;
+struct LowestConstructionQuote;
 
 #[cube]
-impl Kernel for ConstructionQuotes {
+impl Kernel for LowestConstructionQuote {
     type Input = QuoteInput;
 
     fn execute(input: QuoteInput, space: &Partitioning) {
@@ -114,7 +114,7 @@ pub(in crate::simulation) fn refresh(
     let firms = (config.actors - config.first_firm).max(1) as usize;
     let cells = device.empty(firms.div_ceil(device.workgroup as usize));
     for stage in [QuoteStage::Post, QuoteStage::Fold] {
-        ConstructionQuotes::launch_tiled(
+        LowestConstructionQuote::launch_tiled(
             device,
             Tiling::whole(
                 ITEMS,

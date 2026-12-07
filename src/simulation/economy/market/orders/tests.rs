@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::gpu::control::ControlWords;
+use crate::simulation::storage::scratch::scratch_words;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::ITEMS;
 use crate::simulation::system::Members;

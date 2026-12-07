@@ -1,6 +1,7 @@
 use super::*;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
+use crate::simulation::storage::flags;
 use crate::simulation::storage::scratch::block_slot;
 
 #[cube]
@@ -23,7 +24,7 @@ pub(super) enum TileRanges {
 pub(super) fn sort(input: &mut SearchTiles, #[comptime] ranges: TileRanges, members: &Members) {
     let count = input.config.actors;
     let orders = input.control[CONSTRUCTED_EVENTS_WORD];
-    let origin = input.control[orders::RANGE_SLOTS_WORD];
+    let origin = input.control[flags::RANGE_SLOTS_WORD];
     let width = comptime!(sorting::CHECKOUT_TILE as u32);
     let base = members.group * width;
     let items = min(max(orders, base) - base, width);
@@ -137,7 +138,7 @@ fn tile_ranges(
         }
     }
     if members.unit == 0 && members.group == 0 {
-        input.control[orders::RANGE_SLOTS_WORD] = total;
+        input.control[flags::RANGE_SLOTS_WORD] = total;
     }
 }
 

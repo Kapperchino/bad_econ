@@ -1,16 +1,16 @@
+use crate::simulation::storage::flags;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod construction;
-pub(super) mod demand;
+pub(in crate::simulation) mod demand;
 pub(in crate::simulation::economy) mod distribution;
-pub(in crate::simulation) mod farm_offers;
 pub(in crate::simulation) mod feedback;
 pub(in crate::simulation) mod indexing;
 pub(in crate::simulation) mod orders;
-pub(in crate::simulation::economy) mod pricing;
+pub(in crate::simulation) mod pricing;
+pub(in crate::simulation) mod producer_bids;
 pub(in crate::simulation::economy) mod proposals;
 pub(in crate::simulation) mod search;
 pub(in crate::simulation) mod sorting;
-pub(in crate::simulation) mod staple_feedback;
 
 use super::parameters::{EmptyOrderMode, MarketClockLayout};
 use crate::simulation::economy::{
@@ -139,44 +139,44 @@ impl Kernel for StartMarket {
                     if comptime!(start == MarketStart::ContinueInput)
                         && control[CONSTRUCTED_EVENTS_WORD] == 0
                     {
-                        control[orders::PREPARATION_ACTORS_WORD] = 0;
+                        control[flags::PREPARATION_ACTORS_WORD] = 0;
                     }
                     if comptime!(start == MarketStart::ContinueCheckout)
-                        && control[orders::BREAD_FILLED_WORD] == 0
+                        && control[flags::BREAD_FILLED_WORD] == 0
                     {
-                        control[orders::PREPARATION_ACTORS_WORD] = 0;
+                        control[flags::PREPARATION_ACTORS_WORD] = 0;
                     }
                     control[CONSTRUCTED_EVENTS_WORD] = 0;
                     control[RANGE_SLOTS_WORD] = 0;
                     if comptime!(parameters.market == MarketFlag::Household) {
-                        control[orders::BREAD_FILLED_WORD] = 0;
+                        control[flags::BREAD_FILLED_WORD] = 0;
                     }
-                    control[orders::SEARCHES_WORD] = 0;
+                    control[flags::SEARCHES_WORD] = 0;
                     if comptime!(parameters.market != MarketFlag::Input(InputMarket::Grain))
                         || parameters.matching_round == 0
                     {
-                        control[search::MINIMUM_QUOTE_WORD] = u32::MAX;
+                        control[flags::MINIMUM_QUOTE_WORD] = u32::MAX;
                     }
                     if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
-                        control[search::INPUT_RAIL_WORD] = 0;
-                        if control.len() > search::UNMATCHED_WORD {
-                            control[search::UNMATCHED_WORD] = 0;
+                        control[flags::INPUT_RAIL_WORD] = 0;
+                        if control.len() > flags::UNMATCHED_WORD {
+                            control[flags::UNMATCHED_WORD] = 0;
                         }
                     }
                     if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
                         && parameters.matching_round == 0
                     {
-                        control[search::GRAIN_FIRMS_WORD] = 0;
+                        control[flags::GRAIN_FIRMS_WORD] = 0;
                     }
                     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
-                        control[orders::WIDE_ORDERS_WORD] = 0;
-                        control[orders::EMPTY_ORDERS_WORD] = 0;
+                        control[flags::WIDE_ORDERS_WORD] = 0;
+                        control[flags::EMPTY_ORDERS_WORD] = 0;
                     }
                     if comptime!(matches!(
                         start,
                         MarketStart::ResetCandidatesAndOrders | MarketStart::PrepareCandidates
                     )) {
-                        control[orders::PREPARATION_ACTORS_WORD] = 0;
+                        control[flags::PREPARATION_ACTORS_WORD] = 0;
                     }
                 }
                 if comptime!(matches!(

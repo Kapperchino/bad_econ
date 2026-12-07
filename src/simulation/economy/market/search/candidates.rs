@@ -338,7 +338,7 @@ pub(in crate::simulation::economy) fn input_counterparty(
         && !pricing::merchant(&economy.ledger, seller);
     let eligible = if farm_offer {
         seller
-            == market::farm_offers::sender(
+            == market::producer_bids::sender(
                 economy.ledger.config,
                 buyer,
                 parameters.settlement_rotation,

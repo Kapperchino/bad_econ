@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::economy::market::search::quotes::{SEARCH_PLANE, SearchLanes};
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[derive(CubeType, CubeLaunch)]
@@ -93,7 +94,7 @@ impl EconomyTiles {
                     market::distribution::index_stores(&economy.ledger, bundles, id)
                 }
                 EconomyStage::InputQuotePlanes => {
-                    let quote = id / comptime!(pricing::SEARCH_PLANE);
+                    let quote = id / comptime!(SEARCH_PLANE);
                     let buyer =
                         config.first_firm + quote / comptime!(pricing::REPLACEMENT_QUOTES as u32);
                     let input = quote % comptime!(pricing::REPLACEMENT_QUOTES as u32);
@@ -105,7 +106,7 @@ impl EconomyTiles {
                                 &*economy,
                                 buyer,
                                 input,
-                                comptime!(pricing::SearchLanes::Plane),
+                                comptime!(SearchLanes::Plane),
                             );
                         if UNIT_POS_PLANE == 0 {
                             proposals.set(quote, price);
@@ -127,7 +128,7 @@ impl EconomyTiles {
                                         &*economy,
                                         buyer,
                                         input,
-                                        comptime!(pricing::SearchLanes::Single),
+                                        comptime!(SearchLanes::Single),
                                     ),
                             );
                         } else {

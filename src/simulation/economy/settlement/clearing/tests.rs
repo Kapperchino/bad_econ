@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
+use crate::simulation::storage::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Simulation, encode};
@@ -360,7 +361,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             proposals[ProposalLayout::DISTANCE] = 0;
             device.write(&simulation.market.work.proposals, &proposals);
             let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-            control[orders::SEARCHES_WORD] = 1;
+            control[flags::SEARCHES_WORD] = 1;
             device.write(&simulation.economy.control, &control);
             let masks = count.div_ceil(32);
             let blocks = orders::search_blocks(count);

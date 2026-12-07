@@ -1,5 +1,6 @@
 use super::{
-    BidRequest, FeedbackTiming, MarketRound, MatchingState, Provisioning,
+    BidRequest, MarketRound, MatchingState, Provisioning,
+    feedback::FeedbackTiming,
     preparation::{GrainSearch, Reservation},
     settlement::SettlementOrders,
     submission::{self, MarketSubmission},
@@ -19,9 +20,10 @@ use crate::{
         economy::{
             EconomyStage,
             market::{
-                farm_offers::CommercialOrders,
+                demand::ConsumerReserves,
                 orders::SearchBuffers,
-                search::{ConsumerReserves, OrderCollection, exchange},
+                producer_bids::ProducerBids,
+                search::{OrderCollection, exchange},
             },
             parameters::MarketClock,
             policy::MATCHING_ROUNDS,
@@ -688,7 +690,7 @@ fn sources(simulation: &Simulation) -> Vec<&CubeTensor> {
         &simulation.economy.config.market_table,
         &simulation.economy.config.broker_table,
     ];
-    tensors.extend(simulation.economy.config.producer_orders.tensors());
+    tensors.extend(simulation.economy.config.producer_bids.tensors());
     tensors
 }
 
@@ -701,7 +703,7 @@ struct LaneBuffers {
     price_table: CubeTensor,
     market_table: CubeTensor,
     broker_table: CubeTensor,
-    producer_orders: CommercialOrders,
+    producer_bids: ProducerBids,
 }
 
 impl LaneBuffers {
@@ -741,7 +743,7 @@ impl LaneBuffers {
             price_table,
             market_table,
             broker_table,
-            producer_orders: simulation.economy.config.producer_orders.with_tensors([
+            producer_bids: simulation.economy.config.producer_bids.with_tensors([
                 producer_firms,
                 producer_bids,
                 producer_sellers,
@@ -777,8 +779,8 @@ impl LaneBuffers {
             &mut simulation.economy.config.broker_table,
         );
         std::mem::swap(
-            &mut self.producer_orders,
-            &mut simulation.economy.config.producer_orders,
+            &mut self.producer_bids,
+            &mut simulation.economy.config.producer_bids,
         );
     }
 

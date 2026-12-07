@@ -94,7 +94,7 @@ impl RegionDirectory {
 
 #[cube]
 fn start(actors: u32) -> u32 {
-    comptime!(market::farm_offers::MAILBOX_START as u32) + 2 * actors
+    comptime!(market::producer_bids::MAILBOX_START as u32) + 2 * actors
 }
 
 #[derive(CubeType, Clone, Copy)]

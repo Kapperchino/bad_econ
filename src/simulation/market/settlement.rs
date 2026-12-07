@@ -1,5 +1,6 @@
 use super::{InputOrders, MarketRound};
 use crate::simulation::capabilities::{Backend, Platform};
+use crate::simulation::storage::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Good, Market},
@@ -154,7 +155,7 @@ impl MarketRound {
                     &simulation.economy.control,
                     self.count as u32,
                 );
-                orders::ScratchRegion::AlternatePeers.start(self.count) as u32
+                scratch::ScratchRegion::AlternatePeers.start(self.count) as u32
             }
             (.., Some(1..=INPUT_TILE)) => {
                 self.sort_input_tile(simulation);

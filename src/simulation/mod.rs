@@ -96,6 +96,9 @@ impl ExecutionModes {
     }
 }
 impl Simulation {
+    pub(in crate::simulation) fn gpu(&self) -> DeviceEconomy<'_> {
+        self.economy.view(&self.device)
+    }
     pub fn actors(&self) -> &ActorRows {
         &self.metadata.actors
     }

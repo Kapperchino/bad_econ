@@ -1,4 +1,4 @@
-use super::orders::{self, ScratchRegion, scratch_slot};
+use super::orders;
 use crate::domain::{Good, Market};
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
@@ -10,9 +10,10 @@ use crate::simulation::{
     },
     parallel,
     storage::{
-        flags::{CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
+        flags::{self, CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
         layout::{ProposalLayout, proposal_word},
         rows::Columns,
+        scratch::{self, ScratchRegion, scratch_slot},
         tiles::Words,
         words::ceildiv,
     },
@@ -113,7 +114,7 @@ impl SortPlan {
     fn output(self) -> u32 {
         match (self.keys.span(self.count).max(1).ilog2() + 1).div_ceil(self.radix.bits()) % 2 {
             0 => self.source,
-            _ => orders::alternate_source(self.source, self.count),
+            _ => scratch::alternate_source(self.source, self.count),
         }
     }
 }
@@ -306,7 +307,7 @@ impl Kernel for InputTile {
                     &members,
                 );
                 if members.unit == 0 {
-                    input.control[orders::RANGE_SLOTS_WORD] = orders;
+                    input.control[flags::RANGE_SLOTS_WORD] = orders;
                 }
             }
         }
@@ -506,7 +507,7 @@ pub(in crate::simulation) fn sort_keys(
             Radix::Nibble => parallel::scan_active(
                 device,
                 scratch,
-                orders::ScratchRegion::Totals.start(count),
+                scratch::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 histogram_dispatch,
@@ -514,7 +515,7 @@ pub(in crate::simulation) fn sort_keys(
             _ => parallel::scan_histogram(
                 device,
                 scratch,
-                orders::ScratchRegion::Totals.start(count),
+                scratch::ScratchRegion::Totals.start(count),
                 histogram_count,
                 control,
                 histogram_dispatch,
@@ -522,7 +523,8 @@ pub(in crate::simulation) fn sort_keys(
             ),
         }
         launch(SortStage::Scatter);
-        parameters.sort_source = orders::alternate_source(parameters.sort_source, parameters.count);
+        parameters.sort_source =
+            scratch::alternate_source(parameters.sort_source, parameters.count);
     }
     if radix != Radix::Nibble {
         let native = Radix::Nibble.layout(device);

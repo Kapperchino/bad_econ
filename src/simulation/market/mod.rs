@@ -1,5 +1,7 @@
+use crate::simulation::storage::scratch;
 mod batch;
 pub(in crate::simulation) use batch::LaneStore;
+mod feedback;
 mod freight;
 mod preparation;
 mod provision;
@@ -7,7 +9,7 @@ mod settlement;
 mod submission;
 
 use crate::simulation::capabilities::Backend;
-use crate::simulation::economy::market::farm_offers::{BidRound, SellerDirectory};
+use crate::simulation::economy::market::producer_bids::{BidRound, SellerDirectory};
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{ActorRows, Good, Market, Phase, PhaseEvidence, Scenario, food::FoodIncome},
@@ -16,23 +18,23 @@ use crate::{
         economy::{
             EconomyStage, EconomySystem, StageExtent,
             configuration::Feature,
-            market::{
-                MarketStart, orders,
-                search::{self, ConsumerReserves},
-            },
+            market::{MarketStart, demand::ConsumerReserves, orders, search},
             parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
             transport::railway::{RouteAvailability, freight::ResourceSelection},
         },
         gpu::control::ControlWords,
+        parallel,
         storage::{
-            buffers::PhaseBuffers,
+            buffers::{EconomyBuffers, PhaseBuffers},
             flags::{self, ControlLayout, EventStatus},
         },
         system::{System, Tiling},
     },
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
+use burn_wgpu::CubeTensor;
+use feedback::FeedbackTiming;
 
 pub(super) use freight::{FreightActivity, FreightExecution};
 
@@ -182,11 +184,6 @@ impl ProvisionMarket {
     }
 }
 
-enum FeedbackTiming {
-    During,
-    Terminal,
-}
-
 #[derive(Clone, Copy)]
 struct MarketRound {
     market: Market,
@@ -225,18 +222,83 @@ pub(super) enum BidRequest {
 }
 
 impl Simulation {
-    pub(super) fn provision_parameters(&self, market: Market) -> Result<EconomyParameters> {
-        self.parameters(Phase::ProvisionPurchase, market, self.metadata.actors.len())
+    pub(in crate::simulation) fn parameters(
+        &self,
+        phase: Phase,
+        market: Market,
+        count: usize,
+    ) -> Result<EconomyParameters> {
+        let day = u32::try_from(self.clock.day).context("day identity capacity exhausted")?;
+        match phase {
+            Phase::Audit => (),
+            _ => {
+                let _ = day
+                    .checked_add(self.scenario.ring() as u32 + 1)
+                    .context("delivery date capacity exhausted")?;
+            }
+        }
+        Ok(EconomyParameters {
+            day,
+            matching_round: match self.modes.provisioning {
+                Provisioning::Standard | Provisioning::Nonfuel { .. } => {
+                    self.clock.matching_round as u32
+                }
+                Provisioning::Minimum => 0,
+                Provisioning::Choice => MATCHING_ROUNDS as u32 - 1,
+            },
+            settlement_rotation: (crate::arithmetic::DrawKey {
+                seed: self.scenario.config().seed,
+                day: self.clock.day,
+                phase: phase as u32,
+                actor: 0,
+                purpose: crate::arithmetic::DrawPurpose::SettlementRotation,
+                index: if market != Market::Input(crate::domain::Good::Grain)
+                    || self.clock.matching_round < MATCHING_ROUNDS
+                {
+                    u64::from(market.code()) * MATCHING_ROUNDS as u64
+                        + self.clock.matching_round as u64
+                } else {
+                    ((u64::from(market.code()) + 1) << 32) | self.clock.matching_round as u64
+                },
+            }
+            .draw()
+                % self.metadata.actors.len().max(1) as u64) as u32,
+            good: match market {
+                Market::Input(good) | Market::Consumer(good) => good as u32,
+                Market::Household => Good::Bread as u32,
+                _ => 0,
+            },
+            count: count as u32,
+            ..EconomyParameters::new(parallel::ScanMode::new(&self.device), phase, market.into())
+        })
+    }
+    pub(in crate::simulation) fn market_buffers(&self) -> EconomyBuffers<'_> {
+        EconomyBuffers {
+            economy: self.gpu(),
+            spatial: &self.economy.spatial,
+            proposals: &self.market.work.proposals,
+            events: &self.market.work.scratch,
+            control: &self.economy.control,
+        }
     }
 
-    pub(super) fn retail_feedback(&self, market: Market) -> Result<()> {
-        let parameters = self.provision_parameters(market)?;
-        self.feedback_operation(
-            EconomyStage::RetailOrders,
-            self.metadata.actors.len() - self.economy.config.first_firm as usize,
-            &parameters,
-        );
-        Ok(())
+    pub(in crate::simulation) fn run_stage(
+        &self,
+        entry: EconomyStage,
+        count: usize,
+        parameters: &EconomyParameters,
+        output: &CubeTensor,
+    ) {
+        EconomyBuffers {
+            proposals: output,
+            events: &self.market.work.events,
+            ..self.market_buffers()
+        }
+        .run(entry, count, parameters);
+    }
+
+    pub(super) fn provision_parameters(&self, market: Market) -> Result<EconomyParameters> {
+        self.parameters(Phase::ProvisionPurchase, market, self.metadata.actors.len())
     }
 
     pub(super) fn collect_producer_bids(&self, market: Market, request: BidRequest) -> Result<()> {
@@ -253,7 +315,7 @@ impl Simulation {
                 ),
                 BidRequest::Continue(parameters) => (parameters, BidRound::Continue),
             };
-            self.economy.config.producer_orders.collect(
+            self.economy.config.producer_bids.collect(
                 self.gpu(),
                 &self.economy.spatial,
                 &self.economy.control,
@@ -366,20 +428,6 @@ impl Simulation {
         }
     }
 
-    fn observes_staple_requests(&self, market: Market) -> bool {
-        self.economy.config.separate_stores == Feature::Enabled
-            && matches!(market, Market::Household | Market::Input(Good::Flour))
-    }
-
-    fn records_market_feedback(&self, market: Market) -> bool {
-        match (market, self.modes.provisioning) {
-            (Market::Labor | Market::Payroll | Market::Distribution, _)
-            | (_, Provisioning::Minimum) => false,
-            (Market::Household, _) | (_, Provisioning::Choice) => true,
-            _ => self.clock.matching_round + 1 >= self.matching_rounds(market),
-        }
-    }
-
     fn market_has_freight(&self, market: Market) -> bool {
         !self.scenario.config().railway.companies.is_empty()
             && matches!(market, Market::Input(good) if good != Good::Construction)
@@ -396,7 +444,7 @@ impl Simulation {
     ) -> Result<()> {
         let statuses = self.device.read_range(
             &self.market.work.scratch,
-            orders::ScratchRegion::Statuses.start(count),
+            scratch::ScratchRegion::Statuses.start(count),
             count,
         )?;
         evidence.decisions.extend(
@@ -657,32 +705,5 @@ impl MarketRound {
             };
             exchange::finish(simulation, &self.parameters, recovery);
         }
-    }
-
-    fn record_feedback(self, simulation: &Simulation, timing: FeedbackTiming) {
-        let source = match (
-            timing,
-            simulation.records_market_feedback(self.market),
-            simulation.observes_staple_requests(self.market),
-        ) {
-            (FeedbackTiming::Terminal, true, _) => Some(match self.parameters.empty_orders {
-                EmptyOrderMode::Settle => orders::FeedbackSource::Constructed,
-                EmptyOrderMode::FeedbackOnly => orders::FeedbackSource::Searches,
-            }),
-            (_, _, true) => Some(orders::FeedbackSource::ObserveStaples),
-            _ => None,
-        };
-        if let Some(source) = source {
-            self.record_feedback_from(simulation, source);
-        }
-    }
-
-    fn record_feedback_from(mut self, simulation: &Simulation, source: orders::FeedbackSource) {
-        self.parameters.status_start = orders::ScratchRegion::Statuses.start(self.count) as u32;
-        simulation.record_feedback(
-            self.count,
-            &self.parameters,
-            orders::FeedbackOrigin::Boundary(source),
-        );
     }
 }

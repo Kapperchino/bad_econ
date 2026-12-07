@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{enterprise::EnterpriseModel, property::ProjectStatus};
+use crate::simulation::storage::flags;
 
 #[cube]
 fn bread_priority(actor: u32, count: u32, seed: u32, day: u32) -> u32 {
@@ -77,7 +78,7 @@ impl SearchTiles {
             word += span;
         }
         let count = match comptime!(round) {
-            PreparationRound::Selected => control[orders::PREPARATION_ACTORS_WORD],
+            PreparationRound::Selected => control[flags::PREPARATION_ACTORS_WORD],
             _ => config.actors,
         };
         if invocation < count {

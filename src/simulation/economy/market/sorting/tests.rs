@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::storage::{flags, scratch};
 use crate::{
     domain::Phase,
     simulation::{
@@ -17,7 +18,7 @@ struct SortBuffers {
 impl SortBuffers {
     fn new(device: &Device, capacity: usize) -> Self {
         Self {
-            scratch: device.empty(orders::scratch_words(capacity)),
+            scratch: device.empty(scratch::scratch_words(capacity)),
             control: device.empty(orders::tests::SEARCH_CONTROL_WORDS),
             dispatches: orders::SearchBuffers::dispatch_buffer(device),
         }
@@ -342,7 +343,7 @@ fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Res
             }
         }
         assert_eq!(
-            ControlWords::single(&device, &buffers.control, orders::RANGE_SLOTS_WORD)?,
+            ControlWords::single(&device, &buffers.control, flags::RANGE_SLOTS_WORD)?,
             orders as u32
         );
     }

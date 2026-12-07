@@ -16,7 +16,10 @@ use crate::simulation::{
         flags::*,
         layout::{ProposalLayout, proposal_word},
         rows::word_layout,
-        scratch::{SortedOrders, TailSlot, block_slot, tail_slot},
+        scratch::{
+            ScratchRegion, SortedOrders, TailSlot, alternate_source, block_slot, scratch_slot,
+            tail_slot,
+        },
         spatial::SpatialView,
         tiles::Words,
         words::ceildiv,
@@ -33,15 +36,6 @@ use cubecl::prelude::*;
 #[cfg(test)]
 pub(in crate::simulation::economy) mod tests;
 
-pub(in crate::simulation) use crate::simulation::storage::scratch::{
-    ScratchRegion, alternate_source, scratch_slot, scratch_words,
-};
-
-pub(in crate::simulation) use crate::simulation::storage::flags::{
-    BREAD_FILLED_WORD, EMPTY_ORDERS_WORD, FEEDBACK_EVENTS_WORD, FEEDBACK_LATCHED_FAULTS_WORD,
-    FEEDBACK_SOURCE_WORD, LATCH_WORD, PREPARATION_ACTORS_WORD, RANGE_SLOTS_WORD, SEARCHES_WORD,
-    WIDE_ORDERS_WORD,
-};
 const MAX_RANGE_SPACING: u32 = 32;
 pub(in crate::simulation) const RANGE_JOIN_LIMIT: usize = 1 << 16;
 const HISTOGRAM_LEVELS: usize = 6;

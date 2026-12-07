@@ -3,7 +3,7 @@ use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::staple_feedback,
+        market::{feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE},
         policy::{self, MATCHING_ROUNDS},
     },
     finance, freight,
@@ -378,11 +378,11 @@ impl Simulation {
             LocalStep::FreightQuotes => self.refresh_freight_quotes(),
             LocalStep::InputQuotes => {
                 let quotes = (self.economy.config.actors - self.economy.config.first_firm) as usize
-                    * economy::REPLACEMENT_QUOTES;
+                    * REPLACEMENT_QUOTES;
                 let (stage, threads) = match self.device.capabilities.plane_width() {
                     PlaneWidth::Fixed(32) => (
                         EconomyStage::InputQuotePlanes,
-                        quotes * economy::SEARCH_PLANE as usize,
+                        quotes * SEARCH_PLANE as usize,
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
@@ -398,7 +398,7 @@ impl Simulation {
                 EconomyStage::ClearFeedback,
                 match self.economy.config.separate_stores {
                     economy::configuration::Feature::Enabled => {
-                        staple_feedback::fixed_words(self.metadata.actors.len())
+                        feedback::fixed_words(self.metadata.actors.len())
                     }
                     economy::configuration::Feature::Disabled => {
                         CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS
@@ -489,7 +489,7 @@ impl Simulation {
 
     fn grow_staple_observations(&mut self) -> Result<()> {
         let actors = self.metadata.actors.len();
-        let fixed = staple_feedback::fixed_words(actors) + actors + 1;
+        let fixed = feedback::fixed_words(actors) + actors + 1;
         let current = self.market.work.feedback.meta.num_elements();
         let words = current
             .checked_add(current - fixed)

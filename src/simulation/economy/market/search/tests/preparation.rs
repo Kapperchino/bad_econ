@@ -3,6 +3,7 @@ use super::*;
 use crate::domain::StateColumn;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
+use crate::simulation::storage::{flags, scratch};
 use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
 
@@ -46,7 +47,7 @@ impl SearchProbe {
             .device
             .read(&simulation.market.searches.requests)?;
         let mut candidates = requests
-            [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
+            [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
             .to_vec();
         candidates.sort_unstable();
         Ok(candidates)
@@ -132,7 +133,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
                 &simulation.market.work.scratch,
-                &vec![u32::MAX; orders::scratch_words(count)],
+                &vec![u32::MAX; scratch::scratch_words(count)],
             );
             let mut observations = Vec::new();
             for stage in [SearchStage::PrepareCandidates, SearchStage::PrepareSelected] {
@@ -184,7 +185,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 let requests = device.read(&simulation.market.searches.requests)?;
                 let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
                 let mut candidates = requests
-                    [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
+                    [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
                     .to_vec();
                 actors.sort_unstable();
                 candidates.sort_unstable();
@@ -488,7 +489,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             .simulation
             .device
             .read(&selected.simulation.economy.control)?;
-        assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 1);
+        assert_eq!(control[flags::PREPARATION_ACTORS_WORD], 1);
         assert_eq!(
             selected.simulation.device.read_range(
                 &selected.simulation.market.searches.requests,

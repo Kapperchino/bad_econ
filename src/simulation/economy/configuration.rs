@@ -698,7 +698,7 @@ pub struct Configuration {
     pub property_mode: Feature,
     pub property_regions: burn_wgpu::CubeTensor,
     pub grain_farms: burn_wgpu::CubeTensor,
-    pub producer_orders: super::market::farm_offers::CommercialOrders,
+    pub producer_bids: super::market::producer_bids::ProducerBids,
     pub cartage_accounts: burn_wgpu::CubeTensor,
     pub cartage_firms: u32,
     pub rental_accounts: burn_wgpu::CubeTensor,
@@ -1154,7 +1154,7 @@ impl Configuration {
             cohorts: Feature::from(config.people.as_ref()),
             home,
             property_mode: Feature::from(config.property.as_ref()),
-            producer_orders: super::market::farm_offers::CommercialOrders::new(
+            producer_bids: super::market::producer_bids::ProducerBids::new(
                 device,
                 &state.actors,
                 config.map_size,

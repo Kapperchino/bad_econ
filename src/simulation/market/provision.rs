@@ -16,7 +16,7 @@ use crate::simulation::{
     freight,
     gpu::{control::ControlWords, tensor::word_slice},
     runtime::lifecycle::StapleCapacityDemand,
-    storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
+    storage::flags::{self, CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -114,53 +114,6 @@ impl ProvisionMarket {
 }
 
 impl Simulation {
-    fn clear_staple_observations(&self) {
-        use economy::market::staple_feedback::fixed_words;
-        let actors = self.economy.config.actors as usize;
-        let reset = word_slice(&self.market.work.feedback, fixed_words(actors), actors + 1);
-        self.device.clear(&reset);
-    }
-
-    fn publish_staple_observations(&self) {
-        use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
-        use crate::simulation::parallel::group::KeyGroups;
-        use crate::simulation::system::{AsBufferArg, ITEMS, System, Tiling, word_count};
-        use economy::market::staple_feedback::{
-            FoldObservations, FoldObservationsInputLaunch, ObservationInputLaunch, ObservationPass,
-            PublishStapleObservations, record_capacity,
-        };
-        let device = &self.device;
-        let actors = self.economy.config.actors;
-        let records = record_capacity(word_count(&self.market.work.feedback), actors as usize);
-        let observations = KeyGroups::reusing(device, &self.market.work.journal, records);
-        PublishStapleObservations::launch_tiled(
-            device,
-            Tiling::whole(ITEMS, records, device.workgroup),
-            |_| ObservationInputLaunch {
-                feedback: self.market.work.feedback.buffer_arg(),
-                keys: observations.keys.buffer_arg(),
-                actors,
-            },
-        );
-        let order = observations.sort(device, u32::BITS - actors.leading_zeros());
-        [ObservationPass::Partials, ObservationPass::Totals]
-            .into_iter()
-            .for_each(|pass| {
-                FoldObservations::launch_tiled(
-                    device,
-                    Tiling::whole(ITEMS, records, MAX_WORKGROUP_SIZE),
-                    |_| FoldObservationsInputLaunch {
-                        feedback: self.market.work.feedback.buffer_arg(),
-                        groups: observations.buffer.buffer_arg(),
-                        items: order.items,
-                        region: order.region,
-                        actors,
-                        pass,
-                    },
-                )
-            });
-    }
-
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         self.clock.matching_round = 0;
         let mut matching = MatchingState::Searching;
@@ -190,9 +143,7 @@ impl Simulation {
         queue: CheckoutQueue,
     ) -> Result<MatchingState> {
         use crate::simulation::economy::{
-            configuration::CHECKOUT_CLOCK_START,
-            market::{CheckoutClock, orders},
-            parameters::MarketClock,
+            configuration::CHECKOUT_CLOCK_START, market::CheckoutClock, parameters::MarketClock,
         };
         let mut round = MarketRound::new(
             self,
@@ -223,7 +174,7 @@ impl Simulation {
             match ControlWords::single(
                 &self.device,
                 &self.economy.control,
-                orders::BREAD_FILLED_WORD,
+                flags::BREAD_FILLED_WORD,
             )? {
                 0 => MatchingState::Exhausted,
                 _ => MatchingState::BreadOrders { capacity, queue },
@@ -999,7 +950,7 @@ mod seller_feedback_canary {
 
     #[test]
     fn seller_observation_capacity_replays_the_audited_day() -> Result<()> {
-        use crate::simulation::economy::market::staple_feedback::{RECORD_WORDS, fixed_words};
+        use crate::simulation::economy::market::feedback::{RECORD_WORDS, fixed_words};
         let device = metal()?;
         let scenario = fixture(&device, Case::NamedEmpty)?.scenario;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
@@ -1022,11 +973,11 @@ mod continuation {
     use crate::domain::{Experiment, Field, Good, Phase, Scenario};
     use crate::simulation::{
         FreightActivity, FreightExecution, Simulation, Trace,
-        economy::{
-            market::{orders, search::INPUT_RAIL_WORD},
-            transport::railway::RouteAvailability,
+        economy::transport::railway::RouteAvailability,
+        storage::flags::{
+            CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, FEEDBACK_EVENTS_WORD, INPUT_RAIL_WORD,
+            PREPARATION_ACTORS_WORD,
         },
-        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
     };
     use anyhow::Result;
 
@@ -1045,7 +996,7 @@ mod continuation {
         let before = simulation.download()?;
         let capacity = before.actors.len();
         let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-        control[orders::PREPARATION_ACTORS_WORD] = capacity as u32;
+        control[PREPARATION_ACTORS_WORD] = capacity as u32;
         control[INPUT_RAIL_WORD] = 1;
         device.write(&simulation.economy.control, &control);
         let feedback = vec![0; simulation.market.work.feedback.meta.num_elements()];
@@ -1055,11 +1006,11 @@ mod continuation {
             simulation.continue_input(crate::domain::Market::Input(Good::Grain), capacity)?;
         }
         let control = device.read(&simulation.economy.control)?;
-        assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 0);
+        assert_eq!(control[PREPARATION_ACTORS_WORD], 0);
         assert_eq!(control[CONSTRUCTED_EVENTS_WORD], 0);
         assert_eq!(control[INPUT_RAIL_WORD], 0);
         let actual = device.read(&simulation.market.work.feedback)?;
-        assert_eq!(actual[orders::FEEDBACK_EVENTS_WORD], 0);
+        assert_eq!(actual[FEEDBACK_EVENTS_WORD], 0);
         assert_eq!(&actual[CONTROL_WORDS..], &feedback[CONTROL_WORDS..]);
         assert_eq!(simulation.download()?, before);
         Ok(())

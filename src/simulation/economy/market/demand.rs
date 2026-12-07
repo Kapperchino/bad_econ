@@ -3,6 +3,7 @@ use crate::domain::{
     enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
     food::{FlourMill, FoodIncome},
 };
+use crate::simulation::economy::market::search::quotes::QuoteSource;
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
 
@@ -62,7 +63,7 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: pricing::QuoteSource,
+        #[comptime] quotes: QuoteSource,
     ) -> Self {
         Self::with_reserves(
             tables,
@@ -83,7 +84,7 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: pricing::QuoteSource,
+        #[comptime] quotes: QuoteSource,
         #[comptime] reserves: ConsumerReserves,
     ) -> Self {
         let config = economy.ledger.config;

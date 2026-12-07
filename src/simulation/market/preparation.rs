@@ -1,6 +1,7 @@
 use super::MarketRound;
 use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::gpu::lanes::LaneMode;
+use crate::simulation::storage::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
@@ -15,6 +16,7 @@ use crate::{
                     self, ExchangeSlots, Grid, LaunchContext, MarketSearch, OrderCollection,
                     Population, ProgramOptions, SearchBuyers, SearchInputLaunch, SearchRound,
                     SearchStage, StatusReset, Workgroup,
+                    quotes::{QUOTE_MASK_WORDS, QuoteSource},
                 },
                 sorting::CHECKOUT_TILE,
             },
@@ -203,7 +205,7 @@ impl MarketRound {
 
     pub(super) fn checkout_tile(mut self, simulation: &Simulation) -> u32 {
         self.parameters.sort_source =
-            orders::ScratchRegion::AlternatePeers.start(self.count) as u32;
+            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         for stage in [
             SearchStage::RefreshBreadOffers,
@@ -226,7 +228,7 @@ impl MarketRound {
         self.parameters.sort_count = limit as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::InputQueue);
         self.parameters.sort_source =
-            orders::ScratchRegion::AlternatePeers.start(self.count) as u32;
+            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
         self.sort_tiles(simulation, &search, limit);
         self.parameters.sort_source
     }
@@ -251,7 +253,7 @@ impl MarketRound {
         parallel::scan(
             &simulation.device,
             &simulation.market.work.scratch,
-            orders::ScratchRegion::Totals.start(self.count),
+            scratch::ScratchRegion::Totals.start(self.count),
             self.count.div_ceil(simulation.device.workgroup as usize),
         );
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
@@ -294,7 +296,8 @@ impl OrderSearch {
     }
 
     fn shop_directory(&self, simulation: &Simulation) -> search::ShopDirectory {
-        use search::{ConsumerReserves, ShopDirectory};
+        use crate::simulation::economy::market::demand::ConsumerReserves;
+        use search::ShopDirectory;
         match (
             simulation.economy.config.separate_stores,
             self.round.consumer_reserves(simulation),
@@ -411,8 +414,7 @@ impl OrderSearch {
         }
     }
 
-    fn quote_source(&self, simulation: &Simulation) -> search::QuoteSource {
-        use search::QuoteSource;
+    fn quote_source(&self, simulation: &Simulation) -> QuoteSource {
         let capacity = self.round.count / self.members.max(1);
         match (
             self.round.market,
@@ -428,7 +430,7 @@ impl OrderSearch {
                 side,
                 words,
             ) => match (side, words) {
-                (1, words) if words >= 3 + search::QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
+                (1, words) if words >= 3 + QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
                 (_, 3..) => QuoteSource::Indexed,
                 _ => QuoteSource::FromLedger,
             },
@@ -445,7 +447,7 @@ impl OrderSearch {
             if let Market::Input(Good::Bread) | Market::Household = self.round.market {
                 self.launch(simulation, SearchStage::FoldQuotes);
             }
-            if self.quote_source(simulation) == search::QuoteSource::Masked {
+            if self.quote_source(simulation) == QuoteSource::Masked {
                 self.launch(simulation, SearchStage::QuoteMasks);
             }
         }

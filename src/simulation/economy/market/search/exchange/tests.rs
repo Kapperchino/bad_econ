@@ -6,6 +6,7 @@ use crate::domain::{
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, PREVIOUS_ORDERS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
+use crate::simulation::economy::market::search::quotes::SearchLanes;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::Partitioning;
 
@@ -151,7 +152,7 @@ impl Kernel for SettlePortfolio {
                         &trade,
                         input.trades.get(row * 3 + 1),
                         input.trades.get(row * 3),
-                        comptime!(pricing::SearchLanes::Single),
+                        comptime!(SearchLanes::Single),
                     );
                 }
             }
