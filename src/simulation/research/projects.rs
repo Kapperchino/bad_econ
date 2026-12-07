@@ -1,13 +1,16 @@
 use super::{
     access::{ResearchRow, ResearchView, ResearchViewExpand},
-    kernels::{AdoptionCode, AttemptOutcome, StrikeParticipation, StrikeScore},
+    kernels::{AttemptOutcome, STRIKE_BIAS, StrikeParticipation, StrikeScore},
     layout::*,
     nonlinear::{PROBABILITY_SCALE, hazard, sigmoid},
 };
 use crate::{
-    domain::{Field, Good, GoodAccount, ProductionMethod, research::RESEARCH_SCALE},
+    domain::{
+        Field, Good, GoodAccount, ProductionMethod,
+        research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
+    },
     simulation::storage::{
-        codes::{Code, ConsentCode, code_word},
+        codes::{Code, code_word, good_word_at},
         rows::RowIndex,
         words::*,
     },
@@ -118,7 +121,7 @@ impl ResearchView {
                 + self.records.number(&strike.definition, StrikeLayout::PEERS);
             let negative = 2 * self.records.number(&strike.definition, StrikeLayout::COST)
                 + self.records.number(&strike.definition, StrikeLayout::RISK)
-                + 1500;
+                + STRIKE_BIAS;
             let score = i32::cast_from(positive) - i32::cast_from(negative);
             let probability = sigmoid(score, &self.table);
             let random = self.sample(id);
@@ -164,16 +167,16 @@ impl ResearchView {
                 + self
                     .records
                     .number(&lab.definition, LabLayout::PROJECT_COUNT);
-            let adoption = Code::<AdoptionCode>::load(
+            let adoption = Code::<AdoptionPolicy>::load(
                 self.records.number(&lab.definition, LabLayout::ADOPTION),
             );
             for project in first..end {
                 self.attempt(&lab, &participants, project as usize);
-                if adoption.is_not(AdoptionCode::Manual) {
+                if adoption.is_not(AdoptionPolicy::Manual) {
                     self.state.adopt(&lab.saved);
                 }
             }
-            if adoption.is_not(AdoptionCode::Manual) {
+            if adoption.is_not(AdoptionPolicy::Manual) {
                 self.state.adopt(&lab.saved);
             }
         }
@@ -190,9 +193,9 @@ impl ResearchView {
             .set_number(&project.saved, ProjectState::PROBABILITY, probability);
 
         let mut outcome = self.check_resources(lab, &project.definition, participants, effort);
-        if outcome == code_word::<AttemptOutcome>(AttemptOutcome::Failed) {
+        if outcome.is(AttemptOutcome::Failed) {
             for good in 0..Good::COUNT {
-                let word = good as u32 + 1;
+                let word = good_word_at(good);
                 let used = ticks(self.records.project_input(&project.definition, good), 0);
                 let remaining = minus(
                     self.main
@@ -223,7 +226,7 @@ impl ResearchView {
                 &mut self.control,
             );
             if self.sample(id) < probability as f32 / PROBABILITY_SCALE as f32 {
-                outcome = code_word::<AttemptOutcome>(AttemptOutcome::Discovered);
+                outcome.set(AttemptOutcome::Discovered);
                 self.state.increase(
                     &project.saved,
                     ProjectState::DISCOVERIES,
@@ -239,7 +242,7 @@ impl ResearchView {
             }
         }
         self.state
-            .set_number(&project.saved, ProjectState::OUTCOME, outcome);
+            .set_number(&project.saved, ProjectState::OUTCOME, outcome.bits());
         let signal = hazard(
             self.records
                 .number(&project.definition, ProjectLayout::SIGNAL),
@@ -265,7 +268,7 @@ impl ResearchView {
         let pioneer = self.records.number(project, ProjectLayout::PIONEER_EFFORT);
         let scale = minimum + (pioneer - minimum) * power / RESEARCH_SCALE;
         hazard(
-            min(effort * RESEARCH_SCALE / scale, 16 * RESEARCH_SCALE),
+            min(effort * RESEARCH_SCALE / scale, HAZARD_LIMIT),
             &self.table,
         )
     }
@@ -276,37 +279,39 @@ impl ResearchView {
         project: &RowIndex,
         participants: &LabParticipants,
         effort: u32,
-    ) -> u32 {
+    ) -> Code<AttemptOutcome> {
         let required = self.records.number(project, ProjectLayout::PREREQUISITES);
         let outcomes = self.records.number(project, ProjectLayout::OUTCOMES);
-        let mut outcome = code_word::<AttemptOutcome>(AttemptOutcome::Failed);
+        let mut outcome = Code::<AttemptOutcome>::of(AttemptOutcome::Failed);
         if self.state.lab_access(&lab.saved) & required != required
             || self.state.number(&lab.saved, LabState::DISCOVERED) & outcomes == outcomes
-            || Code::<ConsentCode>::load(self.records.number(&lab.definition, LabLayout::CONSENT))
-                .is(ConsentCode::Withheld)
+            || Code::<Consent>::load(self.records.number(&lab.definition, LabLayout::CONSENT))
+                .is(Consent::Withheld)
         {
-            outcome = code_word::<AttemptOutcome>(AttemptOutcome::Ineligible);
+            outcome.set(AttemptOutcome::Ineligible);
         }
         for good in 0..Good::COUNT {
-            let available =
-                self.main
-                    .good_value(GoodAccount::Inventory, good as u32 + 1, participants.owner);
-            if outcome == code_word::<AttemptOutcome>(AttemptOutcome::Failed)
+            let available = self.main.good_value(
+                GoodAccount::Inventory,
+                good_word_at(good),
+                participants.owner,
+            );
+            if outcome.is(AttemptOutcome::Failed)
                 && lt(
                     available,
                     ticks(self.records.project_input(project, good), 0),
                 )
             {
-                outcome = code_word::<AttemptOutcome>(AttemptOutcome::MissingResources);
+                outcome.set(AttemptOutcome::MissingResources);
             }
         }
-        if outcome == code_word::<AttemptOutcome>(AttemptOutcome::Failed)
+        if outcome.is(AttemptOutcome::Failed)
             && lt(
                 self.main.value(Field::Time, participants.researcher),
                 ticks(effort, 0),
             )
         {
-            outcome = code_word::<AttemptOutcome>(AttemptOutcome::NoTime);
+            outcome.set(AttemptOutcome::NoTime);
         }
         outcome
     }

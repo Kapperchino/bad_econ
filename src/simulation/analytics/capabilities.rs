@@ -1,17 +1,17 @@
-mod systems;
-
-use super::super::{
+use crate::simulation::{
     Device,
     parallel::{Reduction, reduce},
-    storage::{segments::Segmented, tiles::Words},
-    system::{Members, System, Tiling},
+    storage::{
+        segments::Segmented,
+        tiles::{CellMut, Words},
+    },
+    system::{Kernel, Members, Partitioning, System, Tiling},
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::Dimension;
+use cubecl::tile::{Dimension, TileTensor};
 use serde::{Deserialize, Serialize};
-use systems::*;
 
 const NODE: Dimension = Dimension(2);
 const WORD: Dimension = Dimension(3);
@@ -23,13 +23,13 @@ pub struct CapabilityEdge {
 }
 
 #[derive(Clone, Debug)]
-pub struct CapabilityGraph {
+pub(super) struct CapabilityGraph {
     nodes: usize,
     edges: Vec<CapabilityEdge>,
 }
 
 impl CapabilityGraph {
-    pub fn new(nodes: usize, mut edges: Vec<CapabilityEdge>) -> Result<Self> {
+    pub(super) fn new(nodes: usize, mut edges: Vec<CapabilityEdge>) -> Result<Self> {
         let admitted = nodes <= 1_000_000
             && edges.len() <= 10_000_000
             && edges
@@ -43,7 +43,7 @@ impl CapabilityGraph {
         Ok(Self { nodes, edges })
     }
 
-    pub fn closure(&self, device: &Device, seeds: &[u32]) -> Result<CapabilityClosure> {
+    pub(super) fn closure(&self, device: &Device, seeds: &[u32]) -> Result<CapabilityClosure> {
         (seeds.len() == self.nodes)
             .then_some(())
             .context("capability seed/mask shape mismatch")?;
@@ -103,13 +103,13 @@ fn non_empty(values: &[u32]) -> &[u32] {
     }
 }
 
-pub struct CapabilityClosure {
+pub(super) struct CapabilityClosure {
     values: CubeTensor,
     nodes: usize,
 }
 
 impl CapabilityClosure {
-    pub fn download(&self, device: &Device) -> Result<Vec<u32>> {
+    pub(super) fn download(&self, device: &Device) -> Result<Vec<u32>> {
         device.read_range(&self.values, 0, self.nodes)
     }
 }
@@ -170,5 +170,97 @@ fn record_change(changes: &mut Words, changed: u32, group: u32, members: &Member
     let any = reduce::<u32>(changed, Reduction::Maximum, members);
     if members.unit == 0 {
         changes.set(group, any);
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ClosureInitializationInput {
+    seed: TileTensor<'static>,
+    output: TileTensor<'static>,
+    nodes: u32,
+}
+
+struct ClosureInitialization;
+
+#[cube]
+impl Kernel for ClosureInitialization {
+    type Input = ClosureInitializationInput;
+
+    fn execute(mut input: ClosureInitializationInput, space: &Partitioning) {
+        let seed = Words::of(&input.seed.tile(space), NODE);
+        let output = input.output.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                let node = unit.origin(NODE) as u32;
+                if node < input.nodes {
+                    CellMut::of(output.at(&unit)).set(seed.get(node));
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ClosurePropagationInput {
+    seed: TileTensor<'static>,
+    offsets: TileTensor<'static>,
+    sources: TileTensor<'static>,
+    previous: TileTensor<'static>,
+    next: TileTensor<'static>,
+    changes: TileTensor<'static>,
+    nodes: u32,
+}
+
+#[derive(CubeType, Clone)]
+struct ClosureSources {
+    seed: Words,
+    offsets: Words,
+    sources: Words,
+    previous: Words,
+}
+
+#[cube]
+impl ClosureSources {
+    fn gather(&self, node: u32) -> u32 {
+        let mut labels = self.seed.get(node);
+        for edge in self.offsets.get(node)..self.offsets.get(node + 1) {
+            labels |= self.previous.get(self.sources.get(edge));
+        }
+        labels
+    }
+}
+
+struct ClosurePropagation;
+
+#[cube]
+impl Kernel for ClosurePropagation {
+    type Input = ClosurePropagationInput;
+
+    fn execute(mut input: ClosurePropagationInput, space: &Partitioning) {
+        let closure = ClosureSources {
+            seed: Words::of(&input.seed.tile(space), NODE),
+            offsets: Words::of(&input.offsets.tile(space), WORD),
+            sources: Words::of(&input.sources.tile(space), WORD),
+            previous: Words::of(&input.previous.tile(space), NODE),
+        };
+        let next = input.next.tile_mut(space);
+        let mut changes = Words::of(&input.changes.tile_mut(space), WORD);
+        for group in space {
+            for unit in &group {
+                let node = unit.origin(NODE) as u32;
+                let mut changed = 0u32;
+                if node < input.nodes {
+                    let labels = closure.gather(node);
+                    CellMut::of(next.at(&unit)).set(labels);
+                    changed = u32::cast_from(labels != closure.previous.get(node));
+                }
+                record_change(
+                    &mut changes,
+                    changed,
+                    group.coord(NODE) as u32,
+                    &Members::of(space, &unit),
+                );
+            }
+        }
     }
 }

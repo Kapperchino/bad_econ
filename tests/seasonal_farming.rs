@@ -8,7 +8,7 @@ use bad_econ::{
     domain::{
         enterprise::{HouseholdProduction, LandAccess},
         food::FoodPolicy,
-        research::{AdoptionPolicy, ResearchConfig, ResearchConsent, ResearchLab},
+        research::{AdoptionPolicy, Consent, ResearchConfig, ResearchLab},
         *,
     },
     simulation::Simulation,
@@ -408,7 +408,7 @@ fn threshing_and_consolidation_respect_rotation_and_seed_corn_on_gpu() -> Result
             mastered: 1,
             permitted: 1,
             adopted: 1,
-            consent: ResearchConsent::Granted,
+            consent: Consent::Granted,
             production_requirements: 0,
             adoption: AdoptionPolicy::Manual,
             methods: vec![ProductionMethod::MechanicalHarvesting],

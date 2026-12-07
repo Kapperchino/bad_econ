@@ -294,9 +294,12 @@ impl Simulation {
             &self.market.searches.requests,
             &self.market.work.proposals,
         );
-        let [feedback, cartage] = self.device.read_prefixes([
-            (&self.market.work.feedback, FAULT_WORD + FAULT_KINDS),
-            (&self.economy.control, CONTROL_WORDS),
+        let [feedback, cartage] = self.device.read_ranges([
+            crate::simulation::gpu::device::WordRange::prefix(
+                &self.market.work.feedback,
+                FAULT_WORD + FAULT_KINDS,
+            ),
+            crate::simulation::gpu::device::WordRange::prefix(&self.economy.control, CONTROL_WORDS),
         ])?;
         self.record_market_result(ControlWords::from(cartage).layout()?, evidence)?;
         let mut faults = FaultFlags::read(&feedback)?;

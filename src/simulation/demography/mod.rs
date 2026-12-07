@@ -840,7 +840,7 @@ impl DemographyRuntime {
         next_identity: u64,
         scratch: &CubeTensor,
     ) -> Result<Self> {
-        let newborns = births.iter().filter(|record| record.birth > 0);
+        let newborns = births.iter().filter(|record| record.birth.sex().is_some());
         let count = self.count + newborns.clone().count();
         let actors = self.range_counts.len();
         admit_people(device, count, actors)?;
@@ -976,7 +976,7 @@ mod tests {
                 .map(|(actor, &birth)| PendingRecord {
                     actor: actor as u32,
                     request: crate::simulation::registry::request::RequestWord::NONE,
-                    birth,
+                    birth: crate::simulation::registry::records::BirthCode::new(birth),
                 })
                 .collect::<Vec<_>>();
             simulation

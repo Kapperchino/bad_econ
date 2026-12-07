@@ -11,15 +11,18 @@ use crate::{
     },
 };
 use anyhow::Result;
+use std::cmp::Ordering;
+
+const ACTOR_GROWTH_BYTES: u64 = 192;
 
 #[derive(Clone, Copy)]
-enum StateStride {
+pub(super) enum StateStride {
     Retained(usize),
     Grown(usize),
 }
 
 impl StateStride {
-    fn rows(self) -> usize {
+    pub(super) fn rows(self) -> usize {
         match self {
             Self::Retained(rows) | Self::Grown(rows) => rows,
         }
@@ -37,53 +40,45 @@ impl StateStride {
     }
 }
 
-struct EntryAllocation {
-    stride: StateStride,
-}
-
-impl EntryAllocation {
-    fn new(simulation: &Simulation, actors: &ActorRows) -> Result<Self> {
+impl StateStride {
+    fn allocate(simulation: &Simulation, actors: &ActorRows) -> Result<Self> {
         let device = &simulation.device;
         let scenario = &simulation.scenario;
         let count = actors.len();
         let previous_stride = simulation.economy.config.state_stride as usize;
-        let actor_bytes = count as u64 * 192;
+        let actor_bytes = count as u64 * ACTOR_GROWTH_BYTES;
         let state_bytes = |stride| {
             let words = stride * scenario.fields() * TICK_WORDS;
             ((words + simulation.recovery.audited.additional_words(words)) * WORD_BYTES) as u64
         };
-        let stride = match count > previous_stride {
-            true => StateStride::Grown(registry::entries::registry_stride(
+        let stride = match count.cmp(&previous_stride) {
+            Ordering::Greater => Self::Grown(registry::entries::registry_stride(
                 scenario,
                 actors,
                 device.headroom(state_bytes(count) + actor_bytes)?,
             )),
-            false => StateStride::Retained(previous_stride),
+            Ordering::Less | Ordering::Equal => Self::Retained(previous_stride),
         };
         let additional = actor_bytes
             + match stride {
-                StateStride::Retained(_) => 0,
-                StateStride::Grown(rows) => state_bytes(rows),
+                Self::Retained(_) => 0,
+                Self::Grown(rows) => state_bytes(rows),
             };
         device.admit("registry growth", additional)?;
-        Ok(Self { stride })
-    }
-
-    fn check_reserved(&self, simulation: &Simulation) -> Result<()> {
-        simulation
-            .device
-            .admit("registry allocation", 0)
-            .map(|_| ())
+        Ok(stride)
     }
 }
 
 impl Simulation {
     pub(in crate::simulation) fn commit_entries(
         &mut self,
-        entries: &registry::entries::EntryRequests,
-        mut plan: registry::RegistryPlan,
+        growth: registry::entries::EntryGrowth,
         births: &[PendingRecord],
     ) -> Result<()> {
+        let registry::entries::EntryGrowth {
+            requests: entries,
+            mut plan,
+        } = growth;
         let newborns = newborn_count(births);
         let next_identity = self.identity_after_births(newborns)?;
         let batch = registry::entries::EntryBatch::new(
@@ -91,19 +86,19 @@ impl Simulation {
             &self.scenario,
             &self.metadata,
             &self.economy.state,
-            entries,
+            &entries,
             &mut plan,
             next_identity,
         )?;
         let ring_indices = batch.indices().clone();
         let count = batch.metadata.actors.len();
-        let allocation = EntryAllocation::new(self, &batch.metadata.actors)?;
-        let stride = allocation.stride.rows();
+        let allocation = StateStride::allocate(self, &batch.metadata.actors)?;
+        let stride = allocation.rows();
         let state = batch.grow(
             &self.device,
             &self.economy.state,
             self.scenario.fields(),
-            stride,
+            allocation,
         );
         let mut settlement = registry::settlement::SettlementBatch::new(
             &self.device,
@@ -222,11 +217,7 @@ impl Simulation {
                 summary: self.observation.summary.clone(),
                 audit,
             },
-            recovery: allocation.stride.recovery(
-                &self.recovery,
-                &self.device,
-                self.scenario.fields(),
-            ),
+            recovery: allocation.recovery(&self.recovery, &self.device, self.scenario.fields()),
             runtimes: Runtimes {
                 demography,
                 research,
@@ -257,7 +248,7 @@ impl Simulation {
             &self.runtimes.demography,
         );
         next.snapshot = next.observe_with_control(rings)?;
-        allocation.check_reserved(&next)?;
+        next.device.admit("registry allocation", 0)?;
         *self = next;
         Ok(())
     }

@@ -1,3 +1,4 @@
+use crate::domain::MOVING_FARE;
 use crate::domain::codes::word_codes;
 use crate::simulation::economy::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
@@ -10,8 +11,6 @@ word_codes! {
         Vacancies = 2,
     }
 }
-
-pub(in crate::simulation::economy) const MOVING_FEE: u32 = 100;
 
 word_layout!(LocalNeedsRecord {
     bread: u32 => BREAD,
@@ -176,7 +175,7 @@ impl Mover {
             0u32,
         );
         let days = travel + config.coverage + config.ring;
-        let fee = select(travel > 0, MOVING_FEE, 0u32);
+        let fee = select(travel > 0, MOVING_FARE, 0u32);
         Relocation {
             daily,
             budget: plus(times(daily, days).value, ticks(fee, 0)).value,
@@ -243,7 +242,7 @@ pub(in crate::simulation::economy) fn work_target(
     let displaced = lt(remaining, cultivation);
     let needed = select(rural, scheduled && displaced, !nearby);
     let sustainable = !rural || (employer > 0 && lt(minimum_daily, expected));
-    let fee = select(nearby, 0u32, MOVING_FEE);
+    let fee = select(nearby, 0u32, MOVING_FARE);
     let funded = !lt(economy.ledger.value(Field::Cash, household), ticks(fee, 0));
     let review = Code::<WorkReview>::select(
         needed && sustainable && funded,

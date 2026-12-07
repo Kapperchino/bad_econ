@@ -1,7 +1,7 @@
 use super::{estimates::available, fixtures::uniform_matrix, support};
 
 use anyhow::Result;
-use bad_econ::simulation::{analytics::*, research::capabilities::CapabilityEdge};
+use bad_econ::simulation::analytics::*;
 
 fn matrix(rows: usize, columns: usize, values: &[u32]) -> Result<SparseMatrix> {
     uniform_matrix(rows, columns, values, 1)
@@ -15,7 +15,7 @@ fn request() -> Result<AnalysisRequest> {
             capability_graph: 5,
             ..ContextVersion::default()
         },
-        scale: 1000,
+        scale: Scale::try_from(1000)?,
         goods: matrix(3, 3, &[0, 1, 0, 0, 0, 1, 0, 0, 0])?,
         labor: matrix(2, 3, &[1, 0, 0, 0, 2, 3])?,
         weights: vec![1000, 1000],

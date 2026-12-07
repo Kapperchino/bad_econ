@@ -110,9 +110,9 @@ impl ActorWords {
 #[derive(CubeType)]
 pub(super) struct ResearchView {
     pub main: ActorWords,
-    pub state: ResearchState,
+    pub state: ResearchWords,
     pub parameters: ResearchParameters,
-    pub records: ResearchRecords,
+    pub records: ResearchWords,
     pub table: Words,
     pub samples: Words,
     pub output: Words,
@@ -128,8 +128,8 @@ impl ResearchView {
                 Words::of(&input.main.tile_mut(space), WORD),
                 input.config.parameters.state_stride,
             ),
-            state: ResearchState::new(Words::of(&input.state.tile_mut(space), WORD)),
-            records: ResearchRecords::new(Words::of(&input.config.records.tile(space), WORD)),
+            state: ResearchWords::new(Words::of(&input.state.tile_mut(space), WORD)),
+            records: ResearchWords::new(Words::of(&input.config.records.tile(space), WORD)),
             table: Words::of(&input.table.tile(space), WORD),
             samples: Words::of(&input.samples.tile(space), WORD),
             output: Words::of(&input.output.tile_mut(space), WORD),
@@ -249,39 +249,14 @@ impl ResearchParameters {
 }
 
 #[derive(CubeType, Clone)]
-pub(super) struct ResearchRecords {
+pub(super) struct ResearchWords {
     words: Words,
 }
 
 #[cube]
-impl ResearchRecords {
+impl ResearchWords {
     pub fn new(words: Words) -> Self {
-        ResearchRecords { words }
-    }
-
-    pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
-        self.words.get(row.field(field, 1usize) as u32)
-    }
-
-    pub fn amount(&self, row: &RowIndex, #[comptime] field: usize) -> Ticks {
-        self.words.amount(row.field(field, TICK_WORDS) as u32)
-    }
-
-    pub fn project_input(&self, project: &RowIndex, good: usize) -> u32 {
-        self.words
-            .get((project.field(ProjectLayout::INPUTS, Good::COUNT) + good) as u32)
-    }
-}
-
-#[derive(CubeType, Clone)]
-pub(super) struct ResearchState {
-    words: Words,
-}
-
-#[cube]
-impl ResearchState {
-    pub fn new(words: Words) -> Self {
-        ResearchState { words }
+        ResearchWords { words }
     }
 
     pub fn number(&self, row: &RowIndex, #[comptime] field: usize) -> u32 {
@@ -310,6 +285,11 @@ impl ResearchState {
     ) {
         let sum = plus(self.amount(row, field), value).record(control);
         self.set_amount(row, field, sum);
+    }
+
+    pub fn project_input(&self, project: &RowIndex, good: usize) -> u32 {
+        self.words
+            .get((project.field(ProjectLayout::INPUTS, Good::COUNT) + good) as u32)
     }
 
     fn consumed_word(&self, lab: &RowIndex, good: usize) -> u32 {

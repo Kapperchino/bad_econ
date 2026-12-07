@@ -1,8 +1,8 @@
 use super::*;
 use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::{Kernel, Members, Partitioning};
-use cubecl::tile::{Dimension, Tile, TileTensor};
+use crate::simulation::system::Members;
+use cubecl::tile::{Dimension, Tile};
 
 pub(super) const ITEM: Dimension = Dimension(2);
 pub(super) const ITEM_WORD: Dimension = Dimension(3);
@@ -31,6 +31,10 @@ impl Balances {
 
     pub fn set(&mut self, coordinate: u32, value: Ticks) {
         self.words.set_amount(coordinate * TICK_WORDS as u32, value);
+    }
+
+    pub fn set_total(&mut self, #[comptime] channel: BankTotal, count: u32, id: u32, value: Ticks) {
+        self.set(comptime!(channel as u32) * count + id, value);
     }
 }
 
@@ -74,92 +78,5 @@ impl GroupOutcome {
         let row = group * PhaseOutcome::WORDS as u32;
         outcomes.set(row + PhaseOutcome::FAULTS as u32, self.faults);
         outcomes.set(row + PhaseOutcome::EVENTS as u32, self.events);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct BankTiles {
-    pub state: TileTensor<'static>,
-    pub banks: TileTensor<'static>,
-    pub loans: TileTensor<'static>,
-    pub totals: TileTensor<'static>,
-    pub decisions: TileTensor<'static>,
-    pub outcomes: TileTensor<'static>,
-    pub day: u32,
-    pub count: u32,
-    pub loan_count: u32,
-    #[cube(comptime)]
-    pub stage: FinanceStage,
-}
-
-pub(super) struct BankAccounting;
-
-#[cube]
-impl Kernel for BankAccounting {
-    type Input = BankTiles;
-
-    fn execute(input: BankTiles, space: &Partitioning) {
-        bank::account(input, space);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SupportNeedTiles {
-    pub state: TileTensor<'static>,
-    pub recipients: TileTensor<'static>,
-    pub needs: TileTensor<'static>,
-    pub count: u32,
-}
-
-pub(super) struct SupportNeeds;
-
-#[cube]
-impl Kernel for SupportNeeds {
-    type Input = SupportNeedTiles;
-
-    fn execute(input: SupportNeedTiles, space: &Partitioning) {
-        support::needs(input, space);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SupportPlanTiles {
-    pub state: TileTensor<'static>,
-    pub recipients: TileTensor<'static>,
-    pub scanned: TileTensor<'static>,
-    pub output: TileTensor<'static>,
-    pub outcomes: TileTensor<'static>,
-    pub count: u32,
-    pub treasury: u32,
-}
-
-pub(super) struct SupportPlanning;
-
-#[cube]
-impl Kernel for SupportPlanning {
-    type Input = SupportPlanTiles;
-
-    fn execute(input: SupportPlanTiles, space: &Partitioning) {
-        support::plan(input, space);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SupportPostTiles {
-    pub state: TileTensor<'static>,
-    pub recipients: TileTensor<'static>,
-    pub output: TileTensor<'static>,
-    pub count: u32,
-    pub treasury: u32,
-}
-
-pub(super) struct SupportPosting;
-
-#[cube]
-impl Kernel for SupportPosting {
-    type Input = SupportPostTiles;
-
-    fn execute(input: SupportPostTiles, space: &Partitioning) {
-        support::post(input, space);
     }
 }

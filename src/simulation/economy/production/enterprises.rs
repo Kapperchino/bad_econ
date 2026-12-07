@@ -1,5 +1,5 @@
 use crate::domain::{
-    Economy,
+    Economy, MOVING_FARE,
     enterprise::{BusinessScale, EnterpriseModel, FoodAccess},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
@@ -49,11 +49,7 @@ pub(crate) fn mobility(
                 economy.ledger.number(Field::FoodNeed, household),
                 economy.ledger.number(Field::Price, candidate),
             );
-            let moving_budget = plus(
-                ticks(households::mobility::MOVING_FEE, 0),
-                times(food, days).value,
-            )
-            .value;
+            let moving_budget = plus(ticks(MOVING_FARE, 0), times(food, days).value).value;
             let affordable = !lt(economy.ledger.value(Field::Cash, household), moving_budget);
             if accessible && affordable && candidate != household && trip < nearest {
                 target = candidate + 1;

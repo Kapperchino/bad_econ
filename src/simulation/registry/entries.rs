@@ -1,4 +1,6 @@
-use super::request::{RequestKind, RequestWord};
+use super::growth::StateStride;
+use super::request::{Request, RequestWord};
+use super::settlement::{SettlementBatch, SettlementNeed};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
@@ -47,9 +49,9 @@ impl EntryRequests {
             .copied()
             .filter(|record| Self::is_entry(record.request))
             .collect::<Vec<_>>();
-        let sources = entries.iter().all(|record| {
-            !record.request.is_sourced_entry()
-                || (1..=actors as u32).contains(&record.request.payload())
+        let sources = entries.iter().all(|record| match record.request.decode() {
+            Request::SourcedEntry(source) => source < actors,
+            _ => true,
         });
         match (
             scenario.config().finance.as_ref(),
@@ -69,7 +71,10 @@ impl EntryRequests {
     }
 
     fn is_entry(request: RequestWord) -> bool {
-        request.enters_enterprise() || request.is(RequestKind::Household)
+        matches!(
+            request.decode(),
+            Request::Produce(_) | Request::SourcedEntry(_) | Request::Household
+        )
     }
 }
 
@@ -87,7 +92,7 @@ impl EntryGrowth {
     ) -> Result<Option<Self>> {
         EntryRequests::new(scenario, metadata.actors.len(), requests)
             .map(|requests| {
-                RegistryPlan::with_growth(
+                RegistryPlan::new(
                     scenario,
                     metadata,
                     migrations,
@@ -123,10 +128,10 @@ impl EntryBatch {
             .entries
             .iter()
             .flat_map(|record| {
-                let source = record
-                    .request
-                    .is_sourced_entry()
-                    .then(|| record.request.target());
+                let source = match record.request.decode() {
+                    Request::SourcedEntry(source) => Some(source),
+                    _ => None,
+                };
                 std::iter::once(record.actor as usize).chain(source)
             })
             .collect::<BTreeSet<_>>()
@@ -156,13 +161,11 @@ impl EntryBatch {
         let compact_requests = entries.entries.iter().fold(
             vec![RequestWord::NONE; selected.len()],
             |mut requests, record| {
-                requests[owner_row(record)] = match record.request.is_sourced_entry() {
-                    true => record.request.retarget(
-                        selected
-                            .binary_search(&record.request.target())
-                            .expect("selected source"),
-                    ),
-                    false => record.request,
+                requests[owner_row(record)] = match record.request.decode() {
+                    Request::SourcedEntry(source) => record
+                        .request
+                        .retarget(selected.binary_search(&source).expect("selected source")),
+                    _ => record.request,
                 };
                 requests
             },
@@ -185,11 +188,10 @@ impl EntryBatch {
             .collect::<Vec<_>>();
         plan.migrations
             .extend_households(&metadata.actors, &formations);
-        let prepared_actors =
-            match super::settlement::SettlementBatch::required(&entries.transitions) {
-                true => None,
-                false => plan.actors.take(),
-            };
+        let prepared_actors = match SettlementBatch::need(&entries.transitions) {
+            SettlementNeed::Required => None,
+            SettlementNeed::Absent => plan.actors.take(),
+        };
         let mut actors = prepared_actors.unwrap_or_else(|| {
             metadata
                 .actors
@@ -219,7 +221,7 @@ impl EntryBatch {
         for (offset, record) in entries
             .entries
             .iter()
-            .filter(|record| !record.request.is(RequestKind::Household))
+            .filter(|record| !matches!(record.request.decode(), Request::Household))
             .enumerate()
         {
             compact.set(
@@ -264,21 +266,20 @@ impl EntryBatch {
         &self.indices
     }
 
-    pub fn grow(
+    pub(super) fn grow(
         &self,
         device: &Device,
         previous: &CubeTensor,
         fields: usize,
-        stride: usize,
+        stride: StateStride,
     ) -> CubeTensor {
-        let before = previous.meta.num_elements() / (fields * TICK_WORDS);
-        let grown = match stride == before {
-            true => previous.clone(),
-            false => StateGrowth {
+        let grown = match stride {
+            StateStride::Retained(_) => previous.clone(),
+            StateStride::Grown(rows) => StateGrowth {
                 previous,
                 fields,
-                before,
-                stride,
+                before: previous.meta.num_elements() / (fields * TICK_WORDS),
+                stride: rows,
             }
             .launch(device),
         };
@@ -287,7 +288,7 @@ impl EntryBatch {
             &self.values,
             &grown,
             &self.indices,
-            stride,
+            stride.rows(),
             Transfer::Scatter,
         );
         grown

@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::railway::{FREIGHT_CLAIM_SORT_WORDS, freight_share_chunks, freight_share_words};
+use crate::simulation::gpu::device::WordRange;
 use crate::simulation::gpu::tensor::word_slice;
 use crate::simulation::storage::layout::TICK_WORDS;
 
@@ -330,12 +331,16 @@ pub fn reserve_market_claims(
     control: &CubeTensor,
 ) -> anyhow::Result<()> {
     let [claims, faults] = device.read_ranges([
-        (&config.railway.freight.counters, CLAIM_COUNT, 2),
-        (
-            control,
-            crate::simulation::storage::flags::FAULT_WORD,
-            crate::simulation::storage::flags::FAULT_KINDS,
-        ),
+        WordRange {
+            tensor: &config.railway.freight.counters,
+            start: CLAIM_COUNT,
+            words: 2,
+        },
+        WordRange {
+            tensor: control,
+            start: crate::simulation::storage::flags::FAULT_WORD,
+            words: crate::simulation::storage::flags::FAULT_KINDS,
+        },
     ])?;
     ClaimCount::new(&claims)
         .replayable(FaultFlags::gather(&faults)?)
@@ -350,13 +355,21 @@ pub fn prepare_market_claims(
     control: &CubeTensor,
 ) -> anyhow::Result<ClaimPreparation> {
     let [claims, faults, searches] = device.read_ranges([
-        (&config.railway.freight.counters, CLAIM_COUNT, 2),
-        (
-            control,
-            crate::simulation::storage::flags::FAULT_WORD,
-            crate::simulation::storage::flags::FAULT_KINDS,
-        ),
-        (control, orders::SEARCHES_WORD, 1),
+        WordRange {
+            tensor: &config.railway.freight.counters,
+            start: CLAIM_COUNT,
+            words: 2,
+        },
+        WordRange {
+            tensor: control,
+            start: crate::simulation::storage::flags::FAULT_WORD,
+            words: crate::simulation::storage::flags::FAULT_KINDS,
+        },
+        WordRange {
+            tensor: control,
+            start: orders::SEARCHES_WORD,
+            words: 1,
+        },
     ])?;
     let ClaimCount(count) = ClaimCount::new(&claims);
     FaultFlags::gather(&faults)?.into_result()?;

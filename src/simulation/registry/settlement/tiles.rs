@@ -14,6 +14,7 @@ use cubecl::tile::{Tile, TileTensor};
 
 const WIDTH: usize = 32;
 const RECORD: usize = WIDTH + 1;
+const GATHER_MIN_ELEMENTS: usize = 131_072;
 
 pub(super) struct GatheredTiles {
     records: Vec<u64>,
@@ -22,7 +23,7 @@ pub(super) struct GatheredTiles {
 
 impl GatheredTiles {
     pub fn supported(device: &Device, elements: usize) -> bool {
-        elements >= 131_072
+        elements >= GATHER_MIN_ELEMENTS
             && ScanMode::new(device) == ScanMode::Plane
             && device.capabilities.plane_width() == PlaneWidth::Fixed(WIDTH as u32)
     }

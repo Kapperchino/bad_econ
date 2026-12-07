@@ -50,6 +50,23 @@ pub(in crate::simulation) enum HouseholdSplit {
     SeparateOwner = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::simulation) enum Request {
+    None,
+    Produce(Good),
+    Household,
+    Move(usize),
+    Arrive,
+    Close,
+    Estate,
+    Expand(u32),
+    Invest(usize),
+    SourcedEntry(usize),
+    WageDependency,
+    Purchase(usize),
+    Malformed,
+}
+
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod, Zeroable)]
 pub(in crate::simulation) struct RequestWord(u32);
@@ -99,12 +116,46 @@ impl RequestWord {
         RequestKind::from_code(self.code())
     }
 
-    pub const fn is(self, kind: RequestKind) -> bool {
-        self.code() == kind.code()
+    pub fn decode(self) -> Request {
+        match (self.kind(), self.checked_target()) {
+            (Some(RequestKind::Produce), None) => Request::None,
+            (Some(RequestKind::Produce), Some(_)) => {
+                Good::try_from(self.payload()).map_or(Request::Malformed, Request::Produce)
+            }
+            (Some(RequestKind::Household), _) => Request::Household,
+            (Some(RequestKind::Move), Some(row)) => Request::Move(row),
+            (Some(RequestKind::Arrive), _) => Request::Arrive,
+            (Some(RequestKind::Close), _) => Request::Close,
+            (Some(RequestKind::Estate), _) => Request::Estate,
+            (Some(RequestKind::Expand), _) => Request::Expand(self.payload()),
+            (Some(RequestKind::Invest), Some(row)) => Request::Invest(row),
+            (
+                Some(
+                    RequestKind::ProducerEntry
+                    | RequestKind::DistributorEntry
+                    | RequestKind::StoreEntry,
+                ),
+                Some(row),
+            ) => Request::SourcedEntry(row),
+            (Some(RequestKind::WageDependency), _) => Request::WageDependency,
+            (Some(RequestKind::Purchase), Some(row)) => Request::Purchase(row),
+            (
+                Some(
+                    RequestKind::Move
+                    | RequestKind::Invest
+                    | RequestKind::Purchase
+                    | RequestKind::ProducerEntry
+                    | RequestKind::DistributorEntry
+                    | RequestKind::StoreEntry,
+                ),
+                None,
+            )
+            | (None, _) => Request::Malformed,
+        }
     }
 
-    pub const fn is_none(self) -> bool {
-        self.0 == 0
+    pub const fn is(self, kind: RequestKind) -> bool {
+        self.code() == kind.code()
     }
 
     pub const fn is_some(self) -> bool {
@@ -241,13 +292,41 @@ mod tests {
             RequestWord::bare(RequestKind::WageDependency).bits(),
             10 << 24
         );
-        assert!(RequestWord::NONE.is_none());
         assert!(!RequestWord::NONE.produces_good());
         assert!(RequestWord::produce(Good::Bread).produces_good());
         assert!(RequestWord::produce(Good::Bread).enters_enterprise());
         assert!(RequestWord::targeting(RequestKind::StoreEntry, 3).enters_enterprise());
         assert!(!RequestWord::household(HouseholdSplit::Form).enters_enterprise());
         assert!(!RequestWord::new(RequestKind::Produce, Good::COUNT as u32 + 1).produces_good());
+        assert_eq!(RequestWord::NONE.decode(), Request::None);
+        assert_eq!(
+            RequestWord::produce(Good::Bread).decode(),
+            Request::Produce(Good::Bread)
+        );
+        assert_eq!(
+            RequestWord::new(RequestKind::Produce, Good::COUNT as u32 + 1).decode(),
+            Request::Malformed
+        );
+        assert_eq!(
+            RequestWord::targeting(RequestKind::Move, 7).decode(),
+            Request::Move(7)
+        );
+        assert_eq!(
+            RequestWord::bare(RequestKind::Move).decode(),
+            Request::Malformed
+        );
+        assert_eq!(
+            RequestWord::targeting(RequestKind::StoreEntry, 3).decode(),
+            Request::SourcedEntry(3)
+        );
+        assert_eq!(
+            RequestWord::new(RequestKind::Expand, 5).decode(),
+            Request::Expand(5)
+        );
+        assert_eq!(
+            RequestWord::from_bits(13 << 24).decode(),
+            Request::Malformed
+        );
     }
 
     #[derive(CubeType, CubeLaunch)]

@@ -1,6 +1,7 @@
 use super::request::{KernelRequest, RequestKind};
 use super::views::{ActorColumns, ITEM, StateWords, WORD};
 use super::*;
+use crate::domain::MOVING_FARE;
 use crate::simulation::storage::tiles::CellMut;
 use crate::simulation::system::{Kernel, Partitioning};
 use cubecl::tile::TileTensor;
@@ -92,10 +93,10 @@ impl Kernel for RegistryTransitions {
                 let actor = unit.origin(ITEM) as u32;
                 if actor < input.count {
                     let request = KernelRequest::load(requests.get(actor));
-                    let received = times32(incoming.get(actor), MOVING_COST);
+                    let received = times32(incoming.get(actor), MOVING_FARE);
                     let available = plus(state.value(Field::Cash, actor), received).value;
                     let moving_cost =
-                        select(request.is(RequestKind::Move), ticks(MOVING_COST, 0), zero());
+                        select(request.is(RequestKind::Move), ticks(MOVING_FARE, 0), zero());
                     state.set(Field::Cash, actor, minus(available, moving_cost));
                     move_actor(&mut state, &actors, &requests, actor, &input.relocation);
                     if request.is(RequestKind::Expand) {

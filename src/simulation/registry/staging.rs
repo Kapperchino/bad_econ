@@ -1,6 +1,7 @@
 use super::views::{ITEM, SelectedWords, WORD};
 use super::*;
 use crate::simulation::capabilities::Backend;
+use crate::simulation::gpu::device::WordRange;
 use crate::simulation::system::{Kernel, Members, Partitioning};
 use crate::simulation::{
     decode, parallel,
@@ -92,6 +93,10 @@ pub(super) struct StagedRows {
     pub(super) elements: usize,
 }
 
+const STAGED_ELEMENT_BYTES: u64 = 16;
+const PACKED_MIN_ELEMENTS: usize = 16_384;
+const PACKED_MAX_ELEMENTS: usize = 4_194_304;
+
 impl StagedRows {
     pub(super) fn new(
         device: &Device,
@@ -110,7 +115,7 @@ impl StagedRows {
                 Staging::Entry => "entry staging",
                 Staging::Settlement { .. } => "settlement staging",
             },
-            elements as u64 * 16,
+            elements as u64 * STAGED_ELEMENT_BYTES,
         )?;
         Ok(Self {
             indices: device.tensor(
@@ -126,7 +131,9 @@ impl StagedRows {
 
     pub(super) fn read_entry(&self, device: &Device, state: &CubeTensor) -> Result<Vec<u64>> {
         match (device.capabilities.backend, self.elements) {
-            (Backend::Metal, 16_384..=4_194_304) => self.read_packed(device, state),
+            (Backend::Metal, PACKED_MIN_ELEMENTS..=PACKED_MAX_ELEMENTS) => {
+                self.read_packed(device, state)
+            }
             _ => self.read(device, state),
         }
     }
@@ -172,8 +179,10 @@ impl StagedRows {
             written: binder.bind(&written, &[WORD], &[1]),
             pairs: pair_rows(),
         });
-        let [count, words] =
-            device.read_prefixes([(&written, 1), (&packed, packed.meta.num_elements())])?;
+        let [count, words] = device.read_ranges([
+            WordRange::prefix(&written, 1),
+            WordRange::prefix(&packed, packed.meta.num_elements()),
+        ])?;
         match count[0] as usize {
             count if count <= wide_capacity => {
                 let mut values = words[..pairs]

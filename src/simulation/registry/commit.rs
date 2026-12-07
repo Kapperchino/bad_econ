@@ -1,7 +1,7 @@
 use super::{
     self as registry, RegistryPlan, RegistryTransition,
     records::PendingRecord,
-    request::{RequestKind, RequestWord},
+    request::{Request, RequestWord},
     settlement::SettlementBatch,
 };
 use crate::{
@@ -13,6 +13,9 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
+
+const REBUILD_VALUE_BYTES: u64 = 24;
+const REBUILD_PERSON_BYTES: u64 = 144;
 
 enum RegistryChange {
     Unchanged,
@@ -38,7 +41,10 @@ pub(super) fn ring_validation<'a>(
 }
 
 pub(super) fn newborn_count(records: &[PendingRecord]) -> usize {
-    records.iter().filter(|record| record.birth > 0).count()
+    records
+        .iter()
+        .filter(|record| record.birth.sex().is_some())
+        .count()
 }
 
 pub(super) fn apply_records(
@@ -62,7 +68,7 @@ impl RegistryPlan {
     ) -> impl Iterator<Item = usize> + 'a {
         self.changes
             .iter()
-            .filter(|record| record.request.is(RequestKind::Arrive))
+            .filter(|record| matches!(record.request.decode(), Request::Arrive))
             .map(|record| record.actor as usize)
             .chain(
                 settlement
@@ -87,9 +93,21 @@ impl RegistryPlan {
                 registry::patch_capacity(device, buffer, requests)
             }
             RegistryTransition::Capacity(registry::CapacityUpdate::Rebuild)
-            | RegistryTransition::Migration => {
-                registry::metadata::patch(device, scenario, buffer, rows, &self.changes)
-            }
+            | RegistryTransition::Migration => registry::metadata::patch_actors(
+                device,
+                scenario,
+                buffer,
+                rows,
+                self.changes
+                    .iter()
+                    .filter(|record| {
+                        matches!(
+                            record.request.decode(),
+                            Request::Arrive | Request::Expand(_)
+                        )
+                    })
+                    .map(|record| record.actor as usize),
+            ),
         };
         match settlement.filter(|batch| !batch.owners.is_empty()) {
             Some(batch) => registry::metadata::patch_actors(
@@ -169,12 +187,8 @@ impl Simulation {
             records,
             self.clock.day as u32,
         );
-        let pending = registry::records::PendingRecords::read(
-            &self.device,
-            records,
-            &self.market.searches.requests,
-        )?;
-        let records = &pending.records;
+        let pending = records.read(&self.device, &self.market.searches.requests)?;
+        let records = pending.as_slice();
         let count = records
             .iter()
             .filter(|record| record.request.is_some())
@@ -189,6 +203,7 @@ impl Simulation {
                     &self.metadata,
                     &self.runtimes.migrations,
                     records,
+                    0,
                 )?;
                 match plan {
                     Some(plan) => RegistryChange::Transitions(plan),
@@ -208,9 +223,7 @@ impl Simulation {
             RegistryChange::Unchanged => Ok(()),
             RegistryChange::Births => self.commit_births(records, newborns),
             RegistryChange::Transitions(plan) => self.commit_registry(plan, records),
-            RegistryChange::Entries(growth) => {
-                self.commit_entries(&growth.requests, growth.plan, records)
-            }
+            RegistryChange::Entries(growth) => self.commit_entries(growth, records),
             RegistryChange::Rebuild => self.rebuild_enterprises(records, count, newborns),
         }
     }
@@ -234,12 +247,17 @@ impl Simulation {
         newborns: usize,
     ) -> Result<()> {
         let mut state = self.download()?;
-        let estimated = (state.actors.len() + count) as u64 * self.scenario.fields() as u64 * 24
-            + (state.people.len() + newborns) as u64 * 144;
+        let estimated = (state.actors.len() + count) as u64
+            * self.scenario.fields() as u64
+            * REBUILD_VALUE_BYTES
+            + (state.people.len() + newborns) as u64 * REBUILD_PERSON_BYTES;
         self.device
             .memory_budget
             .admit_estimate("registry rebuild", estimated)?;
-        for record in records.iter().filter(|record| record.birth > 0) {
+        for (record, sex) in records
+            .iter()
+            .filter_map(|record| Some((record, record.birth.sex()?)))
+        {
             let identity = state.next_identity;
             state.next_identity = identity
                 .checked_add(1)
@@ -248,10 +266,7 @@ impl Simulation {
                 identity,
                 household: state.actors.at(record.actor as usize).identity,
                 age_days: 0,
-                sex: match record.birth {
-                    1 => crate::domain::demography::Sex::Female,
-                    _ => crate::domain::demography::Sex::Male,
-                },
+                sex,
                 state: crate::domain::demography::LivingState::Living,
                 employer: None,
                 work_minutes: 0,

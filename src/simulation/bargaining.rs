@@ -1,15 +1,18 @@
-use crate::domain::{PAYROLL_SCALE, bargaining::BargainingPolicy, codes::word_codes};
+use crate::domain::{
+    PAYROLL_SCALE,
+    bargaining::{BargainingPolicy, REFUSAL_SCALE},
+    codes::word_codes,
+};
 use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
         policy::MAXIMUM_WAGE,
     },
-    storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
+    storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use cubecl::prelude::*;
 
 const BARGAINING_SCALE: u32 = 1000;
-const REFUSAL_SCALE: u32 = 35_000;
 const UNFUNDED_REFUSAL: u32 = 42_000;
 const BASE_REFUSAL: u32 = 21_000;
 const MAXIMUM_COVER_MILLIDAYS: u32 = 10_500;
@@ -190,7 +193,7 @@ pub enum NegotiationStatus {
 #[derive(CubeType, Clone, Copy)]
 pub struct NegotiationQuote {
     pub wage: Ticks,
-    pub status: u32,
+    pub status: Code<NegotiationStatus>,
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -280,22 +283,22 @@ fn required_gross(
     let mut lower = zero();
     let mut rate = config.tax_base_rate;
     let charge = config.employee_charge;
-    let mut status = code_word::<IncomeSearch>(IncomeSearch::Pending);
+    let mut status = Code::<IncomeSearch>::of(IncomeSearch::Pending);
     #[unroll]
     for bracket in 0..config.tax_brackets.len() {
         let bracket = config.tax_brackets.index(bracket);
         let upper = ticks(bracket.low, bracket.high);
         let start = maximum(prior, lower);
-        if status == code_word::<IncomeSearch>(IncomeSearch::Pending) && lt(start, upper) {
+        if status.is(IncomeSearch::Pending) && lt(start, upper) {
             let span = minus(upper, start);
             let slope = PAYROLL_SCALE - rate - charge;
             let available = NetAmount::accrued(span, slope, denominator, control);
             let mut used = span;
             if need.covered_by(&available) {
                 used = need.gross(slope, denominator, control);
-                status = code_word::<IncomeSearch>(IncomeSearch::Resolved);
+                status.set(IncomeSearch::Resolved);
             }
-            if status == code_word::<IncomeSearch>(IncomeSearch::Pending) {
+            if status.is(IncomeSearch::Pending) {
                 need.deduct(&available, denominator);
             }
             let sum = plus(result, used);
@@ -305,7 +308,7 @@ fn required_gross(
         lower = upper;
         rate = bracket.rate;
     }
-    if status == code_word::<IncomeSearch>(IncomeSearch::Pending) {
+    if status.is(IncomeSearch::Pending) {
         let remaining = need.gross(PAYROLL_SCALE - rate - charge, denominator, control);
         let sum = plus(result, remaining);
         sum.faults.record(control);
@@ -400,10 +403,10 @@ pub fn negotiate(
     faults.insert(KernelFaults::when(available, offer_faults));
     faults.record(control);
     let wage = select(available, offer, zero());
-    let status = select(
+    let status = Code::<NegotiationStatus>::select(
         available,
-        code_word::<NegotiationStatus>(NegotiationStatus::Agreed),
-        code_word::<NegotiationStatus>(NegotiationStatus::Unavailable),
+        Code::<NegotiationStatus>::of(NegotiationStatus::Agreed),
+        Code::<NegotiationStatus>::of(NegotiationStatus::Unavailable),
     );
     NegotiationQuote { wage, status }
 }

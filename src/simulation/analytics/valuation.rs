@@ -1,5 +1,11 @@
-use super::*;
-use crate::simulation::research::capabilities::{CapabilityEdge, CapabilityGraph};
+use super::accounts::DeviceAccounts;
+use super::capabilities::{CapabilityEdge, CapabilityGraph};
+use super::device::DeviceVector;
+use super::model::{ContextVersion, Diagnostic, Interval, SparseMatrix};
+use super::request::AnalysisRequest;
+use crate::simulation::Device;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,7 +86,7 @@ impl ValuationRequest {
                         device,
                         analysis.goods.rows(),
                         activity,
-                        u64::from(analysis.scale),
+                        u64::from(analysis.scale.get()),
                     )?,
                     &analysis.goods_certificate,
                     analysis.budget,
@@ -93,7 +99,7 @@ impl ValuationRequest {
                 Ok(ValuationRecord {
                     context: analysis.context,
                     activity,
-                    scale: analysis.scale,
+                    scale: analysis.scale.get(),
                     occupational_hours,
                     supporting_capabilities: match &capabilities {
                         Some(labels) => Diagnostic::Available(labels[activity]),

@@ -136,7 +136,7 @@ impl Scenario {
                 mastered: 0,
                 permitted: 31,
                 adopted: 0,
-                consent: research::ResearchConsent::Granted,
+                consent: research::Consent::Granted,
                 production_requirements: 0,
                 adoption: research::AdoptionPolicy::MasterAndAdoptPermitted,
                 methods: ProductionMethod::for_good(generated_good(&config, firm as usize)),

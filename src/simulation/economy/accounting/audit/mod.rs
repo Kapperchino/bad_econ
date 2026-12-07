@@ -35,36 +35,6 @@ pub(in crate::simulation) enum RingValidation<'a> {
     },
 }
 
-#[derive(Debug)]
-pub(in crate::simulation) enum RegistryObservation {
-    Existing,
-    Updated,
-}
-
-impl RegistryObservation {
-    pub(in crate::simulation) fn new(
-        records: &[crate::simulation::registry::records::PendingRecord],
-        settlement: Option<&crate::simulation::registry::settlement::SettlementBatch>,
-    ) -> Self {
-        match (
-            settlement,
-            records.iter().all(|record| {
-                matches!(
-                    record.request.kind(),
-                    Some(
-                        crate::simulation::registry::request::RequestKind::Produce
-                            | crate::simulation::registry::request::RequestKind::Estate
-                            | crate::simulation::registry::request::RequestKind::Expand
-                    )
-                )
-            }),
-        ) {
-            (None, true) => Self::Existing,
-            _ => Self::Updated,
-        }
-    }
-}
-
 impl AuditInput<'_> {
     fn check_actors(&self) {
         let DeviceEconomy {

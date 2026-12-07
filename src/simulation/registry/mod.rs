@@ -22,12 +22,10 @@ use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use records::PendingRecord;
-use request::{KernelRequest, RequestKind};
+use request::{KernelRequest, Request, RequestKind};
 use std::collections::BTreeMap;
 use systems::*;
 use views::{ActorColumns, ITEM, StateWords, WORD};
-
-pub(super) const MOVING_COST: u32 = 100;
 
 #[derive(Clone, Default)]
 pub(super) struct MigrationRegistry {
@@ -109,28 +107,18 @@ impl RegistryPlan {
         metadata: &State,
         migrations: &MigrationRegistry,
         requests: &[PendingRecord],
-    ) -> Result<Option<Self>> {
-        Self::with_growth(scenario, metadata, migrations, requests, 0)
-    }
-
-    fn with_growth(
-        scenario: &Scenario,
-        metadata: &State,
-        migrations: &MigrationRegistry,
-        requests: &[PendingRecord],
         additions: usize,
     ) -> Result<Option<Self>> {
-        let supported = requests.iter().all(|record| match record.request.kind() {
-            Some(RequestKind::Produce) => record.request.is_none(),
-            Some(RequestKind::Move | RequestKind::Arrive | RequestKind::WageDependency) => true,
-            Some(
-                RequestKind::Close
-                | RequestKind::Estate
-                | RequestKind::Invest
-                | RequestKind::Purchase,
-            ) => scenario.config().finance.is_none(),
-            Some(RequestKind::Expand) => record.request.payload() > 0,
-            _ => false,
+        let supported = requests.iter().all(|record| match record.request.decode() {
+            Request::None | Request::Move(_) | Request::Arrive | Request::WageDependency => true,
+            Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_) => {
+                scenario.config().finance.is_none()
+            }
+            Request::Expand(capacity) => capacity > 0,
+            Request::Produce(_)
+            | Request::Household
+            | Request::SourcedEntry(_)
+            | Request::Malformed => false,
         });
         supported
             .then(|| -> Result<Self> {
@@ -140,8 +128,8 @@ impl RegistryPlan {
                         .iter()
                         .any(|record| {
                             matches!(
-                                record.request.kind(),
-                                Some(RequestKind::Arrive | RequestKind::Expand)
+                                record.request.decode(),
+                                Request::Arrive | Request::Expand(_)
                             )
                         })
                         .then(|| metadata.actors.clone_for_growth(additions)),
@@ -153,10 +141,10 @@ impl RegistryPlan {
                 let transition = match (
                     requests
                         .iter()
-                        .any(|record| record.request.is(RequestKind::Arrive)),
+                        .any(|record| matches!(record.request.decode(), Request::Arrive)),
                     requests
                         .iter()
-                        .any(|record| record.request.is(RequestKind::Expand)),
+                        .any(|record| matches!(record.request.decode(), Request::Expand(_))),
                 ) {
                     (true, _) => RegistryTransition::Migration,
                     (_, true) => RegistryTransition::Capacity(planned.capacity),
@@ -170,12 +158,8 @@ impl RegistryPlan {
                         .copied()
                         .filter(|record| {
                             matches!(
-                                record.request.kind(),
-                                Some(
-                                    RequestKind::Arrive
-                                        | RequestKind::Expand
-                                        | RequestKind::WageDependency
-                                )
+                                record.request.decode(),
+                                Request::Arrive | Request::Expand(_) | Request::WageDependency
                             )
                         })
                         .collect(),
@@ -218,18 +202,18 @@ impl PlannedRegistry {
         migrations: &MigrationRegistry,
     ) -> Result<Self> {
         let index = record.actor as usize;
-        match record.request.kind() {
-            Some(RequestKind::Move) => {
+        match record.request.decode() {
+            Request::Move(destination) => {
                 let position = self
                     .actors
                     .as_ref()
                     .unwrap_or(&metadata.actors)
-                    .get(record.request.target())
+                    .get(destination)
                     .context("unknown moving destination")?
                     .position;
                 self.migrations.destinations.insert(index, position);
             }
-            Some(RequestKind::Arrive) => {
+            Request::Arrive => {
                 let position = *migrations
                     .destinations
                     .get(&index)
@@ -240,7 +224,7 @@ impl PlannedRegistry {
                 rows.set(index, actor);
                 self.migrations.destinations.remove(&index);
             }
-            Some(RequestKind::Expand) => {
+            Request::Expand(capacity) => {
                 let rows = self.actors.as_mut().context("missing capacity registry")?;
                 let mut actor = rows.at(index);
                 self.capacity = match actor.capacity {
@@ -249,7 +233,7 @@ impl PlannedRegistry {
                 };
                 actor.capacity = actor
                     .capacity
-                    .checked_add(record.request.payload())
+                    .checked_add(capacity)
                     .context("firm capacity exhausted")?;
                 rows.set(index, actor);
             }

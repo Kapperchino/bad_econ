@@ -1,9 +1,9 @@
 use crate::domain::{Actor, ColumnIndex, Field, enterprise::EnterpriseState};
 use crate::simulation::{
-    Simulation, decode, enterprise::acquisitions::CompanyFounders, storage::layout::TICK_WORDS,
+    Simulation, decode, enterprise::acquisitions::CompanyFounders, gpu::device::WordRange,
+    storage::layout::TICK_WORDS,
 };
 use anyhow::Result;
-use burn_wgpu::CubeTensor;
 use std::ops::Range;
 
 pub(crate) struct FirmSite {
@@ -15,25 +15,25 @@ pub(crate) struct FirmSite {
 }
 
 impl Simulation {
-    fn column_words(
-        &self,
-        column: impl Into<ColumnIndex>,
-        rows: Range<usize>,
-    ) -> (&CubeTensor, usize, usize) {
-        (
-            &self.economy.state,
-            (column.into().get() * self.economy.config.state_stride as usize + rows.start)
+    fn column_words(&self, column: impl Into<ColumnIndex>, rows: Range<usize>) -> WordRange<'_> {
+        WordRange {
+            tensor: &self.economy.state,
+            start: (column.into().get() * self.economy.config.state_stride as usize + rows.start)
                 * TICK_WORDS,
-            rows.len() * TICK_WORDS,
-        )
+            words: rows.len() * TICK_WORDS,
+        }
     }
 
     pub(crate) fn firm_sites(&mut self) -> Result<Vec<FirmSite>> {
         let actors = &self.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
         let read = |field: Field| -> Result<Vec<u64>> {
-            let (tensor, offset, words) = self.column_words(field, start..actors.len());
-            Ok(decode(&self.device.read_range(tensor, offset, words)?))
+            let range = self.column_words(field, start..actors.len());
+            Ok(decode(&self.device.read_range(
+                range.tensor,
+                range.start,
+                range.words,
+            )?))
         };
         let statuses = read(Field::EnterpriseStatus)?;
         let models = read(Field::EnterpriseModel)?;

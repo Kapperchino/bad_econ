@@ -3,6 +3,8 @@ use super::policy::policy_document;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+pub const REFUSAL_SCALE: u32 = 35_000;
+
 policy_document! {
     #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(try_from = "BargainingDocument")]
@@ -31,7 +33,7 @@ impl TryFrom<BargainingDocument> for BargainingPolicy {
         let denominator = policy
             .participating_adults
             .checked_mul(policy.normal_day_minutes)
-            .and_then(|minutes| minutes.checked_mul(35_000));
+            .and_then(|minutes| minutes.checked_mul(REFUSAL_SCALE));
         let admitted = (1..=10_000).contains(&policy.legal_minimum)
             && (1..=10_000).contains(&policy.quantum)
             && (1..=1440).contains(&policy.normal_day_minutes)

@@ -1,4 +1,14 @@
-use super::*;
+use super::ANALYTICAL_PROFILE;
+use super::accounts::{ComparatorContext, ComparatorReport, DeviceAccounts, comparator};
+use super::device::DeviceVector;
+use super::model::{
+    ApproximateValues, ContextVersion, Contraction, Diagnostic, Interval, Scale, SolveBudget,
+    SparseMatrix,
+};
+use super::valuation::{ValuationRecord, ValuationRequest};
+use crate::simulation::Device;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +37,7 @@ pub struct ComparatorRequest {
 #[serde(deny_unknown_fields)]
 pub struct AnalysisRequest {
     pub context: ContextVersion,
-    pub scale: u32,
+    pub scale: Scale,
     pub goods: SparseMatrix,
     pub labor: SparseMatrix,
     pub weights: Vec<u64>,
@@ -65,20 +75,7 @@ pub struct AnalysisReport {
 
 impl AnalysisRequest {
     pub fn run(&self, device: &Device) -> Result<AnalysisReport> {
-        let model = AccountModel::new(self.goods.clone(), self.labor.clone())?;
-        let model = match &self.research {
-            Some(research) => {
-                model.with_research(research.inputs.clone(), research.hours.clone())?
-            }
-            None => model,
-        };
-        let model = match &self.reproduction {
-            Some(reproduction) => model
-                .with_reproduction(reproduction.goods.clone(), reproduction.training.clone())?,
-            None => model,
-        };
-        let admitted = self.scale > 0
-            && self.reference_occupation < self.labor.rows()
+        let admitted = self.reference_occupation < self.labor.rows()
             && self.weights.len() == self.labor.rows()
             && self.final_demand.len() == self.goods.rows()
             && self
@@ -87,8 +84,8 @@ impl AnalysisRequest {
                 .is_none_or(|research| research.attempts.len() == research.inputs.columns());
         admitted
             .then_some(())
-            .context("analysis vectors, reference occupation, or scale disagree with the model")?;
-        let account = model.upload(device)?;
+            .context("analysis vectors or reference occupation disagree with the model")?;
+        let account = DeviceAccounts::upload(device, self)?;
         let weights = DeviceVector::from_ticks(device, &self.weights)?;
         let final_demand = DeviceVector::from_ticks(device, &self.final_demand)?;
         let values =
@@ -113,14 +110,12 @@ impl AnalysisRequest {
             .try_and_then(|values| account.research_values(device, values, &weights))?;
         let plan_value = available_values.try_and_then(|values| {
             let ordinary = values.dot(device, &final_demand, self.scale)?;
-            Ok(match (&attempts, &research_values) {
-                (Some(attempts), Diagnostic::Available(costs)) => Diagnostic::Available(
-                    ordinary.add(device, &costs.dot(device, attempts, self.scale)?)?,
-                ),
-                (None, _) => Diagnostic::Available(ordinary),
-                (_, Diagnostic::Inadmissible) => Diagnostic::Inadmissible,
-                _ => Diagnostic::UnresolvedAccuracy,
-            })
+            match &attempts {
+                Some(attempts) => research_values.try_map(|costs| {
+                    ordinary.add(device, &costs.dot(device, attempts, self.scale)?)
+                }),
+                None => Ok(Diagnostic::Available(ordinary)),
+            }
         })?;
         let coupled = match &self.reproduction {
             Some(reproduction) => account.coupled_values(
@@ -135,24 +130,24 @@ impl AnalysisRequest {
         let reference = self.goods.rows() + self.reference_occupation;
         let normalized = available_coupled
             .try_and_then(|values| values.normalize(device, reference, self.scale))?;
-        let comparator = match (&self.comparator, &plan_value) {
-            (Some(request), Diagnostic::Available(total)) => Diagnostic::Available(comparator(
-                device,
-                request.context.clone(),
-                request.living,
-                total,
-                self.scale,
-            )?),
-            (None, _) => Diagnostic::Inapplicable,
-            (_, Diagnostic::Inadmissible) => Diagnostic::Inadmissible,
-            _ => Diagnostic::UnresolvedAccuracy,
+        let comparator = match &self.comparator {
+            Some(request) => plan_value.try_map(|total| {
+                comparator(
+                    device,
+                    request.context.clone(),
+                    request.living,
+                    total,
+                    self.scale,
+                )
+            })?,
+            None => Diagnostic::Inapplicable,
         };
         let residual_scale = available_coupled
             .try_and_then(|values| values.reciprocal_reference(device, reference, self.scale))?;
         Ok(AnalysisReport {
             context: self.context,
             profile: ANALYTICAL_PROFILE,
-            scale: self.scale,
+            scale: self.scale.get(),
             goods_values: values.read(device)?,
             gross_requirements: plan.gross_requirements.read(device)?,
             occupational_hours: hours,
