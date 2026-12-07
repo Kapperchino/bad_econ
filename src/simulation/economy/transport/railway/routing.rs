@@ -195,7 +195,7 @@ pub(super) enum RouteEvent { Pending = 0 => PENDING, Region = 1 => REGION, Toll 
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WalkStep { Entry = 0 => ENTRY, Segment = 1 => SEGMENT, Fallback = 2 => FALLBACK, Closing = 3 => CLOSING, Done = 4 }
+enum WalkStep { Entry = 0 => ENTRY, Segment = 1 => SEGMENT, Closing = 2 => CLOSING, Done = 3 }
 }
 
 #[derive(CubeType)]
@@ -222,7 +222,7 @@ impl TrackAccess {
     }
 
     fn visit(&mut self, region: u32) {
-        self.units += u32::cast_from(self.region != u32::MAX && self.region != region);
+        self.units += u32::cast_from(self.region != region);
         self.region = region;
     }
 
@@ -248,9 +248,6 @@ pub(super) struct RouteWalk {
     entry: u32,
     stage: u32,
     previous: u32,
-    pending: u32,
-    first: u32,
-    emitted: u32,
     pub(super) record: u32,
     access: TrackAccess,
     pub(super) closed: TrackAccess,
@@ -274,9 +271,6 @@ impl RouteWalk {
                 code_word::<WalkStep>(WalkStep::Segment),
             ),
             previous: u32::MAX,
-            pending: u32::MAX,
-            first: u32::MAX,
-            emitted: 0,
             record: u32::MAX,
             access: TrackAccess::on(ROAD),
             closed: TrackAccess::on(ROAD),
@@ -292,14 +286,13 @@ impl RouteWalk {
                 code_word::<WalkStep>(WalkStep::Entry),
                 select(
                     walking && !self.has_next(network),
-                    code_word::<WalkStep>(WalkStep::Fallback),
+                    code_word::<WalkStep>(WalkStep::Closing),
                     self.stage,
                 ),
             );
             match step {
                 WalkStep::ENTRY => event = self.enter(network),
                 WalkStep::SEGMENT => event = self.advance(network),
-                WalkStep::FALLBACK => event = self.fallback(network),
                 WalkStep::CLOSING => event = self.close(),
                 _ => event = code_word::<RouteEvent>(RouteEvent::Done),
             }
@@ -323,16 +316,13 @@ impl RouteWalk {
         let offset = select(self.reverse, self.length - self.entry - 1, self.entry);
         let record = network.segment_region(self.start + offset);
         let region = network.region(record, RegionRecord::REGION);
-        let left = region != self.previous && self.pending < network.region_count;
+        let entered = region != self.previous && record < network.region_count;
         self.access.visit(region);
-        self.record = self.pending;
-        self.emitted += u32::cast_from(left);
-        self.first = select(self.first == u32::MAX, record, self.first);
-        self.pending = record;
+        self.record = record;
         self.previous = region;
         self.entry += 1;
         select(
-            left,
+            entered,
             code_word::<RouteEvent>(RouteEvent::Region),
             code_word::<RouteEvent>(RouteEvent::Pending),
         )
@@ -366,16 +356,6 @@ impl RouteWalk {
             }
         }
         event
-    }
-
-    fn fallback(&mut self, network: &RailNetwork) -> u32 {
-        self.stage = code_word::<WalkStep>(WalkStep::Closing);
-        self.record = select(self.emitted == 0, self.first, max_word());
-        select(
-            self.record < network.region_count,
-            code_word::<RouteEvent>(RouteEvent::Region),
-            code_word::<RouteEvent>(RouteEvent::Pending),
-        )
     }
 
     fn close(&mut self) -> u32 {
@@ -641,7 +621,7 @@ impl RailNetwork {
         let mut fee = 0;
         if owner < self.company_count {
             let foreign = self.foreign_owner(owner, carrier);
-            let units = select(foreign, max(regions, 1), 0);
+            let units = select(foreign, regions, 0);
             fee = units * self.company(owner, CompanyRecord::ACCESS_FEE);
         }
         fee

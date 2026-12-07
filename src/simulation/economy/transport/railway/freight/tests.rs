@@ -234,6 +234,7 @@ impl Kernel for CandidateWalk {
                     }
                     freight.bookings.set(0, path.carrier);
                     freight.bookings.set(1, count);
+                    freight.bookings.set(2, path.fee);
                 }
             }
         }
@@ -243,6 +244,7 @@ impl Kernel for CandidateWalk {
 #[derive(Clone, Copy, Debug)]
 enum FitRoute {
     Short,
+    Boundary,
     Repeated,
     ManyNodes,
     Property,
@@ -256,6 +258,7 @@ impl FitRoute {
             serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
         config.railway.length_unit = match self {
             Self::Short => 1000,
+            Self::Boundary => 500,
             Self::Repeated | Self::ManyNodes | Self::Property => 200,
             Self::Long => 20,
         };
@@ -531,7 +534,7 @@ impl FitFixture {
                 company,
             }
         });
-        device.read_range(&self.output, 0, 2)
+        device.read_range(&self.output, 0, 3)
     }
 }
 
@@ -617,8 +620,9 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
                 let mut values = device.read_range(&fixture.output, 0, 4)?;
                 match route {
                     FitRoute::Long => assert!(values[1] > 16),
-                    FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 8),
-                    FitRoute::Property => assert_eq!(values[1], 4),
+                    FitRoute::Repeated | FitRoute::ManyNodes => assert_eq!(values[1], 9),
+                    FitRoute::Property => assert_eq!(values[1], 5),
+                    FitRoute::Boundary => assert_eq!(values[1], 2),
                     FitRoute::Short => assert_eq!(values[1], 1),
                 }
                 assert!(values[2] >= values[3]);
@@ -649,6 +653,7 @@ fn check_fit_route(route: FitRoute) -> Result<()> {
 fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> Result<()> {
     for route in [
         FitRoute::Short,
+        FitRoute::Boundary,
         FitRoute::Repeated,
         FitRoute::ManyNodes,
         FitRoute::Property,
@@ -684,8 +689,17 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
 #[test]
 fn road_candidates_between_stations_walk_no_rail_regions_on_gpu() -> Result<()> {
     let fixture = FitFixture::new(FitRoute::Short, 64, 1)?;
-    assert_eq!(fixture.walk_candidate(0)?, [0, 1]);
-    assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0]);
+    assert_eq!(fixture.walk_candidate(0)?, [0, 1, 7]);
+    assert_eq!(fixture.walk_candidate(1)?, [u32::MAX, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn rail_routes_charge_every_region_they_occupy_on_gpu() -> Result<()> {
+    let within = FitFixture::new(FitRoute::Short, 64, 1)?;
+    assert_eq!(within.walk_candidate(0)?, [0, 1, 2 + 5]);
+    let across = FitFixture::new(FitRoute::Boundary, 64, 1)?;
+    assert_eq!(across.walk_candidate(0)?, [0, 2, 2 * 2 + 2 * 5]);
     Ok(())
 }
 
@@ -693,6 +707,7 @@ fn road_candidates_between_stations_walk_no_rail_regions_on_gpu() -> Result<()> 
 fn freight_fit_methods_agree_across_routes_and_wide_faults_on_gpu() -> Result<()> {
     [
         FitRoute::Short,
+        FitRoute::Boundary,
         FitRoute::Repeated,
         FitRoute::ManyNodes,
         FitRoute::Property,
