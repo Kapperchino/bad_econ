@@ -174,13 +174,7 @@ impl Simulation {
         state: State,
     ) -> Result<()> {
         let device = self.device.clone();
-        #[cfg(test)]
-        let registry_execution = self.modes.registry_execution;
         *self = Self::from_state(scenario, state, device)?;
-        #[cfg(test)]
-        {
-            self.modes.registry_execution = registry_execution;
-        }
         Ok(())
     }
 }

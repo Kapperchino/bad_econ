@@ -33,9 +33,6 @@ use market::{
     FreightActivity, FreightExecution, MarketExecution, MarketReplay, MarketWork, Provisioning,
 };
 use parallel::reduction;
-use registry::RegistryAudit;
-#[cfg(test)]
-use registry::RegistryExecution;
 use reporting::observation::ObservationBuffers;
 use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
@@ -83,8 +80,6 @@ pub(in crate::simulation) struct ExecutionModes {
     pub(in crate::simulation) freight_execution: FreightExecution,
     pub(in crate::simulation) market_execution: MarketExecution,
     pub(in crate::simulation) provisioning: Provisioning,
-    #[cfg(test)]
-    pub(in crate::simulation) registry_execution: RegistryExecution,
 }
 
 impl ExecutionModes {
@@ -95,8 +90,6 @@ impl ExecutionModes {
             freight_execution: FreightExecution::Synchronous,
             market_execution: MarketExecution::Grouped,
             provisioning: Provisioning::Standard,
-            #[cfg(test)]
-            registry_execution: RegistryExecution::Gpu,
         }
     }
 

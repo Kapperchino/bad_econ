@@ -52,7 +52,7 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
 
 #[test]
 fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> Result<()> {
-    use crate::simulation::{RegistryAudit, enterprise, registry};
+    use crate::simulation::{enterprise, registry};
 
     let mut config: crate::domain::ScenarioConfig =
         serde_json::from_str(include_str!("../../../../../../scenarios/railway.json"))?;
@@ -95,7 +95,7 @@ fn reused_freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> 
         .freight
         .buffers()
         .map(Clone::clone);
-    reused.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)?;
+    reused.commit_entries(&entries, plan, &pending.records)?;
     for (before, after) in buffers
         .iter()
         .zip(reused.economy.config.railway.freight.buffers())
@@ -1722,7 +1722,7 @@ enum ClaimContention {
 
 fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContention) -> Result<()> {
     use crate::domain::{HouseholdSeed, Position};
-    use crate::simulation::{CopyDirection, RegistryAudit, Trace, registry};
+    use crate::simulation::{CopyDirection, Trace, registry};
 
     fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
         let count = simulation.metadata.actors.len();
@@ -1739,7 +1739,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
             &entries.transitions,
         )?
         .expect("bakery registry plan");
-        simulation.commit_entries(&entries, plan, &pending.records, RegistryAudit::Full)?;
+        simulation.commit_entries(&entries, plan, &pending.records)?;
         simulation.copy_audited(CopyDirection::Save)
     }
 

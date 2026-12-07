@@ -10,7 +10,6 @@ use crate::simulation::{
     },
     finance,
     market::FreightExecution,
-    registry::RegistryAudit,
     settlement,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
@@ -374,7 +373,7 @@ impl Simulation {
         self.clock.day = add(self.clock.day, 1)?;
         self.snapshot.day = self.clock.day;
         self.snapshot.weather = self.scenario.weather(self.clock.day);
-        self.commit_enterprises(RegistryAudit::Validated)?;
+        self.commit_enterprises()?;
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-use super::commit::{RegistryAudit, apply_records, newborn_count};
+use super::commit::{apply_records, newborn_count, ring_validation};
 use super::{self as registry, records::PendingRecord};
 use crate::runtime::{ProfileChannel, StageTimer};
 use crate::{
@@ -85,7 +85,6 @@ impl Simulation {
         entries: &registry::entries::EntryRequests,
         mut plan: registry::RegistryPlan,
         births: &[PendingRecord],
-        registry_audit: RegistryAudit,
     ) -> Result<()> {
         let mut checkpoint = profiling::audit_checkpoints(&self.device, self.clock.day);
         let newborns = newborn_count(births);
@@ -266,7 +265,7 @@ impl Simulation {
             next.clock.day as u32,
         );
         checkpoint("Apply");
-        let rings = registry_audit.rings(Some(&ring_indices), settlement.as_ref());
+        let rings = ring_validation(Some(&ring_indices), settlement.as_ref());
         next.runtimes.demography.remap_workers_from(
             &next.device,
             &next.economy.state,

@@ -21,9 +21,6 @@ use super::{
 use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
-pub(super) use commit::RegistryAudit;
-#[cfg(test)]
-pub(super) use commit::RegistryExecution;
 use cubecl::prelude::*;
 use records::PendingRecord;
 use request::{KernelRequest, RequestKind};

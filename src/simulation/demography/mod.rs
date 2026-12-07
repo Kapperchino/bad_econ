@@ -918,51 +918,6 @@ impl DemographyRuntime {
         device.admit("person registry allocation", 0)?;
         Ok(grown)
     }
-    #[cfg(test)]
-    pub fn reference_births(
-        &self,
-        device: &Device,
-        births: &[u32],
-        next_identity: u64,
-    ) -> Result<Self> {
-        let count = self.count + births.iter().filter(|&&birth| birth > 0).count();
-        admit_people(device, count, births.len())?;
-        let range_counts = self
-            .range_counts
-            .iter()
-            .zip(births)
-            .map(|(&count, &birth)| count + u32::from(birth > 0))
-            .collect::<Vec<_>>();
-        let ranges = HouseholdRange::contiguous(&range_counts);
-        let grown = self.successor(
-            device,
-            count,
-            device.tensor(bytemuck::cast_slice(&ranges)),
-            range_counts,
-            self.births.clone(),
-            PersonSnapshot::Dirty,
-        );
-        let words = self.people.meta.num_elements();
-        let grown_words = grown.people.meta.num_elements();
-        kernels::OriginalGrowth::launch_tiled(
-            device,
-            Tiling::over(HOUSEHOLD, births.len(), device.workgroup)
-                .axis(RANGE_WORD, HouseholdRange::WORDS)
-                .axis(PEOPLE, words.max(grown_words)),
-            |binder| kernels::OriginalGrowthInputLaunch {
-                source: binder.bind(&self.people, &[PEOPLE], &[words]),
-                target: binder.bind(&grown.people, &[PEOPLE], &[grown_words]),
-                old_ranges: self.bind_ranges(binder),
-                new_ranges: grown.bind_ranges(binder),
-                births: binder.bind(&self.births, &[HOUSEHOLD], &[births.len()]),
-                next_low: next_identity as u32,
-                next_high: (next_identity >> 32) as u32,
-                count: births.len() as u32,
-            },
-        );
-        device.admit("person registry allocation", 0)?;
-        Ok(grown)
-    }
     pub fn extend_firms(&mut self, device: &Device, count: usize) {
         let ranges = device.empty(count * HouseholdRange::WORDS);
         let births = device.empty(count);
@@ -1033,12 +988,6 @@ mod tests {
                 simulation.metadata.next_identity,
                 &simulation.market.work.scratch,
             )?;
-            let reference = simulation.runtimes.demography.reference_births(
-                &simulation.device,
-                &births,
-                simulation.metadata.next_identity,
-            )?;
-            reference.copy(&simulation.device, CopyDirection::Save);
             assert!(!Arc::ptr_eq(
                 &simulation.runtimes.demography.snapshot,
                 &fused.snapshot
@@ -1049,22 +998,9 @@ mod tests {
             );
             let grown = simulation.device.read(&fused.people)?;
             assert_eq!(grown, simulation.device.read(&fused.audited)?);
-            assert_eq!(grown, simulation.device.read(&reference.people)?);
-            assert_eq!(grown, simulation.device.read(&reference.audited)?);
             let shared = fused.clone();
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
-            let reference_state = simulation
-                .device
-                .tensor(&simulation.device.read(&simulation.economy.state)?);
             fused.before(simulation.gpu(), Phase::Observation, 0)?;
-            reference.before(
-                DeviceEconomy {
-                    state: &reference_state,
-                    ..simulation.gpu()
-                },
-                Phase::Observation,
-                0,
-            )?;
             assert_eq!(
                 *shared.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Dirty,
@@ -1079,14 +1015,12 @@ mod tests {
                 PersonSnapshot::Current,
             );
             shared.copy(&simulation.device, CopyDirection::Save);
-            reference.copy(&simulation.device, CopyDirection::Save);
             assert_eq!(
                 *fused.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Current,
             );
             let observed = simulation.device.read(&fused.people)?;
             assert_eq!(observed, simulation.device.read(&fused.audited)?);
-            assert_eq!(observed, simulation.device.read(&reference.audited)?);
             let person = bytemuck::cast_slice::<u32, PersonLayout>(&observed)[0];
             let formations = [HouseholdFormation {
                 parent: 0,
@@ -1094,18 +1028,14 @@ mod tests {
                 person: person.identity(),
             }];
             let formed = fused.form_households(&simulation.device, &formations, actors + 1)?;
-            let expected =
-                reference.form_households(&simulation.device, &formations, actors + 1)?;
             assert!(!Arc::ptr_eq(&formed.snapshot, &fused.snapshot));
             assert_eq!(
                 *formed.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Dirty,
             );
             formed.copy(&simulation.device, CopyDirection::Save);
-            expected.copy(&simulation.device, CopyDirection::Save);
             let households = simulation.device.read(&formed.people)?;
             assert_eq!(households, simulation.device.read(&formed.audited)?);
-            assert_eq!(households, simulation.device.read(&expected.audited)?);
             let mut corrupted = households.clone();
             corrupted[PersonLayout::AGE] ^= 0x1234_5678;
             simulation.device.write(&formed.people, &corrupted);

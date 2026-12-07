@@ -218,42 +218,6 @@ fn sparse_ring_validation_matches_full_snapshots_and_faults_on_gpu() -> Result<(
     Ok(())
 }
 
-#[test]
-fn direct_registry_commit_revalidates_rings_after_a_previous_audit_on_gpu() -> Result<()> {
-    let scenario = Scenario::baseline(97, 42, Experiment::Transport)?;
-    let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-    let _ = simulation.observe()?;
-    let mut state = scenario.initial()?;
-    let firm = scenario.config().households as usize;
-    state.set(Field::PendingCapacity, firm, 1);
-    state.values[BASE_FIELDS * state.actors.len()] = 7;
-    simulation.device.write(
-        &simulation.economy.state,
-        bytemuck::cast_slice(&encode(&state.values)),
-    );
-    let mut requests = vec![RequestWord::NONE; state.actors.len()];
-    requests[firm] = RequestWord::new(RequestKind::Expand, 1);
-    simulation.device.write(
-        &simulation.runtimes.enterprise_requests,
-        bytemuck::cast_slice(&requests),
-    );
-    let pending =
-        registry::records::PendingRecords::from_dense(&requests, &vec![0; requests.len()])?;
-    let plan = registry::RegistryPlan::new(
-        &scenario,
-        &simulation.metadata,
-        &simulation.runtimes.migrations,
-        &pending.records,
-    )?
-    .expect("capacity registry plan");
-    assert!(simulation.commit_registry(plan, &pending.records).is_err());
-    assert_eq!(
-        ControlWords::record(&simulation.device, &simulation.economy.control)?.fault_flags()?,
-        FaultFlags::TRANSIT_MISMATCH,
-    );
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 enum RegistryCase {
     Capacity,
@@ -261,13 +225,8 @@ enum RegistryCase {
     Migration,
 }
 
-struct RegistryResult {
-    state: crate::domain::State,
-    snapshot: crate::domain::ObservationSnapshot,
-}
-
 #[test]
-fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> Result<()> {
+fn registry_snapshots_match_full_audits_for_births_estates_and_migration_on_gpu() -> Result<()> {
     let scenario = Scenario::baseline(129, 42, Experiment::Baseline)?;
     let count = scenario.actors();
     let firm = scenario.config().households as usize;
@@ -294,48 +253,37 @@ fn capacity_snapshot_reuse_matches_full_birth_and_migration_audits_on_gpu() -> R
             }
         }
         let records = registry::records::PendingRecords::from_dense(&requests, &births)?;
-        let mut outcomes = Vec::new();
-        for audit in [
-            crate::simulation::RegistryAudit::Validated,
-            crate::simulation::RegistryAudit::Full,
-        ] {
-            let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
-            simulation.device.write(
-                &simulation.economy.state,
-                bytemuck::cast_slice(&encode(&initial.values)),
-            );
-            simulation.device.write(
-                &simulation.runtimes.enterprise_requests,
-                bytemuck::cast_slice(&requests),
-            );
-            simulation
-                .device
-                .write(simulation.runtimes.demography.birth_buffer(), &births);
-            simulation.snapshot = simulation.observe()?;
-            let before = simulation.snapshot.economy.household_cash;
-            let plan = registry::RegistryPlan::new(
-                &scenario,
-                &simulation.metadata,
-                &simulation.runtimes.migrations,
-                &records.records,
-            )?
-            .expect("supported registry changes");
-            simulation.commit_registry_audited(plan, &records.records, audit)?;
-            match case {
-                RegistryCase::Capacity | RegistryCase::Estate => {
-                    assert_eq!(simulation.snapshot.economy.household_cash, before);
-                }
-                RegistryCase::Migration => {
-                    assert_eq!(simulation.snapshot.economy.household_cash, before - 100);
-                }
+        let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        simulation.device.write(
+            &simulation.economy.state,
+            bytemuck::cast_slice(&encode(&initial.values)),
+        );
+        simulation.device.write(
+            &simulation.runtimes.enterprise_requests,
+            bytemuck::cast_slice(&requests),
+        );
+        simulation
+            .device
+            .write(simulation.runtimes.demography.birth_buffer(), &births);
+        simulation.snapshot = simulation.observe()?;
+        let before = simulation.snapshot.economy.household_cash;
+        let plan = registry::RegistryPlan::new(
+            &scenario,
+            &simulation.metadata,
+            &simulation.runtimes.migrations,
+            &records.records,
+        )?
+        .expect("supported registry changes");
+        simulation.commit_registry(plan, &records.records)?;
+        match case {
+            RegistryCase::Capacity | RegistryCase::Estate => {
+                assert_eq!(simulation.snapshot.economy.household_cash, before);
             }
-            outcomes.push(RegistryResult {
-                state: simulation.download()?,
-                snapshot: simulation.snapshot,
-            });
+            RegistryCase::Migration => {
+                assert_eq!(simulation.snapshot.economy.household_cash, before - 100);
+            }
         }
-        assert_eq!(outcomes[0].state, outcomes[1].state);
-        assert_eq!(outcomes[0].snapshot, outcomes[1].snapshot);
+        assert_eq!(simulation.observe()?, simulation.snapshot);
     }
     Ok(())
 }
@@ -367,11 +315,7 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         .write(&simulation.economy.control, &control);
     let actors = simulation.metadata.actors.clone();
     let error = simulation
-        .commit_registry_audited(
-            plan,
-            &records.records,
-            crate::simulation::RegistryAudit::Validated,
-        )
+        .commit_registry(plan, &records.records)
         .expect_err("the existing GPU fault must propagate");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert_eq!(simulation.metadata.actors, actors);

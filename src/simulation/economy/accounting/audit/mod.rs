@@ -43,12 +43,10 @@ pub(in crate::simulation) enum RegistryObservation {
 
 impl RegistryObservation {
     pub(in crate::simulation) fn new(
-        audit: crate::simulation::RegistryAudit,
         records: &[crate::simulation::registry::records::PendingRecord],
         settlement: Option<&crate::simulation::registry::settlement::SettlementBatch>,
     ) -> Self {
         match (
-            audit,
             settlement,
             records.iter().all(|record| {
                 matches!(
@@ -61,9 +59,7 @@ impl RegistryObservation {
                 )
             }),
         ) {
-            #[cfg(test)]
-            (crate::simulation::RegistryAudit::Full, _, _) => Self::Updated,
-            (_, None, true) => Self::Existing,
+            (None, true) => Self::Existing,
             _ => Self::Updated,
         }
     }
