@@ -1,4 +1,4 @@
-use super::{ActorRows, Good};
+use super::{ActorRows, Good, Identity};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,7 +133,7 @@ impl ResearchConfig {
             .collect::<BTreeMap<_, _>>();
         let actor = |identity| {
             identities
-                .get(&identity)
+                .get(&Identity(identity))
                 .cloned()
                 .context("institution references an unknown actor")
         };

@@ -45,7 +45,7 @@ bad_econ::enumerated! {
 }
 
 impl HouseholdClass {
-    fn new(state: &State, index: usize, owners: &BTreeSet<u64>) -> Self {
+    fn new(state: &State, index: usize, owners: &BTreeSet<Identity>) -> Self {
         match (
             state.get(Field::LandPlots, index),
             owners.contains(&state.actors.at(index).identity),
@@ -58,7 +58,7 @@ impl HouseholdClass {
     }
 }
 
-fn shareholders(state: &State) -> BTreeSet<u64> {
+fn shareholders(state: &State) -> BTreeSet<Identity> {
     let active = state
         .actors
         .iter()
@@ -111,7 +111,7 @@ struct HouseholdSummary {
 fn household_summaries(
     state: &State,
     members: &BTreeMap<u64, u64>,
-    classify: impl Fn(usize, u64) -> HouseholdClass,
+    classify: impl Fn(usize, Identity) -> HouseholdClass,
 ) -> Vec<HouseholdSummary> {
     let mut households = std::array::from_fn::<_, 5, _>(|_| Accounts::default());
     let mut balances = std::array::from_fn::<_, 5, _>(|_| Vec::new());
@@ -124,7 +124,7 @@ fn household_summaries(
         let group = classify(index, actor.identity) as usize;
         let summary = &mut households[group];
         summary.count += 1;
-        let living = members.get(&actor.identity).copied().unwrap_or(0);
+        let living = members.get(&actor.identity.0).copied().unwrap_or(0);
         let cash = state.get(Field::Cash, index);
         summary.members += living;
         if living > 0 {
@@ -162,7 +162,7 @@ fn household_summaries(
 }
 
 struct InitialCohorts {
-    households: BTreeMap<u64, HouseholdClass>,
+    households: BTreeMap<Identity, HouseholdClass>,
     people: BTreeMap<u64, HouseholdClass>,
 }
 
@@ -187,7 +187,7 @@ impl InitialCohorts {
         let people = state
             .people
             .iter()
-            .map(|person| (person.identity, households[&person.household]))
+            .map(|person| (person.identity, households[&Identity(person.household)]))
             .collect();
         Self { households, people }
     }

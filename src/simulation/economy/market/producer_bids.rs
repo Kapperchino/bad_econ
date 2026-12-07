@@ -1290,6 +1290,7 @@ mod tests {
         Experiment, FirmSeed, HouseholdSeed, PerGood, Population, Position, Scenario, Technique,
         enterprise::MerchantSite,
     };
+    use crate::domain::{Identity, Row};
     use crate::simulation::Simulation;
     use anyhow::Result;
 
@@ -1409,7 +1410,7 @@ mod tests {
         let quote = 137;
         config.population = Some(Population {
             households: vec![HouseholdSeed {
-                identity: 1,
+                identity: Identity(1),
                 position: site,
                 cash: 1000,
                 inventories: PerGood::default(),
@@ -1420,9 +1421,9 @@ mod tests {
                     let mut inventories = PerGood::default();
                     inventories[Good::Tools] = 100 * u64::from(identity == 3);
                     FirmSeed {
-                        identity,
+                        identity: Identity(identity),
                         position: site,
-                        owner: 1,
+                        owner: Identity(1),
                         good: Good::Tools,
                         cash: 1_000_000,
                         inventories,
@@ -1443,8 +1444,8 @@ mod tests {
             margin_per_mille: crate::domain::PerMille::literal(100),
         }];
         let scenario = Scenario::new(config)?;
-        let buyer = scenario.index_of(2).expect("seeded distributor");
-        let seller = scenario.index_of(3).expect("seeded producer");
+        let Row(buyer) = scenario.row_of(Identity(2)).expect("seeded distributor");
+        let Row(seller) = scenario.row_of(Identity(3)).expect("seeded producer");
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = simulation.scenario.actors();
         let parameters = simulation.first_round_parameters(

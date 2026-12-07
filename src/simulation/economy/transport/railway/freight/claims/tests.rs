@@ -1,5 +1,6 @@
 use super::super::owners::{ShareTotal, accrue_demand};
 use super::*;
+use crate::domain::Identity;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Partitioning, System};
@@ -179,7 +180,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         population
             .households
             .extend((0..129).map(|index| HouseholdSeed {
-                identity: 100 + index,
+                identity: Identity(100 + index),
                 ..template.clone()
             }));
         config.households = population.households.len() as u32;

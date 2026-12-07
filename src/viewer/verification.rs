@@ -7,6 +7,7 @@ use super::{
     theme::{Appearance, AppearanceSettings, Surface, Theme, Tone},
     ui,
 };
+use crate::domain::Identity;
 use crate::runtime::RuntimeState;
 use anyhow::{Context, Result};
 use bevy::{
@@ -77,15 +78,15 @@ enum VerificationState {
     AwaitInspectionRefresh,
     AwaitComparison,
     AwaitFirmInspection,
-    AwaitMapInspection(u64),
+    AwaitMapInspection(Identity),
     AwaitAtlas(atlas::Layer),
     AwaitSpeed(RetainedPresentation),
     AwaitPrevious {
-        identity: u64,
+        identity: Identity,
         presentation: RetainedPresentation,
     },
     AwaitNext {
-        identity: u64,
+        identity: Identity,
         presentation: RetainedPresentation,
     },
     AwaitCompanies,

@@ -1,5 +1,6 @@
 use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::Result;
+use bad_econ::domain::Identity;
 use bad_econ::{
     domain::{
         Checkpoint, Experiment, Inspection, InspectionRequest, ObservationSnapshot, Scenario,
@@ -74,7 +75,7 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
     simulation.advance()?;
     assert_eq!(simulation.snapshot.day, 365);
     assert_eq!(simulation.snapshot.weather, scenario.weather(365));
-    let request = InspectionRequest::new(1, &scenario)?;
+    let request = InspectionRequest::new(Identity(1), &scenario)?;
     let inspection = simulation.inspect(request.clone())?;
     assert_eq!(inspection.weather, simulation.snapshot.weather);
     assert_eq!(

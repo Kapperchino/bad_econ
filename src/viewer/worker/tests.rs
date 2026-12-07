@@ -53,7 +53,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     config.population = Some(Population {
         households: (1..=3)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 0, y: 0 },
                 cash: 5000,
                 inventories: Good::food([0, 0, 100]),
@@ -62,9 +62,9 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
             .collect(),
         firms: (4..=6)
             .map(|identity| FirmSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 900, y: 0 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Bread,
                 cash: 0,
                 inventories: PerGood::default(),
@@ -96,7 +96,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     app.insert_resource(Dashboard {
         sender,
         data: publisher.data.clone(),
-        selected: 4,
+        selected: Identity(4),
         chart: Chart::Businesses,
         page: DashboardPage::Metrics,
         period: super::super::model::Period::default(),
@@ -108,7 +108,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
         .init_resource::<Assets<ColorMaterial>>();
     app.world_mut().spawn(MapMarkers);
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
-    let request = InspectionRequest::new(4, &scenario)?;
+    let request = InspectionRequest::new(Identity(4), &scenario)?;
     inspect(&mut simulation, &publisher, request.clone())?;
     app.update();
     assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
@@ -134,8 +134,8 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     assert_eq!(marker_identities(&mut app), vec![5, 6]);
     {
         let display = publisher.data.lock();
-        assert_eq!(display.identities, vec![1, 2, 3, 5, 6]);
-        assert!(InspectionRequest::find(4, &display.identities).is_none());
+        assert_eq!(display.identities, [1, 2, 3, 5, 6].map(Identity));
+        assert!(InspectionRequest::find(Identity(4), &display.identities).is_none());
         assert!(display.inspection.is_none());
         assert_eq!(display.firms.len(), 2);
         assert_eq!(display.history.back().unwrap().firms, 3);
@@ -165,7 +165,10 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     publish(&mut simulation, &publisher, Publication::Restart, None)?;
     app.update();
     assert_eq!(marker_identities(&mut app), vec![4, 5, 6]);
-    assert_eq!(publisher.data.lock().identities, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        publisher.data.lock().identities,
+        [1, 2, 3, 4, 5, 6].map(Identity)
+    );
     assert_eq!(publisher.data.lock().firms.len(), 3);
     Ok(())
 }
@@ -175,7 +178,7 @@ fn marker_identities(app: &mut App) -> Vec<u64> {
     let mut identities = world
         .query::<&FirmMarker>()
         .iter(world)
-        .map(|marker| marker.identity)
+        .map(|marker| marker.identity.0)
         .collect::<Vec<_>>();
     identities.sort_unstable();
     identities
@@ -222,7 +225,7 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
         .insert_resource(Dashboard {
             sender,
             data: publisher.data.clone(),
-            selected: 1,
+            selected: Identity(1),
             chart: Chart::Employment,
             page: DashboardPage::Metrics,
             period: Period::default(),
@@ -260,7 +263,10 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
             .iter()
             .any(|label| label == "Day 1  ·  Companies 1–6 of 8")
     );
-    show(&mut app, UiAction::Inspect(ActorSelection::Identity(9)));
+    show(
+        &mut app,
+        UiAction::Inspect(ActorSelection::Identity(Identity(9))),
+    );
     let request = match receiver.try_recv()? {
         Control::Inspect(request) => Ok(request),
         _ => Err(anyhow::anyhow!("expected a site inspection")),
@@ -275,7 +281,7 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
             .unwrap()
             .actor
             .identity,
-        9
+        Identity(9)
     );
     show(&mut app, UiAction::Menu(Menu::Overview));
     assert!(app.world().resource::<Dashboard>().page == DashboardPage::Metrics);

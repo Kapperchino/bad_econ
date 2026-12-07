@@ -7,9 +7,9 @@ mod version;
 use crate::{
     arithmetic::hex,
     domain::{
-        Actor, ActorKind, ActorRows, Economy, Good, InitialTotals, Market, Population, Position,
-        ProductionMethod, ProductionSite, State, StateLayout, Technique, calendar, cohorts,
-        enterprise, finance, food, industry, landlords, railway,
+        Actor, ActorKind, ActorRows, Economy, Good, Identity, InitialTotals, Market, Population,
+        Position, ProductionMethod, ProductionSite, Row, State, StateLayout, Technique, calendar,
+        cohorts, enterprise, finance, food, industry, landlords, railway,
     },
 };
 use anyhow::{Context, Result, anyhow};
@@ -27,6 +27,15 @@ pub(crate) enum DemographicRecords {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SourceIndex(pub usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourceActor {
+    pub identity: Identity,
+    pub position: Position,
+    pub kind: ActorKind,
+    pub owner: SourceIndex,
+    pub capacity: u32,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scenario {
@@ -52,7 +61,7 @@ impl Scenario {
         }
         if let Some(research) = &self.basis.config.research {
             for lab in &research.labs {
-                let firm = self.index_of(lab.owner).expect("validated lab");
+                let Row(firm) = self.row_of(Identity(lab.owner)).expect("validated lab");
                 let good = self.actor(firm).kind.good().expect("validated firm");
                 let technique = self.technique(firm);
                 inputs.extend(lab.methods.iter().flat_map(|method| {
@@ -107,8 +116,8 @@ impl Scenario {
         self.cohorts.as_deref()
     }
 
-    pub(super) fn merchant(&self, firm: u64) -> Option<&enterprise::MerchantSite> {
-        self.basis.merchants.get(&firm)
+    pub(super) fn merchant(&self, firm: Identity) -> Option<&enterprise::MerchantSite> {
+        self.basis.merchants.get(&firm.0)
     }
 
     pub fn config(&self) -> &ScenarioConfig {
@@ -145,7 +154,7 @@ impl Scenario {
         }
     }
     fn firm_geographic_capacity(&self, actor: &Actor, good: Good) -> u32 {
-        match self.basis.merchants.get(&actor.identity) {
+        match self.merchant(actor.identity) {
             Some(_) => actor.capacity,
             None => match self.production_site(good, actor.position) {
                 ProductionSite::ResourceMissing => 0,
@@ -215,21 +224,25 @@ impl Scenario {
             &self.basis.config,
         )?)))
     }
-    pub fn index_of(&self, identity: u64) -> Option<usize> {
+    pub fn row_of(&self, identity: Identity) -> Option<Row> {
         self.member_row(identity)
             .filter(|&row| self.identity(row) == Some(identity))
     }
-    pub(super) fn member_row(&self, identity: u64) -> Option<usize> {
+    pub(super) fn member_row(&self, identity: Identity) -> Option<Row> {
         match &self.basis.config.population {
-            Some(population) => population.index_of(identity),
+            Some(population) => population.source_of(identity),
             None => (1..=u64::from(self.basis.config.population_size() + self.basis.config.firms))
-                .contains(&identity)
-                .then(|| SourceIndex((identity - 1) as usize)),
+                .contains(&identity.0)
+                .then(|| SourceIndex((identity.0 - 1) as usize)),
         }
         .and_then(|source| self.member_source(source))
     }
-    pub fn identity(&self, index: usize) -> Option<u64> {
-        self.initial_actors.identities().get(index).copied()
+    pub fn identity(&self, row: Row) -> Option<Identity> {
+        self.initial_actors
+            .identities()
+            .get(row.0)
+            .copied()
+            .map(Identity)
     }
     pub fn next_identity(&self) -> u64 {
         self.basis
@@ -239,13 +252,13 @@ impl Scenario {
             .map(Population::next_identity)
             .unwrap_or(u64::from(self.basis.config.population_size() + self.basis.config.firms) + 1)
     }
-    pub(super) fn source(&self, row: usize) -> SourceIndex {
+    pub(super) fn source(&self, row: Row) -> SourceIndex {
         setup::source_of(self.cohorts(), row)
     }
-    pub(super) fn row(&self, source: SourceIndex) -> usize {
+    pub(super) fn row(&self, source: SourceIndex) -> Row {
         self.member_source(source).expect("registered source")
     }
-    fn member_source(&self, source: SourceIndex) -> Option<usize> {
+    fn member_source(&self, source: SourceIndex) -> Option<Row> {
         setup::row_of(self.cohorts(), source)
     }
     pub fn technique(&self, index: usize) -> Technique {
@@ -317,10 +330,9 @@ impl Scenario {
                 .research
                 .as_ref()
                 .is_some_and(|research| {
-                    research
-                        .labs
-                        .iter()
-                        .any(|lab| lab.owner == actor.identity && lab.methods.contains(&method))
+                    research.labs.iter().any(|lab| {
+                        Identity(lab.owner) == actor.identity && lab.methods.contains(&method)
+                    })
                 })
                 .then(|| food::upgraded_recipe(&self.basis.config, method, good, technique))
                 .context("production method is not configured for this firm"),
@@ -329,6 +341,6 @@ impl Scenario {
     pub(super) fn actor(&self, index: usize) -> Actor {
         self.initial_actors
             .get(index)
-            .unwrap_or_else(|| self.basis.generated_actor(self.cohorts(), index))
+            .unwrap_or_else(|| self.basis.generated_actor(self.cohorts(), Row(index)))
     }
 }

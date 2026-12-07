@@ -82,7 +82,7 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
         simulation.snapshot,
         ObservationSnapshot::from_state(&scenario, &state)?
     );
-    let request = InspectionRequest::new(2, &scenario)?;
+    let request = InspectionRequest::new(Identity(2), &scenario)?;
     assert_eq!(
         simulation.inspect(request.clone())?,
         Inspection::from_state(&scenario, &state, &request)?

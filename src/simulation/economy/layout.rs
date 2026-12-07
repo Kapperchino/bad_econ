@@ -4,7 +4,7 @@ use crate::simulation::storage::rows::{row_layout, tick_layout, word_layout};
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::storage::words::{Ticks, ticks};
 use crate::{
-    domain::{Actor, ActorRows, Good, Scenario},
+    domain::{ActorRows, Good, Scenario},
     ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
 };
 use anyhow::{Context, Result};
@@ -26,25 +26,29 @@ row_layout!(ActorMetadataRows, ActorLayout {
 });
 impl ActorMetadataRows {
     pub(crate) fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
-        actors
-            .iter()
-            .map(|actor| ActorLayout::new(&actor, scenario))
+        Self::appended(scenario, actors, 0)
+    }
+
+    pub(crate) fn appended(scenario: &Scenario, actors: &ActorRows, first: usize) -> Self {
+        (first..actors.len())
+            .map(|row| ActorLayout::new(scenario, actors, row))
             .collect()
     }
 }
 
 impl ActorLayout {
-    pub fn new(actor: &Actor, scenario: &Scenario) -> Self {
+    pub fn new(scenario: &Scenario, actors: &ActorRows, row: usize) -> Self {
+        let actor = actors.at(row);
         Self {
             x: actor.position.x,
             y: actor.position.y,
             kind: actor.kind.into(),
-            owner: actor.owner,
+            owner: actor.owner.word(),
             capacity: actor.capacity,
-            geographic_capacity: scenario.geographic_capacity(actor),
+            geographic_capacity: scenario.geographic_capacity(&actor),
             expansion_draw: crate::domain::enterprise::ExpansionPolicy::draw(
                 scenario.config().seed,
-                u64::from(actor.owner),
+                actors.at(actor.owner.0).identity,
             ),
             entrepreneurial_interest: scenario
                 .config()
@@ -174,5 +178,78 @@ impl ObservationControlLayout {
             .get(..SummaryLayout::CONTROL_WORDS)
             .context("incomplete observation control record")?;
         Ok(bytemuck::from_bytes(bytemuck::cast_slice(record)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        Experiment, FirmSeed, HouseholdSeed, Identity, PerGood, Population, Position, Row,
+        Technique,
+    };
+    use crate::simulation::Simulation;
+
+    const OWNERS: [u64; 3] = [10, 20, 30];
+
+    fn owned_firms(households: &[u64]) -> Result<Scenario> {
+        let mut config = Scenario::baseline(households.len() as u32, 42, Experiment::Concentrated)?
+            .config()
+            .clone();
+        config.firms = OWNERS.len() as u32;
+        config.population = Some(Population {
+            households: households
+                .iter()
+                .map(|&identity| HouseholdSeed {
+                    identity: Identity(identity),
+                    position: Position { x: 0, y: 0 },
+                    cash: 1_000,
+                    inventories: PerGood::default(),
+                    fatigue: 0,
+                })
+                .collect(),
+            firms: OWNERS
+                .into_iter()
+                .zip([Good::Grain, Good::Flour, Good::Bread])
+                .map(|(owner, good)| {
+                    Ok(FirmSeed {
+                        identity: Identity(100 + owner),
+                        position: Position { x: 0, y: 0 },
+                        owner: Identity(owner),
+                        good,
+                        cash: 1_000,
+                        inventories: PerGood::default(),
+                        capacity: 1,
+                        technique: Technique::new(60, u32::from(good != Good::Grain), 3)?,
+                        wage: 1,
+                        price: 10,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        });
+        Scenario::new(config)
+    }
+
+    fn expansion_draws(scenario: Scenario) -> Result<Vec<u32>> {
+        let simulation = Simulation::new(scenario.clone(), crate::tests::support::device(64)?)?;
+        let words = simulation.device.read(&simulation.economy.actors)?;
+        let stride = words.len() / ActorLayout::WORDS;
+        OWNERS
+            .into_iter()
+            .map(|owner| {
+                let Row(firm) = scenario
+                    .row_of(Identity(100 + owner))
+                    .context("seeded firm")?;
+                Ok(words[ActorLayout::EXPANSION_DRAW * stride + firm])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gpu_expansion_disposition_follows_the_owner_when_household_rows_shift() -> Result<()> {
+        let draws = expansion_draws(owned_firms(&OWNERS)?)?;
+        let shifted = expansion_draws(owned_firms(&[5, 10, 20, 30])?)?;
+        assert_eq!(shifted, draws);
+        Ok(())
     }
 }

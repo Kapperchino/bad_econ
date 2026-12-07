@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::Identity;
 use crate::simulation::storage::flags::FaultFlags;
 use crate::simulation::system::Tiling;
 
@@ -90,7 +91,7 @@ impl SearchProbe {
         let input_ticks = u32::from(good.inputs()[0].is_some());
         config.population = Some(Population {
             households: vec![HouseholdSeed {
-                identity: 1,
+                identity: Identity(1),
                 position,
                 cash: 5000,
                 inventories: Good::food([0, 0, 100]),
@@ -98,7 +99,7 @@ impl SearchProbe {
             }],
             firms: (2..=u64::from(suppliers) + 1)
                 .map(|identity| FirmSeed {
-                    identity,
+                    identity: Identity(identity),
                     position: match case {
                         SupplyCase::DistantStock | SupplyCase::DistantEmpty => match identity {
                             2..=129 => Position {
@@ -113,7 +114,7 @@ impl SearchProbe {
                         },
                         _ => position,
                     },
-                    owner: 1,
+                    owner: Identity(1),
                     good,
                     cash: 5000,
                     inventories: PerGood::default(),

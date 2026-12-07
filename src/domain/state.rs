@@ -575,8 +575,8 @@ impl State {
                     && age < days
                     && volume > 0)
                     .then(|| TradingRelationship {
-                        supplier: self.actors.at(supplier).identity,
-                        buyer: self.actors.at(buyer).identity,
+                        supplier: self.actors.at(supplier).identity.0,
+                        buyer: self.actors.at(buyer).identity.0,
                         good,
                         last_trade: slot[2],
                         trade_volume: ((volume as u128 * u128::from(days - age)) / u128::from(days))
@@ -697,11 +697,11 @@ impl State {
             .for_each(|value| hash.update(value.to_le_bytes()));
         hash.update((self.actors.len() as u64).to_le_bytes());
         self.actors.iter().for_each(|actor| {
-            hash.update(actor.identity.to_le_bytes());
+            hash.update(actor.identity.0.to_le_bytes());
             hash.update(actor.position.x.to_le_bytes());
             hash.update(actor.position.y.to_le_bytes());
             hash.update(u32::from(actor.kind).to_le_bytes());
-            hash.update(actor.owner.to_le_bytes());
+            hash.update(actor.owner.word().to_le_bytes());
             hash.update(actor.capacity.to_le_bytes());
         });
         hash.update(serde_json::to_vec(&self.ownership).expect("serializable ownership registry"));

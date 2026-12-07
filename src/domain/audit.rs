@@ -64,7 +64,7 @@ impl<'a> StateAudit<'a> {
                     ownership.shares.iter().any(|share| {
                         state
                             .actors
-                            .get(actor.owner as usize)
+                            .get(actor.owner.0)
                             .is_some_and(|owner| owner.identity == share.household)
                     })
                 });
@@ -72,7 +72,7 @@ impl<'a> StateAudit<'a> {
                 && capacity
                 && position
                 && owner
-                && actor.owner < state.actors.len() as u32
+                && actor.owner.0 < state.actors.len()
                 && actor.position.x < c.map_size
                 && actor.position.y < c.map_size;
             (!admitted).then_some((actor, original, capacity, position, owner))
@@ -569,7 +569,7 @@ impl StateInvariant {
             Self::Identities => state
                 .actors
                 .iter()
-                .map(|actor| actor.identity)
+                .map(|actor| actor.identity.0)
                 .chain(state.people.iter().map(|person| person.identity))
                 .all(|identity| identity < state.next_identity),
             Self::Date => state.day <= u64::from(u32::MAX) - scenario.ring() as u64,

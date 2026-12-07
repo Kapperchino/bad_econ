@@ -56,7 +56,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
             .find(|person| person.identity == 365)
             .unwrap()
             .household,
-        state.actors.at(child).identity
+        state.actors.at(child).identity.0
     );
     state
         .people
@@ -92,7 +92,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     );
     assert_eq!(inherited.get(Field::Cash, 0), 0);
     assert_eq!(inherited.get(Field::EstateSettled, 0), 1);
-    assert_eq!(inherited.actors.at(3).owner, child as u32);
+    assert_eq!(inherited.actors.at(3).owner, Row(child));
     assert_eq!(simulation.snapshot.cash, prior_cash);
     let inherited_delivery = inherited
         .shipment_coordinate(Good::Bread, slot, scenario.layout(), child)

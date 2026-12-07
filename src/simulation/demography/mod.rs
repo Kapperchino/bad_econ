@@ -121,14 +121,14 @@ impl PersonLayout {
     fn person(&self, actors: &ActorRows) -> Result<Person> {
         Ok(Person {
             identity: self.identity(),
-            household: actors.at(self.household as usize).identity,
+            household: actors.at(self.household as usize).identity.0,
             age_days: self.age,
             sex: self.sex(),
             state: self.living_state()?,
             employer: self
                 .employer
                 .checked_sub(1)
-                .map(|row| actors.at(row as usize).identity),
+                .map(|row| actors.at(row as usize).identity.0),
             work_minutes: self.work,
             fatigue: self.fatigue,
             famine_exposure: self.exposure,
@@ -434,7 +434,7 @@ impl WorkerSelection {
         household: usize,
         selected: usize,
     ) -> Self {
-        let identity = state.actors.at(household).identity;
+        let identity = state.actors.at(household).identity.0;
         match state
             .people
             .get(selected)
@@ -453,7 +453,7 @@ impl WorkerSelection {
         household: usize,
         selected: usize,
     ) -> bool {
-        let identity = state.actors.at(household).identity;
+        let identity = state.actors.at(household).identity.0;
         matches!(order, PersonOrder::Reordered)
             || state.day > 0
             || state.get(Field::ParentHousehold, household) > 0
@@ -533,7 +533,7 @@ impl DemographyRuntime {
             .actors
             .iter()
             .enumerate()
-            .map(|(row, actor)| (actor.identity, row as u32))
+            .map(|(row, actor)| (actor.identity.0, row as u32))
             .collect::<HashMap<_, _>>();
         let people = EncodedPeople::new(state, &rows)?;
         let policy = Policy::new(device, &scenario.config().demography);

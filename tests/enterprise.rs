@@ -24,7 +24,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     config.land_access = Some(enterprise::LandAccess {
         total_plots: 1,
         allocations: vec![enterprise::LandGrant {
-            household: 1,
+            household: Identity(1),
             plots: 1,
         }],
     });
@@ -32,7 +32,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     config.population = Some(Population {
         households: (1..=252)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: Position { x: 500, y: 500 },
                 cash: 5000,
                 inventories: if identity == 1 {
@@ -63,9 +63,9 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
                 _ => inventories[good] = 2000,
             }
             FirmSeed {
-                identity: 1000 + index as u64,
+                identity: Identity(1000 + index as u64),
                 position: Position { x: 500, y: 500 },
-                owner: 2,
+                owner: Identity(2),
                 good,
                 cash: match good {
                     Good::Tools | Good::Wood => 60,
@@ -96,7 +96,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     shop.cash = 100_000;
     shop.inventories[Good::Bread] = 0;
     config.distributors = vec![enterprise::Distributor {
-        firm: shop.identity,
+        firm: shop.identity.0,
         good: Good::Bread,
         handling_minutes: 60,
         units_per_shift: 100,
@@ -106,7 +106,11 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 120;
-    initial.set(Field::Demand, scenario.index_of(1002).unwrap(), 20);
+    initial.set(
+        Field::Demand,
+        scenario.row_of(Identity(1002)).unwrap().0,
+        20,
+    );
     let mut simulation = resume_state(&scenario, &initial)?;
     let mut sales = 0;
     let mut saved = 0;
@@ -125,7 +129,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         .iter()
         .enumerate()
         .skip(scenario.actors())
-        .find(|(_, actor)| actor.kind.is_firm() && actor.owner == 0)
+        .find(|(_, actor)| actor.kind.is_firm() && actor.owner == Row(0))
         .map(|(index, _)| index)
         .expect("household funded a firm");
     assert_eq!(state.get(Field::ConstructionRemaining, firm), 0);
@@ -183,14 +187,14 @@ fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
     config.distribution_rate = PerMille::WHOLE;
     config.reserve = config.firm_cash - 1000;
     config.ownership = vec![Ownership::new(Ownership {
-        firm: 4,
+        firm: Identity(4),
         shares: vec![
             OwnershipShare {
-                household: 1,
+                household: Identity(1),
                 units: 250_000,
             },
             OwnershipShare {
-                household: 2,
+                household: Identity(2),
                 units: 750_000,
             },
         ],
@@ -225,9 +229,9 @@ fn transition_economy() -> Result<Scenario> {
             .into_iter()
             .enumerate()
             .map(|(index, x)| FirmSeed {
-                identity: 4 + index as u64,
+                identity: Identity(4 + index as u64),
                 position: Position { x, y: 0 },
-                owner: 1,
+                owner: Identity(1),
                 good: Good::Bread,
                 cash: 0,
                 inventories: Good::food([0, 0, if index == 0 { 200 } else { 0 }]),
@@ -287,14 +291,14 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     let mut config = transition_economy()?.config().clone();
     config.shipment_speed = 10;
     config.ownership = vec![Ownership::new(Ownership {
-        firm: 4,
+        firm: Identity(4),
         shares: vec![
             OwnershipShare {
-                household: 1,
+                household: Identity(1),
                 units: 500_000,
             },
             OwnershipShare {
-                household: 2,
+                household: Identity(2),
                 units: 500_000,
             },
         ],
@@ -304,7 +308,7 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
         household.cash = 0;
     }
     for (index, firm) in population.firms.iter_mut().enumerate() {
-        firm.owner = index as u64 + 1;
+        firm.owner = Identity(index as u64 + 1);
     }
     population.firms[0].inventories = PerGood::default();
     population.firms[0].inventories[Good::Tools] = 5;

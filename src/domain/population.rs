@@ -1,7 +1,8 @@
 use super::policy::policy_document;
 use super::{
-    Actor, ActorKind, Field, Good, PerGood, PerMille, Position, Scenario, ScenarioConfig, State,
-    scenario::SourceIndex,
+    ActorKind, Field, Good, Identity, PerGood, PerMille, Position, Row, Scenario, ScenarioConfig,
+    State,
+    scenario::{SourceActor, SourceIndex},
 };
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
@@ -144,7 +145,7 @@ impl BehaviorPolicy {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HouseholdSeed {
-    pub identity: u64,
+    pub identity: Identity,
     pub position: Position,
     pub cash: u64,
     #[serde(deserialize_with = "PerGood::legacy")]
@@ -155,9 +156,9 @@ pub struct HouseholdSeed {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FirmSeed {
-    pub identity: u64,
+    pub identity: Identity,
     pub position: Position,
-    pub owner: u64,
+    pub owner: Identity,
     pub good: Good,
     pub cash: u64,
     #[serde(deserialize_with = "PerGood::legacy")]
@@ -214,7 +215,7 @@ impl Population {
             population.households.len() == config.population_size() as usize,
             population.firms.len() == config.firms as usize,
             identities.len() == population.households.len() + population.firms.len(),
-            identities.iter().all(|id| (1..u64::MAX).contains(id)),
+            identities.iter().all(|id| (1..u64::MAX).contains(&id.0)),
             households,
             firms,
         ];
@@ -224,7 +225,7 @@ impl Population {
             .then_some(population)
             .context("invalid population identities, ownership, positions, or resources")
     }
-    pub(super) fn index_of(&self, identity: u64) -> Option<SourceIndex> {
+    pub(super) fn source_of(&self, identity: Identity) -> Option<SourceIndex> {
         self.households
             .binary_search_by_key(&identity, |actor| actor.identity)
             .ok()
@@ -242,34 +243,41 @@ impl Population {
             Some(firm) => self.firms.get(firm).map(Seed::Firm),
         }
     }
-    pub fn identity(&self, index: usize) -> Option<u64> {
+    pub fn identity(&self, index: usize) -> Option<Identity> {
         self.seed(index).map(Seed::identity)
     }
     pub fn next_identity(&self) -> u64 {
         self.households
             .last()
             .map(|actor| actor.identity)
-            .unwrap_or(0)
-            .max(self.firms.last().map(|actor| actor.identity).unwrap_or(0))
+            .unwrap_or_default()
+            .max(
+                self.firms
+                    .last()
+                    .map(|actor| actor.identity)
+                    .unwrap_or_default(),
+            )
+            .0
             + 1
     }
-    pub(super) fn actor(&self, source: SourceIndex) -> Actor {
+    pub(super) fn actor(&self, source: SourceIndex) -> SourceActor {
         match self.seed(source.0).expect("population row") {
-            Seed::Household(seed) => Actor {
+            Seed::Household(seed) => SourceActor {
                 identity: seed.identity,
                 position: seed.position,
                 kind: ActorKind::Household,
-                owner: source.0 as u32,
+                owner: source,
                 capacity: 1,
             },
-            Seed::Firm(seed) => Actor {
+            Seed::Firm(seed) => SourceActor {
                 identity: seed.identity,
                 position: seed.position,
                 kind: ActorKind::Firm(seed.good),
-                owner: self
-                    .households
-                    .binary_search_by_key(&seed.owner, |actor| actor.identity)
-                    .expect("validated household owner") as u32,
+                owner: SourceIndex(
+                    self.households
+                        .binary_search_by_key(&seed.owner, |actor| actor.identity)
+                        .expect("validated household owner"),
+                ),
                 capacity: match (seed.good, seed.capacity) {
                     (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
                     _ => seed.capacity,
@@ -280,7 +288,7 @@ impl Population {
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
         let mut state = scenario.empty_opening_state(self.next_identity());
         for (source, seed) in self.households.iter().enumerate() {
-            let row = scenario.row(SourceIndex(source));
+            let Row(row) = scenario.row(SourceIndex(source));
             for (field, value) in [
                 (Field::Cash, seed.cash),
                 (Field::Fatigue, u64::from(seed.fatigue)),
@@ -342,7 +350,7 @@ enum Seed<'a> {
 }
 
 impl Seed<'_> {
-    fn identity(self) -> u64 {
+    fn identity(self) -> Identity {
         match self {
             Self::Household(seed) => seed.identity,
             Self::Firm(seed) => seed.identity,

@@ -4,7 +4,7 @@ use super::{
     WorkerState, companies::CompanyReport,
 };
 use crate::{
-    domain::{InspectionRequest, Scenario, enterprise::EnterpriseState},
+    domain::{Identity, InspectionRequest, Scenario, enterprise::EnterpriseState},
     runtime::{RuntimeState, SimulationCommand},
     simulation::Simulation,
 };
@@ -259,7 +259,7 @@ fn publish(
 
 struct ObservationUpdate {
     report: CompanyReport,
-    identities: Vec<u64>,
+    identities: Vec<Identity>,
 }
 
 impl ObservationUpdate {

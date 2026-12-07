@@ -1,5 +1,5 @@
 use super::{
-    Field, Scenario, State, StateLayout,
+    Field, Identity, Row, Scenario, State, StateLayout,
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::HouseholdProduction,
@@ -95,10 +95,10 @@ struct CohortPlan<'s> {
     basis: &'s ScenarioBasis,
     sizes: CohortSizes,
     settlement: InitialSettlement,
-    individuals: BTreeSet<u64>,
+    individuals: BTreeSet<Identity>,
     housing: BTreeSet<usize>,
-    grants: Option<BTreeSet<u64>>,
-    grant_ids: BTreeSet<u64>,
+    grants: Option<BTreeSet<Identity>>,
+    grant_ids: BTreeSet<Identity>,
     index: MemberIndex,
 }
 
@@ -255,11 +255,7 @@ impl CohortLayout {
             .collect::<Result<BTreeSet<_>>>()?;
         let individuals = sites
             .iter()
-            .map(|site| {
-                basis
-                    .source_actor(SourceIndex(site.owner as usize))
-                    .identity
-            })
+            .map(|site| basis.source_actor(site.owner).identity)
             .chain(
                 config
                     .ownership
@@ -270,26 +266,38 @@ impl CohortLayout {
                 research
                     .labs
                     .iter()
-                    .map(|lab| lab.researcher)
-                    .chain(research.strikes.iter().map(|strike| strike.household))
+                    .map(|lab| Identity(lab.researcher))
+                    .chain(
+                        research
+                            .strikes
+                            .iter()
+                            .map(|strike| Identity(strike.household)),
+                    )
             }))
             .chain(config.finance.iter().flat_map(|finance| {
-                finance.loans.iter().map(|loan| loan.borrower).chain(
-                    finance.support.iter().flat_map(|policy| {
+                finance
+                    .loans
+                    .iter()
+                    .map(|loan| Identity(loan.borrower))
+                    .chain(finance.support.iter().flat_map(|policy| {
                         policy
                             .recipients
                             .iter()
-                            .map(|recipient| recipient.household)
-                    }),
-                )
+                            .map(|recipient| Identity(recipient.household))
+                    }))
             }))
             .chain(config.property.iter().flat_map(|property| {
                 property
                     .regions
                     .iter()
-                    .map(|region| region.landowner)
-                    .chain(property.buildings.iter().map(|building| building.site))
-                    .chain(property.orders.iter().map(|order| order.site))
+                    .map(|region| Identity(region.landowner))
+                    .chain(
+                        property
+                            .buildings
+                            .iter()
+                            .map(|building| Identity(building.site)),
+                    )
+                    .chain(property.orders.iter().map(|order| Identity(order.site)))
             }))
             .collect::<BTreeSet<_>>();
         let grants = config.land_access.as_ref().map(|land| {
@@ -347,7 +355,7 @@ impl CohortLayout {
                 })?,
             _ => boundaries
                 .iter()
-                .filter_map(|id| u32::try_from(*id).ok())
+                .filter_map(|id| u32::try_from(id.0).ok())
                 .filter(|&id| (1..=count).contains(&id))
                 .chain(std::iter::once(count + 1))
                 .scan(0, |start, end| {
@@ -372,14 +380,14 @@ impl CohortLayout {
         })
     }
 
-    pub fn source(&self, row: usize) -> SourceIndex {
-        SourceIndex(match self.rows.get(row) {
+    pub fn source(&self, row: Row) -> SourceIndex {
+        SourceIndex(match self.rows.get(row.0) {
             Some(cohort) => cohort.first as usize,
-            None => self.population as usize + (row - self.rows.len()),
+            None => self.population as usize + (row.0 - self.rows.len()),
         })
     }
 
-    pub fn row(&self, source: SourceIndex) -> Option<usize> {
+    pub fn row(&self, source: SourceIndex) -> Option<Row> {
         match source.0.checked_sub(self.population as usize) {
             Some(firm) => Some(self.rows.len() + firm),
             None => self
@@ -393,6 +401,7 @@ impl CohortLayout {
                         .ok()
                 }),
         }
+        .map(Row)
     }
 
     pub fn initialize(&self, scenario: &Scenario, state: &mut State) -> Result<()> {
@@ -420,9 +429,9 @@ impl CohortLayout {
                     .collect::<BTreeSet<_>>();
                 let mut households = BTreeSet::new();
                 for seed in people {
-                    let row = scenario
-                        .member_row(seed.household)
-                        .filter(|&row| row < self.rows.len())
+                    let Row(row) = scenario
+                        .member_row(Identity(seed.household))
+                        .filter(|&Row(row)| row < self.rows.len())
                         .context("unknown cohort member")?;
                     let valid = (1..u64::MAX).contains(&seed.identity)
                         && identities.insert(seed.identity)

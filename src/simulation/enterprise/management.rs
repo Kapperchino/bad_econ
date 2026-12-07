@@ -30,7 +30,7 @@ impl OwnerGroups {
             BTreeMap::<u32, Vec<u32>>::new(),
             |mut owners, index| {
                 owners
-                    .entry(state.actors.at(index).owner)
+                    .entry(state.actors.at(index).owner.word())
                     .or_default()
                     .push(index as u32);
                 owners

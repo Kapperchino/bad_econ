@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::Identity;
 use crate::simulation::system::Partitioning;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,7 +78,7 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
         let mut inventories = PerGood::default();
         inventories[good] = u64::MAX / 1000;
         population.firms.push(FirmSeed {
-            identity: 100 + index,
+            identity: Identity(100 + index),
             position: match index % 4 {
                 0 => Position { x: 900, y: 200 },
                 1 => Position { x: 0, y: 0 },

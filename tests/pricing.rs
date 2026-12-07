@@ -47,7 +47,7 @@ fn pricing_config() -> Result<ScenarioConfig> {
     config.household_production = HouseholdProduction::industrial();
     config.population = Some(Population {
         households: vec![HouseholdSeed {
-            identity: 1,
+            identity: Identity(1),
             position: Position { x: 500, y: 500 },
             cash: 100_000,
             inventories: Good::food([0, 0, 1000]),
@@ -60,9 +60,9 @@ fn pricing_config() -> Result<ScenarioConfig> {
                 let mut inventories = PerGood::default();
                 inventories[good] = 10_000;
                 Ok(FirmSeed {
-                    identity: index as u64 + 2,
+                    identity: Identity(index as u64 + 2),
                     position: Position { x: 500, y: 500 },
-                    owner: 1,
+                    owner: Identity(1),
                     good,
                     cash: 0,
                     inventories,
@@ -99,7 +99,7 @@ fn sold_out_sellers_keep_their_demand_forecast_while_unsold_stock_lowers_it_on_g
             Shelf::Unsold => Good::food([0, 0, 1000]),
         };
         let scenario = Scenario::new(config)?;
-        let bakery = scenario.index_of(4).unwrap();
+        let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
         let mut initial = scenario.initial()?;
         initial.set(Field::Demand, bakery, 100);
         let mut simulation = Simulation::from_checkpoint(
@@ -139,9 +139,9 @@ fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Res
                 _ => 100_000,
             };
             Ok(FirmSeed {
-                identity: index as u64 + 2,
+                identity: Identity(index as u64 + 2),
                 position: Position { x: 500, y: 500 },
-                owner: 1,
+                owner: Identity(1),
                 good,
                 cash: 10_000_000,
                 inventories,
@@ -159,7 +159,7 @@ fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Res
         })
         .collect::<Result<_>>()?;
     let scenario = Scenario::new(config)?;
-    let builder = scenario.index_of(4).unwrap();
+    let Row(builder) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, builder, 100);
     let mut simulation =
@@ -192,11 +192,11 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].capacity = 22;
     let mut empty = firms[0].clone();
-    empty.identity = 5;
+    empty.identity = Identity(5);
     empty.price = 1;
     empty.inventories = PerGood::default();
     let mut distant = firms[0].clone();
-    distant.identity = 6;
+    distant.identity = Identity(6);
     distant.price = 2;
     distant.position = Position { x: 900, y: 500 };
     firms.extend([empty, distant]);
@@ -229,7 +229,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
     population.firms[2].price = 9000;
     make_wholesale_bread_buyer(&mut config)?;
     let scenario = Scenario::new(config)?;
-    let bakery = scenario.index_of(4).unwrap();
+    let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
@@ -262,7 +262,7 @@ fn a_bakery_marks_down_its_first_batch_only_after_a_sales_opportunity_on_gpu() -
     bakery_seed.inventories = Good::food([0, 25, 0]);
     let opening_price = u64::from(bakery_seed.price);
     let scenario = Scenario::new(config)?;
-    let bakery = scenario.index_of(4).unwrap();
+    let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
@@ -303,7 +303,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     bakery_seed.inventories = Good::food([0, 50, 1000]);
     make_wholesale_bread_buyer(&mut config)?;
     let scenario = Scenario::new(config)?;
-    let bakery = scenario.index_of(4).unwrap();
+    let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
     initial.set(Field::FirstInputCost, bakery, 5);
@@ -330,9 +330,10 @@ fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
     buyer.inventories = PerGood::default();
     buyer.cash = 1000;
     buyer.wage = 1;
-    config
-        .distributors
-        .push(super::fixtures::merchant_site(buyer.identity, Good::Bread));
+    config.distributors.push(super::fixtures::merchant_site(
+        buyer.identity.0,
+        Good::Bread,
+    ));
     Ok(())
 }
 
@@ -348,8 +349,8 @@ fn a_mill_with_surplus_flour_preserves_working_capital_on_gpu() -> Result<()> {
     population.firms[1].price = 12;
     population.firms[1].inventories[Good::Grain] = 25;
     let scenario = Scenario::new(config)?;
-    let mill = scenario.index_of(3).unwrap();
-    let bakery = scenario.index_of(4).unwrap();
+    let Row(mill) = scenario.row_of(Identity(3)).unwrap();
+    let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, mill, 20);
     initial.set(Field::FirstInputCost, mill, 80);
@@ -384,10 +385,10 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
     firms[1].technique = Technique::new(20, 1, 1)?;
     firms[1].inventories = PerGood::default();
     let scenario = Scenario::new(config)?;
-    let steel = scenario.index_of(2).unwrap();
+    let Row(steel) = scenario.row_of(Identity(2)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, steel, 19);
-    let buyer = scenario.index_of(3).unwrap();
+    let Row(buyer) = scenario.row_of(Identity(3)).unwrap();
     let mut simulation = resume_state(&scenario, &initial)?;
     simulation.advance()?;
     let unsold = simulation.download()?;

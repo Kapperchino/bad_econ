@@ -31,9 +31,9 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
             .into_iter()
             .enumerate()
             .map(|(index, good)| FirmSeed {
-                identity: 100 + index as u64,
+                identity: Identity(100 + index as u64),
                 position,
-                owner: index as u64 + 1,
+                owner: Identity(index as u64 + 1),
                 good,
                 cash: match index {
                     0 => 100_000,
@@ -187,8 +187,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
             .into_iter()
             .enumerate()
             .map(|(i, capacity)| FirmSeed {
-                identity: 101 + i as u64,
-                owner: i as u64 + 1,
+                identity: Identity(101 + i as u64),
+                owner: Identity(i as u64 + 1),
                 position,
                 good: Good::Flour,
                 cash: 10_000_000,
@@ -210,8 +210,8 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                 price: 300,
             })
             .chain(std::iter::once(FirmSeed {
-                identity: 108,
-                owner: 8,
+                identity: Identity(108),
+                owner: Identity(8),
                 position,
                 good: Good::Coal,
                 cash: 0,

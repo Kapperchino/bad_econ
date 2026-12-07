@@ -1,5 +1,5 @@
 use super::{ITEM, RECORD_WORD, firm_reserve, word_count};
-use crate::domain::{Field, State, enterprise::EstateStatus};
+use crate::domain::{Field, Identity, State, enterprise::EstateStatus};
 use crate::ledger::TickLayout;
 use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::configuration::EconomyConfig;
@@ -41,10 +41,10 @@ impl<'a> IdentityIndex<'a> {
         }
     }
 
-    fn actor(&self, identity: u64) -> Option<usize> {
+    fn actor(&self, identity: Identity) -> Option<usize> {
         match self {
-            Self::Ordered(identities) => identities.binary_search(&identity).ok(),
-            Self::Unordered(identities) => identities.get(&identity).copied(),
+            Self::Ordered(identities) => identities.binary_search(&identity.0).ok(),
+            Self::Unordered(identities) => identities.get(&identity.0).copied(),
         }
     }
 }

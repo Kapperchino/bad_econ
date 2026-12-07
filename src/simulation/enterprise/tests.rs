@@ -3,6 +3,7 @@ use crate::domain::{
     Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
     Scenario, ScenarioConfig, State, Technique,
 };
+use crate::domain::{Identity, Row};
 use crate::simulation::registry::request::{HouseholdSplit, RequestKind, RequestWord};
 use crate::simulation::runtime::checkpoint::CopyDirection;
 use crate::simulation::{
@@ -635,7 +636,7 @@ fn acquisition_config(seed: u64) -> Result<ScenarioConfig> {
     config.population = Some(Population {
         households: (1..=4)
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position,
                 cash: 0,
                 inventories: Good::food([0, 0, 30]),
@@ -644,12 +645,12 @@ fn acquisition_config(seed: u64) -> Result<ScenarioConfig> {
             .collect(),
         firms: (5..=7)
             .map(|identity| FirmSeed {
-                identity,
+                identity: Identity(identity),
                 position,
-                owner: match identity {
+                owner: Identity(match identity {
                     5 => 1,
                     _ => 2,
-                },
+                }),
                 good: Good::Bread,
                 cash: match identity {
                     5 => 10_000,
@@ -698,18 +699,18 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         let mut config = acquisition_config(seed)?;
         config.reserve = reserve;
         config.companies = vec![Company {
-            identity: 6,
-            sites: vec![6, 7],
+            identity: Identity(6),
+            sites: vec![Identity(6), Identity(7)],
         }];
         config.ownership = vec![Ownership {
-            firm: 6,
+            firm: Identity(6),
             shares: vec![
                 OwnershipShare {
-                    household: 2,
+                    household: Identity(2),
                     units: 250_000,
                 },
                 OwnershipShare {
-                    household: 3,
+                    household: Identity(3),
                     units: 750_000,
                 },
             ],
@@ -726,7 +727,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         observed(&mut sim)?;
         let actual = sim.download()?;
         assert_eq!(
-            actual.company_identity(7) == 5,
+            actual.company_identity(Identity(7)) == Identity(5),
             sold,
             "seed {seed} with profit {} and reserve {reserve}",
             i128::from(closing) - i128::from(opening)
@@ -737,7 +738,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
         assert_eq!(actual.get(Field::Cash, 2), price - price / 4);
         assert_eq!(actual.get(Field::Cash, 5), 40);
         assert_eq!(actual.get(Field::Cash, 6), 41);
-        assert_eq!(actual.actors.at(6).owner, u32::from(!sold));
+        assert_eq!(actual.actors.at(6).owner, Row(usize::from(!sold)));
         assert_eq!(actual.ownership[2].shares, actual.ownership[1].shares);
         assert_eq!(
             actual.get(Field::InvestmentFirm, 1),
@@ -749,7 +750,7 @@ fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Re
             assert_eq!(rows.len(), if sold { 1 } else { 2 });
             let owner = rows
                 .iter()
-                .find(|company| company.identity == actual.company_identity(7))
+                .find(|company| company.identity == actual.company_identity(Identity(7)))
                 .unwrap();
             assert_eq!(owner.size.sites, if sold { 3 } else { 2 });
             assert_eq!(owner.size.worker_capacity, owner.size.sites as u64);
@@ -799,9 +800,9 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
         let mut buyer_sites = vec![buyer.identity];
         for number in 1..site_count {
             let id = 7 + u64::from(number);
-            buyer_sites.push(id);
+            buyer_sites.push(Identity(id));
             population.firms.push(FirmSeed {
-                identity: id,
+                identity: Identity(id),
                 cash: 0,
                 capacity: 1,
                 ..base.clone()
@@ -809,7 +810,7 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
         }
         config.firms = population.firms.len() as u32;
         config.companies = vec![Company {
-            identity: 5,
+            identity: Identity(5),
             sites: buyer_sites,
         }];
         match target {
@@ -832,8 +833,8 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
             Target::MixedCompany => {
                 population.firms[1].good = Good::Flour;
                 config.companies.push(Company {
-                    identity: 6,
-                    sites: vec![6, 7],
+                    identity: Identity(6),
+                    sites: vec![Identity(6), Identity(7)],
                 });
             }
             Target::FamiliarAlternative => {
@@ -848,7 +849,7 @@ fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu
         let state = simulation.download()?;
         let bought = [6, 7]
             .into_iter()
-            .filter(|&id| state.company_identity(id) == 5)
+            .filter(|&id| state.company_identity(Identity(id)) == Identity(5))
             .collect::<Vec<_>>();
         assert_eq!(
             bought.len(),

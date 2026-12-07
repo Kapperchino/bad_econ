@@ -1,6 +1,6 @@
 use super::codes::{StateCode, word_codes};
 use super::{
-    ActorKind, AssignedRow, Field, Good, GoodKind, Position, Scenario, State,
+    ActorKind, AssignedRow, Field, Good, GoodKind, Identity, Position, Row, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use crate::arithmetic::add;
@@ -187,7 +187,9 @@ impl PropertyConfig {
             state
                 .actors
                 .iter()
-                .any(|actor| actor.identity == region.landowner && actor.kind.is_household())
+                .any(|actor| {
+                    actor.identity == Identity(region.landowner) && actor.kind.is_household()
+                })
                 .then_some(())
                 .context("property region references a missing landowner household")?;
         }
@@ -219,24 +221,24 @@ impl PropertyConfig {
             );
         }
         for building in &self.buildings {
-            let site = state
+            let Row(site) = state
                 .actors
-                .index_of(building.site)
+                .row_of(Identity(building.site))
                 .context("building references a missing site")?;
             state.set(Field::OccupiedPlots, site, building.plots.into());
         }
         for order in &self.orders {
-            let site = state
+            let Row(site) = state
                 .actors
-                .index_of(order.site)
+                .row_of(Identity(order.site))
                 .context("construction order references a missing site")?;
             let actor = state.actors.at(site);
             let region = &self.regions[self.region(actor.position)?];
             let owner = match actor.kind {
                 ActorKind::Household => actor.identity,
-                ActorKind::Firm(_) => state.actors.at(actor.owner as usize).identity,
+                ActorKind::Firm(_) => state.actors.at(actor.owner.0).identity,
             };
-            (region.landowner == order.landowner && owner == order.landowner)
+            (region.landowner == order.landowner && owner == Identity(order.landowner))
                 .then_some(())
                 .context("construction requires the region landowner to own its site")?;
             let plots = match order.development {

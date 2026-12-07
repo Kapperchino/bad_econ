@@ -1021,9 +1021,9 @@ impl Configuration {
                                 plots: region.plots,
                                 landowner: state
                                     .actors
-                                    .index_of(region.landowner)
+                                    .row_of(crate::domain::Identity(region.landowner))
                                     .expect("validated landowner")
-                                    as u32,
+                                    .word(),
                             })
                             .collect()
                     },
@@ -1185,6 +1185,7 @@ impl Configuration {
 mod tests {
     use super::*;
     use crate::domain::{Actor, Experiment, Position};
+    use crate::domain::{Identity, Row};
     use anyhow::Result;
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -1200,7 +1201,7 @@ mod tests {
         config.population = Some(Population {
             households: (1..=29)
                 .map(|identity| HouseholdSeed {
-                    identity,
+                    identity: Identity(identity),
                     position: Position { x: 0, y: 0 },
                     cash: 100_000,
                     inventories: PerGood::default(),
@@ -1213,9 +1214,9 @@ mod tests {
                     let mut inventories = PerGood::default();
                     inventories[good] = 1_000;
                     Ok(FirmSeed {
-                        identity: 29 + good as u64,
+                        identity: Identity(29 + good as u64),
                         position: Position { x: 100, y: 0 },
-                        owner: 1,
+                        owner: Identity(1),
                         good,
                         cash: 1_000,
                         inventories,
@@ -1339,7 +1340,7 @@ mod tests {
                         .position(|actor| actor.kind == ActorKind::Firm(Good::Bread))
                         .unwrap();
                     let mut actor = state.actors.at(firm);
-                    actor.owner = 2;
+                    actor.owner = Row(2);
                     state.actors.set(firm, actor);
                     firm
                 }
@@ -1349,10 +1350,10 @@ mod tests {
                         _ => Good::Housing,
                     };
                     state.actors.extend([Actor {
-                        identity: state.next_identity,
+                        identity: Identity(state.next_identity),
                         position: Position { x: 2, y: 2 },
                         kind: ActorKind::Firm(kind),
-                        owner: 3,
+                        owner: Row(3),
                         capacity: 1,
                     }]);
                     state.next_identity += 1;

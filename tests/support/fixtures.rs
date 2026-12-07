@@ -1,4 +1,5 @@
 use anyhow::Result;
+use bad_econ::domain::Identity;
 use bad_econ::{
     domain::{
         BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerGood, PerMille,
@@ -125,7 +126,7 @@ impl Households {
         identities
             .into_iter()
             .map(|identity| HouseholdSeed {
-                identity,
+                identity: Identity(identity),
                 position: self.position,
                 cash: self.cash,
                 inventories: self.inventories,
@@ -182,9 +183,9 @@ impl WoodFirms {
             .seeds(1..=3),
             firms: (4..=6)
                 .map(|identity| FirmSeed {
-                    identity,
+                    identity: Identity(identity),
                     position,
-                    owner: 1,
+                    owner: Identity(1),
                     good: Good::Wood,
                     cash: self.firm_cash,
                     inventories: Good::food([0; 3]),
@@ -249,8 +250,8 @@ pub(crate) fn add_bread_shops(
     let population = config.population.as_mut().unwrap();
     for identity in shops {
         population.firms.push(FirmSeed {
-            identity,
-            owner: 1,
+            identity: Identity(identity),
+            owner: Identity(1),
             position,
             good: Good::Bread,
             cash,

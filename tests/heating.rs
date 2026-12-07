@@ -32,9 +32,9 @@ fn heating_scenario(households: u32) -> Result<Scenario> {
                 let mut inventories = PerGood::default();
                 inventories[good] = 1000;
                 Ok(FirmSeed {
-                    identity: u64::from(households) + index as u64 + 1,
+                    identity: Identity(u64::from(households) + index as u64 + 1),
                     position: Position { x: 0, y: 0 },
-                    owner: index as u64 % u64::from(households) + 1,
+                    owner: Identity(index as u64 % u64::from(households) + 1),
                     good,
                     cash: 0,
                     inventories,
@@ -137,7 +137,7 @@ fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     for (worker, identity) in [(1, 4), (2, 5)] {
-        let store = scenario.index_of(identity).unwrap();
+        let Row(store) = scenario.row_of(Identity(identity)).unwrap();
         initial.set(Field::Job, worker, store as u64 + 1);
         initial.set(Field::JobDaysRemaining, worker, 5);
     }

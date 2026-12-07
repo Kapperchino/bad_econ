@@ -1,6 +1,6 @@
 use super::{assets::TransferableAssets, opportunities, shares::SHARE_UNITS};
 use crate::domain::{
-    Actor, ActorKind, AssignedRow, Field, Scenario, State,
+    Actor, ActorKind, AssignedRow, Field, Identity, Row, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
@@ -35,7 +35,7 @@ fn resize_values(state: &mut State, scenario: &Scenario, actors: usize) {
 
 struct NewActorSlot {
     offset: usize,
-    identity: u64,
+    identity: Identity,
 }
 
 fn append_actors(
@@ -53,7 +53,15 @@ fn append_actors(
         .context(exhausted)?;
     let additions = (state.next_identity..next_identity)
         .enumerate()
-        .map(|(offset, identity)| actor(state, NewActorSlot { offset, identity }))
+        .map(|(offset, identity)| {
+            actor(
+                state,
+                NewActorSlot {
+                    offset,
+                    identity: Identity(identity),
+                },
+            )
+        })
         .collect::<Vec<_>>();
     resize_values(state, scenario, after);
     state.actors.extend(additions);
@@ -83,7 +91,7 @@ pub(crate) fn enter(
                 identity: slot.identity,
                 position: entry.position,
                 kind: ActorKind::Firm(entry.good),
-                owner: entry.owner as u32,
+                owner: Row(entry.owner),
                 capacity: 1,
             }
         },
@@ -193,7 +201,7 @@ pub(crate) fn form_households(
             identity: slot.identity,
             position: state.actors.at(splits[slot.offset]).position,
             kind: ActorKind::Household,
-            owner: (before + slot.offset) as u32,
+            owner: Row(before + slot.offset),
             capacity: 1,
         },
     )?;
@@ -282,7 +290,7 @@ fn split_household(
     state.set(
         Field::ParentHousehold,
         household,
-        state.actors.at(parent).identity,
+        state.actors.at(parent).identity.0,
     );
     state.set(Field::LivingMembers, household, 1);
     if let Some(cohort) = AdultCohort::departing(state, parent) {

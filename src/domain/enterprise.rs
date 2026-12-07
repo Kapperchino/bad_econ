@@ -1,7 +1,7 @@
 use super::Good;
 use super::codes::{StateCode, word_codes};
 use super::policy::policy_document;
-use super::{Field, PerMille, State};
+use super::{Field, Identity, PerMille, State};
 use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -100,8 +100,8 @@ impl TryFrom<ExpansionDocument> for ExpansionPolicy {
 }
 
 impl ExpansionPolicy {
-    pub fn draw(seed: u64, owner: u64) -> u32 {
-        (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
+    pub fn draw(seed: u64, owner: Identity) -> u32 {
+        (DrawKey::opening(seed, owner.0, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
 }
 
@@ -124,8 +124,8 @@ impl EntrepreneurshipPolicy {
         *self == Self::default()
     }
 
-    pub fn interest(self, seed: u64, household: u64) -> EntrepreneurialInterest {
-        let draw = DrawKey::opening(seed, household, DrawPurpose::EntrepreneurialInterest).draw();
+    pub fn interest(self, seed: u64, household: Identity) -> EntrepreneurialInterest {
+        let draw = DrawKey::opening(seed, household.0, DrawPurpose::EntrepreneurialInterest).draw();
         if draw % 1000 < u64::from(self.interested_per_mille) {
             EntrepreneurialInterest::Interested
         } else {
@@ -229,13 +229,13 @@ impl TryFrom<HouseholdProductionDocument> for HouseholdProduction {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OwnershipShare {
-    pub household: u64,
+    pub household: Identity,
     pub units: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ownership {
-    pub firm: u64,
+    pub firm: Identity,
     pub shares: Vec<OwnershipShare>,
 }
 impl Ownership {
@@ -268,7 +268,7 @@ policy_document! {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LandGrant {
-    pub household: u64,
+    pub household: Identity,
     pub plots: u32,
 }
 impl TryFrom<LandDocument> for LandAccess {
@@ -291,7 +291,7 @@ impl TryFrom<LandDocument> for LandAccess {
             && land
                 .allocations
                 .iter()
-                .all(|grant| grant.household > 0 && grant.plots <= 1000))
+                .all(|grant| grant.household.0 > 0 && grant.plots <= 1000))
         .then_some(land)
         .context("land allocations exceed finite land or repeat a household")
     }

@@ -1,5 +1,6 @@
 use super::super::routing::RouteWalk;
 use super::*;
+use crate::domain::{Identity, Row};
 use crate::domain::{Market, Scenario};
 use crate::simulation::economy::{flags, scratch};
 use crate::simulation::storage::flags::CONTROL_WORDS;
@@ -433,7 +434,7 @@ impl FitFixture {
             let firm = state
                 .actors
                 .firm_indices()
-                .find(|&index| state.actors.at(index).identity == company.firm)
+                .find(|&index| state.actors.at(index).identity == Identity(company.firm))
                 .expect("railway operator");
             let built = scenario
                 .config()
@@ -903,7 +904,7 @@ impl FreightFixture {
             .households
             .extend(
                 (population.households.len()..buyers).map(|index| HouseholdSeed {
-                    identity: 100 + index as u64,
+                    identity: Identity(100 + index as u64),
                     ..template.clone()
                 }),
             );
@@ -1805,7 +1806,7 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     population
         .households
         .extend((0..24).map(|index| HouseholdSeed {
-            identity: 100 + index,
+            identity: Identity(100 + index),
             ..template.clone()
         }));
     for household in &mut population.households {
@@ -1830,8 +1831,8 @@ fn buffered_capacity_recovery(initial_capacity: usize, contention: ClaimContenti
     let mut warmup = Simulation::new(scenario.clone(), device.clone())?;
     warmup.advance()?;
     let mut state = warmup.download()?;
-    let seller = scenario.index_of(10).unwrap();
-    let first_shop = scenario.index_of(500).unwrap();
+    let Row(seller) = scenario.row_of(Identity(10)).unwrap();
+    let Row(first_shop) = scenario.row_of(Identity(500)).unwrap();
     for shop in first_shop..first_shop + 24 {
         state.set(Field::Cash, shop, state.get(Field::Cash, shop) + 200);
         state.set(Field::Cash, 0, state.get(Field::Cash, 0) - 200);

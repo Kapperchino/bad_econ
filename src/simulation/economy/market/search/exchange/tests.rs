@@ -6,6 +6,7 @@ use crate::domain::{
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, PREVIOUS_ORDERS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
+use crate::domain::{Identity, Row};
 use crate::simulation::economy::market::search::quotes::SearchLanes;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::Partitioning;
@@ -127,8 +128,8 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
 -> anyhow::Result<()> {
     let scenario = tools_market()?;
     let first = scenario.population_rows();
-    let buyer = scenario.index_of(11).unwrap();
-    let peers = [2, 3, 4, 5, 6].map(|id| scenario.index_of(id).unwrap() as u32);
+    let Row(buyer) = scenario.row_of(Identity(11)).unwrap();
+    let peers = [2, 3, 4, 5, 6].map(|id| scenario.row_of(Identity(id)).unwrap().word());
     let mut opening = scenario.initial()?;
     opening.day = 90;
     let tools = Good::Tools as u32;
@@ -210,7 +211,7 @@ fn tools_market() -> anyhow::Result<Scenario> {
     let furniture = Technique::new(60, 20, 10)?;
     settings.population = Some(Population {
         households: vec![HouseholdSeed {
-            identity: 1,
+            identity: Identity(1),
             position: site,
             cash: 1000,
             inventories: PerGood::default(),
@@ -223,13 +224,13 @@ fn tools_market() -> anyhow::Result<Scenario> {
                     inventories[Good::Tools] = 100;
                 }
                 FirmSeed {
-                    identity,
+                    identity: Identity(identity),
                     good: if identity > 10 {
                         Good::Furniture
                     } else {
                         Good::Tools
                     },
-                    owner: 1,
+                    owner: Identity(1),
                     position: site,
                     cash: if (8..=10).contains(&identity) {
                         0
@@ -268,7 +269,7 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         if let Some(customer) = member {
             for firm in &mut settings.population.as_mut().unwrap().firms {
                 firm.price = 160;
-                if [6, 7, customer].contains(&firm.identity) {
+                if [6, 7, customer].contains(&firm.identity.0) {
                     firm.position = Position { x: 600, y: 500 };
                 }
             }
@@ -276,16 +277,16 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         let scenario = Scenario::new(settings)?;
         let mut initial = scenario.initial()?;
         let first = scenario.population_rows();
-        let hub = scenario.index_of(10).unwrap();
+        let Row(hub) = scenario.row_of(Identity(10)).unwrap();
         let count = initial.actors.len();
         let mut history = vec![0; (count - first) * PORTFOLIO_WORDS];
         let mut link = |buyer, slot: usize, peer, code| {
-            let row = (scenario.index_of(buyer).unwrap() - first) * PORTFOLIO_WORDS
+            let row = (scenario.row_of(Identity(buyer)).unwrap().0 - first) * PORTFOLIO_WORDS
                 + PORTFOLIO_HEADER
                 + slot * RELATIONSHIP_WORDS;
             history[row..row + RELATIONSHIP_WORDS].copy_from_slice(&[
                 code,
-                scenario.index_of(peer).unwrap() as u32,
+                scenario.row_of(Identity(peer)).unwrap().word(),
                 0,
                 100,
                 0,
@@ -307,7 +308,11 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         }
         initial.commercial_history = history;
         for broker in 8..=10 {
-            initial.set(Field::RetailOpen, scenario.index_of(broker).unwrap(), 100);
+            initial.set(
+                Field::RetailOpen,
+                scenario.row_of(Identity(broker)).unwrap().0,
+                100,
+            );
         }
         let mut simulation =
             Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
@@ -338,7 +343,7 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
             Some(_) => [2, 3, 6, 7],
             None => [4, 5, 6, 7],
         }
-        .map(|id| scenario.index_of(id).unwrap());
+        .map(|id| scenario.row_of(Identity(id)).unwrap().0);
         assert_eq!(suppliers, expected);
     }
     Ok(())
@@ -351,10 +356,10 @@ fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes
     let scenario = tools_market()?;
     let mut seed = scenario.initial()?;
     let first = scenario.population_rows();
-    let source = scenario.index_of(7).unwrap();
-    let origin = scenario.index_of(8).unwrap();
-    let relay = scenario.index_of(9).unwrap();
-    let hub = scenario.index_of(10).unwrap();
+    let Row(source) = scenario.row_of(Identity(7)).unwrap();
+    let Row(origin) = scenario.row_of(Identity(8)).unwrap();
+    let Row(relay) = scenario.row_of(Identity(9)).unwrap();
+    let Row(hub) = scenario.row_of(Identity(10)).unwrap();
     let good = Good::Tools as u32;
     seed.commercial_history = vec![0; (seed.actors.len() - first) * PORTFOLIO_WORDS];
     for (owner, peer, key) in [
@@ -428,11 +433,11 @@ fn direct_purchase_leaves_the_broker_free_for_a_new_customer_in_the_same_round_o
     let scenario = tools_market()?;
     let mut initial = scenario.initial()?;
     let first = scenario.population_rows();
-    let known = scenario.index_of(11).unwrap();
-    let newcomer = scenario.index_of(12).unwrap();
-    let broker = scenario.index_of(10).unwrap();
-    let source = scenario.index_of(2).unwrap();
-    let cheapest = scenario.index_of(7).unwrap();
+    let Row(known) = scenario.row_of(Identity(11)).unwrap();
+    let Row(newcomer) = scenario.row_of(Identity(12)).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
+    let Row(source) = scenario.row_of(Identity(2)).unwrap();
+    let Row(cheapest) = scenario.row_of(Identity(7)).unwrap();
     let trade = Good::Tools as u32;
     initial.set(Field::RetailOpen, broker, 21);
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
@@ -482,12 +487,12 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
 {
     let scenario = tools_market()?;
     let first = scenario.population_rows();
-    let broker = scenario.index_of(10).unwrap();
-    let seller = scenario.index_of(7).unwrap();
-    let backup = scenario.index_of(2).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
+    let Row(seller) = scenario.row_of(Identity(7)).unwrap();
+    let Row(backup) = scenario.row_of(Identity(2)).unwrap();
     let buyers = [
-        scenario.index_of(11).unwrap(),
-        scenario.index_of(12).unwrap(),
+        scenario.row_of(Identity(11)).unwrap().0,
+        scenario.row_of(Identity(12)).unwrap().0,
     ];
     let good = Good::Tools as u32;
     let device = crate::tests::support::device(64)?;
@@ -567,17 +572,17 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
         .unwrap()
         .firms
         .iter_mut()
-        .find(|f| f.identity == 7)
+        .find(|f| f.identity == Identity(7))
         .unwrap()
         .inventories[Good::Tools] = 25;
     let scenario = Scenario::new(settings)?;
     let device = crate::tests::support::device(64)?;
     let first = scenario.population_rows();
-    let seller = scenario.index_of(7).unwrap();
-    let broker = scenario.index_of(10).unwrap();
+    let Row(seller) = scenario.row_of(Identity(7)).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
     let buyers = [
-        scenario.index_of(11).unwrap(),
-        scenario.index_of(12).unwrap(),
+        scenario.row_of(Identity(11)).unwrap().0,
+        scenario.row_of(Identity(12)).unwrap().0,
     ];
     let good = Good::Tools as u32;
     let mut initial = scenario.initial()?;
@@ -679,9 +684,9 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
         settings.commercial_networks = mode;
         let scenario = Scenario::new(settings)?;
         let first = scenario.population_rows();
-        let buyer = scenario.index_of(11).unwrap();
-        let seller = scenario.index_of(2).unwrap();
-        let broker = scenario.index_of(10).unwrap();
+        let Row(buyer) = scenario.row_of(Identity(11)).unwrap();
+        let Row(seller) = scenario.row_of(Identity(2)).unwrap();
+        let Row(broker) = scenario.row_of(Identity(10)).unwrap();
         let good = Good::Tools as u32;
         let mut initial = scenario.initial()?;
         initial.set(Field::RetailOpen, broker, 0);
@@ -782,16 +787,16 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
     use crate::domain::commerce::{EXPECTED_FEES, FLOW_WORDS, REQUESTED_UNITS, SUPPLIER_FLOW};
     let device = crate::tests::support::device(64)?;
     let scenario = tools_market()?;
-    let buyer = scenario.index_of(11).unwrap();
-    let broker = scenario.index_of(10).unwrap();
-    let seller = scenario.index_of(7).unwrap();
-    let backup = scenario.index_of(6).unwrap();
+    let Row(buyer) = scenario.row_of(Identity(11)).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
+    let Row(seller) = scenario.row_of(Identity(7)).unwrap();
+    let Row(backup) = scenario.row_of(Identity(6)).unwrap();
     let first = scenario.population_rows();
     let good = Good::Tools as u32;
     for spare in [0, 100] {
         let mut settings = scenario.config().clone();
         for firm in &mut settings.population.as_mut().unwrap().firms {
-            match firm.identity {
+            match firm.identity.0 {
                 2..=5 => firm.inventories[Good::Tools] = 0,
                 6 => firm.inventories[Good::Tools] = spare,
                 12 => firm.cash = 0,
@@ -899,7 +904,7 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
     use crate::domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS};
     let scenario = tools_market()?;
     let device = crate::tests::support::device(64)?;
-    let broker = scenario.index_of(10).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
     let first = scenario.population_rows();
     for (cash, fees, hires) in [(10_000, 1000, true), (10_000, 10, false), (0, 1000, false)] {
         let mut settings = scenario.config().clone();
@@ -909,7 +914,7 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
             .unwrap()
             .firms
             .iter_mut()
-            .find(|f| f.identity == 10)
+            .find(|f| f.identity == Identity(10))
             .unwrap()
             .cash = cash;
         let scenario = Scenario::new(settings)?;
@@ -952,7 +957,7 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
     let base = scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS;
     state.commercial_history = vec![0; (count - first) * PORTFOLIO_WORDS];
     for (identity, orders, wage) in [(8, 1, 1), (9, 10, 1), (10, 10, 20)] {
-        let broker = scenario.index_of(identity).unwrap();
+        let Row(broker) = scenario.row_of(Identity(identity)).unwrap();
         let row = (broker - first) * PORTFOLIO_WORDS;
         state.commercial_history[row + SETTLED_ORDERS] = orders;
         state.commercial_history[row + crate::domain::commerce::TURNOVER] = 96000;
@@ -967,7 +972,7 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
     let live = simulation.economy.config.portfolios.clone();
     let directory = simulation.economy.config.broker_table.clone();
     let quotes = simulation.economy.config.price_table.clone();
-    let broker = scenario.index_of(9).unwrap();
+    let Row(broker) = scenario.row_of(Identity(9)).unwrap();
     let mut actor = state.actors.at(broker);
     actor.position = Position { x: 100, y: 100 };
     state.actors.set(broker, actor);
@@ -982,8 +987,8 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
     ));
     assert!(same_buffer(&quotes, &simulation.economy.config.price_table));
     let history = device.read(&simulation.economy.config.portfolios)?;
-    let rates =
-        [8, 9, 10].map(|id| history[(scenario.index_of(id).unwrap() - first) * PORTFOLIO_WORDS]);
+    let rates = [8, 9, 10]
+        .map(|id| history[(scenario.row_of(Identity(id)).unwrap().0 - first) * PORTFOLIO_WORDS]);
     assert_eq!(rates, [22, 22, 57]);
     let slot = device.read_range(&directory, broker - first, 1)?[0] as usize;
     let members = device.read_range(
@@ -1006,7 +1011,7 @@ fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyh
     config.distributors[0].handling_minutes = 3;
     config.distributors[0].units_per_shift = 2;
     let scenario = Scenario::new(config)?;
-    let broker = scenario.index_of(8).unwrap();
+    let Row(broker) = scenario.row_of(Identity(8)).unwrap();
     let row = (broker - scenario.population_rows()) * PORTFOLIO_WORDS;
     let mut state = scenario.initial()?;
     state.set(Field::Wage, broker, 10);
@@ -1045,7 +1050,7 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     use crate::domain::commerce::{QUIET_DAYS, TURNOVER};
     use crate::simulation::gpu::tensor::word_slice;
     let scenario = tools_market()?;
-    let broker = scenario.index_of(10).unwrap();
+    let Row(broker) = scenario.row_of(Identity(10)).unwrap();
     let first = scenario.population_rows();
     let row = (broker - first) * PORTFOLIO_WORDS;
     let mut initial = scenario.initial()?;
@@ -1218,8 +1223,8 @@ impl CustomerMarket {
         use crate::simulation::gpu::tensor::word_slice;
         let scenario = tools_market()?;
         let first = scenario.population_rows();
-        let broker = scenario.index_of(10).unwrap();
-        let buyers = [3, 7, 12].map(|id| scenario.index_of(id).unwrap());
+        let Row(broker) = scenario.row_of(Identity(10)).unwrap();
+        let buyers = [3, 7, 12].map(|id| scenario.row_of(Identity(id)).unwrap().0);
         let mut initial = scenario.initial()?;
         initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
         for buyer in buyers {
@@ -1237,7 +1242,7 @@ impl CustomerMarket {
         let at = (broker - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
         initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
             Good::Tools as u32 + Good::COUNT as u32,
-            scenario.index_of(8).unwrap() as u32,
+            scenario.row_of(Identity(8)).unwrap().word(),
             0,
             1,
             0,
@@ -1335,9 +1340,9 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
 -> anyhow::Result<()> {
     use crate::simulation::gpu::tensor::word_slice;
     let scenario = tools_market()?;
-    let brokers = [8, 9].map(|id| scenario.index_of(id).unwrap() as u32);
-    let buyers = [2, 11, 12].map(|id| scenario.index_of(id).unwrap() as u32);
-    let seller = scenario.index_of(3).unwrap() as u32;
+    let brokers = [8, 9].map(|id| scenario.row_of(Identity(id)).unwrap().word());
+    let buyers = [2, 11, 12].map(|id| scenario.row_of(Identity(id)).unwrap().word());
+    let seller = scenario.row_of(Identity(3)).unwrap().word();
     let mut initial = scenario.initial()?;
     for broker in brokers {
         initial.set(Field::RetailOpen, broker as usize, 50);
@@ -1438,9 +1443,9 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
 fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Result<()> {
     use crate::simulation::gpu::tensor::word_slice;
     let scenario = tools_market()?;
-    let broker = scenario.index_of(8).unwrap() as u32;
-    let buyer = scenario.index_of(11).unwrap() as u32;
-    let seller = scenario.index_of(3).unwrap() as u32;
+    let broker = scenario.row_of(Identity(8)).unwrap().word();
+    let buyer = scenario.row_of(Identity(11)).unwrap().word();
+    let seller = scenario.row_of(Identity(3)).unwrap().word();
     let mut initial = scenario.initial()?;
     initial.set(Field::RetailOpen, broker as usize, 50);
     let device = crate::tests::support::device(64)?;
@@ -1516,9 +1521,9 @@ fn settling_more_units_than_the_desk_reserved_faults_instead_of_wrapping_on_gpu(
     use crate::simulation::gpu::tensor::word_slice;
     use crate::simulation::storage::flags::FaultFlags;
     let scenario = tools_market()?;
-    let broker = scenario.index_of(8).unwrap() as u32;
-    let buyer = scenario.index_of(11).unwrap() as u32;
-    let seller = scenario.index_of(3).unwrap() as u32;
+    let broker = scenario.row_of(Identity(8)).unwrap().word();
+    let buyer = scenario.row_of(Identity(11)).unwrap().word();
+    let seller = scenario.row_of(Identity(3)).unwrap().word();
     let mut initial = scenario.initial()?;
     initial.set(Field::RetailOpen, broker as usize, 50);
     let device = crate::tests::support::device(64)?;

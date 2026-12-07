@@ -2,9 +2,9 @@ use super::Scenario;
 use crate::{
     arithmetic::add,
     domain::{
-        ActorKind, AssignedRow, Field, Good, HiringTerm, LayoutColumn, PerGood, RetailAccount,
-        State, StoreNetwork, Technique, codes::WordCode, company, enterprise, food, industry,
-        landlords,
+        ActorKind, AssignedRow, Field, Good, HiringTerm, Identity, LayoutColumn, PerGood,
+        RetailAccount, Row, State, StoreNetwork, Technique, codes::WordCode, company, enterprise,
+        food, industry, landlords,
     },
 };
 use anyhow::{Context, Result};
@@ -82,7 +82,7 @@ impl Scenario {
             .map(|actor| enterprise::Ownership {
                 firm: actor.identity,
                 shares: vec![enterprise::OwnershipShare {
-                    household: state.actors.at(actor.owner as usize).identity,
+                    household: state.actors.at(actor.owner.0).identity,
                     units: 1_000_000,
                 }],
             })
@@ -94,8 +94,8 @@ impl Scenario {
                 .position(|entry| entry.firm == ownership.firm)
                 .context("unknown ownership firm")?;
             for share in &ownership.shares {
-                self.index_of(share.household)
-                    .is_some_and(|index| state.actors.kind(index).is_household())
+                self.row_of(share.household)
+                    .is_some_and(|Row(index)| state.actors.kind(index).is_household())
                     .then_some(())
                     .context("ownership references a missing household")?;
             }
@@ -121,7 +121,7 @@ impl Scenario {
     fn open_enterprises(&self, mut state: State) -> Result<State> {
         for actor in self.population_rows()..self.actors() {
             state.set_code(actor, enterprise::EnterpriseState::Operating);
-            let owner = state.actors.at(actor).owner as usize;
+            let Row(owner) = state.actors.at(actor).owner;
             state.set(
                 Field::InvestmentFirm,
                 owner,
@@ -146,8 +146,8 @@ impl Scenario {
                     .map(|site| (enterprise::EnterpriseModel::Store, site)),
             )
         {
-            let firm = self
-                .index_of(merchant.firm)
+            let Row(firm) = self
+                .row_of(Identity(merchant.firm))
                 .context("unknown merchant identity")?;
             (state.actors.kind(firm) == ActorKind::Firm(merchant.good))
                 .then_some(())
@@ -235,9 +235,9 @@ impl Scenario {
                 state.set(Field::LandPlots, index, 0);
             }
             for grant in &land.allocations {
-                let index = self
+                let Row(index) = self
                     .member_row(grant.household)
-                    .filter(|&index| state.actors.kind(index).is_household())
+                    .filter(|&Row(index)| state.actors.kind(index).is_household())
                     .context("land grant references a missing household")?;
                 state.set(
                     Field::LandPlots,
@@ -263,10 +263,10 @@ impl Scenario {
     fn open_workplaces(&self, mut state: State) -> Result<State> {
         for actor in 0..state.actors.len() {
             state.set(Field::EquipmentCondition, actor, 1000);
-            if let Some(firm) = self
+            if let Some(Row(firm)) = self
                 .basis
                 .initial_employment
-                .employer(self.source(actor))
+                .employer(self.source(Row(actor)))
                 .map(|source| self.row(source))
             {
                 let employer = state.actors.at(firm);
@@ -288,9 +288,9 @@ impl Scenario {
 
     fn open_working_conditions(&self, mut state: State) -> Result<State> {
         for setting in &self.basis.config.working_conditions {
-            let firm = self
-                .index_of(setting.firm)
-                .filter(|&index| state.actors.is_firm(index))
+            let Row(firm) = self
+                .row_of(Identity(setting.firm))
+                .filter(|&Row(index)| state.actors.is_firm(index))
                 .context("working conditions reference a missing firm")?;
             state.set(
                 Field::EquipmentCondition,

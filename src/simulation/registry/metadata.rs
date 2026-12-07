@@ -28,7 +28,7 @@ pub(crate) fn patch_actors(
     let patches = indices
         .map(|index| ActorPatch {
             index: index as u32,
-            metadata: ActorLayout::new(&actors.at(index), scenario),
+            metadata: ActorLayout::new(scenario, actors, index),
         })
         .collect::<Vec<_>>();
     let words = source.meta.num_elements();
