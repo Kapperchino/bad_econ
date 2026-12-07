@@ -299,14 +299,6 @@ impl KernelFaults {
             target[word] |= source[word];
         }
     }
-    pub fn clear(control: &mut [u32]) {
-        for kind in 0..FAULT_KINDS as u32 {
-            control[(FAULT_WORD as u32 + kind) as usize] = 0;
-        }
-    }
-    pub fn of_bits(bits: u32) -> KernelFaults {
-        KernelFaults { bits }
-    }
 }
 
 #[derive(CubeType, Clone, Copy)]

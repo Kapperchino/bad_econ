@@ -201,24 +201,3 @@ impl Kernel for StartMarket {
 pub(super) fn is_open(control: &[u32]) -> bool {
     control[LATCH_WORD] == 0
 }
-
-#[cube]
-pub(super) fn record_activity(
-    control: &mut [u32],
-    proposals: &Words,
-    first: u32,
-    end: u32,
-    members: &Members,
-) {
-    let mut active = 0u32;
-    let mut actor = first + members.unit;
-    while actor < end {
-        active +=
-            u32::cast_from(proposals.get(proposal_word(actor, ProposalLayout::ACTOR)) != NO_ACTOR);
-        actor += members.width;
-    }
-    let total = parallel::reduce::<u32>(active, comptime!(Reduction::Sum), members);
-    if members.unit == 0 {
-        control[CONSTRUCTED_EVENTS_WORD] += total;
-    }
-}

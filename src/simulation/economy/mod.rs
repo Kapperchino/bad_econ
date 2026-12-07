@@ -76,8 +76,6 @@ pub(in crate::simulation) enum StageExtent {
     Workgroup,
 }
 
-#[enumflags2::bitflags]
-#[repr(u64)]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum EconomyStage {
     ClearFeedback,
@@ -86,7 +84,6 @@ pub enum EconomyStage {
     Local,
     FirmRent,
     HouseholdRent,
-    Propose,
     Inspect,
     GroupExecute,
     GroupRemainder,
@@ -151,7 +148,6 @@ impl EconomyStage {
         matches!(
             self,
             EconomyStage::IndexCount
-                | EconomyStage::Propose
                 | EconomyStage::GroupPrepare
                 | EconomyStage::SupplierRanges
                 | EconomyStage::ScanSupplierRanges

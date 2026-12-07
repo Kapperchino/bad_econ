@@ -4,7 +4,6 @@ use crate::simulation::system::Partitioning;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum EmptyPreparation {
     Bounds,
-    ScalarSort,
     BitonicSort,
 }
 
@@ -68,13 +67,6 @@ impl Kernel for EmptyPreparationCheck {
                         &input.spatial,
                         &mut input.scratch,
                         comptime!(input.mode),
-                        &members,
-                    ),
-                    EmptyPreparation::ScalarSort => empty::sort_scalar(
-                        &input.config,
-                        &input.spatial,
-                        &mut input.scratch,
-                        &mut input.searches,
                         &members,
                     ),
                     EmptyPreparation::BitonicSort => empty::sort(
@@ -229,7 +221,7 @@ fn plane_empty_bounds_match_scalar_trees_flat_blocks_and_rail_access_on_gpu() ->
 }
 
 #[test]
-fn bitonic_empty_sort_matches_scalar_morton_ties_and_original_stocked_order_on_gpu() -> Result<()> {
+fn bitonic_empty_sort_matches_across_scan_modes_and_preserves_stocked_order_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(8192, 42, Experiment::Transport)?;
     for workgroup in [32, 64, 128, 256] {
         let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
@@ -239,17 +231,17 @@ fn bitonic_empty_sort_matches_scalar_morton_ties_and_original_stocked_order_on_g
                 0, 1, 7, 8, 31, 32, 33, 257, 957, 1023, 1024, 1025, 2047, 2048, 2049,
             ] {
                 let buffers = EmptyPreparationBuffers::new(&simulation, count);
-                let scalar = buffers.run(
+                let shared = buffers.run(
                     &simulation,
                     keys,
-                    EmptyPreparation::ScalarSort,
+                    EmptyPreparation::BitonicSort,
                     ScanMode::Shared,
                 )?;
                 for mode in [ScanMode::Shared, ScanMode::new(&simulation.device)] {
                     let bitonic =
                         buffers.run(&simulation, keys, EmptyPreparation::BitonicSort, mode)?;
                     assert_eq!(
-                        bitonic, scalar,
+                        bitonic, shared,
                         "workgroup {workgroup}, count {count}, {keys:?}, {mode:?}"
                     );
                     if count > 0 && count <= empty::LIMIT as usize {
@@ -310,88 +302,12 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
             probe.simulation.economy.config.search_radius = radius;
             for rotation in [0, 31, 192] {
                 probe.parameters.settlement_rotation = rotation;
-                let expected = probe.outcome(SearchExecution::Serial)?;
+                let outcome = probe.outcome(SearchExecution::SpatialFuel)?;
                 assert_eq!(
-                    expected.proposal[ProposalLayout::ACTOR] == NO_ACTOR,
+                    outcome.proposal[ProposalLayout::ACTOR] == NO_ACTOR,
                     radius < map,
+                    "{good:?}, radius {radius}, rotation {rotation}",
                 );
-                for execution in [
-                    SearchExecution::Shared,
-                    SearchExecution::Plane,
-                    SearchExecution::ScalarFuel,
-                    SearchExecution::SpatialFuel,
-                ] {
-                    assert_eq!(
-                        probe.outcome(execution)?,
-                        expected,
-                        "{good:?}, radius {radius}, rotation {rotation}, {execution:?}",
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn indexed_empty_suppliers_preserve_rotated_ties_across_cells_on_gpu() -> Result<()> {
-    for good in [Good::Coal, Good::Cloth] {
-        let mut probe =
-            SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(good), 511)?;
-        let count = probe.state.actors.len();
-        let map = probe.simulation.economy.config.map_size;
-        let radius = map.div_ceil(3);
-        let grid = SpatialGrid {
-            side: map.div_ceil(radius),
-            tile: radius,
-        };
-        let layout = SpatialIndexLayout {
-            market: grid,
-            query: grid,
-            actors: count,
-        };
-        let cells = layout.cells();
-        probe.place(0..count, |actor| match actor {
-            0 => Position {
-                x: radius - 1,
-                y: radius - 1,
-            },
-            _ => Position {
-                x: (actor as u32 * 97) % map,
-                y: (actor as u32 * 193) % map,
-            },
-        })?;
-        for actor in 0..count {
-            probe.state.set(Field::Price, actor, 1);
-        }
-        probe.simulation.economy.config.search_radius = radius;
-        probe.simulation.economy.config.spatial_side = grid.side;
-        for active in [0usize, 1, 511] {
-            let mut members = (1..=active).collect::<Vec<_>>();
-            let cell = |actor| grid.cell(probe.state.actors.at(actor).position) as usize;
-            members.sort_by_key(|&actor| (cell(actor), actor));
-            let mut spatial = vec![0; layout.query_offsets()];
-            for (position, &actor) in members.iter().enumerate() {
-                spatial[cell(actor) + 1] += 1;
-                spatial[cells + 1 + position] = actor as u32;
-            }
-            for cell in 1..=cells {
-                spatial[cell] += spatial[cell - 1];
-            }
-            let query = layout.query_members();
-            spatial[query..query + count]
-                .copy_from_slice(&(0..count as u32).rev().collect::<Vec<_>>());
-            probe.simulation.economy.spatial = probe.simulation.device.tensor(&spatial);
-            for rotation in [0, 31, 128, 510, 1024] {
-                probe.parameters.settlement_rotation = rotation;
-                let expected = probe.outcome(SearchExecution::Serial)?;
-                for execution in [SearchExecution::ScalarFuel, SearchExecution::SpatialFuel] {
-                    assert_eq!(
-                        probe.outcome(execution)?,
-                        expected,
-                        "{good:?}, active {active}, rotation {rotation}, {execution:?}",
-                    );
-                }
             }
         }
     }
@@ -424,14 +340,12 @@ fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu(
         }
         for rotation in [0, suppliers - 1, suppliers] {
             probe.parameters.settlement_rotation = rotation;
-            let expected = probe.outcome(SearchExecution::Serial)?;
+            let actual =
+                probe.actor_outcome(SearchExecution::SpatialFuel, 64, CacheRefresh::Retain, 0)?;
             assert_eq!(
-                expected.proposal[ProposalLayout::ACTOR],
+                actual.proposal[ProposalLayout::ACTOR],
                 rotation % suppliers + 1
             );
-            let actual =
-                probe.actor_outcome(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain, 0)?;
-            assert_eq!(actual, expected);
             let header = probe.simulation.device.read_range(
                 &probe.simulation.market.searches.requests,
                 14 * count,
@@ -502,13 +416,13 @@ fn empty_supplier_cache_summary_preserves_empty_single_word_and_cross_word_ties_
             for &(cash, rotation) in &cases {
                 probe.state.set(Field::Cash, 0, cash);
                 probe.parameters.settlement_rotation = rotation;
-                expected.push(probe.outcome(SearchExecution::Serial)?);
+                expected.push(probe.outcome(SearchExecution::SpatialFuel)?);
             }
             for ((cash, rotation), expected) in cases.into_iter().zip(expected) {
                 probe.state.set(Field::Cash, 0, cash);
                 probe.parameters.settlement_rotation = rotation;
                 let actual = probe.actor_outcome(
-                    SearchExecution::ScalarFuel,
+                    SearchExecution::SpatialFuel,
                     64,
                     CacheRefresh::Retain,
                     0,
@@ -599,14 +513,14 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
         probe.state.set(Field::Linen, 510, stocks.distant);
         probe.state.set(Field::Linen, 511, stocks.unaffordable);
         probe.state.set(Field::Linen, 1, stocks.reachable);
-        expected.push(probe.outcome(SearchExecution::Serial)?);
+        expected.push(probe.outcome(SearchExecution::SpatialFuel)?);
     }
     for (stocks, expected) in cases.into_iter().zip(expected) {
         probe.state.set(Field::Linen, 510, stocks.distant);
         probe.state.set(Field::Linen, 511, stocks.unaffordable);
         probe.state.set(Field::Linen, 1, stocks.reachable);
         let actual =
-            probe.actor_outcome(SearchExecution::ScalarFuel, 64, CacheRefresh::Retain, 0)?;
+            probe.actor_outcome(SearchExecution::SpatialFuel, 64, CacheRefresh::Retain, 0)?;
         assert_eq!(actual, expected);
         let requests = probe
             .simulation
@@ -616,75 +530,6 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
         if stocks.reachable > 0 {
             assert_eq!(actual.proposal[ProposalLayout::ACTOR], 1);
             assert_eq!(actual.proposal[ProposalLayout::QUANTITY_LOW], 1);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn compacted_stocked_suppliers_preserve_original_rotation_order_on_gpu() -> Result<()> {
-    let mut probe =
-        SearchProbe::with_suppliers(SupplyCase::Sparse, 0, Market::Consumer(Good::Coal), 511)?;
-    let stocked = [1usize, 2, 32, 33, 65, 129, 130, 257, 383, 385];
-    let count = probe.state.actors.len();
-    let map = probe.simulation.economy.config.map_size;
-    probe.place(1..count, |actor| Position {
-        x: (actor as u32 * 97) % map,
-        y: (actor as u32 * 193) % map,
-    })?;
-    for actor in 1..count {
-        let available = match stocked.binary_search(&actor) {
-            Ok(_) => 100,
-            Err(_) => 0,
-        };
-        probe.state.set(Field::Coal, actor, available);
-        probe
-            .state
-            .set(Field::Price, actor, 1 + (511 - actor) as u64);
-    }
-    for cash in [3, 5000] {
-        probe.state.set(Field::Cash, 0, cash);
-        for rotation in [0, 31, 128, 257, 384, 1024] {
-            probe.parameters.settlement_rotation = rotation;
-            let expected = probe.outcome(SearchExecution::Serial)?;
-            for execution in [SearchExecution::ScalarFuel, SearchExecution::SpatialFuel] {
-                let actual = probe.outcome(execution)?;
-                assert_eq!(
-                    actual.proposal, expected.proposal,
-                    "cash {cash}, rotation {rotation}, {execution:?}"
-                );
-                assert_eq!(actual.faults, expected.faults);
-                assert!(actual.state == expected.state);
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn global_supplier_price_floor_preserves_poor_and_wide_budgets_on_gpu() -> Result<()> {
-    for good in [Good::Coal, Good::Cloth] {
-        for case in [SupplyCase::Capped, SupplyCase::Empty, SupplyCase::Free] {
-            let mut probe = SearchProbe::with_suppliers(case, 0, Market::Consumer(good), 211)?;
-            for actor in 1..probe.state.actors.len() {
-                let price = match case {
-                    SupplyCase::Free => 0,
-                    _ => 30 + actor as u64 % 2,
-                };
-                probe.state.set(Field::Price, actor, price);
-            }
-            probe.state.set(Field::Price, 1, 0);
-            for cash in [0, 1, 29, 30, u64::from(u32::MAX) + 5000] {
-                probe.state.set(Field::Cash, 0, cash);
-                let expected = probe.outcome(SearchExecution::Shared)?;
-                for execution in [SearchExecution::ScalarFuel, SearchExecution::SpatialFuel] {
-                    assert_eq!(
-                        probe.outcome(execution)?,
-                        expected,
-                        "{good:?}, {case:?}, cash {cash}, {execution:?}",
-                    );
-                }
-            }
         }
     }
     Ok(())

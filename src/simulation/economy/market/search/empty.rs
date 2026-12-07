@@ -287,54 +287,6 @@ pub(super) fn sort(
     }
 }
 
-#[cfg(test)]
-#[cube]
-pub(super) fn sort_scalar(
-    config: &EconomyConfig,
-    spatial: &Words,
-    scratch: &mut Words,
-    searches: &mut Words,
-    members: &Members,
-) {
-    let count = SpatialView::new(spatial, config).seller_count();
-    let member = members.item;
-    if member < count && count <= LIMIT {
-        let keys = Columns::<ScratchRegion>::new(&*scratch, config.actors);
-        let key = keys.get(ScratchRegion::EMPTY_KEYS, member);
-        let mut rank = 0u32;
-        let mut stocked_rank = 0u32;
-        for other in 0..count {
-            let other_key = keys.get(ScratchRegion::EMPTY_KEYS, other);
-            rank += u32::cast_from(other_key < key || other_key == key && other < member);
-            stocked_rank +=
-                u32::cast_from(other < member && index::Supply::load(&*scratch, other).offered);
-        }
-        ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
-            ScratchRegion::SORTED_MEMBERS,
-            rank,
-            member,
-        );
-        if index::Supply::load(&*scratch, member).offered {
-            ColumnsMut::<ConsumerColumn>::new(searches, config.actors).set(
-                ConsumerColumn::StockedMembers,
-                stocked_rank,
-                member,
-            );
-        }
-        if member == 0 {
-            let mut total = 0u32;
-            for other in 0..count {
-                total += u32::cast_from(index::Supply::load(&*scratch, other).offered);
-            }
-            ColumnsMut::<ScratchRegion>::new(scratch, config.actors).set(
-                ScratchRegion::SORTED_MEMBERS,
-                count,
-                total,
-            );
-        }
-    }
-}
-
 #[cube]
 fn write_bound(
     actors: &ActorTable,

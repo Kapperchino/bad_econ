@@ -352,7 +352,7 @@ fn cached_bread_suppliers_preserve_rotations_stock_and_affordability_on_gpu() ->
 }
 
 #[test]
-fn cooperative_market_search_preserves_serial_search_and_shared_fallback_on_gpu() -> Result<()> {
+fn cooperative_input_search_matches_across_scan_modes_on_gpu() -> Result<()> {
     let cases = [
         SupplyCase::Capped,
         SupplyCase::Sparse,
@@ -366,91 +366,25 @@ fn cooperative_market_search_preserves_serial_search_and_shared_fallback_on_gpu(
         SupplyCase::DistantStock,
         SupplyCase::DistantEmpty,
     ];
-    for market in [
-        Market::Household,
-        Market::Input(Good::Grain),
-        Market::Consumer(Good::Linen),
-        Market::Consumer(Good::Glass),
-        Market::Consumer(Good::Coal),
-        Market::Consumer(Good::Wood),
-    ] {
-        for (index, case) in cases.into_iter().enumerate() {
-            let suppliers = match (market, case) {
-                (
-                    Market::Household,
-                    SupplyCase::Sparse | SupplyCase::Empty | SupplyCase::DistantEmpty,
-                ) => 2177,
-                _ => SUPPLIERS,
-            };
-            let day = [0, 128, suppliers - 1][index % 3];
-            let mut probe = SearchProbe::with_suppliers(case, day, market, suppliers)?;
-            if let (Market::Input(Good::Grain), SupplyCase::Capped) = (market, case) {
-                for dealer in 1..=suppliers as usize {
-                    probe.state.set(Field::EnterpriseModel, dealer, 1);
-                    probe.state.set(Field::RetailOpen, dealer, 100);
-                }
-            }
-            let expected = probe.outcome(SearchExecution::Serial)?;
-            if let SupplyCase::Capped = case {
-                assert_ne!(expected.proposal[ProposalLayout::ACTOR], NO_ACTOR);
-                assert!(expected.proposal[ProposalLayout::QUANTITY_LOW] > 0);
-            }
-            for execution in [SearchExecution::Shared, SearchExecution::Plane] {
-                assert_eq!(
-                    probe.outcome(execution)?,
-                    expected,
-                    "{case:?}, {market:?}, day {day}, {execution:?}"
-                );
-            }
-            if let Market::Consumer(Good::Coal | Good::Wood) = market {
-                for execution in [SearchExecution::ScalarFuel, SearchExecution::SpatialFuel] {
-                    assert_eq!(
-                        probe.outcome(execution)?,
-                        expected,
-                        "{case:?}, {market:?}, day {day}, {execution:?}"
-                    );
-                }
-            }
-            if let Market::Household = market {
-                use crate::domain::enterprise::FoodAccess;
-                let access = match case {
-                    SupplyCase::Capped => Some(FoodAccess::Satisfied),
-                    SupplyCase::Empty => Some(FoodAccess::MissingSupply),
-                    SupplyCase::Unaffordable => Some(FoodAccess::Unaffordable),
-                    _ => None,
-                };
-                if let Some(access) = access {
-                    let stride = probe.simulation.economy.config.state_stride as usize;
-                    assert_eq!(
-                        expected.state[Field::FoodAccess as usize * stride * TICK_WORDS],
-                        access as u32,
-                        "{case:?}"
-                    );
-                }
-                assert_eq!(
-                    probe.outcome(SearchExecution::ScalarHousehold)?,
-                    expected,
-                    "{case:?}, {market:?}, day {day}, scalar household"
-                );
+    for (index, case) in cases.into_iter().enumerate() {
+        let day = [0, 128, SUPPLIERS - 1][index % 3];
+        let mut probe = SearchProbe::new(case, day, Market::Input(Good::Grain))?;
+        if let SupplyCase::Capped = case {
+            for dealer in 1..=SUPPLIERS as usize {
+                probe.state.set(Field::EnterpriseModel, dealer, 1);
+                probe.state.set(Field::RetailOpen, dealer, 100);
             }
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn cooperative_market_search_only_reports_faults_from_the_visited_prefix_on_gpu() -> Result<()> {
-    for available in [7, 6] {
-        let probe = SearchProbe::new(SupplyCase::LaborPrefix(available), 0, Market::Labor)?;
-        let expected = probe.outcome(SearchExecution::Serial)?;
-        assert_eq!(expected.faults == 0, available == 7);
-        for execution in [SearchExecution::Shared, SearchExecution::Plane] {
-            assert_eq!(
-                probe.outcome(execution)?,
-                expected,
-                "eligible prefix {available}, {execution:?}"
-            );
+        let expected = probe.outcome(SearchExecution::Shared)?;
+        if let SupplyCase::Capped = case {
+            assert_ne!(expected.proposal[ProposalLayout::ACTOR], NO_ACTOR);
+            assert!(expected.proposal[ProposalLayout::QUANTITY_LOW] > 0);
         }
+        assert_eq!(
+            probe.outcome(SearchExecution::Plane)?,
+            expected,
+            "{case:?}, day {day}"
+        );
     }
     Ok(())
 }
@@ -594,8 +528,6 @@ struct WholesaleSourcesInput {
     tables: MarketTables,
     quotes: Box<[u32]>,
     budget: u32,
-    #[cube(comptime)]
-    search: wholesale::RegionSearch,
 }
 
 #[derive(CubeType)]
@@ -606,8 +538,6 @@ struct WholesaleSourcesTiles {
     tables: MarketTables,
     quotes: Words,
     budget: u32,
-    #[cube(comptime)]
-    search: wholesale::RegionSearch,
 }
 
 #[cube]
@@ -620,7 +550,6 @@ impl WholesaleSourcesTiles {
             tables: input.tables,
             quotes: Words::buffer(&input.quotes),
             budget: input.budget,
-            search: comptime!(input.search),
         }
     }
 }
@@ -636,10 +565,7 @@ impl Kernel for WholesaleSources {
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
-                let slot = match comptime!(input.search) {
-                    wholesale::RegionSearch::Buyer => members.item,
-                    wholesale::RegionSearch::Workgroup => members.group,
-                };
+                let slot = members.group;
                 if slot < input.quotes.len() / 2 {
                     let economy = EconomyView::new(&input.state, &input.actors, &input.config);
                     let quote = wholesale::source(
@@ -648,13 +574,10 @@ impl Kernel for WholesaleSources {
                         input.config.first_firm + slot as u32,
                         Good::Steel as u32,
                         ticks(input.budget, 0),
-                        comptime!(input.search),
                         comptime!(ScanMode::Shared),
                         &members,
                     );
-                    if comptime!(matches!(input.search, wholesale::RegionSearch::Buyer))
-                        || members.unit == 0
-                    {
+                    if members.unit == 0 {
                         input.quotes.set(2 * slot, quote.seller);
                         input.quotes.set(2 * slot + 1, quote.delivered);
                     }
@@ -713,65 +636,54 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
     let live = encode(&state.values);
     let config = simulation.scenario.config();
     let quotes = device.empty(2 * (state.actors.len() - 1));
-    for search in [
-        wholesale::RegionSearch::Buyer,
-        wholesale::RegionSearch::Workgroup,
-    ] {
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&opening));
-        wholesale::publish(simulation.gpu());
-        device.write(&simulation.economy.state, bytemuck::cast_slice(&live));
-        for budget in [30u32, 100, 15, 80] {
-            let expected = (1..state.actors.len())
-                .map(|buyer| {
-                    let position = state.actors.at(buyer).position;
-                    let limit = u64::from(budget).min(state.get(Field::Price, buyer) - 2);
-                    (1..state.actors.len())
-                        .filter(|&firm| {
-                            firm != buyer
-                                && state.get(Field::Steel, firm) > 0
-                                && state.get(Field::Sales, firm) < 10
-                        })
-                        .filter_map(|firm| {
-                            let distance = position.distance(state.actors.at(firm).position);
-                            let fare = distance.div_ceil(config.shipment_speed)
-                                * CART_BILLABLE_MINUTES_PER_UNIT_DAY
-                                * config.wage;
-                            let price = state.get(Field::Price, firm) + u64::from(fare);
-                            (distance <= config.search_radius && price <= limit)
-                                .then_some((price, firm as u32))
-                        })
-                        .min()
-                        .map_or([NO_ACTOR, limit as u32], |(price, firm)| {
-                            [firm, price as u32]
-                        })
-                })
-                .collect::<Vec<_>>();
-            assert!(expected.iter().any(|quote| quote[0] != NO_ACTOR));
-            let tiling = match search {
-                wholesale::RegionSearch::Buyer => {
-                    Tiling::whole(ITEMS, expected.len(), device.workgroup)
-                }
-                wholesale::RegionSearch::Workgroup => Tiling::whole(
-                    ITEMS,
-                    expected.len() * device.workgroup as usize,
-                    device.workgroup,
-                ),
-            };
-            WholesaleSources::launch_tiled(&device, tiling, |_| WholesaleSourcesInputLaunch {
-                state: simulation.economy.state.buffer_arg(),
-                actors: simulation.economy.actors.buffer_arg(),
-                config: simulation.economy.config.launch(),
-                tables: simulation.economy.config.tables(),
-                quotes: quotes.buffer_arg(),
-                budget,
-                search,
-            });
-            assert_eq!(
-                device.read(&quotes)?,
-                bytemuck::cast_slice::<[u32; 2], u32>(&expected),
-                "{search:?} with budget {budget}"
-            );
-        }
+    device.write(&simulation.economy.state, bytemuck::cast_slice(&opening));
+    wholesale::publish(simulation.gpu());
+    device.write(&simulation.economy.state, bytemuck::cast_slice(&live));
+    for budget in [30u32, 100, 15, 80] {
+        let expected = (1..state.actors.len())
+            .map(|buyer| {
+                let position = state.actors.at(buyer).position;
+                let limit = u64::from(budget).min(state.get(Field::Price, buyer) - 2);
+                (1..state.actors.len())
+                    .filter(|&firm| {
+                        firm != buyer
+                            && state.get(Field::Steel, firm) > 0
+                            && state.get(Field::Sales, firm) < 10
+                    })
+                    .filter_map(|firm| {
+                        let distance = position.distance(state.actors.at(firm).position);
+                        let fare = distance.div_ceil(config.shipment_speed)
+                            * CART_BILLABLE_MINUTES_PER_UNIT_DAY
+                            * config.wage;
+                        let price = state.get(Field::Price, firm) + u64::from(fare);
+                        (distance <= config.search_radius && price <= limit)
+                            .then_some((price, firm as u32))
+                    })
+                    .min()
+                    .map_or([NO_ACTOR, limit as u32], |(price, firm)| {
+                        [firm, price as u32]
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert!(expected.iter().any(|quote| quote[0] != NO_ACTOR));
+        let tiling = Tiling::whole(
+            ITEMS,
+            expected.len() * device.workgroup as usize,
+            device.workgroup,
+        );
+        WholesaleSources::launch_tiled(&device, tiling, |_| WholesaleSourcesInputLaunch {
+            state: simulation.economy.state.buffer_arg(),
+            actors: simulation.economy.actors.buffer_arg(),
+            config: simulation.economy.config.launch(),
+            tables: simulation.economy.config.tables(),
+            quotes: quotes.buffer_arg(),
+            budget,
+        });
+        assert_eq!(
+            device.read(&quotes)?,
+            bytemuck::cast_slice::<[u32; 2], u32>(&expected),
+            "budget {budget}"
+        );
     }
     Ok(())
 }

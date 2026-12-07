@@ -157,7 +157,6 @@ impl EconomyTiles {
                                 employment::LaborRound::Retained,
                             _ => employment::LaborRound::Vacancies,
                         }),
-                        members,
                     );
                     orders::compact_proposal(peer, bundles, parameters, id, members);
                 }
@@ -307,19 +306,6 @@ impl EconomyTiles {
                     comptime!(parameters.phase),
                     comptime!(parameters.commercial_metrics),
                 ),
-                EconomyStage::Propose => {
-                    proposals::propose(
-                        tables,
-                        economy,
-                        &*spatial,
-                        proposals,
-                        control,
-                        parameters,
-                        id,
-                        comptime!(employment::LaborRound::FromClock),
-                        members,
-                    );
-                }
                 EconomyStage::SettleInputTile
                 | EconomyStage::GroupExecute
                 | EconomyStage::GroupRemainder => {

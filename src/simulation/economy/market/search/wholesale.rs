@@ -1089,12 +1089,6 @@ fn warehouse_area(config: &EconomyConfig, bounds: u32) -> Bounds {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(in crate::simulation::economy) enum RegionSearch {
-    Buyer,
-    Workgroup,
-}
-
 #[cube]
 fn bid_key(price: u64, seller: u32) -> u64 {
     (min(price, u64::cast_from(u32::MAX)) << 32) | u64::cast_from(seller)
@@ -1312,7 +1306,6 @@ fn search_regions(
     buyer: u32,
     good: u32,
     limit: u64,
-    #[comptime] search: RegionSearch,
     #[comptime] scan: parallel::ScanMode,
     members: &Members,
 ) -> u64 {
@@ -1374,14 +1367,8 @@ fn search_regions(
             }
         }
     }
-    let mut slot = match comptime!(search) {
-        RegionSearch::Buyer => 0u32,
-        RegionSearch::Workgroup => members.unit,
-    };
-    let stride = match comptime!(search) {
-        RegionSearch::Buyer => 1u32,
-        RegionSearch::Workgroup => members.width,
-    };
+    let mut slot = members.unit;
+    let stride = members.width;
     if count > 0 && first_bound < best {
         while slot < count {
             let region = WarehouseRegion::at(config, tables, base, row, slot, index, origin);
@@ -1391,16 +1378,14 @@ fn search_regions(
             }
             slot = select(region.bound >= best, count, slot + stride);
         }
-        if let RegionSearch::Workgroup = comptime!(search) {
-            if comptime!(scan == parallel::ScanMode::Plane) && members.width <= PLANE_DIM {
-                let cost = pair_high(best);
-                let cheapest = plane_min(cost);
-                let seller = plane_min(select(cost == cheapest, pair_low(best), NO_ACTOR));
-                best = pack_pair(cheapest, seller);
-            } else {
-                best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum), members);
-                sync_cube();
-            }
+        if comptime!(scan == parallel::ScanMode::Plane) && members.width <= PLANE_DIM {
+            let cost = pair_high(best);
+            let cheapest = plane_min(cost);
+            let seller = plane_min(select(cost == cheapest, pair_low(best), NO_ACTOR));
+            best = pack_pair(cheapest, seller);
+        } else {
+            best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum), members);
+            sync_cube();
         }
     }
     best
@@ -1413,7 +1398,6 @@ fn search_rail(
     good: u32,
     cash: Ticks,
     limit: u64,
-    #[comptime] search: RegionSearch,
     members: &Members,
 ) -> u64 {
     let config = economy.ledger.config;
@@ -1424,14 +1408,8 @@ fn search_rail(
     let regions = config
         .market_table
         .get(base + comptime!(OFFER_COUNTS as u32) + good_index);
-    let mut region = match comptime!(search) {
-        RegionSearch::Buyer => 0u32,
-        RegionSearch::Workgroup => members.unit,
-    };
-    let stride = match comptime!(search) {
-        RegionSearch::Buyer => 1u32,
-        RegionSearch::Workgroup => members.width,
-    };
+    let mut region = members.unit;
+    let stride = members.width;
     let buyer_access = BuyerLocation::new(&economy.actors, config, buyer).access;
     let mut best = bid_key(limit, NO_ACTOR);
     while region < regions {
@@ -1476,10 +1454,8 @@ fn search_rail(
         }
         region += stride;
     }
-    if let RegionSearch::Workgroup = comptime!(search) {
-        best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum), members);
-        sync_cube();
-    }
+    best = parallel::reduce::<u64>(best, comptime!(Reduction::Minimum), members);
+    sync_cube();
     best
 }
 
@@ -1490,7 +1466,6 @@ pub(super) fn source(
     buyer: u32,
     good: u32,
     cash: Ticks,
-    #[comptime] search: RegionSearch,
     #[comptime] scan: parallel::ScanMode,
     members: &Members,
 ) -> WarehouseQuote {
@@ -1541,15 +1516,7 @@ pub(super) fn source(
         }
         if search_needed {
             if config.railway.has_routes() {
-                best = search_rail(
-                    economy,
-                    buyer,
-                    good,
-                    cash,
-                    limit,
-                    comptime!(search),
-                    members,
-                );
+                best = search_rail(economy, buyer, good, cash, limit, members);
             } else {
                 best = search_regions(
                     tables,
@@ -1557,15 +1524,12 @@ pub(super) fn source(
                     buyer,
                     good,
                     limit,
-                    comptime!(search),
                     comptime!(scan),
                     members,
                 );
             }
-            if let RegionSearch::Workgroup = comptime!(search) {
-                sync_cube();
-            }
-            if comptime!(matches!(search, RegionSearch::Buyer)) || members.unit == 0 {
+            sync_cube();
+            if members.unit == 0 {
                 tables.price_table[slot + comptime!(QuoteCache::PRICE)] = pair_high(best);
                 tables.price_table[slot + comptime!(QuoteCache::SELLER)] = u32::cast_from(best);
                 tables.price_table[slot + comptime!(QuoteCache::BUDGET)] = budget;
@@ -1590,7 +1554,6 @@ pub(in crate::simulation::economy) fn consider(
     cash: Ticks,
     proposal: &mut MarketProposal,
     score: &mut Ticks,
-    #[comptime] search: RegionSearch,
     members: &Members,
 ) -> bool {
     let config = economy.ledger.config;
@@ -1607,7 +1570,6 @@ pub(in crate::simulation::economy) fn consider(
             buyer,
             parameters.traded_good(),
             cash,
-            comptime!(search),
             comptime!(parameters.scan),
             members,
         );

@@ -87,7 +87,6 @@ pub(in crate::simulation::economy) struct LaborSearch {
 pub(in crate::simulation::economy) enum LaborRound {
     Retained,
     Vacancies,
-    FromClock,
 }
 
 #[cube]
@@ -104,7 +103,6 @@ impl LaborSearch {
         let retained = match comptime!(round) {
             LaborRound::Retained => true,
             LaborRound::Vacancies => false,
-            LaborRound::FromClock => parameters.matching_round == RETAINED_LABOR_ROUND as u32,
         };
         let job = StandingJob::load(&economy.ledger, actor);
         let available = economy.actors.kind(actor).is_household()

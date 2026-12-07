@@ -314,31 +314,3 @@ pub(in crate::simulation::economy) fn index_fill(
         }
     }
 }
-
-#[cube]
-pub(in crate::simulation::economy) fn index_prices(
-    economy: &EconomyView<'_>,
-    spatial: &mut Words,
-    good: u32,
-    members: &Members,
-) {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
-    let sellers = SpatialView::new(&*spatial, config);
-    let count = sellers.seller_count();
-    let block = members.group;
-    let mut quote = max_word();
-    let mut member = block * DISCOVERY_BLOCK + members.unit;
-    while member < min((block + 1) * DISCOVERY_BLOCK, count) {
-        let actor = sellers.seller(member);
-        quote = min(quote, pricing::posted_price(economy, actor, good));
-        member += members.width;
-    }
-    let minimum = parallel::reduce::<u32>(quote, comptime!(Reduction::Minimum), members);
-    if members.unit == 0 && block * DISCOVERY_BLOCK < count {
-        spatial.set(
-            SellerSlots::new(config).discovery_quote(block) as u32,
-            minimum,
-        );
-    }
-}

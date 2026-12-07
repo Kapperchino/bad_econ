@@ -10,8 +10,7 @@ enum ScanPopulation {
 
 #[cube]
 impl SearchTiles {
-    pub(super) fn match_fuel(&mut self, #[comptime] plan: FuelPlan, members: &Members) {
-        let order = comptime!(plan.order);
+    pub(super) fn match_fuel(&mut self, members: &Members) {
         let mut view = EconomyView::new(&self.state, &self.actors, &self.config);
         let economy = &mut view;
         let parameters = &self.parameters;
@@ -23,7 +22,7 @@ impl SearchTiles {
         let control: &mut [u32] = &mut self.control;
         let suppliers = comptime!(self.program.suppliers);
         let collection = comptime!(self.program.collection);
-        let pooled = comptime!(plan.pooling == Pooling::Pooled);
+        let pooled = comptime!(self.parameters.market == MarketFlag::Household);
         let config = economy.ledger.config;
         let job = members.item;
         let jobs = control[SEARCHES_WORD];
@@ -31,7 +30,7 @@ impl SearchTiles {
         if pooled {
             lowest_price = control[MINIMUM_QUOTE_WORD];
         }
-        let spatial_order = comptime!(order == SearchOrder::Spatial) && jobs > config.actors / 8;
+        let spatial_order = jobs > config.actors / 8;
         let count = select(spatial_order, config.actors, jobs);
         if job < count {
             let id = if spatial_order {
@@ -104,21 +103,12 @@ impl SearchTiles {
                         }
                         let limit = begin
                             + select(pooled, length, supplier_samples(config, parameters, length));
-                        let mut stride = 1u32;
-                        if comptime!(parameters.market == MarketFlag::Household)
-                            && !pooled
-                            && length > HOUSEHOLD_SEARCH_SAMPLES
-                        {
-                            let offset = (id + parameters.settlement_rotation) % (length / 2);
-                            stride = Columns::<ShopColumn>::new(&*searches, config.actors)
-                                .get(ShopColumn::Stride, begin + offset);
-                        }
                         let scan = CellScan {
                             begin,
                             end,
                             limit,
                             length,
-                            stride,
+                            stride: 1u32,
                         };
                         let mut j = begin;
                         if columns.distance_to(x) + rows.distance_to(y) > radius {
@@ -129,7 +119,7 @@ impl SearchTiles {
                             let rotated = scan.rotated(cursor);
                             let block = rotated / index::BLOCK;
                             let mut skipped = 0u32;
-                            if stride == 1 && population.is(ScanPopulation::Original) {
+                            if population.is(ScanPopulation::Original) {
                                 let unavailable = if indexed {
                                     index::SupplierBlock::new(scratch, config, block)
                                         .skip_stocked(&location, purchasing_power)

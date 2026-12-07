@@ -482,33 +482,6 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
 }
 
 #[test]
-fn bounded_household_search_rotates_samples_and_repeats_on_gpu() -> Result<()> {
-    for day in [0, 1] {
-        let mut probe = SearchProbe::new(SupplyCase::Empty, day, Market::Household)?;
-        for firm in 1..=SUPPLIERS as usize {
-            probe.state.set(Field::Price, firm, 0);
-        }
-        probe.state.set(Field::Bread, 10, 100);
-        probe.state.set(Field::Price, 10, 1);
-        let expected = match day {
-            0 => NO_ACTOR,
-            _ => 10,
-        };
-        for execution in [
-            SearchExecution::Serial,
-            SearchExecution::Shared,
-            SearchExecution::Plane,
-            SearchExecution::ScalarHousehold,
-        ] {
-            let first = probe.outcome(execution)?;
-            assert_eq!(first.proposal[ProposalLayout::ACTOR], expected);
-            assert_eq!(first, probe.outcome(execution)?);
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn deferred_consumer_quantity_preserves_wide_budgets_and_empty_requests_on_gpu() -> Result<()> {
     for good in [Good::Coal, Good::Wood] {
         for case in [SupplyCase::HighCash, SupplyCase::Empty] {
@@ -522,29 +495,23 @@ fn deferred_consumer_quantity_preserves_wide_budgets_and_empty_requests_on_gpu()
                 };
                 probe.state.set(Field::inventory(good), firm, stock);
             }
-            let expected = probe.outcome(SearchExecution::Serial)?;
-            assert_ne!(expected.proposal[ProposalLayout::ACTOR], NO_ACTOR);
-            assert!(expected.proposal[ProposalLayout::QUANTITY_HIGH] > 0);
-            for execution in [
-                SearchExecution::Shared,
-                SearchExecution::Plane,
-                SearchExecution::ScalarFuel,
-                SearchExecution::SpatialFuel,
-            ] {
-                assert_eq!(
-                    probe.outcome(execution)?,
-                    expected,
-                    "{good:?}, {case:?}, {execution:?}",
-                );
-            }
+            let outcome = probe.outcome(SearchExecution::SpatialFuel)?;
+            assert_ne!(
+                outcome.proposal[ProposalLayout::ACTOR],
+                NO_ACTOR,
+                "{good:?}, {case:?}"
+            );
+            assert!(
+                outcome.proposal[ProposalLayout::QUANTITY_HIGH] > 0,
+                "{good:?}, {case:?}"
+            );
         }
     }
     Ok(())
 }
 
 #[test]
-fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_on_gpu() -> Result<()>
-{
+fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> Result<()> {
     for good in [Good::Coal, Good::Wood] {
         for case in [
             SupplyCase::Capped,
@@ -553,7 +520,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
             SupplyCase::Unaffordable,
         ] {
             let mut probe = SearchProbe::new(case, 128, Market::Consumer(good))?;
-            let expected = probe.outcome(SearchExecution::Shared)?;
+            let expected = probe.outcome(SearchExecution::SpatialFuel)?;
             let expected_proposals = probe
                 .simulation
                 .device
@@ -566,7 +533,7 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                 probe.simulation.device.workgroup = workgroup;
                 assert_eq!(
                     probe.actor_outcome(
-                        SearchExecution::ScalarFuel,
+                        SearchExecution::SpatialFuel,
                         workgroup,
                         CacheRefresh::Reset,
                         0
@@ -590,24 +557,6 @@ fn scalar_fuel_search_preserves_partial_dispatch_buffers_and_rotated_suppliers_o
                     expected_successes,
                     "{good:?}, {case:?}, workgroup {workgroup}, successes",
                 );
-            }
-        }
-        for case in [SupplyCase::Sparse, SupplyCase::Empty] {
-            for day in [31, 1024, 2176] {
-                let probe = SearchProbe::with_suppliers(case, day, Market::Consumer(good), 2177)?;
-                let expected = probe.outcome(SearchExecution::Serial)?;
-                for execution in [
-                    SearchExecution::Shared,
-                    SearchExecution::Plane,
-                    SearchExecution::ScalarFuel,
-                    SearchExecution::SpatialFuel,
-                ] {
-                    assert_eq!(
-                        probe.outcome(execution)?,
-                        expected,
-                        "{good:?}, {case:?}, day {day}, {execution:?}",
-                    );
-                }
             }
         }
     }

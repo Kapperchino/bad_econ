@@ -40,7 +40,6 @@ impl Candidate {
 #[derive(CubeType)]
 pub(super) struct CandidateTile {
     pub eligible: Shared<[u32]>,
-    pub seen_supply: Shared<[u32]>,
     pub empty: Shared<[u32]>,
     pub quantity: Shared<[Ticks]>,
     pub score: Shared<[Ticks]>,
@@ -48,32 +47,25 @@ pub(super) struct CandidateTile {
     pub firm: Shared<[u32]>,
     faults: Shared<[u32]>,
     visited: Shared<u32>,
-    saw_supply: Shared<u32>,
 }
 
 #[cube]
 impl CandidateTile {
-    pub(super) fn new(#[comptime] lanes: usize, #[comptime] market: MarketFlag) -> Self {
+    pub(super) fn new(#[comptime] lanes: usize) -> Self {
         CandidateTile {
             eligible: Shared::<[u32]>::new_slice(lanes),
-            seen_supply: Shared::<[u32]>::new_slice(lanes),
             empty: Shared::<[u32]>::new_slice(lanes),
             quantity: Shared::<[Ticks]>::new_slice(lanes),
             score: Shared::<[Ticks]>::new_slice(lanes),
             trip: Shared::<[u32]>::new_slice(lanes),
             firm: Shared::<[u32]>::new_slice(lanes),
-            faults: Shared::<[u32]>::new_slice(comptime!(match market {
-                MarketFlag::Labor => lanes * CONTROL_WORDS,
-                _ => 1usize,
-            })),
+            faults: Shared::<[u32]>::new_slice(1usize),
             visited: Shared::<u32>::new(),
-            saw_supply: Shared::<u32>::new(),
         }
     }
 
     pub(super) fn store(&mut self, lane: usize, offer: &Candidate, firm: u32) {
         self.eligible[lane] = u32::cast_from(offer.eligible);
-        self.seen_supply[lane] = u32::cast_from(offer.seen_supply);
         self.empty[lane] = u32::cast_from(offer.empty);
         self.quantity[lane] = offer.quantity;
         self.score[lane] = offer.score;
@@ -81,27 +73,12 @@ impl CandidateTile {
         self.firm[lane] = firm;
     }
 
-    pub(super) fn clear_faults(&mut self, lane: usize, #[comptime] market: MarketFlag) {
-        if comptime!(market == MarketFlag::Labor) {
-            KernelFaults::clear(&mut self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]);
-        }
-    }
-
-    pub(super) fn faults(&self, lane: usize) -> u32 {
-        KernelFaults::load(&self.faults[lane * CONTROL_WORDS..(lane + 1) * CONTROL_WORDS]).bits()
-    }
-
-    pub(super) fn publish_search(&mut self, considered: u32, saw_supply: u32) {
+    pub(super) fn publish_search(&mut self, considered: u32) {
         *self.visited = considered;
-        *self.saw_supply = saw_supply;
     }
 
     pub(super) fn considered(&self) -> u32 {
         *self.visited
-    }
-
-    pub(super) fn saw_supply(&self) -> bool {
-        *self.saw_supply != 0
     }
 
     pub(super) fn evaluate(
@@ -114,18 +91,8 @@ impl CandidateTile {
         firm: u32,
         supply: &index::Supply,
         #[comptime] source: index::SupplySource,
-        members: &Members,
     ) -> Candidate {
         let config = economy.ledger.config;
-        let fault_start = members.unit as usize
-            * comptime!(match parameters.market {
-                MarketFlag::Labor => CONTROL_WORDS,
-                _ => 0usize,
-            });
-        let fault_words = comptime!(match parameters.market {
-            MarketFlag::Labor => CONTROL_WORDS,
-            _ => 1usize,
-        });
         let mut offer = Candidate::empty();
         let mut relevant = true;
         let household = economy.actors.kind(buyer.id).is_household();
@@ -156,17 +123,6 @@ impl CandidateTile {
         let mut trip = 0u32;
         if relevant {
             trip = economy.actors.distance(buyer.id, firm);
-            if comptime!(matches!(
-                parameters.market,
-                MarketFlag::Household | MarketFlag::Consumer(_)
-            )) {
-                let quote = supply.quote;
-                let lower_score = ticks(quote, 0);
-                relevant = supply.offered
-                    || (selection.proposal.peer == NO_ACTOR
-                        && quote > 0
-                        && lt(lower_score, selection.fallback_score));
-            }
             if comptime!(
                 source == index::SupplySource::Index
                     && matches!(parameters.market, MarketFlag::Input(_))
@@ -188,21 +144,17 @@ impl CandidateTile {
             }
         }
         if relevant {
-            let request = buyer.request(firm, trip);
-            offer.replace(match comptime!(parameters.market) {
-                MarketFlag::Consumer(_) => request.consumer(economy, supply),
-                _ => request.with_scored_supply(
-                    tables,
-                    economy,
-                    &mut self.faults[fault_start..fault_start + fault_words],
-                    parameters,
-                    supply,
-                    ScoringTarget {
-                        quantity: buyer.input_target,
-                        basis: TargetBasis::Calculated,
-                    },
-                ),
-            });
+            offer.replace(buyer.request(firm, trip).with_scored_supply(
+                tables,
+                economy,
+                &mut self.faults[0usize..1usize],
+                parameters,
+                supply,
+                ScoringTarget {
+                    quantity: buyer.input_target,
+                    basis: TargetBasis::Calculated,
+                },
+            ));
         }
         offer
     }
@@ -867,38 +819,6 @@ impl OfferRequest {
             seen_supply,
             empty,
             quantity: select(empty, empty_quantity, amount),
-            score,
-            trip: dist,
-        }
-    }
-
-    fn consumer(&self, economy: &EconomyView<'_>, supply: &index::Supply) -> Candidate {
-        let config = economy.ledger.config;
-        let id = self.buyer;
-        let firm = self.seller;
-        let dist = self.trip;
-        let wanted = self.demand.wanted;
-        let purchasing_power = self.demand.purchasing_power;
-        let mut eligible = false;
-        let mut seen_supply = false;
-        let mut empty = false;
-        let mut score = zero();
-        if dist <= config.search_radius {
-            seen_supply = supply.offered;
-            let quote = supply.quote;
-            if !lt(purchasing_power, ticks(max(quote, 1), 0)) {
-                score = ticks(quote, 0);
-                let usable = firm != id && supply.quote > 0 && !equal(wanted, zero());
-                eligible = usable && supply.offered;
-                empty = usable && supply.producer && !supply.offered;
-            }
-        }
-        Candidate {
-            eligible,
-            margin_rejected: false,
-            seen_supply,
-            empty,
-            quantity: zero(),
             score,
             trip: dist,
         }

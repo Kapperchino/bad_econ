@@ -61,11 +61,10 @@ fn inactive_household_input_preparation_preserves_inventory_faults_on_gpu() -> R
         for inventory in [0, u64::MAX] {
             probe.state.set(Field::inventory(good), 0, inventory);
             probe.state.set(StateColumn::Transit(good), 0, 1);
-            let expected = probe.outcome(SearchExecution::Serial)?;
-            assert_eq!(expected.faults == 0, inventory == 0, "{good:?}");
+            let outcome = probe.outcome(SearchExecution::Prepare)?;
             assert_eq!(
-                probe.outcome(SearchExecution::Prepare)?,
-                expected,
+                outcome.faults == 0,
+                inventory == 0,
                 "{good:?}, inventory {inventory}"
             );
         }
