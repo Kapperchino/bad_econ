@@ -5,10 +5,12 @@ use super::{
 };
 use crate::simulation::economy::{
     configuration::{EconomyConfig, Feature},
-    households::food::{BreadDemand, HomeKitchen},
+    households::{
+        DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES,
+        food::{BreadDemand, HomeKitchen},
+    },
     property::rent,
 };
-use crate::simulation::households::{DAY_MINUTES, HOUSEHOLD_SCALE, NORMAL_WORK_MINUTES};
 use crate::simulation::storage::tiles::Words;
 #[cfg(test)]
 use crate::simulation::system::Partitioning;

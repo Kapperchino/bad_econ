@@ -1,6 +1,5 @@
 #![cfg(feature = "compute")]
 mod analytics;
-mod bargaining;
 mod calendar;
 mod contracts;
 mod demography;
@@ -16,7 +15,6 @@ pub(crate) mod fixtures;
 mod food;
 mod golden;
 mod heating;
-mod households;
 mod industry;
 mod institutions;
 mod landlords;

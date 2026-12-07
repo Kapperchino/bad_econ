@@ -1,11 +1,10 @@
 pub mod analytics;
-pub mod bargaining;
+mod bargaining;
 mod demography;
 mod economy;
 mod enterprise;
 pub mod finance;
 mod gpu;
-pub mod households;
 mod market;
 mod parallel;
 mod registry;
@@ -20,7 +19,6 @@ mod tests;
 use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
-pub use bargaining::negotiation;
 use burn_wgpu::CubeTensor;
 #[cfg(test)]
 use economy::settlement::ledger::Execution;

@@ -366,11 +366,12 @@ impl ActorDay {
             ActorKind::HOUSEHOLD_WORD => {
                 let paid = household_production::PaidWork::load(&economy.ledger, control, id);
                 let prior_income = economy.ledger.value(Field::IncomeForecast, id);
-                let income = KernelObservation {
-                    kind: comptime!(ObservationKind::Observed as u32),
-                    value: times(paid.earnings, POLICY_SCALE).record(control),
-                }
-                .blend(prior_income, POLICY_SCALE / 30, control);
+                let income = blend(
+                    prior_income,
+                    times(paid.earnings, POLICY_SCALE).record(control),
+                    POLICY_SCALE / 30,
+                    control,
+                );
                 economy.ledger.set(Field::IncomeForecast, id, income);
                 if config.heating_per_person > 0 {
                     consumption::HeatingDemand::new(&economy.ledger, id)
@@ -580,11 +581,7 @@ impl ActorDay {
             }
             let old = economy.ledger.value(Field::Demand, id);
             let orders = pricing::ProductOrders::load(&economy.ledger, control, id, kind.output());
-            let observed = KernelObservation {
-                kind: comptime!(ObservationKind::Observed as u32),
-                value: orders.requested,
-            }
-            .blend(old, config.forecast_weight, control);
+            let observed = blend(old, orders.requested, config.forecast_weight, control);
             let unsold = positive(
                 economy.ledger.value_at(kind.output(), id),
                 economy.ledger.value(Field::FinishedToday, id),

@@ -589,11 +589,7 @@ pub(in crate::simulation::economy) fn close(
         );
         let observed = minimum(requested, capacity);
         let prior = economy.ledger.value_at(field, firm);
-        let forecast = KernelObservation {
-            kind: comptime!(ObservationKind::Observed as u32),
-            value: observed,
-        }
-        .blend(prior, max(config.forecast_weight, 1), control);
+        let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
         let demand = maximum(observed, forecast);
         economy.ledger.set_at(field, firm, demand);
         if good != terms.output {
