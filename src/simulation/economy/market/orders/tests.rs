@@ -17,14 +17,18 @@ use burn_wgpu::CubeTensor;
 
 pub(crate) const SEARCH_CONTROL_WORDS: usize = SEARCHES_WORD + 1;
 
-pub(crate) fn search_control<const N: usize>(words: [(usize, u32); N]) -> Vec<u32> {
-    words.into_iter().fold(
-        vec![0; SEARCH_CONTROL_WORDS],
-        |mut control, (word, value)| {
-            control[word] = value;
+pub(crate) struct ControlWord {
+    pub(crate) word: usize,
+    pub(crate) value: u32,
+}
+
+pub(crate) fn search_control<const N: usize>(words: [ControlWord; N]) -> Vec<u32> {
+    words
+        .into_iter()
+        .fold(vec![0; SEARCH_CONTROL_WORDS], |mut control, entry| {
+            control[entry.word] = entry.value;
             control
-        },
-    )
+        })
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -62,7 +66,10 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
         device.write(&executed, &vec![0; groups]);
         device.write(
             &control,
-            &search_control([(CONSTRUCTED_EVENTS_WORD, active)]),
+            &search_control([ControlWord {
+                word: CONSTRUCTED_EVENTS_WORD,
+                value: active,
+            }]),
         );
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch_tiled(
@@ -375,7 +382,10 @@ impl ProposalCase {
         let successes = device.tensor(&vec![0; success_samples_offset(count)]);
         let proposals = device.tensor(&proposals);
         let scratch = device.tensor(&vec![NO_ACTOR; scratch_words(count)]);
-        let control = device.tensor(&search_control([(SEARCHES_WORD, queue.len() as u32)]));
+        let control = device.tensor(&search_control([ControlWord {
+            word: SEARCHES_WORD,
+            value: queue.len() as u32,
+        }]));
         let dispatches = SearchBuffers::dispatch_buffer(device);
         let parameters = EconomyParameters {
             settlement_rotation: self.rotation as u32,

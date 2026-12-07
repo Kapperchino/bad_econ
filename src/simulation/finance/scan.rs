@@ -44,7 +44,7 @@ impl ScanShape {
         }
     }
 
-    fn steps(&self) -> impl Iterator<Item = (ScanStep, &ScanLevel)> {
+    fn passes(&self) -> impl Iterator<Item = ScanPass<'_>> {
         self.hierarchy
             .levels
             .iter()
@@ -56,23 +56,20 @@ impl ScanShape {
                     .rev()
                     .map(|level| (ScanStep::Offsets, level)),
             )
-    }
-
-    fn passes(&self) -> impl Iterator<Item = ScanPass<'_>> {
-        self.steps().scan(0usize, |first_fault, (step, level)| {
-            let pass = ScanPass {
-                step,
-                level,
-                first_fault: *first_fault,
-            };
-            *first_fault += self.groups(step, level);
-            Some(pass)
-        })
+            .scan(0usize, |first_fault, (step, level)| {
+                let pass = ScanPass {
+                    step,
+                    level,
+                    first_fault: *first_fault,
+                };
+                *first_fault += self.groups(step, level);
+                Some(pass)
+            })
     }
 
     fn fault_words(&self) -> usize {
-        self.steps()
-            .map(|(step, level)| self.groups(step, level))
+        self.passes()
+            .map(|pass| self.groups(pass.step, pass.level))
             .sum()
     }
 }

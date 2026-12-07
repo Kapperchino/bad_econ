@@ -33,14 +33,17 @@ impl SortBuffers {
             words[case.capacity + index] = index as u32;
         }
         let mut control = orders::tests::search_control([
-            (CONSTRUCTED_EVENTS_WORD, case.active as u32),
-            (
-                FAULT_WORD,
-                match case.fault {
+            orders::tests::ControlWord {
+                word: CONSTRUCTED_EVENTS_WORD,
+                value: case.active as u32,
+            },
+            orders::tests::ControlWord {
+                word: FAULT_WORD,
+                value: match case.fault {
                     Fault::Clear | Fault::Pending => 0,
                     Fault::Latched => 1,
                 },
-            ),
+            },
         ]);
         device.write(&self.scratch, &words);
         device.write(&self.control, &control);

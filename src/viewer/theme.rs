@@ -148,15 +148,15 @@ pub(super) struct Outline(Tone);
 pub(super) struct Foreground(Tone);
 
 impl Tone {
-    pub fn surface(self) -> (Surface, BackgroundColor) {
+    pub fn surface(self) -> impl Bundle {
         (Surface(self), BackgroundColor(Theme::Light.color(self)))
     }
 
-    pub fn outline(self) -> (Outline, BorderColor) {
+    pub fn outline(self) -> impl Bundle {
         (Outline(self), BorderColor::all(Theme::Light.color(self)))
     }
 
-    pub fn foreground(self) -> (Foreground, TextColor) {
+    pub fn foreground(self) -> impl Bundle {
         (Foreground(self), TextColor(Theme::Light.color(self)))
     }
 }

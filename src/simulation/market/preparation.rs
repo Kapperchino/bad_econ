@@ -68,12 +68,27 @@ impl BrokerSearch {
         }
     }
 
-    fn requests(self) -> bool {
-        self != Self::Disabled
+    fn opening(self) -> &'static [ExchangeStep] {
+        match self {
+            Self::Disabled => &[],
+            Self::Requests => &[ExchangeStep::Reset],
+            Self::Listings | Self::Allocations => &[ExchangeStep::Reset, ExchangeStep::List],
+        }
     }
 
-    fn listings(self) -> bool {
-        matches!(self, Self::Listings | Self::Allocations)
+    fn closing(self) -> &'static [ExchangeStep] {
+        match self {
+            Self::Disabled => &[],
+            Self::Requests => &[ExchangeStep::Request, ExchangeStep::Enqueue],
+            Self::Listings | Self::Allocations => &[
+                ExchangeStep::Share(Propagation::First),
+                ExchangeStep::Share(Propagation::Second),
+                ExchangeStep::Share(Propagation::Third),
+                ExchangeStep::Request,
+                ExchangeStep::Enqueue,
+                ExchangeStep::Discover(SearchBuyers::Prepared),
+            ],
+        }
     }
 }
 
@@ -503,37 +518,23 @@ impl OrderSearch {
             _ => PreparationRound::First,
         };
         let brokers = BrokerSearch::new(simulation, &self.round);
-        if brokers.requests() {
-            self.launch(simulation, SearchStage::Exchange(ExchangeStep::Reset));
-        }
-        if brokers.listings() {
-            self.launch(simulation, SearchStage::Exchange(ExchangeStep::List));
-        }
+        brokers
+            .opening()
+            .iter()
+            .for_each(|&step| self.launch(simulation, SearchStage::Exchange(step)));
         self.launch_prepared(simulation, SearchStage::Prepare(round))?;
-        if brokers.listings() {
-            if self.round.round.index() == 0 {
-                simulation.each_lane(|simulation| {
-                    search::exchange::locate_customers(simulation, &self.round.parameters);
-                    Ok(())
-                })?;
-            }
-            for propagation in [Propagation::First, Propagation::Second, Propagation::Third] {
-                self.launch(
-                    simulation,
-                    SearchStage::Exchange(ExchangeStep::Share(propagation)),
-                );
-            }
+        if let (BrokerSearch::Listings | BrokerSearch::Allocations, 0) =
+            (brokers, self.round.round.index())
+        {
+            simulation.each_lane(|simulation| {
+                search::exchange::locate_customers(simulation, &self.round.parameters);
+                Ok(())
+            })?;
         }
-        if brokers.requests() {
-            self.launch(simulation, SearchStage::Exchange(ExchangeStep::Request));
-            self.launch(simulation, SearchStage::Exchange(ExchangeStep::Enqueue));
-        }
-        if brokers.listings() {
-            self.launch(
-                simulation,
-                SearchStage::Exchange(ExchangeStep::Discover(SearchBuyers::Prepared)),
-            );
-        }
+        brokers
+            .closing()
+            .iter()
+            .for_each(|&step| self.launch(simulation, SearchStage::Exchange(step)));
         if let (
             OrderCollection::ConsumerMask,
             MarketScale::Large(LargeTier::Crossover | LargeTier::Regional),
