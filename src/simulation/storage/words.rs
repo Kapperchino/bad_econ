@@ -496,7 +496,7 @@ mod tests {
                     2 => u32::MAX,
                     _ => draw as u32,
                 };
-                let d = fixed_divisor.unwrap_or_else(|| match index % 4 {
+                let d = fixed_divisor.unwrap_or(match index % 4 {
                     0 => 1000,
                     1 => u32::MAX,
                     2 => 1,

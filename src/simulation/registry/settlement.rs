@@ -107,11 +107,14 @@ impl SettlementBatch {
             .collect::<BTreeSet<_>>();
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        let fields = requests
-            .iter()
-            .any(|record| matches!(record.request.decode(), Request::Close | Request::Estate))
-            .then_some(BASE_FIELDS + 2 * scenario.ring() * Good::COUNT)
-            .unwrap_or(BASE_FIELDS);
+        let fields = BASE_FIELDS
+            + requests
+                .iter()
+                .find_map(|record| match record.request.decode() {
+                    Request::Close | Request::Estate => Some(2 * scenario.ring() * Good::COUNT),
+                    _ => None,
+                })
+                .unwrap_or(0);
         let staged = StagedRows::new(
             device,
             state,

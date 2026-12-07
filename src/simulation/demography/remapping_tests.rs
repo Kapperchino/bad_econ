@@ -80,8 +80,8 @@ fn births_preserve_worker_identities_occupations_and_audited_rollback_on_gpu() -
         Field::Worker as usize * simulation.economy.config.state_stride as usize * 2,
         previous.actors.len() * 2,
     )?);
-    for household in 0..4 {
-        actual.set(Field::Worker, household, workers[household]);
+    for (household, &worker) in workers.iter().enumerate().take(4) {
+        actual.set(Field::Worker, household, worker);
         assert_eq!(
             worker_identity(&actual, household),
             worker_identity(&previous, household)
