@@ -353,17 +353,6 @@ impl SearchInput {
                         ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors);
                     shops.set(ShopColumn::X, member, x);
                     shops.set(ShopColumn::Y, member, y);
-                    let cell = indexing::market_grid(&self.config).cell_at(x, y);
-                    let begin = sellers.cell_start(cell);
-                    let length = sellers.cell_end(cell) - begin;
-                    let offset = member - begin;
-                    if length > HOUSEHOLD_SEARCH_SAMPLES && offset < length / 2 {
-                        ColumnsMut::<ShopColumn>::new(&self.searches, self.config.actors).set(
-                            ShopColumn::Stride,
-                            member,
-                            coprime_stride(length, offset),
-                        );
-                    }
                 }
                 if comptime!(
                     matches!(self.parameters.market, MarketFlag::Consumer(_))
