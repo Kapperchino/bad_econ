@@ -215,9 +215,12 @@ impl Simulation {
         self.economy.config.heating_per_person =
             crate::domain::calendar::Weather::on_day(self.clock.day).heating_units_per_person;
         economy::market::construction::refresh(self.gpu());
-        self.runtimes
-            .demography
-            .before(self.gpu(), phase, self.clock.day)?;
+        self.runtimes.demography.before(
+            self.gpu(),
+            &self.economy.control,
+            phase,
+            self.clock.day,
+        )?;
         if let Phase::Observation = phase {
             self.runtimes.management.assign(
                 &self.device,
@@ -282,7 +285,7 @@ impl Simulation {
         }?;
         self.runtimes
             .demography
-            .after(self.gpu(), phase, self.clock.day)?;
+            .after(self.gpu(), &self.economy.control, phase, self.clock.day)?;
         if matches!(
             phase,
             Phase::Opening | Phase::Observation | Phase::Proposal | Phase::PhysicalClose

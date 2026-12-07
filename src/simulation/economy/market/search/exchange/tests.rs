@@ -1207,86 +1207,125 @@ fn broker_offset(config: &Configuration, broker: u32) -> usize {
     BrokerTable::of(config).row(slot as u32)
 }
 
-#[test]
-fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu()
--> anyhow::Result<()> {
-    use crate::simulation::gpu::tensor::word_slice;
-    let scenario = tools_market()?;
-    let first = scenario.population_rows();
-    let broker = scenario.index_of(10).unwrap();
-    let buyers = [3, 7, 12].map(|id| scenario.index_of(id).unwrap());
-    let mut initial = scenario.initial()?;
-    initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
-    for buyer in buyers {
-        let at = (buyer - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+struct CustomerMarket {
+    simulation: Simulation,
+    broker: usize,
+    buyers: [usize; 3],
+}
+
+impl CustomerMarket {
+    fn new() -> anyhow::Result<Self> {
+        use crate::simulation::gpu::tensor::word_slice;
+        let scenario = tools_market()?;
+        let first = scenario.population_rows();
+        let broker = scenario.index_of(10).unwrap();
+        let buyers = [3, 7, 12].map(|id| scenario.index_of(id).unwrap());
+        let mut initial = scenario.initial()?;
+        initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
+        for buyer in buyers {
+            let at = (buyer - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
+            initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
+                Good::Tools as u32 + Good::COUNT as u32,
+                broker as u32,
+                0,
+                1,
+                0,
+                100,
+                0,
+            ]);
+        }
+        let at = (broker - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
         initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
             Good::Tools as u32 + Good::COUNT as u32,
-            broker as u32,
+            scenario.index_of(8).unwrap() as u32,
             0,
             1,
             0,
             100,
             0,
         ]);
+        initial.set(Field::RetailOpen, broker, 100);
+        let device = crate::tests::support::device(64)?;
+        let simulation = Simulation::from_state(scenario, initial, device.clone())?;
+        device.write(
+            &word_slice(&simulation.economy.control, SEARCHES_WORD, 1),
+            &[3],
+        );
+        Ok(Self {
+            simulation,
+            broker,
+            buyers,
+        })
     }
-    let at = (broker - first) * PORTFOLIO_WORDS + PORTFOLIO_HEADER;
-    initial.commercial_history[at..at + RELATIONSHIP_WORDS].copy_from_slice(&[
-        Good::Tools as u32 + Good::COUNT as u32,
-        scenario.index_of(8).unwrap() as u32,
-        0,
-        1,
-        0,
-        100,
-        0,
-    ]);
-    initial.set(Field::RetailOpen, broker, 100);
-    let device = crate::tests::support::device(64)?;
-    let simulation = Simulation::from_state(scenario, initial, device.clone())?;
-    let config = &simulation.economy.config;
-    device.write(
-        &word_slice(&simulation.economy.control, SEARCHES_WORD, 1),
-        &[3],
-    );
+
+    fn locate(&mut self, order: [usize; 3], heavy: usize) -> anyhow::Result<Vec<u32>> {
+        use crate::simulation::gpu::tensor::word_slice;
+        let simulation = &mut self.simulation;
+        let device = simulation.device.clone();
+        let actors = simulation.economy.config.actors as usize;
+        profile_stage(simulation, SearchStage::Exchange(ExchangeStep::List))?;
+        device.write(
+            &simulation.market.searches.requests,
+            &order.map(|id| id as u32),
+        );
+        for (index, id) in self.buyers.into_iter().enumerate() {
+            device.write(
+                &word_slice(&simulation.market.searches.requests, actors + id, 1),
+                &[if index == heavy { u32::MAX } else { 2 }],
+            );
+        }
+        let parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            actors,
+        )?;
+        locate_customers(simulation, &parameters)?;
+        profile_stage(
+            simulation,
+            SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
+        )?;
+        let config = &simulation.economy.config;
+        device.read_range(
+            &config.broker_table,
+            broker_offset(config, self.broker as u32) + BrokerRow::CUSTOMERS,
+            CUSTOMER_ZONES * CustomerZone::WORDS,
+        )
+    }
+}
+
+#[test]
+fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu()
+-> anyhow::Result<()> {
+    let mut market = CustomerMarket::new()?;
+    let buyers = market.buyers;
     for heavy in 0..buyers.len() {
         for order in [buyers, [buyers[2], buyers[1], buyers[0]]] {
-            profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::List))?;
-            device.write(
-                &simulation.market.searches.requests,
-                &order.map(|id| id as u32),
-            );
-            for (index, id) in buyers.into_iter().enumerate() {
-                device.write(
-                    &word_slice(
-                        &simulation.market.searches.requests,
-                        config.actors as usize + id,
-                        1,
-                    ),
-                    &[if index == heavy { u32::MAX } else { 2 }],
-                );
-            }
-            locate_customers(
-                &simulation,
-                &simulation.first_round_parameters(
-                    Phase::ProvisionPurchase,
-                    Market::Input(Good::Tools),
-                    config.actors as usize,
-                )?,
-            );
-            profile_stage(
-                &simulation,
-                SearchStage::Exchange(ExchangeStep::Share(Propagation::First)),
-            )?;
-            let zones = device.read_range(
-                &config.broker_table,
-                broker_offset(config, broker as u32) + BrokerRow::CUSTOMERS,
-                CUSTOMER_ZONES * CustomerZone::WORDS,
-            )?;
+            let zones = market.locate(order, heavy)?;
             let occupied: Vec<_> = zones
                 .chunks_exact(CustomerZone::WORDS)
                 .filter(|z| z[2] != NO_ACTOR)
                 .collect();
             assert_eq!(occupied, [&[3, 1, buyers[heavy] as u32][..]]);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn customer_tallies_grow_an_undersized_journal_once_on_gpu() -> anyhow::Result<()> {
+    let mut market = CustomerMarket::new()?;
+    let buyers = market.buyers;
+    let expected = market.locate(buyers, 0)?;
+    let keys = market.simulation.economy.config.broker_directory.len() * CUSTOMER_ZONES;
+    let words = super::geography::tally_words(keys, 1);
+    market.simulation.market.work.journal = market.simulation.device.empty(1);
+    for call in 0..2 {
+        assert_eq!(market.locate(buyers, 0)?, expected, "call {call}");
+        assert_eq!(
+            market.simulation.market.work.journal.meta.num_elements(),
+            words,
+            "call {call}"
+        );
     }
     Ok(())
 }

@@ -119,7 +119,7 @@ impl Simulation {
         Ok(())
     }
 
-    fn reserve_journal(&mut self, words: usize) -> Result<()> {
+    pub(crate) fn reserve_journal(&mut self, words: usize) -> Result<()> {
         match self.market.work.journal.meta.num_elements() >= words {
             true => Ok(()),
             false => {

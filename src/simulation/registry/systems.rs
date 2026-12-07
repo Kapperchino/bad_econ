@@ -4,6 +4,7 @@ use super::*;
 use crate::domain::MOVING_FARE;
 use crate::simulation::storage::{
     flags::{FaultFlags, KernelFaults},
+    layout::NO_ACTOR,
     tiles::CellMut,
 };
 use crate::simulation::system::{ITEM, Kernel, Partitioning, WORD};
@@ -54,10 +55,10 @@ impl Kernel for IncomingCounting {
         for group in space {
             for unit in &group {
                 let actor = unit.origin(ITEM) as u32;
-                let request = KernelRequest::load(requests.get(actor));
-                let moving = actor < input.actors && request.is(RequestKind::Move);
-                if moving {
-                    incoming.set(request.target(), 1);
+                let destination =
+                    KernelRequest::load(requests.get(actor)).destination(input.actors);
+                if actor < input.actors && destination != NO_ACTOR {
+                    incoming.set(destination, 1);
                 }
             }
         }
@@ -102,8 +103,11 @@ impl Kernel for RegistryTransitions {
                     let received = times32(incoming.get(actor), MOVING_FARE);
                     let available =
                         plus(state.value(Field::Cash, actor), received).accumulate(&mut faults);
-                    let moving_cost =
-                        select(request.is(RequestKind::Move), ticks(MOVING_FARE, 0), zero());
+                    let moving_cost = select(
+                        request.destination(input.count) != NO_ACTOR,
+                        ticks(MOVING_FARE, 0),
+                        zero(),
+                    );
                     faults.insert(KernelFaults::when(
                         lt(available, moving_cost),
                         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),

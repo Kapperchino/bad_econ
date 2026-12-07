@@ -316,10 +316,10 @@ impl RouteWalk {
         let offset = select(self.reverse, self.length - self.entry - 1, self.entry);
         let record = network.segment_region(self.start + offset);
         let region = network.region(record, RegionRecord::REGION);
-        let entered = region != self.previous && record < network.region_count;
+        let entered = record != self.previous && record < network.region_count;
         self.access.visit(region);
         self.record = record;
-        self.previous = region;
+        self.previous = record;
         self.entry += 1;
         select(
             entered,
