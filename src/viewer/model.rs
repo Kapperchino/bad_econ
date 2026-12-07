@@ -105,6 +105,13 @@ pub enum SeriesSelection {
     Only(usize),
 }
 impl SeriesSelection {
+    pub fn toggled(self, series: usize) -> Self {
+        match self {
+            Self::Only(selected) if selected == series => Self::All,
+            _ => Self::Only(series),
+        }
+    }
+
     pub fn includes(self, series: usize) -> bool {
         match self {
             Self::All => true,

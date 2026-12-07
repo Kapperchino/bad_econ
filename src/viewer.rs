@@ -286,7 +286,41 @@ fn controls(
     dashboard: Option<ResMut<Dashboard>>,
     mut actions: MessageReader<UiAction>,
 ) {
-    let shortcuts = [
+    let space = match focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| theme_switch.contains(entity))
+    {
+        true => SpaceKey::ThemeSwitch,
+        false => SpaceKey::Run,
+    };
+    let pending = actions
+        .read()
+        .copied()
+        .chain(shortcuts(&keys, space))
+        .collect::<Vec<_>>();
+    if let Some(mut dashboard) = dashboard {
+        let sender = dashboard.sender.clone();
+        pending
+            .into_iter()
+            .filter_map(|action| dashboard.apply(action, &launch.scenario))
+            .for_each(|control| {
+                let _ = sender.send(control);
+            });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpaceKey {
+    Run,
+    ThemeSwitch,
+}
+
+fn shortcuts(keys: &ButtonInput<KeyCode>, space: SpaceKey) -> Vec<UiAction> {
+    let tab = match keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        true => ActorSelection::Previous,
+        false => ActorSelection::Next,
+    };
+    [
         (KeyCode::Space, UiAction::ToggleRun),
         (KeyCode::KeyN, UiAction::Step),
         (KeyCode::KeyR, UiAction::Reset),
@@ -296,140 +330,106 @@ fn controls(
         (KeyCode::Digit3, UiAction::Speed(Speed::Fast)),
         (KeyCode::KeyH, UiAction::Inspect(ActorSelection::Household)),
         (KeyCode::KeyF, UiAction::Inspect(ActorSelection::Firm)),
-        (
-            KeyCode::Tab,
-            UiAction::Inspect(
-                if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-                    ActorSelection::Previous
-                } else {
-                    ActorSelection::Next
-                },
-            ),
-        ),
+        (KeyCode::Tab, UiAction::Inspect(tab)),
         (KeyCode::KeyG, UiAction::NextChart),
         (KeyCode::Escape, UiAction::Metrics),
-    ];
-    let theme_focused = focus
-        .and_then(|focus| focus.get())
-        .is_some_and(|entity| theme_switch.contains(entity));
-    let pending = actions
-        .read()
-        .copied()
-        .chain(
-            shortcuts
-                .into_iter()
-                .filter(|(key, _)| {
-                    keys.just_pressed(*key) && (*key != KeyCode::Space || !theme_focused)
-                })
-                .map(|(_, action)| action),
-        )
-        .collect::<Vec<_>>();
-    if let Some(mut dashboard) = dashboard {
-        pending.into_iter().for_each(|action| {
-            let control = match action {
-                UiAction::Companies => {
-                    dashboard.page = DashboardPage::Companies(companies::CompanyPage::default());
-                    None
-                }
-                UiAction::Rank(order) => {
-                    dashboard.page = DashboardPage::Companies(companies::CompanyPage::new(order));
-                    None
-                }
-                UiAction::CompanyPage(direction) => {
-                    let count = dashboard.data.lock().companies.len();
-                    if let DashboardPage::Companies(page) = &mut dashboard.page {
-                        page.turn(direction, count);
-                    }
-                    None
-                }
-                UiAction::Menu(menu) => {
-                    dashboard.page = DashboardPage::Metrics;
-                    dashboard.chart = menu.charts()[0];
-                    dashboard.series = SeriesSelection::All;
-                    None
-                }
-                UiAction::Chart(chart) => {
-                    dashboard.page = DashboardPage::Chart;
-                    dashboard.chart = chart;
-                    dashboard.series = SeriesSelection::All;
-                    None
-                }
-                UiAction::Metrics => {
-                    dashboard.page = DashboardPage::Metrics;
-                    dashboard.series = SeriesSelection::All;
-                    None
-                }
-                UiAction::Period(period) => {
-                    dashboard.period = period;
-                    None
-                }
-                UiAction::FocusSeries(index) => {
-                    dashboard.series = match dashboard.series {
-                        SeriesSelection::Only(selected) if selected == index => {
-                            SeriesSelection::All
-                        }
-                        _ => SeriesSelection::Only(index),
-                    };
-                    None
-                }
-                UiAction::AllSeries => {
-                    dashboard.series = SeriesSelection::All;
-                    None
-                }
-                UiAction::NextChart => {
-                    dashboard.page = DashboardPage::Chart;
-                    dashboard.chart = dashboard.chart.next();
-                    dashboard.series = SeriesSelection::All;
-                    None
-                }
-                UiAction::ToggleRun => Some(Control::command(match dashboard.data.lock().status {
-                    DisplayState::Active(RuntimeState::Running) => SimulationCommand::Pause,
-                    _ => SimulationCommand::Resume,
-                })),
-                UiAction::Step => Some(Control::command(SimulationCommand::AdvanceDay)),
-                UiAction::Reset => Some(Control::command(SimulationCommand::Reset(
-                    launch.scenario.clone().into(),
-                ))),
-                UiAction::Compare => Some(Control::Compare),
-                UiAction::Speed(speed) => Some(Control::Speed(speed)),
-                UiAction::Inspect(selection) => {
-                    let selected = {
-                        let display = dashboard.data.lock();
-                        match selection {
-                            ActorSelection::Household => display.identities.first().copied(),
-                            ActorSelection::Firm => {
-                                display.firms.first().map(|actor| actor.identity)
-                            }
-                            ActorSelection::Identity(identity) => Some(identity),
-                            ActorSelection::Next | ActorSelection::Previous => {
-                                let index = display
-                                    .identities
-                                    .iter()
-                                    .position(|&identity| identity == dashboard.selected)
-                                    .unwrap_or(0);
-                                let count = display.identities.len().max(1);
-                                let next = match selection {
-                                    ActorSelection::Previous => (index + count - 1) % count,
-                                    _ => (index + 1) % count,
-                                };
-                                display.identities.get(next).copied()
-                            }
-                        }
-                    };
-                    selected.and_then(|identity| {
-                        dashboard.selected = identity;
-                        InspectionRequest::find(identity, &dashboard.data.lock().identities)
-                            .map(Control::Inspect)
-                    })
-                }
-                UiAction::Atlas(_)
-                | UiAction::ToggleDarkMode
-                | UiAction::Sound
-                | UiAction::Motion => None,
-            };
-            if let Some(control) = control {
-                let _ = dashboard.sender.send(control);
+    ]
+    .into_iter()
+    .filter(|&(key, _)| keys.just_pressed(key) && (key != KeyCode::Space || space == SpaceKey::Run))
+    .map(|(_, action)| action)
+    .collect()
+}
+
+impl Dashboard {
+    fn apply(&mut self, action: UiAction, scenario: &Scenario) -> Option<Control> {
+        match action {
+            UiAction::Companies => {
+                self.page = DashboardPage::Companies(companies::CompanyPage::default());
+                None
             }
-        });
+            UiAction::Rank(order) => {
+                self.page = DashboardPage::Companies(companies::CompanyPage::new(order));
+                None
+            }
+            UiAction::CompanyPage(direction) => {
+                let count = self.data.lock().companies.len();
+                if let DashboardPage::Companies(page) = &mut self.page {
+                    page.turn(direction, count);
+                }
+                None
+            }
+            UiAction::Menu(menu) => self.show(DashboardPage::Metrics, menu.charts()[0]),
+            UiAction::Chart(chart) => self.show(DashboardPage::Chart, chart),
+            UiAction::NextChart => self.show(DashboardPage::Chart, self.chart.next()),
+            UiAction::Metrics => self.show(DashboardPage::Metrics, self.chart),
+            UiAction::Period(period) => {
+                self.period = period;
+                None
+            }
+            UiAction::FocusSeries(index) => {
+                self.series = self.series.toggled(index);
+                None
+            }
+            UiAction::AllSeries => {
+                self.series = SeriesSelection::All;
+                None
+            }
+            UiAction::ToggleRun => Some(Control::command(match self.data.lock().status {
+                DisplayState::Active(RuntimeState::Running) => SimulationCommand::Pause,
+                _ => SimulationCommand::Resume,
+            })),
+            UiAction::Step => Some(Control::command(SimulationCommand::AdvanceDay)),
+            UiAction::Reset => Some(Control::command(SimulationCommand::Reset(
+                scenario.clone().into(),
+            ))),
+            UiAction::Compare => Some(Control::Compare),
+            UiAction::Speed(speed) => Some(Control::Speed(speed)),
+            UiAction::Inspect(selection) => self.inspect(selection),
+            UiAction::Atlas(_) | UiAction::ToggleDarkMode | UiAction::Sound | UiAction::Motion => {
+                None
+            }
+        }
+    }
+
+    fn show(&mut self, page: DashboardPage, chart: Chart) -> Option<Control> {
+        self.page = page;
+        self.chart = chart;
+        self.series = SeriesSelection::All;
+        None
+    }
+
+    fn inspect(&mut self, selection: ActorSelection) -> Option<Control> {
+        let (identity, request) = {
+            let display = self.data.lock();
+            let identity = display.select(selection, self.selected);
+            let request = identity
+                .and_then(|identity| InspectionRequest::find(identity, &display.identities));
+            (identity, request)
+        };
+        self.selected = identity.unwrap_or(self.selected);
+        request.map(Control::Inspect)
+    }
+}
+
+impl Display {
+    fn select(&self, selection: ActorSelection, current: u64) -> Option<u64> {
+        match selection {
+            ActorSelection::Household => self.identities.first().copied(),
+            ActorSelection::Firm => self.firms.first().map(|actor| actor.identity),
+            ActorSelection::Identity(identity) => Some(identity),
+            ActorSelection::Next => self.neighbour(current, 1),
+            ActorSelection::Previous => self.neighbour(current, self.identities.len().max(1) - 1),
+        }
+    }
+
+    fn neighbour(&self, current: u64, step: usize) -> Option<u64> {
+        let index = self
+            .identities
+            .iter()
+            .position(|&identity| identity == current)
+            .unwrap_or(0);
+        self.identities
+            .get((index + step) % self.identities.len().max(1))
+            .copied()
     }
 }
