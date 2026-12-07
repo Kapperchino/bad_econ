@@ -253,7 +253,6 @@ struct BenchmarkReport<'a> {
     #[serde(flatten)]
     statistics: DayStatistics,
     readback_bytes: u64,
-    device_read_calls: u64,
     final_state_hash: String,
     #[serde(flatten)]
     provenance: Provenance,
@@ -496,7 +495,6 @@ impl BenchmarkArgs {
         let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
         let starting_day = simulation.snapshot.day;
         let readback_before = simulation.readback_bytes();
-        let reads_before = Device::thread_readback_calls();
         let start = Instant::now();
         let daily = (0..self.days.get())
             .map(|_| {
@@ -509,7 +507,6 @@ impl BenchmarkArgs {
             })
             .collect::<Result<Vec<_>>>()?;
         let seconds = start.elapsed().as_secs_f64();
-        let device_read_calls = Device::thread_readback_calls() - reads_before;
         let readback_bytes = simulation.readback_bytes() - readback_before;
         let final_state_hash = simulation.download()?.digest();
         let report = serde_json::to_value(BenchmarkReport {
@@ -533,7 +530,6 @@ impl BenchmarkArgs {
             days_per_second: f64::from(self.days.get()) / seconds,
             statistics: DayStatistics::of(&daily),
             readback_bytes,
-            device_read_calls,
             final_state_hash: final_state_hash.clone(),
             provenance: Provenance::current(),
             estimated_bytes,
