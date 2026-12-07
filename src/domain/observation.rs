@@ -1,5 +1,6 @@
+use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, Field, Good, HousingState, Scenario, State, StateAudit, StateColumn,
+    Actor, ActorKind, Field, Good, HousingState, PerGood, Scenario, State, StateAudit, StateColumn,
     calendar, demography, diagnostics, enterprise, finance, railway, research,
 };
 use crate::arithmetic::add;
@@ -63,20 +64,20 @@ pub struct ObservationSnapshot {
     pub firm_entries: u64,
     pub firm_closures: u64,
     pub distributors: u64,
-    pub household_production: [u64; Good::COUNT],
+    pub household_production: PerGood<u64>,
     pub shortages: u64,
     pub population: demography::PopulationObservation,
-    pub inventories: [u64; Good::COUNT],
-    pub transit: [u64; Good::COUNT],
-    pub produced: [u64; Good::COUNT],
-    pub used: [u64; Good::COUNT],
+    pub inventories: PerGood<u64>,
+    pub transit: PerGood<u64>,
+    pub produced: PerGood<u64>,
+    pub used: PerGood<u64>,
     pub consumed: u64,
-    pub consumption: [u64; Good::COUNT],
+    pub consumption: PerGood<u64>,
     pub minimum_wage: u64,
     pub maximum_wage: u64,
     pub minimum_price: u64,
     pub maximum_price: u64,
-    pub markets: [MarketObservation; Good::COUNT],
+    pub markets: PerGood<MarketObservation>,
     pub wealth_bins: Vec<u64>,
     pub regions: Vec<u64>,
 }
@@ -119,19 +120,18 @@ impl ObservationSnapshot {
         self.include_balances(state, i)?;
         let mut freight = FreightTally::default();
         for good in Good::ALL {
-            let index = good.index();
-            self.inventories[index] = add(
-                self.inventories[index],
+            self.inventories[good] = add(
+                self.inventories[good],
                 state.get(StateColumn::Inventory(good), i),
             )?;
             let transit = freight.include_good(scenario, state, i, actor, good)?;
-            self.transit[index] = add(self.transit[index], transit)?;
+            self.transit[good] = add(self.transit[good], transit)?;
             let output = state.get(StateColumn::HouseholdOutput(good), i);
-            self.household_production[index] = add(self.household_production[index], output)?;
-            self.produced[index] = add(self.produced[index], output)?;
-            self.used[index] = add(self.used[index], state.get(StateColumn::Used(good), i))?;
-            self.consumption[index] = add(
-                self.consumption[index],
+            self.household_production[good] = add(self.household_production[good], output)?;
+            self.produced[good] = add(self.produced[good], output)?;
+            self.used[good] = add(self.used[good], state.get(StateColumn::Used(good), i))?;
+            self.consumption[good] = add(
+                self.consumption[good],
                 state.get(StateColumn::Consumption(good), i),
             )?;
         }
@@ -210,9 +210,8 @@ impl ObservationSnapshot {
         ) {
             self.include_quotes(scenario, state, i, output)?;
         }
-        let index = output.index();
-        self.produced[index] = add(self.produced[index], state.get(Field::Produced, i))?;
-        self.inventories[index] = add(self.inventories[index], state.get(Field::Pipeline, i))?;
+        self.produced[output] = add(self.produced[output], state.get(Field::Produced, i))?;
+        self.inventories[output] = add(self.inventories[output], state.get(Field::Pipeline, i))?;
         Ok(())
     }
 
@@ -224,7 +223,7 @@ impl ObservationSnapshot {
         output: Good,
     ) -> Result<()> {
         let wage = state.get(Field::Wage, i);
-        self.markets[output.index()].wages.include(wage)?;
+        self.markets[output].wages.include(wage)?;
         self.minimum_wage = self.minimum_wage.min(wage);
         self.maximum_wage = self.maximum_wage.max(wage);
         let dealer =
@@ -249,7 +248,7 @@ impl ObservationSnapshot {
                 _ => None,
             };
             if let Some(price) = price {
-                self.markets[good.index()].prices.include(price)?;
+                self.markets[good].prices.include(price)?;
                 self.minimum_price = self.minimum_price.min(price);
                 self.maximum_price = self.maximum_price.max(price);
             }
@@ -293,21 +292,21 @@ impl ObservationSnapshot {
             None => Ok(self),
         }
     }
-    pub fn audit(&self, initial_cash: u64, initial_goods: [u64; Good::COUNT]) -> Result<()> {
+    pub fn audit(&self, initial_cash: u64, initial_goods: PerGood<u64>) -> Result<()> {
         (self.cash == initial_cash)
             .then_some(())
             .context("cash conservation failed")?;
-        (0..Good::COUNT).try_for_each(|i| {
-            let sources = u128::from(initial_goods[i]) + u128::from(self.produced[i]);
-            let uses = u128::from(self.inventories[i])
-                + u128::from(self.transit[i])
-                + u128::from(self.used[i])
-                + u128::from(self.research.consumed[i])
-                + u128::from(self.consumption[i]);
+        Good::ALL.into_iter().try_for_each(|good| {
+            let sources = u128::from(initial_goods[good]) + u128::from(self.produced[good]);
+            let uses = u128::from(self.inventories[good])
+                + u128::from(self.transit[good])
+                + u128::from(self.used[good])
+                + u128::from(self.research.consumed[good])
+                + u128::from(self.consumption[good]);
             (sources == uses).then_some(()).with_context(|| {
                 format!(
                     "goods conservation failed for good {}: {sources} != {uses}",
-                    i + 1
+                    good.word()
                 )
             })
         })

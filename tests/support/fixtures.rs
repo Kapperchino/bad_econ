@@ -1,7 +1,7 @@
 use anyhow::Result;
 use bad_econ::{
     domain::{
-        BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerMille,
+        BehaviorPolicy, Checkpoint, Experiment, FirmSeed, Good, HouseholdSeed, PerGood, PerMille,
         Population, Position, ResourceMap, ResourceRegion, Scenario, ScenarioConfig, State,
         Technique, enterprise,
     },
@@ -117,7 +117,7 @@ impl ScenarioFixture {
 pub(crate) struct Households {
     pub position: Position,
     pub cash: u64,
-    pub inventories: [u64; Good::COUNT],
+    pub inventories: PerGood<u64>,
 }
 
 impl Households {
@@ -254,7 +254,7 @@ pub(crate) fn add_bread_shops(
             position,
             good: Good::Bread,
             cash,
-            inventories: [0; Good::COUNT],
+            inventories: PerGood::default(),
             capacity: 1,
             technique: Technique::new(1, 1, 1)?,
             wage: 1,

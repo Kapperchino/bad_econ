@@ -2,8 +2,8 @@ use super::{Scenario, ScenarioConfig, ScenarioFeature, generated_firm_identity, 
 use crate::{
     arithmetic::add,
     domain::{
-        Good, InitialTotals, cohorts, employment, enterprise, finance, prices, railway, research,
-        resources, supply,
+        Good, InitialTotals, PerGood, cohorts, employment, enterprise, finance, prices, railway,
+        research, resources, supply,
     },
 };
 use anyhow::{Context, Result};
@@ -147,7 +147,7 @@ fn generated_totals(
         })?;
     let mut cash = household_cash;
     let food_reserve = supply::StartingReserves::new(config);
-    let mut goods = [0; Good::COUNT];
+    let mut goods = PerGood::default();
     for stock in food_reserve.household(u64::from(config.population_size())) {
         stock.add_to(&mut goods)?;
     }

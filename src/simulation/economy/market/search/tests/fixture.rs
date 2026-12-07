@@ -109,7 +109,7 @@ impl SearchProbe {
                     owner: 1,
                     good,
                     cash: 5000,
-                    inventories: [0; Good::COUNT],
+                    inventories: PerGood::default(),
                     capacity: 1,
                     technique: Technique::new(1, input_ticks, 1).expect("one-minute packet"),
                     wage: 1,

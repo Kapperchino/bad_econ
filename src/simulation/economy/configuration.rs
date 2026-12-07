@@ -1378,7 +1378,7 @@ mod tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
-        use crate::domain::{FirmSeed, HouseholdSeed, Population, Technique};
+        use crate::domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use crate::simulation::{
             MarketExecution, Simulation, economy::accounting::audit::RingValidation,
         };
@@ -1393,15 +1393,15 @@ mod tests {
                     identity,
                     position: Position { x: 0, y: 0 },
                     cash: 100_000,
-                    inventories: [0; Good::COUNT],
+                    inventories: PerGood::default(),
                     fatigue: 0,
                 })
                 .collect(),
             firms: [Good::Grain, Good::Flour, Good::Bread]
                 .into_iter()
                 .map(|good| {
-                    let mut inventories = [0; Good::COUNT];
-                    inventories[good as usize - 1] = 1_000;
+                    let mut inventories = PerGood::default();
+                    inventories[good] = 1_000;
                     Ok(FirmSeed {
                         identity: 29 + good as u64,
                         position: Position { x: 100, y: 0 },
@@ -1421,7 +1421,7 @@ mod tests {
         for execution in [MarketExecution::Grouped, MarketExecution::Reference] {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             assert_eq!(simulation.economy.config.state_stride % 32, 0);
-            assert_eq!(simulation.snapshot.transit, [0; Good::COUNT]);
+            assert_eq!(simulation.snapshot.transit, PerGood::default());
             simulation.economy.config.enable_ring_occupancy(&device);
             simulation.modes.market_execution = execution;
             simulation.advance()?;
@@ -1433,8 +1433,8 @@ mod tests {
                     .ring_mask()
                     .expect("ring mask"),
             )?;
-            assert!(tracked.transit[Good::Flour as usize - 1] > 0);
-            assert_eq!(tracked.transit[Good::Bread as usize - 1], 0);
+            assert!(tracked.transit[Good::Flour] > 0);
+            assert_eq!(tracked.transit[Good::Bread], 0);
             assert_eq!(simulation.observe()?, tracked);
             assert_eq!(
                 device.read(

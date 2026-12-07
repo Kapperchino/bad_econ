@@ -71,7 +71,7 @@ pub struct StrikeObservation {
 impl From<&SummaryLayout> for ResearchSummary {
     fn from(summary: &SummaryLayout) -> Self {
         Self {
-            consumed: summary.consumed.map(u64::from),
+            consumed: summary.consumed.map(u64::from).into(),
             attempts: summary.attempts.into(),
             discoveries: summary.discoveries.into(),
             remaining_service: summary.remaining_service.into(),

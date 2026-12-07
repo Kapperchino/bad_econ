@@ -13,7 +13,7 @@ use super::{
     },
 };
 use crate::{
-    domain::{Good, ObservationSnapshot, calendar::CalendarDate},
+    domain::{Good, ObservationSnapshot, calendar::CalendarDate, diagnostics::BusinessType},
     runtime::RuntimeState,
 };
 use bevy::{
@@ -48,6 +48,7 @@ impl Plugin for PresentationPlugin {
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub(super) struct PresentationSystems;
 
+const FOODS: [Good; 3] = [Good::Grain, Good::Flour, Good::Bread];
 const AXIS_WIDTH: f32 = 48.0;
 const DATE_HEIGHT: f32 = 20.0;
 const TOP_PADDING: f32 = 5.0;
@@ -601,12 +602,12 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
             metric(
                 "Available stock",
                 "goods ticks",
-                s.inventories.iter().map(|&value| u128::from(value)).sum(),
+                s.inventories.values().map(|&value| u128::from(value)).sum(),
             ),
             metric(
                 "In transit",
                 "goods ticks",
-                s.transit.iter().map(|&value| u128::from(value)).sum(),
+                s.transit.values().map(|&value| u128::from(value)).sum(),
             ),
             metric("Unmet bread", "bread ticks", u128::from(s.shortages)),
             metric("Distributors", "sites", u128::from(s.distributors)),
@@ -649,7 +650,7 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             s.cash,
             number(
                 s.transit
-                    .iter()
+                    .values()
                     .map(|&value| u128::from(value))
                     .sum::<u128>()
             )
@@ -658,15 +659,15 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             "Available stocks    {} goods ticks\nGrain / flour / bread    {} / {} / {}\nHousehold food output    {:?}\nStores / distributors    {} / {}\nTransport company workers    {}\nCartage receipts    {}\nFreight awaiting pickup    {}",
             number(
                 s.inventories
-                    .iter()
+                    .values()
                     .map(|&value| u128::from(value))
                     .sum::<u128>()
             ),
-            number(s.inventories[0]),
-            number(s.inventories[1]),
-            number(s.inventories[2]),
-            &s.household_production[..3],
-            number(s.economy.business_types[2]),
+            number(s.inventories[Good::Grain]),
+            number(s.inventories[Good::Flour]),
+            number(s.inventories[Good::Bread]),
+            FOODS.map(|good| s.household_production[good]),
+            number(s.economy.business_types[BusinessType::Store]),
             number(s.distributors),
             number(s.economy.transport_workers),
             number(s.economy.cartage_receipts),
@@ -790,7 +791,7 @@ fn inspection_text(display: &Display) -> String {
                                 .map(|employer| format!(" | farm contract {employer}")).unwrap_or_default(),
                             i.job_days_remaining,
                             i.gross_income, i.income_tax, i.employee_charges, i.payroll_reserve,
-                            i.inventory[Good::Wood as usize - 1], i.inventory[Good::Coal as usize - 1],
+                            i.inventory[Good::Wood], i.inventory[Good::Coal],
                             i.heating_served, i.heating_need, i.heating_need.saturating_sub(i.heating_served)
                         ),
                         crate::domain::ActorKind::Firm(_) => format!(
@@ -841,8 +842,12 @@ fn inspection_text(display: &Display) -> String {
                         i.transit,
                         i.rent_collected,
                         i.rent_arrears,
-                        &i.inventory[..3],
-                        i.inventory[3..].iter().map(|&stock| u128::from(stock)).sum::<u128>(),
+                        FOODS.map(|good| i.inventory[good]),
+                        i.inventory
+                            .iter()
+                            .filter(|(good, _)| !FOODS.contains(good))
+                            .map(|(_, &stock)| u128::from(stock))
+                            .sum::<u128>(),
                         detail,
                         property,
                         construction,
@@ -1066,10 +1071,9 @@ fn readout_text(display: &Display, version: ReadoutVersion) -> String {
                         )
                     });
                 let people = match series.occupation() {
-                    Some(occupation) => format!(
-                        " ({} people)",
-                        snapshot.population.occupations[occupation as usize]
-                    ),
+                    Some(occupation) => {
+                        format!(" ({} people)", snapshot.population.occupations[occupation])
+                    }
                     _ => String::new(),
                 };
                 format!(

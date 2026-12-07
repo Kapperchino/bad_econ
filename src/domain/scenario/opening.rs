@@ -2,8 +2,9 @@ use super::Scenario;
 use crate::{
     arithmetic::add,
     domain::{
-        ActorKind, AssignedRow, Field, Good, HiringTerm, RetailAccount, State, StateColumn,
-        StoreNetwork, Technique, codes::WordCode, company, enterprise, food, industry, landlords,
+        ActorKind, AssignedRow, Field, Good, HiringTerm, PerGood, RetailAccount, State,
+        StateColumn, StoreNetwork, Technique, codes::WordCode, company, enterprise, food, industry,
+        landlords,
     },
 };
 use anyhow::{Context, Result};
@@ -16,7 +17,7 @@ impl Scenario {
             actors: self.initial_actors.as_ref().clone(),
             values: vec![0; self.fields() * self.actors()],
             initial_cash: 0,
-            initial_goods: [0; Good::COUNT],
+            initial_goods: PerGood::default(),
             research: None,
             people: Vec::new(),
             initial_population: 0,

@@ -67,7 +67,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
                 owner: 1,
                 good: Good::Bread,
                 cash: 0,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,

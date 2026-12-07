@@ -331,8 +331,8 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::domain::{
-        Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position, RetailAccount,
-        Scenario, ScenarioConfig, State, Technique,
+        Experiment, Field, FirmSeed, HouseholdSeed, PerGood, PerMille, Population, Position,
+        RetailAccount, Scenario, ScenarioConfig, State, Technique,
         commerce::*,
         enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
     };
@@ -367,7 +367,7 @@ mod tests {
                 identity: 1,
                 position: SITE,
                 cash: 1000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 fatigue: 0,
             }],
             firms: goods
@@ -379,7 +379,7 @@ mod tests {
                     owner: 1,
                     position: at(slot),
                     cash: 10000,
-                    inventories: [0; Good::COUNT],
+                    inventories: PerGood::default(),
                     capacity: 1,
                     technique: Technique::new(60, 1, 10).expect("valid recipe"),
                     wage: 1,
@@ -704,7 +704,7 @@ mod seller_feedback_canary {
     use super::*;
     use crate::{
         domain::{
-            Experiment, Field, FirmSeed, HouseholdSeed, PerMille, Population, Position,
+            Experiment, Field, FirmSeed, HouseholdSeed, PerGood, PerMille, Population, Position,
             RetailAccount, Scenario, ScenarioConfig, State, StateColumn, Technique,
             enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
         },
@@ -793,7 +793,7 @@ mod seller_feedback_canary {
                         identity: row as u64 + 1,
                         position,
                         cash: if row < self.funded { 100 } else { 0 },
-                        inventories: [0; Good::COUNT],
+                        inventories: PerGood::default(),
                         fatigue: 0,
                     })
                     .collect(),

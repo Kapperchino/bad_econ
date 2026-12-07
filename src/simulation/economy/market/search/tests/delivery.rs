@@ -97,8 +97,8 @@ fn delivery_score_probe(good: Good, rotation: u32, case: DeliveryScoreCase) -> R
     let first = population.households.len() + population.firms.len();
     let template = population.firms[3].clone();
     for index in 0..9 {
-        let mut inventories = [0; Good::COUNT];
-        inventories[good as usize - 1] = u64::MAX / 1000;
+        let mut inventories = PerGood::default();
+        inventories[good] = u64::MAX / 1000;
         population.firms.push(FirmSeed {
             identity: 100 + index,
             position: match index % 4 {
@@ -353,7 +353,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
             .into_iter()
             .zip(build)
         {
-            firm.inventories[good as usize - 1] = u64::from(amount);
+            firm.inventories[good] = u64::from(amount);
         }
     }
     let device = device(64)?;

@@ -1,5 +1,11 @@
 use super::Field;
 use anyhow::{Result, anyhow};
+use serde::Serialize;
+use std::{
+    fmt,
+    marker::PhantomData,
+    ops::{Index, IndexMut},
+};
 
 pub trait WordCode: Copy + 'static {
     const NAME: &'static str;
@@ -31,6 +37,70 @@ pub trait WordCode: Copy + 'static {
 
 pub trait StateCode: WordCode {
     const FIELD: Field;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Counts<E, const N: usize> {
+    counts: [u64; N],
+    codes: PhantomData<E>,
+}
+
+impl<E, const N: usize> Serialize for Counts<E, N> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.counts)
+    }
+}
+
+impl<E, const N: usize> Counts<E, N> {
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &u64> + '_ {
+        self.counts.iter()
+    }
+
+    pub fn total(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+}
+
+impl<E, const N: usize> Default for Counts<E, N> {
+    fn default() -> Self {
+        Self::from([0; N])
+    }
+}
+
+impl<E, const N: usize> From<[u64; N]> for Counts<E, N> {
+    fn from(counts: [u64; N]) -> Self {
+        Self {
+            counts,
+            codes: PhantomData,
+        }
+    }
+}
+
+impl<E, const N: usize> fmt::Debug for Counts<E, N> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.counts, formatter)
+    }
+}
+
+impl<E: WordCode, const N: usize> Index<E> for Counts<E, N> {
+    type Output = u64;
+
+    fn index(&self, code: E) -> &u64 {
+        &self.counts[position(code)]
+    }
+}
+
+impl<E: WordCode, const N: usize> IndexMut<E> for Counts<E, N> {
+    fn index_mut(&mut self, code: E) -> &mut u64 {
+        &mut self.counts[position(code)]
+    }
+}
+
+fn position<E: WordCode>(code: E) -> usize {
+    E::ALL
+        .iter()
+        .position(|listed| listed.word() == code.word())
+        .expect("every code is listed")
 }
 
 macro_rules! word_codes {

@@ -1488,7 +1488,7 @@ pub(in crate::simulation::economy) fn sender(
 mod tests {
     use super::*;
     use crate::domain::{
-        Experiment, FirmSeed, HouseholdSeed, Population, Position, Scenario, Technique,
+        Experiment, FirmSeed, HouseholdSeed, PerGood, Population, Position, Scenario, Technique,
         enterprise::MerchantSite,
     };
     use crate::simulation::Simulation;
@@ -1640,13 +1640,13 @@ mod tests {
                 identity: 1,
                 position: site,
                 cash: 1000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 fatigue: 0,
             }],
             firms: (2..2 + u64::from(config.firms))
                 .map(|identity| {
-                    let mut inventories = [0; Good::COUNT];
-                    inventories[Good::Tools as usize - 1] = 100 * u64::from(identity == 3);
+                    let mut inventories = PerGood::default();
+                    inventories[Good::Tools] = 100 * u64::from(identity == 3);
                     FirmSeed {
                         identity,
                         position: site,

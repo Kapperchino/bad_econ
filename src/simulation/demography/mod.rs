@@ -781,11 +781,11 @@ impl DemographyRuntime {
             .checked_sub(classified)
             .context("classified population exceeds the person registry")?;
         Ok(PopulationObservation {
-            occupations: totals.occupations.map(u64::from),
+            occupations: totals.occupations.map(u64::from).into(),
             living: totals.living.into(),
             dependents: totals.dependents.into(),
             births: self.count as u64 - self.initial_population,
-            deaths: [background, occupational, famine, cold_deaths],
+            deaths: [background, occupational, famine, cold_deaths].into(),
             work_minutes: totals.work.into(),
             famine_exposure: totals.famine_exposure.into(),
             cold_exposure: totals.cold_exposure.into(),

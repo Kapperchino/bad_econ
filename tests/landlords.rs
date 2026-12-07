@@ -31,9 +31,9 @@ fn rentals() -> Result<ScenarioConfig> {
         household_daily: 10,
         firm_daily: 10,
     });
-    let mut materials = [0; Good::COUNT];
-    materials[Good::Wood as usize - 1] = 100;
-    materials[Good::Tools as usize - 1] = 100;
+    let mut materials = PerGood::default();
+    materials[Good::Wood] = 100;
+    materials[Good::Tools] = 100;
     config.population = Some(Population {
         households: (1..=8)
             .map(|identity| HouseholdSeed {
@@ -66,7 +66,7 @@ fn rentals() -> Result<ScenarioConfig> {
                 owner: 2,
                 good: Good::Grain,
                 cash: 1000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique::new(60, 0, 1)?,
                 wage: 1,
@@ -78,7 +78,7 @@ fn rentals() -> Result<ScenarioConfig> {
                 owner: 1,
                 good: Good::Housing,
                 cash: 30_000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 0,
                 technique: Technique::housing(8)?,
                 wage: 1,
@@ -120,12 +120,12 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
     population.firms[0].cash = 10_000;
     population.firms[2].cash = 0;
     for household in &mut population.households {
-        household.inventories[Good::Bread as usize - 1] = 500;
+        household.inventories[Good::Bread] = 500;
     }
     let scenario = Scenario::new(config)?;
     let landlord = scenario.index_of(103).unwrap();
     let contractor = scenario.index_of(101).unwrap();
-    let good = Good::Construction as usize - 1;
+    let good = Good::Construction;
     for starting_days in [0, u64::from(landlords::MAINTENANCE_DAYS)] {
         let mut initial = scenario.initial()?;
         initial.set(Field::OccupiedPlots, landlord, 3);
@@ -183,7 +183,7 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     for completed in 1..=3 {
         simulation.advance()?;
         let state = simulation.download()?;
-        let good = Good::Construction as usize - 1;
+        let good = Good::Construction;
         assert_eq!(simulation.snapshot.used[good], completed);
         assert_eq!(simulation.snapshot.inventories[good], 0);
         assert_eq!(simulation.snapshot.transit[good], 0);
@@ -315,7 +315,7 @@ fn rental_income_funds_paid_housing_and_replays_on_gpu() -> Result<()> {
             resumed.advance()?;
             assert_eq!(simulation.download()?, resumed.download()?);
             assert_eq!(simulation.snapshot.cash, initial.initial_cash);
-            let good = Good::Construction as usize - 1;
+            let good = Good::Construction;
             assert_eq!(simulation.snapshot.inventories[good], 0);
             assert_eq!(simulation.snapshot.transit[good], 0);
         }
@@ -337,10 +337,7 @@ fn rental_income_funds_paid_housing_and_replays_on_gpu() -> Result<()> {
         );
         assert_eq!(completed.get(Field::ConstructionRemaining, 10), 0);
         assert_eq!(completed.get(Field::OccupiedPlots, 10), 2);
-        assert_eq!(
-            simulation.snapshot.used[Good::Construction as usize - 1],
-            20
-        );
+        assert_eq!(simulation.snapshot.used[Good::Construction], 20);
         assert!(completed.get(Field::Cash, 8) > initial.get(Field::Cash, 8));
         assert_eq!(
             simulation.snapshot,

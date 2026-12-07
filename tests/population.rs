@@ -378,7 +378,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
     let seeds = (1..=11)
         .map(|identity| {
             let mut inventories = Good::food([0, 0, 1000]);
-            inventories[Good::Wood as usize - 1] = 100;
+            inventories[Good::Wood] = 100;
             HouseholdSeed {
                 identity,
                 position,
@@ -393,7 +393,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         .enumerate()
         .map(|(index, good)| {
             let mut stock = Good::food([1000, 1000, 1000]);
-            stock[good as usize - 1] = 1000;
+            stock[good] = 1000;
             Ok(FirmSeed {
                 identity: 100 + index as u64,
                 owner: 11,

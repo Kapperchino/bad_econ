@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 
 use crate::{
     domain::{
-        Checkpoint, Economy, Experiment, Field, FirmSeed, Good, HouseholdSeed, Phase, Population,
-        Position, RetailAccount, Scenario, State, StateColumn, Technique,
+        Checkpoint, Economy, Experiment, Field, FirmSeed, Good, HouseholdSeed, PerGood, Phase,
+        Population, Position, RetailAccount, Scenario, State, StateColumn, Technique,
         enterprise::{HouseholdProduction, MerchantSite},
     },
     simulation::{Simulation, Trace},
@@ -63,11 +63,11 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
     config.behavior.wage_increment = 0;
     let site = Position { x: 500, y: 500 };
     let customer_position = Position { x: 600, y: 500 };
-    let mut food = [0; Good::COUNT];
-    food[Good::Bread as usize - 1] = 100;
-    let mut surplus = [0; Good::COUNT];
-    surplus[Good::Flour as usize - 1] = inventory.flour;
-    surplus[Good::Wood as usize - 1] = inventory.wood;
+    let mut food = PerGood::default();
+    food[Good::Bread] = 100;
+    let mut surplus = PerGood::default();
+    surplus[Good::Flour] = inventory.flour;
+    surplus[Good::Wood] = inventory.wood;
     let extraction = Technique::new(1, 0, 1)?;
     let baking = Technique::new(1, 1, 1)?;
     let firm = |identity, good, position, inventories, technique| FirmSeed {
@@ -96,10 +96,10 @@ fn clearance_market(inventory: WarehouseInventory) -> Result<Scenario> {
                 CUSTOMER,
                 Good::Bread,
                 customer_position,
-                [0; Good::COUNT],
+                PerGood::default(),
                 baking,
             ),
-            firm(NEARBY_STORE, Good::Bread, site, [0; Good::COUNT], baking),
+            firm(NEARBY_STORE, Good::Bread, site, PerGood::default(), baking),
         ],
     });
     let merchant = |firm, good| MerchantSite {

@@ -110,10 +110,10 @@ impl Good {
             10, 800, 1, 1200, 1500,
         ][self.index()]
     }
-    pub fn food<T: Default + Copy>(values: [T; 3]) -> [T; Self::COUNT] {
+    pub fn food<T: Default + Copy>(values: [T; 3]) -> PerGood<T> {
         let mut goods = [T::default(); Self::COUNT];
         goods[..3].copy_from_slice(&values);
-        goods
+        PerGood(goods)
     }
     pub const fn index(self) -> usize {
         self as usize - 1

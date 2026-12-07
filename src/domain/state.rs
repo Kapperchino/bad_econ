@@ -1,5 +1,7 @@
 use super::codes::StateCode;
-use super::{ActorRows, AssignedRow, Good, company, demography, enterprise, industry, research};
+use super::{
+    ActorRows, AssignedRow, Good, PerGood, company, demography, enterprise, industry, research,
+};
 use crate::{
     arithmetic::{add, hex, mul},
     ledger::Coordinate,
@@ -397,7 +399,7 @@ pub struct State {
     pub actors: ActorRows,
     pub values: Vec<u64>,
     pub initial_cash: u64,
-    pub initial_goods: [u64; Good::COUNT],
+    pub initial_goods: PerGood<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<research::ResearchSnapshot>,
     pub people: Vec<demography::Person>,
@@ -653,7 +655,7 @@ impl State {
         hash.update(self.initial_cash.to_le_bytes());
         hash.update(self.initial_population.to_le_bytes());
         self.initial_goods
-            .iter()
+            .values()
             .for_each(|value| hash.update(value.to_le_bytes()));
         hash.update((self.actors.len() as u64).to_le_bytes());
         self.actors.iter().for_each(|actor| {
@@ -695,7 +697,7 @@ impl State {
                 research
                     .summary
                     .consumed
-                    .iter()
+                    .values()
                     .chain([
                         &research.summary.attempts,
                         &research.summary.discoveries,

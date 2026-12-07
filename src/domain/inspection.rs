@@ -1,6 +1,6 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, MillModel,
+    Actor, ActorKind, ActorRows, AssignedRow, Field, Good, HousingState, MillModel, PerGood,
     ProductionMethod, Scenario, State, calendar, diagnostics, enterprise, industry, landlords,
     property, railway,
 };
@@ -54,7 +54,7 @@ pub struct Inspection {
     pub rental_business: Option<landlords::RentalBusiness>,
     pub housing_state: Option<HousingState>,
     pub rent_overdue_days: u64,
-    pub inventory: [u64; Good::COUNT],
+    pub inventory: PerGood<u64>,
     pub transit: u64,
     pub fatigue: u64,
     pub employer: u64,
@@ -171,7 +171,7 @@ impl Inspection {
                 ActorKind::Firm(_) => None,
             },
             rent_overdue_days: value(Field::RentOverdueDays),
-            inventory: Good::ALL.map(|good| value(Field::inventory(good))),
+            inventory: PerGood::from_fn(|good| value(Field::inventory(good))),
             transit: value(Field::Transit),
             fatigue: value(Field::Fatigue),
             job_days_remaining: value(Field::JobDaysRemaining),

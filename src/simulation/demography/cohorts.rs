@@ -395,15 +395,15 @@ pub(super) fn observation(words: &[u32], initial_population: u64) -> Result<Popu
         living: totals.living.into(),
         dependents: totals.dependents.into(),
         births: totals.births.into(),
-        deaths: totals.deaths.map(u64::from),
+        deaths: totals.deaths.map(u64::from).into(),
         work_minutes: totals.work_minutes.into(),
         famine_exposure: totals.famine_exposure.into(),
         cold_exposure: totals.cold_exposure.into(),
-        occupations: totals.occupations.map(u64::from),
+        occupations: totals.occupations.map(u64::from).into(),
     };
-    let classified = observation.living + observation.deaths.iter().sum::<u64>();
+    let classified = observation.living + observation.deaths.total();
     (initial_population + observation.births == classified
-        && observation.occupations.iter().sum::<u64>() == observation.living)
+        && observation.occupations.total() == observation.living)
         .then_some(observation)
         .context("cohort population does not balance")
 }

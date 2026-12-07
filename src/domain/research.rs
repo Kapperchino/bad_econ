@@ -254,7 +254,7 @@ pub struct ResearchSnapshot {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResearchSummary {
-    pub consumed: [u64; Good::COUNT],
+    pub consumed: super::PerGood<u64>,
     pub attempts: u64,
     pub discoveries: u64,
     pub remaining_service: u64,

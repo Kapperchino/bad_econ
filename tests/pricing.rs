@@ -57,8 +57,8 @@ fn pricing_config() -> Result<ScenarioConfig> {
             .into_iter()
             .enumerate()
             .map(|(index, good)| {
-                let mut inventories = [0; Good::COUNT];
-                inventories[good as usize - 1] = 10_000;
+                let mut inventories = PerGood::default();
+                inventories[good] = 10_000;
                 Ok(FirmSeed {
                     identity: index as u64 + 2,
                     position: Position { x: 500, y: 500 },
@@ -95,7 +95,7 @@ fn sold_out_sellers_keep_their_demand_forecast_while_unsold_stock_lowers_it_on_g
             .config()
             .forecast_weight;
         config.population.as_mut().unwrap().firms[2].inventories = match shelf {
-            Shelf::SoldOut => [0; Good::COUNT],
+            Shelf::SoldOut => PerGood::default(),
             Shelf::Unsold => Good::food([0, 0, 1000]),
         };
         let scenario = Scenario::new(config)?;
@@ -133,8 +133,8 @@ fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Res
         .into_iter()
         .enumerate()
         .map(|(index, good)| {
-            let mut inventories = [0; Good::COUNT];
-            inventories[good as usize - 1] = match good {
+            let mut inventories = PerGood::default();
+            inventories[good] = match good {
                 Good::Construction => 0,
                 _ => 100_000,
             };
@@ -194,7 +194,7 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let mut empty = firms[0].clone();
     empty.identity = 5;
     empty.price = 1;
-    empty.inventories = [0; Good::COUNT];
+    empty.inventories = PerGood::default();
     let mut distant = firms[0].clone();
     distant.identity = 6;
     distant.price = 2;
@@ -225,7 +225,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
         firm.wage = 2;
         firm.price = 2;
     }
-    population.firms[2].inventories = [0; Good::COUNT];
+    population.firms[2].inventories = PerGood::default();
     population.firms[2].price = 9000;
     make_wholesale_bread_buyer(&mut config)?;
     let scenario = Scenario::new(config)?;
@@ -241,7 +241,7 @@ fn an_empty_bakery_reprices_and_restarts_from_zero_demand_on_gpu() -> Result<()>
     let mut receipts = 0;
     for _ in 0..6 {
         simulation.advance()?;
-        receipts += simulation.snapshot.economy.accounts[Good::Bread as usize - 1].revenue;
+        receipts += simulation.snapshot.economy.accounts[Good::Bread].revenue;
     }
     let state = simulation.download()?;
     assert!(state.get(Field::Produced, bakery) >= 64);
@@ -290,7 +290,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     config.economy = Economy::Industrial;
     config.behavior.price_response = PerMille::WHOLE;
     let population = config.population.as_mut().unwrap();
-    population.households[0].inventories = [0; Good::COUNT];
+    population.households[0].inventories = PerGood::default();
     let mill = &mut population.firms[1];
     mill.price = 200;
     mill.position.x += 10;
@@ -327,7 +327,7 @@ fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
     let buyer = &mut config.population.as_mut().unwrap().firms[0];
     buyer.good = Good::Bread;
     buyer.technique = Technique::new(1, 1, 1)?;
-    buyer.inventories = [0; Good::COUNT];
+    buyer.inventories = PerGood::default();
     buyer.cash = 1000;
     buyer.wage = 1;
     config
@@ -346,7 +346,7 @@ fn a_mill_with_surplus_flour_preserves_working_capital_on_gpu() -> Result<()> {
     population.firms[1].cash = 100_000;
     population.firms[1].wage = 2;
     population.firms[1].price = 12;
-    population.firms[1].inventories[Good::Grain as usize - 1] = 25;
+    population.firms[1].inventories[Good::Grain] = 25;
     let scenario = Scenario::new(config)?;
     let mill = scenario.index_of(3).unwrap();
     let bakery = scenario.index_of(4).unwrap();
@@ -376,13 +376,13 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
     firms[0].price = 100;
     firms[0].cash = 100_000;
     firms[0].technique = Technique::new(20, 1, 20)?;
-    firms[0].inventories = [0; Good::COUNT];
-    firms[0].inventories[Good::Steel as usize - 1] = 2;
+    firms[0].inventories = PerGood::default();
+    firms[0].inventories[Good::Steel] = 2;
     firms[1].good = Good::Locomotives;
     firms[1].cash = 114;
     firms[1].wage = 1;
     firms[1].technique = Technique::new(20, 1, 1)?;
-    firms[1].inventories = [0; Good::COUNT];
+    firms[1].inventories = PerGood::default();
     let scenario = Scenario::new(config)?;
     let steel = scenario.index_of(2).unwrap();
     let mut initial = scenario.initial()?;

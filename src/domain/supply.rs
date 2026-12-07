@@ -107,8 +107,8 @@ pub(super) struct StartingStock {
 }
 
 impl StartingStock {
-    pub fn add_to(&self, goods: &mut [u64; Good::COUNT]) -> Result<()> {
-        let total = &mut goods[self.good.index()];
+    pub fn add_to(&self, goods: &mut PerGood<u64>) -> Result<()> {
+        let total = &mut goods[self.good];
         *total = add(*total, self.units)?;
         Ok(())
     }

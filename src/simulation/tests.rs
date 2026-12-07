@@ -130,7 +130,7 @@ fn price_blocks_preserve_rotated_search_and_unaffordable_food_diagnostics() -> R
                 owner: 1,
                 good: Good::Bread,
                 cash: 0,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,
@@ -1217,8 +1217,8 @@ fn sparse_market_scenario() -> Result<Scenario> {
             .map(|household| {
                 let actor = initial.actors.at(household);
                 let mut inventories =
-                    Good::ALL.map(|good| initial.get(Field::inventory(good), household));
-                inventories[Good::Bread as usize - 1] = match household % 3 {
+                    PerGood::from_fn(|good| initial.get(Field::inventory(good), household));
+                inventories[Good::Bread] = match household % 3 {
                     0 => 500,
                     _ => 0,
                 };
@@ -1246,7 +1246,7 @@ fn sparse_market_scenario() -> Result<Scenario> {
                         .good()
                         .ok_or_else(|| anyhow::anyhow!("expected a firm"))?,
                     cash: initial.get(Field::Cash, firm),
-                    inventories: Good::ALL.map(|good| initial.get(Field::inventory(good), firm)),
+                    inventories: PerGood::from_fn(|good| initial.get(Field::inventory(good), firm)),
                     capacity: actor.capacity,
                     technique: generated.configured_technique(firm),
                     wage: initial.get(Field::Wage, firm) as u32,
@@ -1417,7 +1417,7 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
                 owner: 1,
                 good: Good::Bread,
                 cash: 5000,
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique::new(1, 1, 1).expect("one-minute packet"),
                 wage: 1,
@@ -1671,7 +1671,7 @@ fn acquisition_config(seed: u64) -> Result<ScenarioConfig> {
                     6 => 40,
                     _ => 41,
                 },
-                inventories: [0; Good::COUNT],
+                inventories: PerGood::default(),
                 capacity: 1,
                 technique: Technique {
                     labor_minutes: 60,

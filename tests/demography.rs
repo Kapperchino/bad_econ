@@ -86,7 +86,10 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
     simulation.advance()?;
     let inherited = simulation.download()?;
-    assert_eq!(simulation.snapshot.population.deaths[2], 1);
+    assert_eq!(
+        simulation.snapshot.population.deaths[demography::DeathCause::Famine],
+        1
+    );
     assert_eq!(inherited.get(Field::Cash, 0), 0);
     assert_eq!(inherited.get(Field::EstateSettled, 0), 1);
     assert_eq!(inherited.actors.at(3).owner, child as u32);
@@ -102,10 +105,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     assert_eq!(delivered.values[inherited_delivery], 0);
     assert_eq!(delivered.get(Field::InvestmentFirm, child), 4);
     assert_eq!(delivered.get(Field::ConstructionRemaining, 3), 20);
-    assert_eq!(
-        simulation.snapshot.produced[Good::Construction as usize - 1],
-        0
-    );
+    assert_eq!(simulation.snapshot.produced[Good::Construction], 0);
     Ok(())
 }
 
