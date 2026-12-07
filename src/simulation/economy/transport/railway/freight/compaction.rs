@@ -193,8 +193,8 @@ impl FreightSettlementInput {
 
     pub(super) fn publish_claim_count(&mut self, count: u64, members: &Members) {
         let total = parallel::reduce::<u64>(count, comptime!(Reduction::Sum), members);
-        if members.unit == 0 {
-            let slot = CLAIM_TALLIES + members.group as usize * TICK_WORDS;
+        let slot = CLAIM_TALLIES + members.group as usize * TICK_WORDS;
+        if members.unit == 0 && slot + 1 < self.progress.len() {
             self.progress[slot] = u32::cast_from(total);
             self.progress[slot + 1] = u32::cast_from(total >> 32);
         }
