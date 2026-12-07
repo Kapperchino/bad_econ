@@ -256,7 +256,7 @@ impl Simulation {
 }
 
 struct RegistryRuntimes {
-    ownership: Option<ownership::OwnershipRuntime>,
+    ownership: ownership::OwnershipRuntime,
     management: management::EnterpriseManagement,
     audit: economy::accounting::audit::AuditBuffers,
     scenario: crate::domain::Scenario,
@@ -275,7 +275,7 @@ impl RegistryRuntimes {
             let cloned = scope.spawn(|| scenario.clone());
             let audit = economy::accounting::audit::AuditBuffers::new(device, &metadata.actors);
             Ok(Self {
-                ownership: Some(joined(ownership)?),
+                ownership: joined(ownership)?,
                 management: joined(management),
                 audit,
                 scenario: joined(cloned),

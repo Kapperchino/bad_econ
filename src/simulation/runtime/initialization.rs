@@ -129,7 +129,7 @@ impl Simulation {
         let work = PhaseBuffers::new(&device, count, config.store_network);
         let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
         let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
-        let ownership = Some(ownership::OwnershipRuntime::new(&device, &initial)?);
+        let ownership = ownership::OwnershipRuntime::new(&device, &initial)?;
         let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
         let audit = economy::accounting::audit::AuditBuffers::new(&device, &initial.actors);
         let searches = orders::SearchBuffers::new(&device, &initial.actors);

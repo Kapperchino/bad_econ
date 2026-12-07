@@ -167,8 +167,9 @@ impl Simulation {
 impl MarketRound {
     pub(super) fn market_feedback(&self, simulation: &Simulation) -> MarketFeedback {
         match (self.market, self.provisioning) {
-            (Market::Labor | Market::Payroll | Market::Distribution, _)
-            | (_, Provisioning::Minimum) => MarketFeedback::Skipped,
+            (Market::Labor | Market::Payroll, _) | (_, Provisioning::Minimum) => {
+                MarketFeedback::Skipped
+            }
             (Market::Household, _) | (_, Provisioning::Choice) => MarketFeedback::Recorded,
             _ if self.round.next().index() >= simulation.matching_rounds(self.market) => {
                 MarketFeedback::Recorded

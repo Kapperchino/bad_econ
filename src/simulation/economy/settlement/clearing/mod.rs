@@ -370,7 +370,7 @@ impl PeerBalances {
                         economy.ledger.good_value(GoodAccount::Used, second, peer);
                 }
             }
-            MarketFlag::Payroll | MarketFlag::Distribution => (),
+            MarketFlag::Payroll => (),
             _ => {
                 let good = parameters.traded_good();
                 balances.cash = economy.ledger.value(Field::Cash, peer);
@@ -534,7 +534,7 @@ impl PeerBalances {
                 faults.insert(used.faults);
                 next_used = used.value;
             }
-            MarketFlag::Payroll | MarketFlag::Distribution => (),
+            MarketFlag::Payroll => (),
             _ => {
                 let available = self.available_stock();
                 let funds = positive(self.cash, self.purchase);
@@ -636,7 +636,7 @@ impl PeerBalances {
                         .set_good(GoodAccount::Used, second, peer, self.second_used);
                 }
             }
-            MarketFlag::Payroll | MarketFlag::Distribution => (),
+            MarketFlag::Payroll => (),
             _ => {
                 let good = parameters.traded_good();
                 economy.ledger.set(Field::Cash, peer, self.cash);

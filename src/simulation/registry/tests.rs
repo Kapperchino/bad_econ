@@ -202,8 +202,6 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
     original
         .runtimes
         .ownership
-        .as_ref()
-        .context("ownership runtime")?
         .distribute(original.gpu(), &original.economy.control);
     assert_eq!(
         original.download()?.get(Field::Cash, 2),

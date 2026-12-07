@@ -40,7 +40,6 @@ pub enum Market {
     Household,
     Consumer(Good),
     Payroll,
-    Distribution,
 }
 impl Market {
     pub fn code(self) -> u32 {
@@ -50,7 +49,6 @@ impl Market {
             Self::Consumer(good) => Good::COUNT as u32 + good as u32,
             Self::Household => 2 * Good::COUNT as u32 + 1,
             Self::Payroll => 2 * Good::COUNT as u32 + 2,
-            Self::Distribution => 2 * Good::COUNT as u32 + 3,
         }
     }
 }

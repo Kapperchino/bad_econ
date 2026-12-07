@@ -251,10 +251,6 @@ pub(crate) fn construct(
                         comptime!(AuthorizationFlags::EQUAL),
                     );
                 }
-                MarketFlag::Distribution => {
-                    event.transfer(field_word(Field::Cash), actor, quantity, zero);
-                    event.transfer(field_word(Field::Cash), other, zero, quantity);
-                }
                 MarketFlag::Input(InputMarket::Construction) => {
                     let price = economy.ledger.number(Field::Price, other);
                     let cost = times(quantity, price).record(control);

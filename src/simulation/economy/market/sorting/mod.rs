@@ -73,8 +73,7 @@ impl SortKeys {
             Market::Input(Good::Bread)
             | Market::Consumer(Good::Bread)
             | Market::Household
-            | Market::Payroll
-            | Market::Distribution => Self::Actors,
+            | Market::Payroll => Self::Actors,
             Market::Input(_) | Market::Consumer(_) => Self::Firms { households },
         }
     }

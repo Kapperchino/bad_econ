@@ -126,7 +126,7 @@ pub(super) fn discoverable(
                 }
             }
         }
-        MarketFlag::Payroll | MarketFlag::Distribution => false,
+        MarketFlag::Payroll => false,
     }
 }
 
