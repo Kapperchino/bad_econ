@@ -1,6 +1,7 @@
 use super::request::RequestWord;
 use super::views::{ITEM, ITEM_WORD};
 use super::*;
+use crate::domain::demography::Sex;
 use crate::simulation::capabilities::Backend;
 use crate::simulation::system::{AsBufferArg, Kernel, Members, Partitioning};
 use crate::simulation::{
@@ -9,16 +10,41 @@ use crate::simulation::{
 };
 use cubecl::tile::TileTensor;
 
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(in crate::simulation) struct BirthCode(u32);
+
+impl BirthCode {
+    #[cfg(test)]
+    pub const NONE: Self = Self(0);
+
+    #[cfg(test)]
+    pub const fn new(word: u32) -> Self {
+        Self(word)
+    }
+
+    pub fn sex(self) -> Option<Sex> {
+        match self.0 {
+            0 => None,
+            1 => Some(Sex::Female),
+            _ => Some(Sex::Male),
+        }
+    }
+}
+
 word_layout!(
     #[derive(Debug, PartialEq, Eq)]
     pub(in crate::simulation) struct PendingRecord {
         actor: u32 => ACTOR,
         request: RequestWord => REQUEST,
-        birth: u32 => BIRTH,
+        birth: BirthCode => BIRTH,
     }
 );
 
 const COUNT_WORDS: usize = 1;
+const PREFIX_MIN_ACTORS: usize = 4096;
+const PREFIX_ACTORS_PER_RECORD: usize = 64;
+const PREFIX_MAX_RECORDS: usize = 16_384;
 
 #[derive(Clone, Copy)]
 pub(in crate::simulation) struct RecordBuffers<'a> {
@@ -42,7 +68,7 @@ pub(in crate::simulation) fn from_dense(
                 .map(|(actor, (&request, &birth))| PendingRecord {
                     actor: actor as u32,
                     request,
-                    birth,
+                    birth: BirthCode::new(birth),
                 })
                 .collect()
         })
@@ -76,7 +102,9 @@ impl RecordBuffers<'_> {
             },
         );
         let prefix = match (device.capabilities.backend, actors) {
-            (Backend::Metal, 4096..) => (actors / 64).min(16_384),
+            (Backend::Metal, PREFIX_MIN_ACTORS..) => {
+                (actors / PREFIX_ACTORS_PER_RECORD).min(PREFIX_MAX_RECORDS)
+            }
             _ => 0,
         };
         let initial = device.read_range(output, 0, COUNT_WORDS + prefix * PendingRecord::WORDS)?;
@@ -331,7 +359,7 @@ mod tests {
                     .map(|actor| PendingRecord {
                         actor: actor as u32,
                         request: RequestWord::from_bits(requests[actor]),
-                        birth: births[actor],
+                        birth: BirthCode::new(births[actor]),
                     })
                     .collect::<Vec<_>>();
                 let mut expected_requests = requests.clone();
@@ -362,7 +390,7 @@ mod tests {
                 .read(&device, &output)?;
                 assert_eq!(actual, expected, "{workgroup} {scan:?} {count}");
                 let minimum = match (device.capabilities.backend, count) {
-                    (Backend::Metal, 4096..) => count / 64,
+                    (Backend::Metal, PREFIX_MIN_ACTORS..) => count / PREFIX_ACTORS_PER_RECORD,
                     _ => 0,
                 };
                 assert_eq!(

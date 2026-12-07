@@ -34,7 +34,7 @@ use super::{
     system::{AsBufferArg, Binder, ITEMS, Kernel, Members, Pipeline, System, Tiling, gpu_passes},
 };
 use crate::domain::{
-    ActorKind, Field, Good,
+    ActorKind, Field, Good, MOVING_FARE,
     codes::StateCode,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
 };
@@ -352,7 +352,7 @@ fn requests(
             let rural = !equal(economy.ledger.value(Field::LandPlots, actor), zero());
             let nearby = rural && distance <= config.commute_speed;
             let migration = select(
-                !lt(cash, ticks(100, 0)),
+                !lt(cash, ticks(MOVING_FARE, 0)),
                 KernelRequest::new(RequestKind::Move, destination).bits(),
                 0,
             );

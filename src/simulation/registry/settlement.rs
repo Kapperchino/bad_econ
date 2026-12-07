@@ -2,7 +2,7 @@ use super::staging::{LivingRows, StagedRows, Staging, Transfer, transfer};
 use super::{
     MigrationRegistry,
     records::PendingRecord,
-    request::{RequestKind, RequestWord},
+    request::{Request, RequestWord},
 };
 use crate::domain::{ActorRows, BASE_FIELDS, Good, Scenario, State, enterprise::Ownership};
 use crate::simulation::{Device, encode, enterprise, storage::layout::NO_ACTOR};
@@ -15,6 +15,12 @@ mod tiles;
 enum SettlementValues {
     Rows(CubeTensor),
     Changes(tiles::TileChanges),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::simulation) enum SettlementNeed {
+    Required,
+    Absent,
 }
 
 pub(in crate::simulation) struct SettlementBatch {
@@ -32,18 +38,16 @@ pub(in crate::simulation) struct OwnerChange {
 }
 
 impl SettlementBatch {
-    pub fn required(requests: &[PendingRecord]) -> bool {
-        requests.iter().any(|record| {
-            matches!(
-                record.request.kind(),
-                Some(
-                    RequestKind::Close
-                        | RequestKind::Estate
-                        | RequestKind::Invest
-                        | RequestKind::Purchase
-                )
-            )
-        })
+    pub fn need(requests: &[PendingRecord]) -> SettlementNeed {
+        requests
+            .iter()
+            .find_map(|record| match record.request.decode() {
+                Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_) => {
+                    Some(SettlementNeed::Required)
+                }
+                _ => None,
+            })
+            .unwrap_or(SettlementNeed::Absent)
     }
 
     pub fn new(
@@ -55,9 +59,13 @@ impl SettlementBatch {
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Option<Self>> {
-        Self::required(requests)
-            .then(|| Self::prepare(device, scenario, metadata, state, requests, day, migrations))
-            .transpose()
+        match Self::need(requests) {
+            SettlementNeed::Required => {
+                Self::prepare(device, scenario, metadata, state, requests, day, migrations)
+                    .map(Some)
+            }
+            SettlementNeed::Absent => Ok(None),
+        }
     }
 
     fn prepare(
@@ -69,13 +77,12 @@ impl SettlementBatch {
         day: u64,
         migrations: &MigrationRegistry,
     ) -> Result<Self> {
-        let living = match requests
+        let living = requests
             .iter()
-            .any(|record| record.request.is(RequestKind::Estate))
-        {
-            true => LivingRows::read(device, state, scenario.fields(), metadata.actors.len())?,
-            false => LivingRows::default(),
-        };
+            .any(|record| matches!(record.request.decode(), Request::Estate))
+            .then(|| LivingRows::read(device, state, scenario.fields(), metadata.actors.len()))
+            .transpose()?
+            .unwrap_or_default();
         let context = SettlementContext {
             scenario,
             metadata,
@@ -100,15 +107,11 @@ impl SettlementBatch {
             .collect::<BTreeSet<_>>();
         let moves = moves::IndependentMoves::new(device, requests, &mut selected);
         let selected = selected.into_iter().collect::<Vec<_>>();
-        let fields = match requests.iter().any(|record| {
-            matches!(
-                record.request.kind(),
-                Some(RequestKind::Close | RequestKind::Estate)
-            )
-        }) {
-            true => BASE_FIELDS + 2 * scenario.ring() * Good::COUNT,
-            false => BASE_FIELDS,
-        };
+        let fields = requests
+            .iter()
+            .any(|record| matches!(record.request.decode(), Request::Close | Request::Estate))
+            .then_some(BASE_FIELDS + 2 * scenario.ring() * Good::COUNT)
+            .unwrap_or(BASE_FIELDS);
         let staged = StagedRows::new(
             device,
             state,
@@ -153,11 +156,11 @@ impl SettlementBatch {
         let mut actions = vec![RequestWord::NONE; selected.len()];
         for record in requests.iter().filter(|record| record.request.is_some()) {
             if let Ok(actor) = selected.binary_search(&(record.actor as usize)) {
-                actions[actor] = match record.request.kind() {
-                    Some(RequestKind::Move | RequestKind::Invest | RequestKind::Purchase) => {
+                actions[actor] = match record.request.decode() {
+                    Request::Move(target) | Request::Invest(target) | Request::Purchase(target) => {
                         record.request.retarget(
                             selected
-                                .binary_search(&record.request.target())
+                                .binary_search(&target)
                                 .ok()
                                 .context("missing settlement target")?,
                         )
@@ -287,11 +290,10 @@ impl SettlementSelection {
         requests
             .iter()
             .filter(|record| {
-                record.request.is_some()
-                    && !matches!(
-                        record.request.kind(),
-                        Some(RequestKind::Move | RequestKind::Arrive)
-                    )
+                !matches!(
+                    record.request.decode(),
+                    Request::None | Request::Move(_) | Request::Arrive
+                )
             })
             .try_fold(Self::default(), |selection, record| {
                 selection.request(context, record)
@@ -301,16 +303,15 @@ impl SettlementSelection {
     fn request(mut self, context: &SettlementContext<'_>, record: &PendingRecord) -> Result<Self> {
         let actor = record.actor as usize;
         self.selected.insert(actor);
-        match record.request.kind() {
-            Some(RequestKind::Invest | RequestKind::Purchase) => {
-                let target = record.request.target();
+        match record.request.decode() {
+            Request::Invest(target) | Request::Purchase(target) => {
                 self.selected.insert(target);
                 self.firms.insert(target);
             }
-            Some(RequestKind::Close) => {
+            Request::Close => {
                 self.firms.insert(actor);
             }
-            Some(RequestKind::Estate) => {
+            Request::Estate => {
                 let identity = context.metadata.actors.at(actor).identity;
                 self.estates.insert(identity);
                 self.selected.extend(context.successor(identity, actor)?);

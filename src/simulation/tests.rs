@@ -845,7 +845,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
             let records = [PendingRecord {
                 actor,
                 request: RequestWord::bare(RequestKind::Estate),
-                birth: 0,
+                birth: registry::records::BirthCode::NONE,
             }];
             let plan = registry::RegistryPlan::new(
                 &scenario,

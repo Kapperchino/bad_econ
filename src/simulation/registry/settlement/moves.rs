@@ -1,9 +1,9 @@
 use super::super::{
-    MOVING_COST, PendingRecord, Relocation, move_actor,
-    request::{KernelRequest, RequestKind},
+    PendingRecord, Relocation, move_actor,
+    request::{KernelRequest, Request, RequestKind},
     views::{ActorColumns, ITEM, ITEM_WORD, StateWords, WORD},
 };
-use crate::domain::Field;
+use crate::domain::{Field, MOVING_FARE};
 use crate::simulation::{
     Device, DeviceEconomy,
     storage::{
@@ -29,6 +29,23 @@ word_layout!(
     }
 );
 
+struct Movement {
+    from: usize,
+    to: usize,
+}
+
+impl Movement {
+    fn of(record: &PendingRecord) -> Option<Self> {
+        match record.request.decode() {
+            Request::Move(to) => Some(Self {
+                from: record.actor as usize,
+                to,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct IndependentMoves {
     accounts: Option<CubeTensor>,
 }
@@ -40,14 +57,15 @@ impl IndependentMoves {
         settlement: &mut BTreeSet<usize>,
     ) -> Self {
         let mut neighbors = HashMap::<usize, Vec<usize>>::new();
-        for movement in requests
-            .iter()
-            .filter(|record| record.request.is(RequestKind::Move))
-        {
-            let from = movement.actor as usize;
-            let to = movement.request.target();
-            neighbors.entry(from).or_default().push(to);
-            neighbors.entry(to).or_default().push(from);
+        for movement in requests.iter().filter_map(Movement::of) {
+            neighbors
+                .entry(movement.from)
+                .or_default()
+                .push(movement.to);
+            neighbors
+                .entry(movement.to)
+                .or_default()
+                .push(movement.from);
         }
         let mut connected = settlement.iter().copied().collect::<Vec<_>>();
         while let Some(actor) = connected.pop() {
@@ -59,21 +77,25 @@ impl IndependentMoves {
         }
 
         let mut accounts = BTreeMap::<u32, MoveAccount>::new();
-        for record in requests.iter().filter(|record| {
-            matches!(
-                record.request.kind(),
-                Some(RequestKind::Move | RequestKind::Arrive)
-            ) && !settlement.contains(&(record.actor as usize))
-        }) {
-            accounts.entry(record.actor).or_default().actor = record.actor;
-            if record.request.is(RequestKind::Move) {
-                let target = record.request.target() as u32;
-                let receiver = accounts.entry(target).or_default();
-                receiver.actor = target;
-                match record.actor.cmp(&target) {
-                    Ordering::Less => receiver.earlier += 1,
-                    Ordering::Equal | Ordering::Greater => receiver.later += 1,
+        for record in requests
+            .iter()
+            .filter(|record| !settlement.contains(&(record.actor as usize)))
+        {
+            match record.request.decode() {
+                Request::Move(target) => {
+                    accounts.entry(record.actor).or_default().actor = record.actor;
+                    let target = target as u32;
+                    let receiver = accounts.entry(target).or_default();
+                    receiver.actor = target;
+                    match record.actor.cmp(&target) {
+                        Ordering::Less => receiver.earlier += 1,
+                        Ordering::Equal | Ordering::Greater => receiver.later += 1,
+                    }
                 }
+                Request::Arrive => {
+                    accounts.entry(record.actor).or_default().actor = record.actor;
+                }
+                _ => (),
             }
         }
         let accounts = accounts.into_values().collect::<Vec<_>>();
@@ -154,13 +176,13 @@ impl Kernel for MovePosting {
                     let mut faults = KernelFaults::none();
                     let available = plus(
                         state.value(Field::Cash, actor),
-                        times32(account.number(MoveAccount::EARLIER), MOVING_COST),
+                        times32(account.number(MoveAccount::EARLIER), MOVING_FARE),
                     )
                     .accumulate(&mut faults);
                     let cost = ticks(
                         select(
                             KernelRequest::load(requests.get(actor)).is(RequestKind::Move),
-                            MOVING_COST,
+                            MOVING_FARE,
                             0u32,
                         ),
                         0,
@@ -171,7 +193,7 @@ impl Kernel for MovePosting {
                     ));
                     let total = plus(
                         minus(available, cost),
-                        times32(account.number(MoveAccount::LATER), MOVING_COST),
+                        times32(account.number(MoveAccount::LATER), MOVING_FARE),
                     )
                     .accumulate(&mut faults);
                     state.set(Field::Cash, actor, total);

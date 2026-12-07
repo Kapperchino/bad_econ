@@ -600,7 +600,7 @@ mod tests {
                     request: super::super::request::RequestWord::bare(
                         super::super::request::RequestKind::Arrive,
                     ),
-                    birth: 0,
+                    birth: crate::simulation::registry::records::BirthCode::NONE,
                 })
                 .collect::<Vec<_>>();
             let rows = ActorMetadataRows::from_actors(&scenario, &previous);

@@ -3,15 +3,13 @@ use super::{
 };
 use crate::{
     arithmetic::add,
-    domain::{Economy, Field, Position, Scenario, State, demography::LivingState},
+    domain::{Economy, Field, MOVING_FARE, Position, Scenario, State, demography::LivingState},
     simulation::{
         enterprise::HouseholdFormation,
         registry::request::{RequestKind, RequestWord},
     },
 };
 use anyhow::{Context, Result, anyhow};
-
-const MIGRATION_FARE: u64 = 100;
 
 #[derive(Clone, Copy)]
 enum LandTenure {
@@ -69,13 +67,13 @@ fn depart(
         .position;
     let cash = state
         .get(Field::Cash, actor)
-        .checked_sub(MIGRATION_FARE)
+        .checked_sub(u64::from(MOVING_FARE))
         .context("unfunded migration")?;
     state.set(Field::Cash, actor, cash);
     state.set(
         Field::Cash,
         destination,
-        add(state.get(Field::Cash, destination), MIGRATION_FARE)?,
+        add(state.get(Field::Cash, destination), u64::from(MOVING_FARE))?,
     );
     let previous = state.actors.at(actor).position;
     state.set(Field::PreviousX, actor, previous.x.into());

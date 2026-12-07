@@ -1,6 +1,6 @@
 use super::commit::{apply_records, newborn_count, ring_validation};
 use super::{
-    self as registry, records::PendingRecord, request::RequestKind, settlement::SettlementBatch,
+    self as registry, records::PendingRecord, request::Request, settlement::SettlementBatch,
 };
 use crate::simulation::{
     Simulation,
@@ -61,8 +61,8 @@ impl RegistryObservation {
             settlement,
             records.iter().all(|record| {
                 matches!(
-                    record.request.kind(),
-                    Some(RequestKind::Produce | RequestKind::Estate | RequestKind::Expand)
+                    record.request.decode(),
+                    Request::None | Request::Produce(_) | Request::Estate | Request::Expand(_)
                 )
             }),
         ) {
@@ -175,7 +175,8 @@ impl Simulation {
             .changes
             .iter()
             .any(|record| {
-                record.request.is(RequestKind::Arrive) && rows.is_firm(record.actor as usize)
+                matches!(record.request.decode(), Request::Arrive)
+                    && rows.is_firm(record.actor as usize)
             })
             .then(|| {
                 economy::market::farm_offers::CommercialOrders::new(

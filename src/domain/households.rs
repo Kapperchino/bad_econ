@@ -3,6 +3,8 @@ use crate::arithmetic::{DrawKey, DrawPurpose};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+pub const MOVING_FARE: u32 = 100;
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum HouseholdLiquidity {
     #[default]
