@@ -261,7 +261,7 @@ impl SearchProbe {
         searches[..count * 6].fill(0);
         searches[0] = buyer as u32;
         if parameters.market == MarketFlag::Household {
-            searches[BREAD_PRIORITY_FIELD as usize * count + buyer] = buyer as u32 + 1;
+            searches[BreadColumn::Priority as usize * count + buyer] = buyer as u32 + 1;
         }
         let coverage = match parameters.market {
             MarketFlag::Input(_) if parameters.good == Good::Grain as u32 => {

@@ -1,8 +1,6 @@
 use super::*;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
-use spatial::Bounds;
 
-const FIELDS: u32 = 10;
 pub(super) const BLOCK: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -31,19 +29,18 @@ impl SupplyRead {
     }
 }
 
-#[derive(Clone, Copy)]
-enum BlockField {
-    StockedPrice,
-    EmptyPrice,
-    MinX,
-    MaxX,
-    MinY,
-    MaxY,
-    Stocked,
-    MinAccess,
-    MaximumAvailable,
-    MaximumQuote,
-}
+word_layout!(struct BlockRecord {
+    stocked_price: u32 => STOCKED_PRICE,
+    empty_price: u32 => EMPTY_PRICE,
+    min_x: u32 => MIN_X,
+    max_x: u32 => MAX_X,
+    min_y: u32 => MIN_Y,
+    max_y: u32 => MAX_Y,
+    stocked: u32 => STOCKED,
+    min_access: u32 => MIN_ACCESS,
+    maximum_available: u32 => MAXIMUM_AVAILABLE,
+    maximum_quote: u32 => MAXIMUM_QUOTE,
+});
 
 word_layout!(#[derive(Debug)] pub(in crate::simulation) struct SupplyRecord {
     quote: u32 => QUOTE,
@@ -221,32 +218,17 @@ impl SupplierBlockStats {
     }
 
     fn store(&self, scratch: &mut Words, actors: u32, block: u32) {
-        let base = comptime!(ScratchRegion::BLOCK_STATS.column()) * actors + block * FIELDS;
-        scratch.set(
-            base + comptime!(BlockField::StockedPrice as u32),
-            self.stocked_price,
-        );
-        scratch.set(
-            base + comptime!(BlockField::EmptyPrice as u32),
-            self.empty_price,
-        );
-        scratch.set(base + comptime!(BlockField::MinX as u32), self.bounds.min_x);
-        scratch.set(base + comptime!(BlockField::MaxX as u32), self.bounds.max_x);
-        scratch.set(base + comptime!(BlockField::MinY as u32), self.bounds.min_y);
-        scratch.set(base + comptime!(BlockField::MaxY as u32), self.bounds.max_y);
-        scratch.set(base + comptime!(BlockField::Stocked as u32), self.stocked);
-        scratch.set(
-            base + comptime!(BlockField::MinAccess as u32),
-            self.min_access,
-        );
-        scratch.set(
-            base + comptime!(BlockField::MaximumAvailable as u32),
-            self.maximum_available,
-        );
-        scratch.set(
-            base + comptime!(BlockField::MaximumQuote as u32),
-            self.maximum_quote,
-        );
+        let mut record = RecordViewMut::at(scratch, block_record(actors, block));
+        record.set_number(BlockRecord::STOCKED_PRICE, self.stocked_price);
+        record.set_number(BlockRecord::EMPTY_PRICE, self.empty_price);
+        record.set_number(BlockRecord::MIN_X, self.bounds.min_x);
+        record.set_number(BlockRecord::MAX_X, self.bounds.max_x);
+        record.set_number(BlockRecord::MIN_Y, self.bounds.min_y);
+        record.set_number(BlockRecord::MAX_Y, self.bounds.max_y);
+        record.set_number(BlockRecord::STOCKED, self.stocked);
+        record.set_number(BlockRecord::MIN_ACCESS, self.min_access);
+        record.set_number(BlockRecord::MAXIMUM_AVAILABLE, self.maximum_available);
+        record.set_number(BlockRecord::MAXIMUM_QUOTE, self.maximum_quote);
     }
 }
 
@@ -439,11 +421,16 @@ impl SearchTiles {
     }
 }
 
+#[cube]
+fn block_record(actors: u32, block: u32) -> usize {
+    (comptime!(ScratchRegion::BLOCK_STATS.column()) * actors
+        + block * comptime!(BlockRecord::WORDS as u32)) as usize
+}
+
 #[derive(CubeType)]
 pub(super) struct SupplierBlock<'a> {
     config: &'a EconomyConfig,
-    words: &'a Words,
-    base: u32,
+    record: RecordView,
 }
 
 #[cube]
@@ -451,21 +438,16 @@ impl<'a> SupplierBlock<'a> {
     pub(super) fn new(words: &'a Words, config: &'a EconomyConfig, block: u32) -> Self {
         SupplierBlock::<'a> {
             config,
-            words,
-            base: comptime!(ScratchRegion::BLOCK_STATS.column()) * config.actors + block * FIELDS,
+            record: RecordView::at(words, block_record(config.actors, block)),
         }
-    }
-
-    fn field(&self, #[comptime] field: BlockField) -> u32 {
-        self.words.get(self.base + comptime!(field as u32))
     }
 
     fn distance(&self, buyer: &BuyerLocation) -> u32 {
         buyer.distance_to_bounds(&Bounds {
-            min_x: self.field(comptime!(BlockField::MinX)),
-            max_x: self.field(comptime!(BlockField::MaxX)),
-            min_y: self.field(comptime!(BlockField::MinY)),
-            max_y: self.field(comptime!(BlockField::MaxY)),
+            min_x: self.record.number(BlockRecord::MIN_X),
+            max_x: self.record.number(BlockRecord::MAX_X),
+            min_y: self.record.number(BlockRecord::MIN_Y),
+            max_y: self.record.number(BlockRecord::MAX_Y),
         })
     }
 
@@ -473,14 +455,14 @@ impl<'a> SupplierBlock<'a> {
         let config = self.config;
         let mut days = road_days(config, distance);
         if config.railway.has_routes() {
-            let seller_access = self.field(comptime!(BlockField::MinAccess));
+            let seller_access = self.record.number(BlockRecord::MIN_ACCESS);
             days = min(days, rail_days(config, buyer.access + seller_access));
         }
         days
     }
 
     pub(super) fn maximum_available(&self) -> u32 {
-        self.field(comptime!(BlockField::MaximumAvailable))
+        self.record.number(BlockRecord::MAXIMUM_AVAILABLE)
     }
 
     pub(super) fn partial_input_price_floor(
@@ -488,8 +470,8 @@ impl<'a> SupplierBlock<'a> {
         buyer: &BuyerLocation,
         maximum_delivery_cost: Ticks,
     ) -> u32 {
-        let minimum_quote = self.field(comptime!(BlockField::StockedPrice));
-        let maximum_quote = self.field(comptime!(BlockField::MaximumQuote));
+        let minimum_quote = self.record.number(BlockRecord::STOCKED_PRICE);
+        let maximum_quote = self.record.number(BlockRecord::MAXIMUM_QUOTE);
         let days = self.delivery_days(buyer, self.distance(buyer));
         partial_input_price_floor(
             self.config,
@@ -508,9 +490,9 @@ impl<'a> SupplierBlock<'a> {
         empty_score: Ticks,
         visibility: u32,
     ) -> bool {
-        let stocked_price = self.field(comptime!(BlockField::StockedPrice));
-        let empty_price = self.field(comptime!(BlockField::EmptyPrice));
-        let stocked = self.field(comptime!(BlockField::Stocked));
+        let stocked_price = self.record.number(BlockRecord::STOCKED_PRICE);
+        let empty_price = self.record.number(BlockRecord::EMPTY_PRICE);
+        let stocked = self.record.number(BlockRecord::STOCKED);
         let distance = self.distance(buyer);
         let lower_score = ticks(empty_price, 0);
         let stock_possible = stocked_price != u32::MAX && !lt(cash, ticks(stocked_price, 0));
@@ -523,7 +505,7 @@ impl<'a> SupplierBlock<'a> {
     }
 
     pub(super) fn skip_stocked(&self, buyer: &BuyerLocation, cash: Ticks) -> bool {
-        let price = self.field(comptime!(BlockField::StockedPrice));
+        let price = self.record.number(BlockRecord::STOCKED_PRICE);
         self.distance(buyer) > self.config.search_radius
             || price == u32::MAX
             || lt(cash, ticks(price, 0))

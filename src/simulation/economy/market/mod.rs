@@ -17,7 +17,7 @@ use crate::simulation::economy::{
     configuration::{CHECKOUT_BATCH_ROUNDS, CHECKOUT_CLOCK_START},
     *,
 };
-use crate::simulation::storage::rows::word_layout;
+use crate::simulation::storage::{flags, rows::word_layout};
 
 pub(in crate::simulation) const ROTATION_CLOCK_WORD: usize =
     MarketClockLayout::START + MarketClockLayout::SETTLEMENT_ROTATION;
@@ -155,18 +155,18 @@ impl Kernel for StartMarket {
                     if comptime!(parameters.market != MarketFlag::Input(InputMarket::Grain))
                         || parameters.matching_round == 0
                     {
-                        control[search::MINIMUM_QUOTE_WORD] = u32::MAX;
+                        control[flags::MINIMUM_QUOTE_WORD] = u32::MAX;
                     }
                     if comptime!(matches!(parameters.market, MarketFlag::Input(_))) {
-                        control[search::INPUT_RAIL_WORD] = 0;
-                        if control.len() > search::UNMATCHED_WORD {
-                            control[search::UNMATCHED_WORD] = 0;
+                        control[flags::INPUT_RAIL_WORD] = 0;
+                        if control.len() > flags::UNMATCHED_WORD {
+                            control[flags::UNMATCHED_WORD] = 0;
                         }
                     }
                     if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain))
                         && parameters.matching_round == 0
                     {
-                        control[search::GRAIN_FIRMS_WORD] = 0;
+                        control[flags::GRAIN_FIRMS_WORD] = 0;
                     }
                     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
                         control[orders::WIDE_ORDERS_WORD] = 0;

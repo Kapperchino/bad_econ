@@ -285,8 +285,8 @@ impl SearchTiles {
             }
         }
         PreparedBuyer {
-            job: select(searching, id, ABSENT),
-            candidate: select(eligible, id, ABSENT),
+            job: select(searching, id, NO_ACTOR),
+            candidate: select(eligible, id, NO_ACTOR),
         }
     }
 }

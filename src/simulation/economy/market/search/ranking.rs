@@ -6,6 +6,35 @@ pub(super) struct CandidateRank {
     pub score: Ticks,
 }
 
+const COUNT_BITS: u32 = 16;
+const COUNT_MASK: u32 = (1 << COUNT_BITS) - 1;
+
+#[derive(CubeType, Clone, Copy)]
+pub(super) struct PackedCounts {
+    pub bits: u32,
+}
+
+#[cube]
+impl PackedCounts {
+    pub(super) fn pack(low: u32, high: u32) -> Self {
+        PackedCounts {
+            bits: low | (high << COUNT_BITS),
+        }
+    }
+
+    pub(super) fn of(bits: u32) -> Self {
+        PackedCounts { bits }
+    }
+
+    pub(super) fn low(&self) -> u32 {
+        self.bits & COUNT_MASK
+    }
+
+    pub(super) fn high(&self) -> u32 {
+        self.bits >> COUNT_BITS
+    }
+}
+
 #[derive(CubeType)]
 struct CandidateTree {
     scores: Shared<[u64]>,
@@ -158,15 +187,16 @@ impl MatchSelection {
         let improving =
             eligible * u32::cast_from(self.proposal.peer == NO_ACTOR || lt(score, self.score));
         let prefix = parallel::scan_prefix(
-            counted | (improving << 16),
+            PackedCounts::pack(counted, improving).bits,
             comptime!(parameters.scan),
             members,
         );
+        let inclusive = PackedCounts::of(prefix.inclusive);
+        let total = PackedCounts::of(prefix.total);
         let remaining = self.limit - self.considered;
-        let included = u32::cast_from(
-            window.includes_lane(members) && (prefix.inclusive & 0xffff) - counted < remaining,
-        );
-        if prefix.total >> 16 > 0 {
+        let included =
+            u32::cast_from(window.includes_lane(members) && inclusive.low() - counted < remaining);
+        if total.high() > 0 {
             let winner = group_winner(
                 CandidateRank {
                     active: improving * included,
@@ -197,7 +227,7 @@ impl MatchSelection {
                 }
             }
         }
-        self.considered += min(prefix.total & 0xffff, remaining);
+        self.considered += min(total.low(), remaining);
     }
 
     pub(super) fn rank_plane(

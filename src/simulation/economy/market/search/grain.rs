@@ -174,7 +174,7 @@ pub(super) fn search(
         select(partial_best != u32::MAX, partial_best, empty_rank),
     );
     let mut trade = Trade {
-        seller: u32::MAX,
+        seller: no_actor(),
         quantity: zero(),
         trip: 0,
         score: ticks(u32::MAX, u32::MAX),

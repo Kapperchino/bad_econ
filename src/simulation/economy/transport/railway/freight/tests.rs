@@ -1662,7 +1662,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     );
     assert_eq!(device.read(&buffers.counters)?, [7, 11, 0, 0, 0]);
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-    let routed = crate::simulation::economy::market::search::INPUT_RAIL_WORD;
+    let routed = crate::simulation::storage::flags::INPUT_RAIL_WORD;
     for rail in [1, 0] {
         control[routed] = rail;
         device.write(&simulation.economy.control, &control);

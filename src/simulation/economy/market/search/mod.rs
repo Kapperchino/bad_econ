@@ -17,37 +17,35 @@ use crate::simulation::{
 mod append;
 mod bread;
 mod candidates;
-mod demand;
 mod matching;
 use matching::record_purchase;
+mod geometry;
 mod prepare;
 mod queue;
 mod ranking;
-mod spatial;
 pub(in crate::simulation) mod wholesale;
-use append::{ABSENT, AppendBlock, AppendList, open_purchases, stage_purchase};
 pub(in crate::simulation) use append::{
     APPEND_RUN, AppendBoundary, AppendSet, BoundaryInputLaunch, BoundarySet,
 };
+use append::{AppendBlock, AppendList, open_purchases, stage_purchase};
 use candidates::*;
 pub(in crate::simulation::economy) use candidates::{
     OfferRequest, supplier_samples, supplier_start, supplier_stride, supply_score,
 };
-use demand::BuyerDemand;
-pub(super) use spatial::SearchAxis;
+pub(super) use geometry::SearchAxis;
+use geometry::{Bounds, BuyerLocation};
 mod empty;
 pub(in crate::simulation) mod exchange;
 mod layout;
-mod scan;
 mod success;
 pub(in crate::simulation) use filter::{FilteredBoundary, FilteredBoundaryInputLaunch};
-pub(in crate::simulation::economy) use scan::{CellScan, CursorWrap, SkipBound};
+pub(in crate::simulation::economy) use geometry::{CellScan, CursorWrap, SkipBound};
 pub(in crate::simulation) use success::assemble_successes;
 use success::{SettlementRotation, SuccessBitmap, keep_success};
 mod stage;
 use crate::simulation::storage::rows::{ColumnIndex, Columns, ColumnsMut};
-pub(in crate::simulation) use layout::SearchColumn;
 use layout::*;
+pub(in crate::simulation) use layout::{BreadColumn, InputColumn, SearchColumn};
 use stage::*;
 pub(in crate::simulation) use stage::{
     BrokerLanes, CheckoutStep, ExchangeSlots, ExchangeStep, FilterStep, Grid, JobQueue,
@@ -65,13 +63,10 @@ pub(in crate::simulation) use index::SupplySource;
 pub(in crate::simulation) mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
 
-pub(in crate::simulation) use crate::simulation::storage::flags::{
+use crate::simulation::storage::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
 };
 pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
-const UNMATCHED_FIELD: u32 = 13;
-pub(in crate::simulation::economy) const BREAD_PRIORITY_FIELD: u32 = 10;
-pub(in crate::simulation) const INPUT_BUYERS_FIELD: u32 = 12;
 
 #[cfg(test)]
 mod tests;

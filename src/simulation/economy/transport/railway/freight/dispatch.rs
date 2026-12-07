@@ -72,8 +72,7 @@ impl Kernel for FreightDispatch {
                 let resources =
                     layout.sellers + layout.carriers + input.config.railway.region_count;
                 let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
-                    || input.control[crate::simulation::economy::market::search::INPUT_RAIL_WORD]
-                        > 0;
+                    || input.control[crate::simulation::storage::flags::INPUT_RAIL_WORD] > 0;
                 if !routed {
                     input.progress[comptime!(Wave::Initial.progress())] = 0;
                     input.progress[comptime!(Wave::Retry.progress())] = 0;

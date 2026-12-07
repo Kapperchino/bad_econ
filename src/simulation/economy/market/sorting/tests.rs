@@ -296,8 +296,8 @@ fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Res
         };
         let mut parameters = case.parameters();
         parameters.settlement_rotation = 2079;
-        let mut jobs = vec![0; (INPUT_BUYERS_FIELD as usize + 1) * capacity];
-        let buyers = &mut jobs[INPUT_BUYERS_FIELD as usize * capacity..][..orders];
+        let mut jobs = vec![0; (InputColumn::InputBuyers as usize + 1) * capacity];
+        let buyers = &mut jobs[InputColumn::InputBuyers as usize * capacity..][..orders];
         for (slot, buyer) in buyers.iter_mut().enumerate() {
             *buyer = ((orders - slot) * 2) as u32;
         }

@@ -8,19 +8,6 @@ const RECORD: u32 = CAPACITY + 1;
 pub(super) const STOCKED_LIMIT: u32 = 8;
 
 #[cube]
-pub(super) fn nearest(start: u32, end: u32, coordinate: u32) -> u32 {
-    max(start, coordinate) - min(end, coordinate)
-}
-
-#[cube]
-pub(super) fn farthest_axis(start: u32, end: u32, coordinate: u32) -> u32 {
-    max(
-        max(start, coordinate) - min(start, coordinate),
-        max(end, coordinate) - min(end, coordinate),
-    )
-}
-
-#[cube]
 fn base(config: &EconomyConfig, tile: u32) -> u32 {
     column_word::<ConsumerColumn>(ConsumerColumn::ROAD_TILES, config.actors, empty::LIMIT)
         + tile * comptime!(RECORD)
@@ -57,7 +44,7 @@ pub(super) fn prepare(input: &mut SearchTiles, members: &Members) {
                 let seller = sellers.seller(member);
                 let sx = input.actors.x(seller);
                 let sy = input.actors.y(seller);
-                let far = farthest_axis(x, last_x, sx) + farthest_axis(y, last_y, sy);
+                let far = geometry::farthest(x, last_x, sx) + geometry::farthest(y, last_y, sy);
                 if far <= radius {
                     best = min(best, supply.quote);
                 }
@@ -76,7 +63,7 @@ pub(super) fn prepare(input: &mut SearchTiles, members: &Members) {
                     let seller = sellers.seller(member);
                     let sx = input.actors.x(seller);
                     let sy = input.actors.y(seller);
-                    let near = nearest(x, last_x, sx) + nearest(y, last_y, sy);
+                    let near = geometry::nearest(x, last_x, sx) + geometry::nearest(y, last_y, sy);
                     candidate = near <= radius && supply.quote <= bound;
                 }
             }

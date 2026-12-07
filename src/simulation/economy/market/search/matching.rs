@@ -147,11 +147,8 @@ impl SearchTiles {
                     &economy,
                     &mut self.control,
                     &self.parameters,
-                    id,
-                    wanted,
-                    purchasing_power,
-                    &mut selection.proposal,
-                    &mut selection.score,
+                    &buyer,
+                    &mut selection,
                     members,
                 );
                 if complete && !compare_market {
@@ -409,7 +406,7 @@ impl SearchTiles {
                         &mut self.scratch,
                         self.config.actors,
                         job,
-                        select(purchased, id, ABSENT),
+                        select(purchased, id, NO_ACTOR),
                         comptime!(collection),
                     );
                 }

@@ -1022,11 +1022,8 @@ mod continuation {
     use crate::domain::{Experiment, Field, Good, Phase, Scenario};
     use crate::simulation::{
         FreightActivity, FreightExecution, Simulation, Trace,
-        economy::{
-            market::{orders, search::INPUT_RAIL_WORD},
-            transport::railway::RouteAvailability,
-        },
-        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
+        economy::{market::orders, transport::railway::RouteAvailability},
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, INPUT_RAIL_WORD},
     };
     use anyhow::Result;
 

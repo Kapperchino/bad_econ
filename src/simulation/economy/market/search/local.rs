@@ -299,7 +299,7 @@ impl SearchTiles {
                 comptime!(AppendBlock::Plane),
                 job,
                 count,
-                select(unmatched != 0, buyer, ABSENT),
+                select(unmatched != 0, buyer, NO_ACTOR),
                 members,
             );
             if comptime!(matches!(
@@ -311,7 +311,7 @@ impl SearchTiles {
                     comptime!(AppendBlock::Plane),
                     job,
                     count,
-                    select(matched != 0, buyer, ABSENT),
+                    select(matched != 0, buyer, NO_ACTOR),
                     members,
                 );
             }

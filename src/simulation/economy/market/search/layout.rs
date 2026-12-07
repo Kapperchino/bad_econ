@@ -33,8 +33,8 @@ pub(super) enum ShopColumn {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum BreadColumn {
-    Priority = BREAD_PRIORITY_FIELD,
+pub(in crate::simulation) enum BreadColumn {
+    Priority = 10,
     PriceOrder = 11,
     Stocked = 12,
     Empty = 13,
@@ -75,10 +75,10 @@ pub(super) enum BreadCount {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum InputColumn {
+pub(in crate::simulation) enum InputColumn {
     GrainFirms = 6,
-    InputBuyers = INPUT_BUYERS_FIELD,
-    Unmatched = UNMATCHED_FIELD,
+    InputBuyers = 12,
+    Unmatched = 13,
     LocalShops = orders::SEARCH_REQUEST_FIELDS as u32 - 4,
 }
 
@@ -125,5 +125,60 @@ pub(super) fn queued_buyer(
         JobQueue::Unmatched => {
             Columns::<InputColumn>::new(searches, actors).get(InputColumn::Unmatched, job)
         }
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub(super) struct BuyerDemand {
+    pub wanted: Ticks,
+    pub purchasing_power: Ticks,
+}
+
+#[cube]
+impl BuyerDemand {
+    pub fn new(wanted: Ticks, purchasing_power: Ticks) -> Self {
+        BuyerDemand {
+            wanted,
+            purchasing_power,
+        }
+    }
+
+    pub fn load(requests: &Words, count: u32, buyer: u32) -> Self {
+        let columns = Columns::<SearchColumn>::new(requests, count);
+        BuyerDemand {
+            wanted: ticks(
+                columns.get(SearchColumn::WantedLow, buyer),
+                columns.get(SearchColumn::WantedHigh, buyer),
+            ),
+            purchasing_power: ticks(
+                columns.get(SearchColumn::PowerLow, buyer),
+                columns.get(SearchColumn::PowerHigh, buyer),
+            ),
+        }
+    }
+
+    pub fn store(&self, requests: &mut Words, count: u32, buyer: u32) {
+        let mut columns = ColumnsMut::<SearchColumn>::new(requests, count);
+        columns.set(
+            SearchColumn::WantedLow,
+            buyer,
+            self.wanted.extract(LOW_WORD),
+        );
+        columns.set(
+            SearchColumn::WantedHigh,
+            buyer,
+            self.wanted.extract(HIGH_WORD),
+        );
+        columns.set(
+            SearchColumn::PowerLow,
+            buyer,
+            self.purchasing_power.extract(LOW_WORD),
+        );
+        columns.set(
+            SearchColumn::PowerHigh,
+            buyer,
+            self.purchasing_power.extract(HIGH_WORD),
+        );
     }
 }

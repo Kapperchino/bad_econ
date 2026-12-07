@@ -5,9 +5,7 @@ use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partit
 use crate::simulation::parallel::sort::sort_pairs;
 use crate::simulation::{
     Device,
-    economy::{
-        configuration::Feature, market::search::INPUT_BUYERS_FIELD, parameters::EconomyParameters,
-    },
+    economy::{configuration::Feature, market::search::InputColumn, parameters::EconomyParameters},
     parallel,
     storage::{
         flags::{CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
@@ -207,7 +205,8 @@ impl<'a> TileOrders for InputTileOrders<'a> {
     fn key(&self, scratch: &mut Words, slot: u32) -> u64 {
         let count = self.count;
         let rotation = self.rotation;
-        let actor = Columns::<u32>::new(self.searches, count).get(INPUT_BUYERS_FIELD, slot);
+        let actor =
+            Columns::<InputColumn>::new(self.searches, count).get(InputColumn::InputBuyers, slot);
         let peer = self
             .proposals
             .get(proposal_word(actor, ProposalLayout::ACTOR));

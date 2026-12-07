@@ -4,7 +4,6 @@ use crate::simulation::parallel::ScanMode;
 use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::system::{Kernel, Partitioning};
 
-pub(super) const ABSENT: u32 = u32::MAX;
 pub(in crate::simulation) const APPEND_RUN: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -41,17 +40,14 @@ pub(super) enum AppendList {
     Placed,
     GrainFirms,
     GrainQuotes,
-    Unused,
 }
 
-const _: () = assert!((AppendList::Unused as u32) < TailSlot::APPEND_LISTS);
+const _: () = assert!((AppendList::GrainQuotes as u32) < TailSlot::APPEND_LISTS);
 
 impl AppendList {
     const fn staging(self) -> ScratchRegion {
         match self {
-            Self::Candidates | Self::InputBuyers | Self::GrainQuotes | Self::Unused => {
-                ScratchRegion::StagingB
-            }
+            Self::Candidates | Self::InputBuyers | Self::GrainQuotes => ScratchRegion::StagingB,
             Self::Jobs | Self::Unmatched | Self::Placed | Self::GrainFirms => {
                 ScratchRegion::StagingA
             }
@@ -72,7 +68,7 @@ impl AppendList {
             Self::Unmatched => UNMATCHED_WORD,
             Self::InputBuyers | Self::Placed => CONSTRUCTED_EVENTS_WORD,
             Self::GrainFirms => GRAIN_FIRMS_WORD,
-            Self::GrainQuotes | Self::Unused => MINIMUM_QUOTE_WORD,
+            Self::GrainQuotes => MINIMUM_QUOTE_WORD,
         }
     }
 
@@ -96,20 +92,20 @@ impl AppendSet {
         }
     }
 
-    const fn second(self, collection: OrderCollection) -> AppendList {
+    const fn second(self, collection: OrderCollection) -> Option<AppendList> {
         match (self, collection) {
-            (Self::Candidates, _) => AppendList::Candidates,
+            (Self::Candidates, _) => Some(AppendList::Candidates),
             (Self::Local, OrderCollection::InputTile | OrderCollection::InputQueue) => {
-                AppendList::InputBuyers
+                Some(AppendList::InputBuyers)
             }
-            _ => AppendList::Unused,
+            _ => None,
         }
     }
 
-    const fn quotes(self) -> AppendList {
+    const fn quotes(self) -> Option<AppendList> {
         match self {
-            Self::GrainFirms => AppendList::GrainQuotes,
-            _ => AppendList::Unused,
+            Self::GrainFirms => Some(AppendList::GrainQuotes),
+            _ => None,
         }
     }
 
@@ -268,7 +264,7 @@ impl SearchTiles {
             width,
             members,
         );
-        let present = item < limit && value != ABSENT;
+        let present = item < limit && value != NO_ACTOR;
         let flag = u32::cast_from(present);
         let rank = plane_exclusive_sum(flag);
         let total = plane_sum(flag);
@@ -305,7 +301,7 @@ impl SearchTiles {
             members.width,
             members,
         );
-        let present = item < limit && value != ABSENT;
+        let present = item < limit && value != NO_ACTOR;
         let prefix = parallel::scan_prefix(
             u32::cast_from(present),
             comptime!(self.parameters.scan),
@@ -343,7 +339,7 @@ impl SearchTiles {
     }
 
     fn staged(&self, #[comptime] list: AppendList, item: u32, end: u32) -> u32 {
-        let mut value = max_word();
+        let mut value = no_actor();
         if item < end {
             value = self.scratch.get(scratch_slot(
                 comptime!(list.staging()),
@@ -362,7 +358,7 @@ impl SearchTiles {
         let mut before = 0u32;
         let mut item = members.unit;
         while item < start {
-            before += u32::cast_from(self.staged(list, item, start) != ABSENT);
+            before += u32::cast_from(self.staged(list, item, start) != NO_ACTOR);
             item += members.width;
         }
         parallel::scan_prefix(before, comptime!(self.parameters.scan), members).total
@@ -376,18 +372,19 @@ impl SearchTiles {
             domain,
             members,
         );
-        if comptime!(set.second(self.program.options.collection) != AppendList::Unused) {
-            sync_cube();
-            self.append_list(
-                comptime!(set.second(self.program.options.collection)),
-                comptime!(set.count()),
-                domain,
-                members,
-            );
+        match comptime!(set.second(self.program.options.collection)) {
+            Some(second) => {
+                sync_cube();
+                self.append_list(second, comptime!(set.count()), domain, members);
+            }
+            None => (),
         }
-        if comptime!(set.quotes() != AppendList::Unused) {
-            sync_cube();
-            self.fold_quotes_of(comptime!(set.first()), domain, members);
+        match comptime!(set.quotes()) {
+            Some(quotes) => {
+                sync_cube();
+                self.fold_quotes_of(comptime!(set.first()), quotes, domain, members);
+            }
+            None => (),
         }
     }
 
@@ -450,14 +447,14 @@ impl SearchTiles {
             let mut present = 0u32;
             #[unroll]
             for offset in 0..APPEND_RUN {
-                present += u32::cast_from(self.staged(list, first + offset, end) != ABSENT);
+                present += u32::cast_from(self.staged(list, first + offset, end) != NO_ACTOR);
             }
             let prefix = parallel::scan_prefix(present, comptime!(self.parameters.scan), members);
             let mut slot = base + prefix.inclusive - present;
             #[unroll]
             for offset in 0..APPEND_RUN {
                 let value = self.staged(list, first + offset, end);
-                if value != ABSENT {
+                if value != NO_ACTOR {
                     self.store_appended(list, slot, value);
                     slot += 1;
                 }
@@ -472,7 +469,13 @@ impl SearchTiles {
         }
     }
 
-    fn fold_quotes_of(&mut self, #[comptime] list: AppendList, domain: u32, members: &Members) {
+    fn fold_quotes_of(
+        &mut self,
+        #[comptime] list: AppendList,
+        #[comptime] quotes: AppendList,
+        domain: u32,
+        members: &Members,
+    ) {
         if members.group == 0 {
             let actors = self.config.actors;
             let blocks = ceildiv(domain, self.producer_width(list));
@@ -481,17 +484,14 @@ impl SearchTiles {
             while block < blocks {
                 lowest = min(
                     lowest,
-                    self.scratch.get(block_slot(
-                        comptime!(AppendList::GrainQuotes.block()),
-                        actors,
-                        block,
-                    )),
+                    self.scratch
+                        .get(block_slot(comptime!(quotes.block()), actors, block)),
                 );
                 block += members.width;
             }
             let lowest = parallel::reduce::<u32>(lowest, comptime!(Reduction::Minimum), members);
             if members.unit == 0 {
-                let word = comptime!(AppendList::GrainQuotes.word());
+                let word = comptime!(quotes.word());
                 self.control[word] = min(self.control[word], lowest);
             }
         }
@@ -556,21 +556,10 @@ impl AppendGather {
         )
     }
 
-    fn total(&self, scratch: &Words, members: &Members) -> u32 {
-        match comptime!(self.list) {
-            AppendList::Unused => 0u32.runtime(),
-            _ => self.list_total(scratch, members),
-        }
-    }
-
-    fn publish(&self, control: &mut [u32], total: u32, latch: u32) {
-        match comptime!(self.list) {
-            AppendList::Unused => {}
-            _ => {
-                if latch == 0 {
-                    control[comptime!(self.list.word())] = total;
-                }
-            }
+    fn settle(&self, scratch: &Words, control: &mut [u32], latch: u32, members: &Members) {
+        let total = self.list_total(scratch, members);
+        if members.unit == 0 && latch == 0 {
+            control[comptime!(self.list.word())] = total;
         }
     }
 
@@ -719,7 +708,7 @@ fn store_entry(
             slot,
             value,
         ),
-        AppendList::GrainQuotes | AppendList::Unused => (),
+        AppendList::GrainQuotes => (),
     }
 }
 
@@ -756,22 +745,6 @@ fn boundary_domain(control: &[u32], actors: u32, #[comptime] set: BoundarySet) -
     match comptime!(set) {
         BoundarySet::Selected => control[orders::PREPARATION_ACTORS_WORD],
         BoundarySet::Prepared | BoundarySet::Candidates => actors,
-    }
-}
-
-#[cube]
-fn gather_boundary(
-    scratch: &Words,
-    searches: &mut Words,
-    control: &mut [u32],
-    primary: &AppendGather,
-    secondary: &AppendGather,
-    members: &Members,
-) {
-    gather_appended(scratch, searches, control, primary, members);
-    if comptime!(secondary.list != AppendList::Unused) {
-        sync_cube();
-        gather_appended(scratch, searches, control, secondary, members);
     }
 }
 
@@ -828,30 +801,56 @@ impl Kernel for AppendBoundary {
                     comptime!(input.collection),
                     comptime!(CountWriter::Boundary),
                 );
-                let secondary = AppendGather::new(
-                    input.actors,
-                    domain,
-                    second,
-                    comptime!(input.scan),
-                    comptime!(input.collection),
-                    comptime!(CountWriter::Boundary),
-                );
                 if latch == 0 {
-                    gather_boundary(
+                    gather_appended(
                         &scratch,
                         &mut searches,
                         &mut tiles.control,
                         &primary,
-                        &secondary,
                         &members,
                     );
+                    match comptime!(second) {
+                        Some(list) => {
+                            sync_cube();
+                            let secondary = AppendGather::new(
+                                input.actors,
+                                domain,
+                                list,
+                                comptime!(input.scan),
+                                comptime!(input.collection),
+                                comptime!(CountWriter::Boundary),
+                            );
+                            gather_appended(
+                                &scratch,
+                                &mut searches,
+                                &mut tiles.control,
+                                &secondary,
+                                &members,
+                            );
+                        }
+                        None => (),
+                    }
                 }
                 if members.group == 0 {
-                    let primary_total = primary.total(&scratch, &members);
-                    let secondary_total = secondary.total(&scratch, &members);
+                    primary.settle(&scratch, &mut tiles.control, latch, &members);
+                    match comptime!(second) {
+                        Some(list) => AppendGather::new(
+                            input.actors,
+                            domain,
+                            list,
+                            comptime!(input.scan),
+                            comptime!(input.collection),
+                            comptime!(CountWriter::Boundary),
+                        )
+                        .settle(
+                            &scratch,
+                            &mut tiles.control,
+                            latch,
+                            &members,
+                        ),
+                        None => (),
+                    }
                     if members.unit == 0 {
-                        primary.publish(&mut tiles.control, primary_total, latch);
-                        secondary.publish(&mut tiles.control, secondary_total, latch);
                         tiles.store_dispatches();
                     }
                 }
