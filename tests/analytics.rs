@@ -26,18 +26,11 @@ fn contains(interval: Interval, numerator: u64, denominator: u64) {
 }
 
 #[test]
-fn lean_coupled_step_uses_old_blocks_and_normalizes_both_blocks() -> Result<()> {
+fn lean_coupled_solve_normalizes_both_blocks() -> Result<()> {
     let device = support::device(64)?;
     let labor = dense(2, 2, &[1, 2, 0, 1], &[1, 1, 1, 1])?;
     let reproduction = dense(2, 2, &[1, 1, 0, 0], &[4, 8, 1, 1])?;
     let training = dense(2, 2, &[0, 0, 1, 0], &[1, 1, 4, 1])?;
-    let coupled = SparseMatrix::coupled(&grain_goods()?, &labor, &reproduction, &training)?;
-    let step = DeviceOperator::new(&device, &coupled).step(
-        &device,
-        &DeviceVector::from_ticks(&device, &[0, 0, 1000, 1000])?,
-        &DeviceVector::from_ticks(&device, &[2000, 3000, 5000, 7000])?,
-    )?;
-    estimates::assert_ticks(&step.read(&device)?, &[6000, 19000, 3250, 1250]);
     let coupled = SparseMatrix::coupled(
         &SparseMatrix::new(2, 2, vec![])?,
         &labor,
@@ -176,50 +169,6 @@ fn serialized_analysis_request_runs_complete_device_account() -> Result<()> {
 }
 
 #[test]
-fn cubek_rectangular_products_and_transposes_match_f64_reference() -> Result<()> {
-    let device = support::device(64)?;
-    let rows = 5;
-    let inner = 7;
-    let columns = 3;
-    let scale = 1000;
-    let left = (0..rows * inner)
-        .map(|index| (index % 11) as u32)
-        .collect::<Vec<_>>();
-    let right = (0..inner * columns)
-        .map(|index| (index % 5) as u32)
-        .collect::<Vec<_>>();
-    let a = DeviceMatrix::new(
-        &device,
-        &dense(rows, inner, &left, &vec![17; left.len()])?,
-        scale,
-    )?;
-    let b = DeviceMatrix::new(
-        &device,
-        &dense(inner, columns, &right, &vec![13; right.len()])?,
-        scale,
-    )?;
-    let product = a.product(&device, &b)?;
-    let actual = product.read(&device)?;
-    let transposed = product.transpose(&device)?.read(&device)?;
-    for row in 0..rows {
-        for column in 0..columns {
-            let expected = (0..inner)
-                .map(|k| {
-                    f64::from(left[row * inner + k]) / 17.0 * f64::from(right[k * columns + column])
-                        / 13.0
-                })
-                .sum::<f64>()
-                * f64::from(scale);
-            let value = actual[row * columns + column];
-            estimates::assert_close(value.lower as f64, expected);
-            estimates::assert_close(value.upper as f64, expected);
-            assert_eq!(transposed[column * rows + row], value);
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn vector_arithmetic_preserves_partial_workgroups_empty_shapes_and_lane_faults() -> Result<()> {
     for workgroup in [32, 256] {
         let device = support::device(workgroup)?;
@@ -270,7 +219,6 @@ fn iterative_solver_retains_transient_overflow_and_recovers_on_the_next_solve() 
         let zero = DeviceVector::from_ticks(&device, &[0, 0])?;
         let certificate = Contraction::new(1, 2, vec![4, 1])?;
         let budget = SolveBudget::new(2, 0)?;
-        assert!(operator.step(&device, &zero, &initial).is_err());
         assert!(
             operator
                 .solve_from(&device, &zero, &initial, &certificate, budget)

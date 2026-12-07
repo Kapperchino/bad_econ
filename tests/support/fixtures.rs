@@ -6,8 +6,8 @@ use bad_econ::{
         Technique, enterprise,
     },
     simulation::{
-        Device, Simulation,
-        analytics::{Coefficient, DeviceMatrix, SparseMatrix},
+        Simulation,
+        analytics::{Coefficient, SparseMatrix},
     },
 };
 
@@ -237,21 +237,6 @@ pub(super) fn uniform_matrix(
         columns,
         numerators,
         &vec![denominator; numerators.len()],
-    )
-}
-
-pub(super) fn device_matrix(
-    device: &Device,
-    rows: usize,
-    columns: usize,
-    numerators: &[u32],
-    denominator: u32,
-    scale: u32,
-) -> Result<DeviceMatrix> {
-    DeviceMatrix::new(
-        device,
-        &uniform_matrix(rows, columns, numerators, denominator)?,
-        scale,
     )
 }
 

@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use bad_econ::simulation::analytics::{Diagnostic, Interval, Sign, SignedInterval, SignedTicks};
+use bad_econ::simulation::analytics::{Diagnostic, Interval};
 
 pub fn available<T>(value: Diagnostic<T>) -> Result<T> {
     match value {
@@ -22,17 +22,5 @@ pub fn assert_ticks(actual: &[Interval], expected: &[u64]) {
         assert!(interval.lower <= interval.upper);
         assert_close(interval.lower as f64, ticks as f64);
         assert_close(interval.upper as f64, ticks as f64);
-    }
-}
-
-pub fn assert_signed_ticks(actual: &[SignedInterval], expected: &[i64]) {
-    let signed = |ticks: SignedTicks| match ticks.sign {
-        Sign::NonNegative => ticks.magnitude as f64,
-        Sign::Negative => -(ticks.magnitude as f64),
-    };
-    assert_eq!(actual.len(), expected.len());
-    for (interval, &ticks) in actual.iter().zip(expected) {
-        assert_close(signed(interval.lower), ticks as f64);
-        assert_close(signed(interval.upper), ticks as f64);
     }
 }

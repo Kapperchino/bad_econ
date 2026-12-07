@@ -4,17 +4,11 @@ mod kernels;
 mod matrices;
 mod request;
 mod retained;
-pub use retained::*;
-mod sensitivity;
-mod signed;
 mod solver;
 mod systems;
 mod valuation;
 pub use accounts::*;
-pub use matrices::*;
 pub use request::*;
-pub use sensitivity::*;
-pub use signed::*;
 pub use valuation::*;
 
 use super::{
@@ -31,6 +25,7 @@ use control::{AnalyticControl, intervals, items, reduced, single};
 use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
 use cubek::reduce::ReduceOperation;
 use kernels::{AnalyticStatus, CertificateWords, FIELD, ITEM, ReciprocalStatus, WORD};
+use matrices::DeviceMatrix;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use systems::*;
@@ -596,15 +591,6 @@ impl DeviceOperator {
             },
         );
         Ok(())
-    }
-
-    pub fn step(
-        &self,
-        device: &Device,
-        rhs: &DeviceVector,
-        previous: &DeviceVector,
-    ) -> Result<DeviceVector> {
-        self.apply(device, previous)?.add(device, rhs)
     }
 
     pub fn solve(

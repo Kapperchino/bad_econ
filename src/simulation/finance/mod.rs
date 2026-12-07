@@ -1,7 +1,6 @@
 mod bank;
 mod credit;
 mod payments;
-mod policies;
 mod scan;
 mod support;
 mod systems;
@@ -29,13 +28,6 @@ use systems::*;
 
 pub use payments::{
     BankAccount, BankPayment, BankPaymentResult, bank_payments, post_bank_payments,
-};
-pub use policies::{
-    BudgetPolicy, BudgetResult, DiscountFlow, DiscountPlan, DiscountedValue, SignedAmount,
-};
-pub use policies::{
-    CashFlow, DivisiblePool, FinancePolicies, FundingPlan, FundingResult, LendingInput,
-    LendingResult, PoolResult,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,10 +478,6 @@ impl FinanceRuntime {
             active_loans,
             overdue_loans,
         })
-    }
-
-    pub fn loan_count(&self) -> usize {
-        self.loan_count
     }
 
     pub fn last_event_count(&self) -> usize {
