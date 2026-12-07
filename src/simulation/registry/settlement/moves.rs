@@ -5,7 +5,8 @@ use super::super::{
 };
 use crate::domain::{Field, MOVING_FARE};
 use crate::simulation::{
-    Device, DeviceEconomy,
+    Device,
+    economy::buffers::DeviceEconomy,
     storage::{
         flags::{FaultFlags, KernelFaults},
         rows::word_layout,

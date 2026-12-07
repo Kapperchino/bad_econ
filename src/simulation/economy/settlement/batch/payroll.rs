@@ -122,7 +122,7 @@ mod tests {
     use super::*;
     use crate::domain::{Experiment, Market, Scenario};
     use crate::simulation::system::Tiling;
-    use crate::simulation::{Simulation, encode};
+    use crate::simulation::{Simulation, storage::layout::encode};
     use anyhow::Result;
 
     struct PayrollCase {
@@ -172,7 +172,7 @@ mod tests {
             },
         ];
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let mut actual = Simulation::new(scenario.clone(), device.clone())?;
         let mut expected = Simulation::new(scenario.clone(), device.clone())?;
         for payroll in [Feature::Disabled, Feature::Enabled] {

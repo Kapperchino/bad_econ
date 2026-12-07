@@ -1,5 +1,5 @@
 use super::kernels::{AnalyticStatus, BOUND, BOUNDS, ITEM, Overflow, WORD};
-use crate::simulation::{Device, reduction, storage::layout::MIN_BUFFER_WORDS};
+use crate::simulation::{Device, parallel::reduction, storage::layout::MIN_BUFFER_WORDS};
 use crate::simulation::{
     gpu::device::WordRange,
     system::{Binder, Tiling},

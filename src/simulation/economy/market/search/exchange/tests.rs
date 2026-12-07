@@ -67,7 +67,7 @@ impl Kernel for QuoteQuantities {
 
 #[test]
 fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> anyhow::Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut inputs = Vec::new();
     let mut expected = Vec::new();
     for (ask, rate, budget, cash, stock) in [
@@ -193,7 +193,7 @@ fn indexed_settlement_preserves_eviction_ties_and_dirty_portfolio_updates_on_gpu
         expected[slot * RELATIONSHIP_WORDS..(slot + 1) * RELATIONSHIP_WORDS]
             .copy_from_slice(&words);
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let simulation = Simulation::from_state(scenario, opening, device.clone())?;
     let trades = device.tensor(&[
         tools, peers[3], 1, tools, peers[4], 50, bread, peers[4], 3, bread, peers[4], 4,
@@ -276,7 +276,7 @@ fn tools_market() -> anyhow::Result<Scenario> {
 #[test]
 fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gpu()
 -> anyhow::Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let good = Good::Tools as u32;
     for (partners, member) in [([8, 9], None), ([9, 8], None), ([8, 9], Some(11))] {
         let mut settings = tools_market()?.config().clone();
@@ -389,7 +389,7 @@ fn clean_referrals_are_reused_and_inventory_changes_invalidate_downstream_routes
             0,
         ]);
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let sim = Simulation::from_state(scenario, seed, device.clone())?;
     let update = || -> anyhow::Result<()> {
         for stage in [
@@ -466,7 +466,7 @@ fn direct_purchase_leaves_the_broker_free_for_a_new_customer_in_the_same_round_o
             0,
         ]);
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
     simulation.clock.day = (known % 2) as u64;
     simulation.device_market(
@@ -505,7 +505,7 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
         scenario.index_of(12).unwrap(),
     ];
     let good = Good::Tools as u32;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for capacity in [20, 25] {
         let mut initial = scenario.initial()?;
         initial.set(Field::RetailOpen, broker, capacity + 1);
@@ -586,7 +586,7 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
         .unwrap()
         .inventories[Good::Tools] = 25;
     let scenario = Scenario::new(settings)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let first = scenario.population_rows();
     let seller = scenario.index_of(7).unwrap();
     let broker = scenario.index_of(10).unwrap();
@@ -685,7 +685,7 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
 #[test]
 fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gpu()
 -> anyhow::Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for mode in [
         CommercialNetworks::Relationships,
         CommercialNetworks::Information,
@@ -820,7 +820,7 @@ impl Kernel for SubmitProfiledQuote {
 fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu()
 -> anyhow::Result<()> {
     use crate::domain::commerce::{EXPECTED_FEES, FLOW_WORDS, REQUESTED_UNITS, SUPPLIER_FLOW};
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let scenario = tools_market()?;
     let buyer = scenario.index_of(11).unwrap();
     let broker = scenario.index_of(10).unwrap();
@@ -938,7 +938,7 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
 {
     use crate::domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS};
     let scenario = tools_market()?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let broker = scenario.index_of(10).unwrap();
     let first = scenario.population_rows();
     for (cash, fees, hires) in [(10_000, 1000, true), (10_000, 10, false), (0, 1000, false)] {
@@ -1001,7 +1001,7 @@ fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Resul
         state.values[(base + CommercialAccount::BrokerageUnits as usize) * count + broker] = 20;
         state.values[(base + CommercialAccount::Commission as usize) * count + broker] = 2400;
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
     begin_day(&simulation);
     let live = simulation.economy.config.portfolios.clone();
@@ -1054,7 +1054,7 @@ fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyh
     state.set(Field::RetailOpen, broker, 100);
     let field = scenario.fields() - RetailAccount::FIELDS - CommercialAccount::FIELDS
         + CommercialAccount::BrokerageUnits as usize;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let simulation = Simulation::from_state(scenario, state, device.clone())?;
     let history = &simulation.economy.config.portfolios;
     let units = word_slice(
@@ -1092,7 +1092,7 @@ fn idle_broker_closes_the_desk_and_tests_a_lower_rate_each_week_on_gpu() -> anyh
     initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
     initial.commercial_history[row + PREVIOUS_ORDERS] = 1;
     initial.set(Field::RetailOpen, broker, 100);
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
     for _ in 0..14 {
         begin_day(&simulation);
@@ -1196,7 +1196,7 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
 fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() -> anyhow::Result<()>
 {
     use crate::domain::commerce::{FLOW_WORDS, HOUSEHOLD_FLOW_WORDS};
-    use crate::simulation::CopyDirection;
+    use crate::simulation::runtime::checkpoint::CopyDirection;
 
     let mut settings = tools_market()?.config().clone();
     settings.population.as_mut().unwrap().households[0].inventories[Good::Bread] = 100;
@@ -1208,7 +1208,7 @@ fn household_supply_history_decays_on_gpu_and_survives_rollback_and_restore() ->
     opening.commercial_history = vec![0; tail + homes * HOUSEHOLD_FLOW_WORDS];
     opening.commercial_history[tail + FLOW_WORDS..tail + HOUSEHOLD_FLOW_WORDS]
         .copy_from_slice(&[0, 40, 0, 20, 0]);
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut sim = Simulation::from_state(scenario, opening.clone(), device.clone())?;
     sim.clock.day = 1;
     profile_good(
@@ -1280,7 +1280,7 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
         0,
     ]);
     initial.set(Field::RetailOpen, broker, 100);
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.economy.config;
     device.write(
@@ -1343,7 +1343,7 @@ fn publication_accounts_for_displaced_grants_and_refunds_unsettled_desk_work_on_
     for broker in brokers {
         initial.set(Field::RetailOpen, broker as usize, 50);
     }
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.economy.config;
     profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reset))?;
@@ -1444,7 +1444,7 @@ fn retry_on_the_held_broker_replaces_the_held_reservation_on_gpu() -> anyhow::Re
     let seller = scenario.index_of(3).unwrap() as u32;
     let mut initial = scenario.initial()?;
     initial.set(Field::RetailOpen, broker as usize, 50);
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let simulation = Simulation::from_state(scenario, initial, device.clone())?;
     let config = &simulation.economy.config;
     profile_stage(&simulation, SearchStage::Exchange(ExchangeStep::Reset))?;
@@ -1576,7 +1576,7 @@ impl Kernel for DeskWorkloads {
 #[test]
 fn paid_labor_serves_more_units_in_bulk_and_shares_setup_across_rounds_on_gpu() -> anyhow::Result<()>
 {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let grants = device.empty(103);
     DeskWorkloads::launch_tiled(&device, Tiling::whole(ITEMS, 100, 64), |_| {
         DeskWorkloadsInputLaunch {

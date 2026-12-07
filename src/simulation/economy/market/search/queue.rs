@@ -1,8 +1,8 @@
 use super::*;
+use crate::simulation::economy::flags;
+use crate::simulation::economy::scratch::block_slot;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use crate::simulation::storage::flags;
-use crate::simulation::storage::scratch::block_slot;
 
 #[cube]
 fn buyer_at(input: &SearchTiles, priority: u32) -> u32 {

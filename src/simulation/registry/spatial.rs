@@ -2,11 +2,13 @@ use super::request::RequestKind;
 use super::views::{ActorColumns, WordSpan};
 use super::*;
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use crate::simulation::storage::{
-    layout::{SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments},
-    rows::word_layout,
-};
 use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::{
+    economy::spatial::{
+        SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
+    },
+    storage::rows::word_layout,
+};
 use cubecl::tile::{Tile, TileTensor};
 
 #[derive(CubeType, CubeLaunch)]
@@ -553,14 +555,14 @@ fn migrate_rows(
 mod tests {
     use super::*;
     use crate::domain::Experiment;
-    use crate::simulation::storage::layout::ActorMetadataRows;
+    use crate::simulation::economy::layout::ActorMetadataRows;
 
     #[test]
     fn migrating_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(257, 42, Experiment::Transport)?;
         let initial = scenario.initial()?;
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let mut previous = initial.actors.clone();
         for generation in 0..4 {
             let mut current = previous.clone();
@@ -635,7 +637,7 @@ mod tests {
         let initial = scenario.initial()?;
         let expected = SpatialIndex::new(&scenario, &initial);
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         for before in [1, 31, 128, initial.actors.len() - 1] {
             let prior = initial.actors.iter().take(before).collect::<ActorRows>();
             let additions = initial.actors.iter().skip(before).collect::<ActorRows>();

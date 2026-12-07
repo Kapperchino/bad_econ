@@ -1,4 +1,4 @@
-use crate::simulation::storage::flags;
+use crate::simulation::economy::flags;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod construction;
 pub(in crate::simulation) mod demand;
@@ -6,6 +6,7 @@ pub(in crate::simulation::economy) mod distribution;
 pub(in crate::simulation::economy) mod eligibility;
 pub(in crate::simulation) mod feedback;
 pub(in crate::simulation) mod indexing;
+pub(in crate::simulation) mod lanes;
 pub(in crate::simulation) mod orders;
 pub(in crate::simulation) mod pricing;
 pub(in crate::simulation) mod producer_bids;
@@ -47,10 +48,11 @@ pub(in crate::simulation) enum MarketStart {
 impl MarketStart {
     pub(in crate::simulation) fn launch(
         self,
-        buffers: crate::simulation::storage::buffers::EconomyBuffers<'_>,
+        buffers: crate::simulation::economy::buffers::EconomyBuffers<'_>,
         parameters: &EconomyParameters,
     ) {
-        let crate::simulation::DeviceEconomy { device, config, .. } = buffers.economy;
+        let crate::simulation::economy::buffers::DeviceEconomy { device, config, .. } =
+            buffers.economy;
         let count = match self {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
                 Tiling::whole(ITEMS, parameters.count as usize, device.workgroup)

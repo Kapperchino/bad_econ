@@ -10,17 +10,26 @@ pub(super) use super::transport::{cartage, railway};
 
 pub(super) use super::configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 pub(super) use super::market::demand::{PurchaseRequest, trial_packet};
+pub(super) use super::market::lanes::{LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words};
 pub(super) use super::market::proposals::MarketProposal;
 pub(super) use super::parameters::EconomyParameters;
 pub(super) use super::policy::*;
 pub(super) use super::settlement::clearing::{PeerBalances, PeerOffer, actor_settlement};
 pub(super) use super::settlement::events::{Posting, apply, construct, settle};
 pub(super) use super::settlement::withholding::PayrollAccrual;
-pub(super) use crate::simulation::gpu::lanes::{
-    LaneMode, LaneSlot, rebase_lane_buffer, rebase_lane_words,
-};
 pub(super) use crate::simulation::{
-    bargaining::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
+    economy::{
+        bargaining::{NegotiationRequest, NegotiationStatus, legal_grid_rate, negotiate},
+        flags::{
+            ConsumerMarket, EventStatus, InputMarket, KernelAuthorization, KernelEventStatus,
+            LATCH_WORD, MarketFlag, RANGE_SLOTS_WORD,
+        },
+        layout::*,
+        movements::indexed_good_column,
+        scratch::{ScratchRegion, SortedOrders, scratch_slot},
+        spatial::*,
+        state::*,
+    },
     parallel::{
         self, Reduction,
         workgroup::{self, TickTree, WorkgroupTree},
@@ -30,17 +39,9 @@ pub(super) use crate::simulation::{
             Code, KernelActorKind, assigned_row, code_word, field_word, good_word, max_word,
             no_actor,
         },
-        flags::{
-            COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, ConsumerMarket, EventStatus, FaultFlags,
-            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, LATCH_WORD,
-            MarketFlag, PROGRESS_WORD, RANGE_SLOTS_WORD,
-        },
+        flags::{COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, FaultFlags, KernelFaults, PROGRESS_WORD},
         layout::*,
-        movements::indexed_good_column,
         rows::{WordWindow, offset_word},
-        scratch::{ScratchRegion, SortedOrders, scratch_slot},
-        spatial::{QueryTiles, SegmentCells, SpatialView},
-        state::*,
         tiles::{LocalWords, Words},
         words::*,
     },

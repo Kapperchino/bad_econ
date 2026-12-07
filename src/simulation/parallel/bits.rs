@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn bit_helpers_match_host_integer_operations_on_gpu() -> anyhow::Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let values = [0u32, 1, 2, 3, 5, 64, 65, 0x8000_0000, 0x0f0f_0f0f];
         let output = device.empty(values.len() * 5);
         let input = device.tensor(&values);

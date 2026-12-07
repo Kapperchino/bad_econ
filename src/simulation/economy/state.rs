@@ -1,11 +1,14 @@
-use super::{
-    codes::{Code, KernelActorKind},
-    layout::{ActorLayout, LOW_WORD},
-    tiles::Words,
-    words::*,
-};
 use crate::domain::{Field, GoodAccount, codes::StateCode};
 use crate::simulation::economy::configuration::EconomyConfig;
+use crate::simulation::{
+    economy::layout::ActorLayout,
+    storage::{
+        codes::{Code, KernelActorKind},
+        layout::LOW_WORD,
+        tiles::Words,
+        words::*,
+    },
+};
 use cubecl::prelude::*;
 
 #[derive(CubeType, Clone)]

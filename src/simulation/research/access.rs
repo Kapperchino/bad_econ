@@ -5,11 +5,11 @@ use super::{
 use crate::{
     domain::{Field, Good, GoodAccount},
     simulation::{
+        economy::state::good_column,
         storage::{
             flags::{FaultFlags, KernelFaults},
             layout::TICK_WORDS,
             rows::RowIndex,
-            state::good_column,
             tiles::Words,
             words::*,
         },

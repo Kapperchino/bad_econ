@@ -1,6 +1,6 @@
 use super::{CheckoutPool, InputOrders, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
-use crate::simulation::storage::scratch;
+use crate::simulation::economy::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Good, Market},
@@ -52,7 +52,7 @@ impl SupplierJoin {
             simulation.economy.config.lanes.mode,
             firms <= orders::RANGE_JOIN_LIMIT,
         ) {
-            (crate::simulation::gpu::lanes::LaneMode::Single, true) => Self::Fused,
+            (crate::simulation::economy::market::lanes::LaneMode::Single, true) => Self::Fused,
             _ => Self::Separate,
         }
     }

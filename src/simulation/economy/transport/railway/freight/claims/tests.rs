@@ -3,7 +3,7 @@ use super::*;
 use crate::domain::{HouseholdSeed, Scenario, ScenarioConfig};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Partitioning, System};
-use crate::simulation::{Market, Simulation};
+use crate::{domain::Market, simulation::Simulation};
 use anyhow::Result;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ fn owner_demand_totals_preserve_high_word_carry_overflow_and_zero_additions_on_g
         initial[base + ResourceWords::REQUEST_OVERFLOW] = case.overflow;
     }
     for workgroup in [32, 64, 256] {
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let claims = device.tensor(&records);
         let resources = device.tensor(&initial);
         let count = records.len() / FREIGHT_CLAIM_WORDS;
@@ -206,7 +206,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         config.households = population.households.len() as u32;
         let seller = config.households;
         let scenario = Scenario::new(config)?;
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
         let actors = simulation.economy.config.actors;
         let regions = simulation.economy.config.railway.topology.region_count;
@@ -362,8 +362,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let mut words = vec![
             0;
             buffers.claim_capacity
-                * (FREIGHT_CLAIM_WORDS
-                    + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS)
+                * (FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS)
                 + budgets.len()
                 + 1
         ];
@@ -514,7 +513,7 @@ impl ClaimSortProbe {
 #[test]
 fn block_claim_sort_preserves_stable_indices_partial_tiles_and_output_parity_on_gpu() -> Result<()>
 {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for capacity in [0usize, 1, 31, 2047, 2048, 2049, 5000, 8193] {
         for count in [0, capacity.min(1), capacity / 2, capacity] {
             let merge = ClaimSortProbe::new(&device, capacity, count, SortMethod::Merge);
@@ -537,7 +536,7 @@ fn block_claim_sort_preserves_stable_indices_partial_tiles_and_output_parity_on_
 
 #[test]
 fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for sorting in [SortMethod::Merge, SortMethod::Block2048] {
         let probe = ClaimSortProbe::new(&device, 0, 0, sorting);
         let dispatches = vec![0xa5a5a5a5; DISPATCH_WORDS];
@@ -580,7 +579,7 @@ fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu
 
 #[test]
 fn block_claim_sort_preserves_disabled_retries_and_prior_gpu_faults() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for execution in [
         Execution::Buffered(Wave::Initial),
         Execution::Buffered(Wave::Retry),

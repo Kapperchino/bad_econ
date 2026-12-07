@@ -4,16 +4,16 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
+use crate::simulation::economy::flags;
 use crate::simulation::economy::market::search::quotes::{QuoteSource, SEARCH_PLANE};
 use crate::simulation::economy::*;
 use crate::simulation::parallel::{
     Reduction,
     scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
 };
-use crate::simulation::storage::flags;
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-use crate::simulation::{Device, DeviceEconomy};
+use crate::simulation::{Device, economy::buffers::DeviceEconomy};
 use burn_wgpu::CubeTensor;
 
 pub(in crate::simulation) const MAILBOX_START: usize =
@@ -803,7 +803,7 @@ impl DistributorSearch {
                     && offer.price <= bid.unit_price
                 {
                     let freight = tables.price_table
-                        [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize];
+                        [comptime!(search::regions::TRIP_FARES) + distance as usize];
                     let road_price = offer.price + freight;
                     let cost = times(offered, road_price);
                     let mut sold = offered;
@@ -1578,7 +1578,7 @@ mod tests {
         config.commercial_networks = CommercialNetworks::Enabled;
         config.map_size = 1024;
         config.search_radius = 100;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let simulation = Simulation::new(Scenario::new(config)?, device.clone())?;
         let mut orders = vec![
             (7u32, 100u32, 30u32, 1u32),
@@ -1624,7 +1624,7 @@ mod tests {
             .config()
             .clone();
         config.commercial_networks = CommercialNetworks::Enabled;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         config.firms = device.workgroup + 1;
         let site = Position { x: 500, y: 500 };
         let technique = Technique::new(60, 1, 10)?;

@@ -1,8 +1,8 @@
 use crate::domain::*;
 use crate::simulation::{
-    Simulation, decode,
+    Simulation,
     economy::{EconomyStage, parameters::EconomyParameters},
-    storage::layout::TICK_WORDS,
+    storage::layout::{TICK_WORDS, decode},
 };
 use anyhow::Result;
 

@@ -5,9 +5,8 @@ use crate::simulation::economy::configuration::{
 };
 use crate::simulation::{
     Device,
-    storage::{
-        codes::code_word, rows::word_layout, segments::Segmented, state::*, tiles::Words, words::*,
-    },
+    economy::state::*,
+    storage::{codes::code_word, rows::word_layout, segments::Segmented, tiles::Words, words::*},
     system::{AsBufferArg, Kernel, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;

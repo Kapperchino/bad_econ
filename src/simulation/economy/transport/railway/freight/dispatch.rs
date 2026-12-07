@@ -1,6 +1,6 @@
 use super::owners::used_share_chunks;
 use super::*;
-use crate::simulation::storage::layout::{SpatialSegment, SpatialSegments};
+use crate::simulation::economy::spatial::{SpatialSegment, SpatialSegments};
 use crate::simulation::storage::rows::WordWindow;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 
@@ -72,7 +72,7 @@ impl Kernel for FreightDispatch {
                 let resources =
                     layout.sellers + layout.carriers + input.config.railway.region_count;
                 let routed = comptime!(input.resource_selection != ResourceSelection::RoutedInputs)
-                    || input.control[crate::simulation::storage::flags::INPUT_RAIL_WORD] > 0;
+                    || input.control[crate::simulation::economy::flags::INPUT_RAIL_WORD] > 0;
                 if !routed {
                     input.progress[comptime!(Wave::Initial.progress())] = 0;
                     input.progress[comptime!(Wave::Retry.progress())] = 0;
@@ -208,8 +208,8 @@ pub(super) fn admit_bookings(
         if comptime!(matches!(execution, Execution::Buffered(_)))
             && lt(ticks(terms.capacity, 0), demand)
         {
-            control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] = count;
-            control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
+            control[crate::simulation::economy::flags::CLAIM_CAPACITY_LOW_WORD] = count;
+            control[crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD] =
                 demand.extract(HIGH_WORD);
             KernelFaults::new(comptime!(FaultFlags::CLAIM_CAPACITY)).record(control);
             WordBalance::at(progress, CLAIM_COUNT).store(zero());

@@ -1,8 +1,11 @@
 use crate::domain::Field;
-use crate::simulation::storage::{
-    layout::{ActorLayout, LOW_WORD, TICK_WORDS},
-    tiles::Words,
-    words::{Ticks, ticks},
+use crate::simulation::{
+    economy::layout::ActorLayout,
+    storage::{
+        layout::{LOW_WORD, TICK_WORDS},
+        tiles::Words,
+        words::{Ticks, ticks},
+    },
 };
 use cubecl::prelude::*;
 use cubecl::tile::{Dimension, Tile};

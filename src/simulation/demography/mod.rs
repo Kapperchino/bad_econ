@@ -1,4 +1,4 @@
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 mod cohorts;
 mod households;
 mod kernels;
@@ -648,16 +648,16 @@ impl DemographyRuntime {
             _ => Ok(()),
         }
     }
-    pub fn copy(&self, device: &Device, direction: super::CopyDirection) {
+    pub fn copy(&self, device: &Device, direction: super::runtime::checkpoint::CopyDirection) {
         let mut snapshot = self.snapshot.lock().expect("person snapshot state");
         match (direction, *snapshot) {
-            (super::CopyDirection::Save, PersonSnapshot::Dirty) => {
+            (super::runtime::checkpoint::CopyDirection::Save, PersonSnapshot::Dirty) => {
                 super::gpu::tensor::copy_contiguous(device, &self.people, &self.audited);
             }
-            (super::CopyDirection::Restore, _) => {
+            (super::runtime::checkpoint::CopyDirection::Restore, _) => {
                 super::gpu::tensor::copy_contiguous(device, &self.audited, &self.people);
             }
-            (super::CopyDirection::Save, PersonSnapshot::Current) => (),
+            (super::runtime::checkpoint::CopyDirection::Save, PersonSnapshot::Current) => (),
         }
         *snapshot = PersonSnapshot::Current;
     }
@@ -665,11 +665,11 @@ impl DemographyRuntime {
         &self,
         device: &Device,
         state: &State,
-        direction: super::CopyDirection,
+        direction: super::runtime::checkpoint::CopyDirection,
     ) -> Result<Vec<Person>> {
         let source = match direction {
-            super::CopyDirection::Save => &self.people,
-            super::CopyDirection::Restore => &self.audited,
+            super::runtime::checkpoint::CopyDirection::Save => &self.people,
+            super::runtime::checkpoint::CopyDirection::Restore => &self.audited,
         };
         let words = device.read(source)?;
         bytemuck::cast_slice::<u32, PersonLayout>(&words)
@@ -741,7 +741,7 @@ impl DemographyRuntime {
             buffer.handle,
             <u32 as cubecl::prelude::Scalar>::elem_type_native(),
         );
-        let sums = super::reduction::reduce(
+        let sums = super::parallel::reduction::reduce(
             device,
             &input,
             0,
@@ -955,14 +955,14 @@ mod tests {
     #[test]
     fn fused_person_growth_snapshots_preserve_shared_mutations_formations_and_restore_on_gpu()
     -> Result<()> {
-        use crate::simulation::{CopyDirection, MemoryBudget, enterprise::HouseholdFormation};
+        use crate::simulation::{
+            MemoryBudget, enterprise::HouseholdFormation, runtime::checkpoint::CopyDirection,
+        };
 
         let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
         for workgroup in [32, 256] {
-            let simulation = Simulation::new(
-                scenario.clone(),
-                crate::simulation::tests::device(workgroup)?,
-            )?;
+            let simulation =
+                Simulation::new(scenario.clone(), crate::tests::support::device(workgroup)?)?;
             let actors = simulation.actors().len();
             let mut births = vec![0; actors];
             births[0] = 1;

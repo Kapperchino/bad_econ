@@ -3,7 +3,7 @@ use crate::domain::codes::{WordCode, word_codes};
 use crate::ledger::TickLayout;
 use crate::simulation::storage::rows::word_layout;
 
-pub(super) const REGIONS: usize = crate::domain::wholesale::REGIONS;
+pub(super) const REGIONS: usize = regions::REGIONS;
 pub(super) const LISTINGS: usize = 8;
 pub(super) const FIRM_LANES: usize = 32;
 pub(super) const FIRM_BLOCK: u32 = 256;

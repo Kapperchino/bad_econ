@@ -20,10 +20,12 @@ use crate::{
         codes::word_codes,
         demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
     },
-    simulation::storage::{
-        codes::{Code, code_word, field_word, good_word},
-        state::*,
-        words::*,
+    simulation::{
+        economy::state::*,
+        storage::{
+            codes::{Code, code_word, field_word, good_word},
+            words::*,
+        },
     },
 };
 use cubecl::prelude::*;
@@ -876,7 +878,7 @@ mod tests {
 
     #[test]
     fn famine_duration_feeding_age_and_single_cause_boundaries_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let cases = [
             [0, 0, 1000, 0],
             [30_000, 0, 1000, 9],
@@ -908,7 +910,7 @@ mod tests {
 
     #[test]
     fn occupational_units_rare_risks_safety_and_cubek_draws_on_gpu() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let cases = [
             [100, 0, 1000, 0, 0, 0, 0, 0],
             [100, 1, 1000, 0, 0, 0, u32::MAX, u32::MAX],

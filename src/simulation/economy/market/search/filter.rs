@@ -1,10 +1,10 @@
 use super::*;
+use crate::simulation::economy::market::orders::{DispatchShape, DispatchTiles};
 use crate::simulation::economy::market::orders::{
     PREFIX_BUYERS, filtered_count, success_filters, success_samples, wide_orders,
 };
-use crate::simulation::orders::{DispatchShape, DispatchTiles};
+use crate::simulation::economy::scratch::block_slot;
 use crate::simulation::parallel::scatter::ScatterSlots;
-use crate::simulation::storage::scratch::block_slot;
 use crate::simulation::system::{Kernel, Partitioning};
 
 #[cube]

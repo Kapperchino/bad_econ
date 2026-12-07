@@ -1,7 +1,9 @@
 use super::*;
 use crate::domain::codes::word_codes;
 use crate::simulation::{
-    Device, DeviceEconomy, parallel,
+    Device,
+    economy::buffers::DeviceEconomy,
+    parallel,
     system::{Partitioning, System, Tiling, active_walk},
 };
 use burn_wgpu::CubeTensor;
@@ -756,7 +758,7 @@ fn seeded_segmented_allocation_handles_wide_prefixes_and_partial_fills_on_gpu() 
 {
     use crate::domain::{Experiment, Market, Phase, Scenario};
     let scenario = Scenario::industrial(20_000, 42, Experiment::Baseline)?;
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let first = scenario.population_rows();
     let firms = scenario.actors() - first;
     assert!(firms > 128);

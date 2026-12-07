@@ -1,6 +1,6 @@
 use super::*;
+use crate::simulation::economy::scratch::scratch_words;
 use crate::simulation::gpu::control::ControlWords;
-use crate::simulation::storage::scratch::scratch_words;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::ITEMS;
 use crate::simulation::system::Members;
@@ -9,12 +9,9 @@ use crate::{
     domain::Phase,
     simulation::{
         Device,
-        economy::EconomyStage,
+        economy::{EconomyStage, layout::ProposalLayout},
         parallel::ScanMode,
-        storage::{
-            codes::no_actor,
-            layout::{NO_ACTOR, ProposalLayout},
-        },
+        storage::{codes::no_actor, layout::NO_ACTOR},
     },
 };
 use anyhow::Result;
@@ -60,7 +57,7 @@ impl Kernel for DispatchProbe {
 
 #[test]
 fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let dispatches = SearchBuffers::dispatch_buffer(&device);
     let control = device.empty(SEARCH_CONTROL_WORDS);
     let groups = 129usize.div_ceil(device.workgroup as usize);
@@ -94,7 +91,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
         simulation::{Simulation, economy::market::search},
     };
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
-    let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
+    let simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
     let count = simulation.metadata.actors.len();
     let mut parameters =
         simulation.first_round_parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
@@ -153,7 +150,10 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
 fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     use crate::{
         domain::{Experiment, Market, Scenario},
-        simulation::{Simulation, encode, storage::layout::TICK_WORDS},
+        simulation::{
+            Simulation,
+            storage::layout::{TICK_WORDS, encode},
+        },
     };
     #[derive(Clone, Copy)]
     enum FeedbackCase {
@@ -164,7 +164,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     }
     let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
     let initial = scenario.initial()?;
-    let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
+    let simulation = Simulation::new(scenario, crate::tests::support::device(64)?)?;
     let count = initial.actors.len();
     let firm = 97;
     let mut parameters =
@@ -492,7 +492,7 @@ impl ProposalCase {
 #[test]
 fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu() -> Result<()> {
     let workgroup = 64;
-    let device = crate::simulation::tests::device(workgroup)?;
+    let device = crate::tests::support::device(workgroup)?;
     for scan in [ScanMode::Shared, ScanMode::new(&device)] {
         for count in [1, 31, 32, 33, 255, 256, 257, 1025, 65537] {
             let mut rotations = vec![0, 1 % count, count / 2, count - 1];
@@ -551,7 +551,7 @@ impl Kernel for SuccessOffsets {
 
 #[test]
 fn success_offsets_match_the_host_layout_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let actors = [1u32, 31, 32, 255, 256, 257, 8191, 8192, 8193, 100_000];
     let counts = device.tensor(&actors);
     let offsets = device.empty(4 * actors.len());

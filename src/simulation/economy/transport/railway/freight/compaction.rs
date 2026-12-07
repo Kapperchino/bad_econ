@@ -1,8 +1,8 @@
 use super::claims::ClaimPass;
 use super::owners::ShareTotal;
 use super::*;
+use crate::simulation::economy::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::storage::layout::TICK_WORDS;
-use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 
 const QUEUE_RUN: u32 = 16;
 

@@ -1,7 +1,8 @@
 use super::ranking::MatchSelection;
+use super::regions::*;
 use super::*;
-use crate::domain::{enterprise::EnterpriseState, wholesale::*};
-use crate::simulation::DeviceEconomy;
+use crate::domain::enterprise::EnterpriseState;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::parallel::bits::{pack_pair, pair_high, pair_low};
 use crate::simulation::parallel::group::{Grouped, KeyGroups, clear_key, store_key};
 use crate::simulation::storage::rows::word_layout;

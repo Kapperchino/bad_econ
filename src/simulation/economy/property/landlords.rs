@@ -2,7 +2,7 @@ use crate::domain::{
     landlords::{EXPANSION_OCCUPANCY_PERCENT, MAINTENANCE_DAYS},
     property::CONSTRUCTION_WORK_PER_PLOT,
 };
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning};
@@ -488,7 +488,13 @@ mod tests {
         Experiment, Scenario, enterprise::ExpansionPolicy, landlords::RentalRegistry,
     };
     use crate::simulation::economy::configuration::Configuration;
-    use crate::simulation::{decode, encode, gpu::control::ControlBuffer, tests::device};
+    use crate::{
+        simulation::{
+            gpu::control::ControlBuffer,
+            storage::layout::{decode, encode},
+        },
+        tests::support::device,
+    };
     use anyhow::Result;
 
     #[test]

@@ -7,7 +7,8 @@ use super::{
 use crate::{
     domain::{ActorRows, demography::PopulationObservation},
     simulation::{
-        DeviceEconomy, Simulation, demography, economy::accounting::audit::RingValidation,
+        Simulation, demography,
+        economy::{accounting::audit::RingValidation, buffers::DeviceEconomy},
         enterprise,
     },
 };

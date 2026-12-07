@@ -1,8 +1,8 @@
 use super::*;
+use crate::simulation::economy::flags;
+use crate::simulation::economy::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::ScanMode;
-use crate::simulation::storage::flags;
-use crate::simulation::storage::scratch::{TailSlot, block_slot, tail_slot};
 use crate::simulation::system::{Kernel, Partitioning};
 
 pub(in crate::simulation) const APPEND_RUN: u32 = 16;

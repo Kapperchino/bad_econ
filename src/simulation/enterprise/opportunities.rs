@@ -7,10 +7,10 @@ use crate::domain::{
 };
 use crate::simulation::economy::configuration::{EconomyConfig, Feature, MarketTables};
 use crate::simulation::economy::policy::REVIEW_DAYS;
+use crate::simulation::economy::spatial::SpatialView;
+use crate::simulation::economy::state::*;
 use crate::simulation::registry::request::{KernelRequest, RequestKind, RequestWord};
 use crate::simulation::storage::codes::{field_word, good_word};
-use crate::simulation::storage::spatial::SpatialView;
-use crate::simulation::storage::state::*;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::storage::words::*;
 use crate::simulation::system::Members;

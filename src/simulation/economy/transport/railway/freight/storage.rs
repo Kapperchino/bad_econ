@@ -1,8 +1,7 @@
 use super::*;
-use crate::domain::railway::{FREIGHT_CLAIM_SORT_WORDS, freight_share_chunks, freight_share_words};
+use crate::simulation::economy::flags;
 use crate::simulation::gpu::device::WordRange;
 use crate::simulation::gpu::tensor::word_slice;
-use crate::simulation::storage::flags;
 use crate::simulation::storage::layout::TICK_WORDS;
 
 const CLAIM_RECORD_WORDS: usize = FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS;

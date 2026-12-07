@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn pending_records_preserve_sparse_actor_order_and_partial_workgroups_on_gpu() -> Result<()> {
         let workgroup = 64;
-        let device = crate::simulation::tests::device(workgroup)?.metered();
+        let device = crate::tests::support::device(workgroup)?.metered();
         for scan in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
             for (count, period) in [
                 (1, 7),

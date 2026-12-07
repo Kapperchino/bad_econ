@@ -1,8 +1,8 @@
 use super::*;
+use crate::simulation::economy::flags;
 use crate::simulation::economy::market::search::quotes::{
     FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples, index_offer_prices, index_quote_masks,
 };
-use crate::simulation::storage::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{COMPLETED_WORD, FAULT_KINDS, FAULT_WORD};
 use crate::simulation::system::Partitioning;

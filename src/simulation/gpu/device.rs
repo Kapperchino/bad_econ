@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn readback_checks_word_ranges_before_slicing_gpu_buffers() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let buffer = device.tensor(&[10, 20, 30]);
         let matrix = super::super::floats::reshape(&buffer, [1, 3]);
         assert_eq!(device.read(&matrix)?, [10, 20, 30]);
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn reusable_state_buffers_preserve_logical_bounds_and_clear_stale_snapshots() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let words = STATE_BUFFER_BYTES / WORD_BYTES + 4;
         let stale = device.state_buffer(words + 4);
         device.write(&stale, &vec![u32::MAX; words + 4]);

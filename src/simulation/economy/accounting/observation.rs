@@ -1,4 +1,4 @@
-use crate::simulation::{economy::*, storage::state::LedgerExpand};
+use crate::simulation::economy::{state::LedgerExpand, *};
 
 #[cube]
 pub(in crate::simulation::economy) fn wealth_bin<L: ReadLedger>(

@@ -555,8 +555,8 @@ mod tests {
 
     #[test]
     fn sparse_gpu_snapshot_preserves_transitions_and_restore() -> Result<()> {
-        let small = crate::simulation::tests::device(32)?;
-        let large = crate::simulation::tests::device(256)?;
+        let small = crate::tests::support::device(32)?;
+        let large = crate::tests::support::device(256)?;
         for (count, device) in [
             (1, &small),
             (2, &small),
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn audited_zero_ring_blocks_preserve_snapshot_transitions_and_boundaries_on_gpu() -> Result<()>
     {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         for count in [1024, 2052, 65_540] {
             let snapshot = SnapshotCopy::new(&device, count);
             let audited = device.tensor(&vec![u32::MAX; count]);
@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn sparse_gpu_snapshot_ignores_dispatch_groups_past_the_logical_extent() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let group_words = SNAPSHOT_PARTS * 32 * 4;
         let source = device.tensor(&vec![17; group_words * 2]);
         let sentinel = 0xdead_beef;

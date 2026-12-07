@@ -2,8 +2,9 @@ use super::views::{ITEM, ITEM_WORD, WORD};
 use crate::domain::{ActorRows, Scenario};
 use crate::simulation::{
     Device,
+    economy::layout::ActorLayout,
     gpu::tensor,
-    storage::{layout::ActorLayout, rows::word_layout, tiles::Words},
+    storage::{rows::word_layout, tiles::Words},
     system::{Kernel, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;

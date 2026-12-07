@@ -129,6 +129,6 @@ mod tests {
 
     #[test]
     fn nonlinear_table_bounds_on_gpu() -> Result<()> {
-        check(crate::simulation::tests::device(64)?)
+        check(crate::tests::support::device(64)?)
     }
 }

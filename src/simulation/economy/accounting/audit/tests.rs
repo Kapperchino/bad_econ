@@ -3,12 +3,13 @@ use crate::simulation::capabilities::PlaneWidth;
 use crate::{
     domain::{Experiment, Scenario},
     simulation::{
-        Simulation, encode,
-        gpu::control::ControlWords,
+        Simulation, economy,
+        gpu::{control::ControlWords, tensor},
         registry,
         registry::request::{RequestKind, RequestWord},
-        tests::device,
+        storage::layout::encode,
     },
+    tests::support::device,
 };
 
 #[test]
@@ -320,5 +321,134 @@ fn reused_capacity_snapshot_preserves_existing_gpu_faults_on_gpu() -> Result<()>
         .expect_err("the existing GPU fault must propagate");
     assert!(error.to_string().contains("ARITHMETIC_OVERFLOW"));
     assert_eq!(simulation.metadata.actors, actors);
+    Ok(())
+}
+
+#[test]
+fn partitioned_audits_flag_firm_overflow_across_tiles_on_gpu() -> Result<()> {
+    #[derive(Clone, Copy)]
+    enum Population {
+        Households,
+        SparseFirms,
+        MultipleFirmTiles,
+    }
+    #[derive(Clone, Copy)]
+    enum Amounts {
+        Wide,
+        Overflow,
+    }
+    let workgroup = 64;
+    for population in [
+        Population::Households,
+        Population::SparseFirms,
+        Population::MultipleFirmTiles,
+    ] {
+        let mut config = Scenario::baseline(4097, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.firms = match population {
+            Population::Households => 3,
+            Population::SparseFirms => 7,
+            Population::MultipleFirmTiles => 4097,
+        };
+        let scenario = Scenario::new(config)?;
+        let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
+        let mut initial = scenario.initial()?;
+        for index in 0..initial.actors.len() {
+            let mut actor = initial.actors.at(index);
+            if let Population::Households = population {
+                actor.kind = crate::domain::ActorKind::Household;
+                initial.actors.set(index, actor.clone());
+            }
+            let wage = match actor.kind {
+                crate::domain::ActorKind::Household => u64::MAX,
+                crate::domain::ActorKind::Firm(_) => (1u64 << 40) + index as u64,
+            };
+            initial.set(Field::Wage, index, wage);
+            initial.set(Field::Price, index, (1u64 << 41) + index as u64);
+            initial.set(
+                Field::EnterpriseStatus,
+                index,
+                match index % 2 {
+                    0 => crate::domain::enterprise::EnterpriseState::Operating as u64,
+                    _ => crate::domain::enterprise::EnterpriseState::Closed as u64,
+                },
+            );
+            initial.set(Field::EnterpriseModel, index, (index % 2) as u64);
+            initial.set(Field::HousingStatus, index, (index % 2) as u64);
+            initial.set(Field::LivingMembers, index, (index % 3) as u64);
+        }
+        simulation.economy.actors = simulation
+            .device
+            .tensor(&ActorMetadataRows::from_actors(&scenario, &initial.actors).words());
+        simulation.economy.spatial = simulation
+            .device
+            .tensor(&SpatialIndex::new(&scenario, &initial).words);
+        simulation.observation.audit =
+            economy::accounting::audit::AuditBuffers::new(&simulation.device, &initial.actors);
+        simulation.metadata.actors = initial.actors.clone();
+        for amounts in [Amounts::Wide, Amounts::Overflow] {
+            if let Amounts::Overflow = amounts {
+                for index in 0..initial.actors.len() {
+                    initial.set(Field::Wage, index, u64::from(u32::MAX));
+                    initial.set(
+                        Field::EnterpriseStatus,
+                        index,
+                        crate::domain::enterprise::EnterpriseState::Operating as u64,
+                    );
+                }
+            }
+            simulation.device.write(
+                &simulation.economy.state,
+                bytemuck::cast_slice(&encode(&tensor::state_values(
+                    &initial.values,
+                    initial.actors.len(),
+                    simulation.economy.config.state_stride as usize,
+                ))),
+            );
+            let poison = match amounts {
+                Amounts::Wide => u32::MAX,
+                Amounts::Overflow => 0,
+            };
+            simulation.device.write(
+                &simulation.market.work.events,
+                &vec![poison; simulation.market.work.events.meta.num_elements()],
+            );
+            let observed = simulation.observe();
+            let control = simulation.device.read(&simulation.economy.control)?;
+            let faults = match (amounts, population) {
+                (Amounts::Overflow, Population::SparseFirms | Population::MultipleFirmTiles) => {
+                    FaultFlags::ARITHMETIC_OVERFLOW
+                }
+                _ => FaultFlags::empty(),
+            };
+            assert_eq!(FaultFlags::read(&control)?, faults);
+            assert!(faults.is_empty() || observed.is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_transit_audits_flag_mismatch_and_overflow_on_gpu() -> Result<()> {
+    let scenario = Scenario::baseline(97, 42, Experiment::Transport)?;
+    let workgroup = 64;
+    let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
+    let mut state = scenario.initial()?;
+    let count = state.actors.len();
+    state.values[(BASE_FIELDS + scenario.ring() * (Good::COUNT - 1)) * count + count - 1] =
+        u64::MAX;
+    state.values[(BASE_FIELDS + scenario.ring() * (Good::COUNT - 1) + 1) * count + count - 1] = 1;
+    state.values[(TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1] = 7;
+    simulation.device.write(
+        &simulation.economy.state,
+        bytemuck::cast_slice(&encode(&state.values)),
+    );
+    assert!(simulation.observe().is_err());
+    let actual = FaultFlags::read(&simulation.device.read(&simulation.economy.control)?)?;
+    assert_eq!(
+        actual,
+        FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_MISMATCH
+    );
     Ok(())
 }

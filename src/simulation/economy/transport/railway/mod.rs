@@ -1,7 +1,7 @@
 use crate::domain::enterprise::EnterpriseState;
 use crate::domain::railway::{RailCapacityField, RouteStorage};
-use crate::simulation::DeviceEconomy;
 use crate::simulation::capabilities::{Platform, SIMDGROUP_WIDTH};
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
 use crate::simulation::system::{Kernel, Partitioning};
@@ -20,7 +20,7 @@ pub(in crate::simulation) mod freight;
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
 
-mod layout;
+pub(in crate::simulation) mod layout;
 mod network;
 mod operations;
 mod regional;

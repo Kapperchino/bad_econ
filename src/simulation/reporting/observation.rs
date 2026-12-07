@@ -1,8 +1,9 @@
 use crate::simulation::{
     Simulation, economy,
+    economy::layout::{ObservationControlLayout, SummaryLayout},
     gpu::device::WordRange,
     research,
-    storage::{flags::FaultFlags, layout::*},
+    storage::flags::FaultFlags,
 };
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
 use anyhow::Result;

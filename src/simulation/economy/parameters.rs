@@ -2,11 +2,9 @@ use super::configuration::scalar_launch;
 use crate::domain::{Good, Phase};
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::{
+    economy::flags::{InputMarket, MarketFlag},
     parallel::ScanMode,
-    storage::{
-        flags::{InputMarket, MarketFlag},
-        rows::word_layout,
-    },
+    storage::rows::word_layout,
 };
 use cubecl::prelude::*;
 

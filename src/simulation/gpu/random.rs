@@ -52,12 +52,12 @@ mod tests {
 
     #[test]
     fn gpu_random_streams_replay_across_workgroups_and_concurrent_launches() -> Result<()> {
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let expected = draws(&device, 42, 9, Stream::Research)?;
         assert_eq!(
             expected,
             draws(
-                &crate::simulation::tests::device(128)?,
+                &crate::tests::support::device(128)?,
                 42,
                 9,
                 Stream::Research

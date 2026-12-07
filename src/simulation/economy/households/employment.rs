@@ -377,7 +377,7 @@ pub(in crate::simulation::economy) fn adjust_wage(
 mod tests {
     use super::*;
     use crate::domain::{Checkpoint, Experiment, Market, Scenario};
-    use crate::simulation::{Simulation, tests::device};
+    use crate::{simulation::Simulation, tests::support::device};
     use anyhow::{Context, Result};
 
     #[derive(Clone, Copy, Debug)]
@@ -578,7 +578,8 @@ mod tests {
                 }
                 let rows = initial.actors.len();
                 let stride = sim.economy.config.state_stride as usize;
-                let values = crate::simulation::tensor::state_values(&initial.values, rows, stride);
+                let values =
+                    crate::simulation::gpu::tensor::state_values(&initial.values, rows, stride);
                 sim.device
                     .write(&sim.economy.state, bytemuck::cast_slice(&values));
                 let params = match case.decision {

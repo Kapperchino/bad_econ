@@ -1,7 +1,7 @@
 use super::{INPUT_SLOTS, input_good_field};
+use crate::simulation::economy::state::good_column;
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
-use crate::simulation::storage::state::good_column;
 use crate::simulation::storage::tiles::{LocalWords, WordStore, WordStoreExpand};
 
 #[derive(CubeType, Clone, Copy)]

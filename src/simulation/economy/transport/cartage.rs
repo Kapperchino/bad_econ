@@ -1,5 +1,5 @@
-use crate::simulation::DeviceEconomy;
 use crate::simulation::capabilities::{Platform, SIMDGROUP_WIDTH};
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::field_word;
 use crate::simulation::system::{Kernel, Partitioning};

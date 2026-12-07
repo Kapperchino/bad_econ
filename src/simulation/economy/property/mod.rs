@@ -10,7 +10,7 @@ use crate::domain::{
     industry::ProductionScale,
     property::{CONSTRUCTION_WORK_PER_PLOT, ProjectStatus, PropertyUse},
 };
-use crate::simulation::DeviceEconomy;
+use crate::simulation::economy::buffers::DeviceEconomy;
 use crate::simulation::economy::*;
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use crate::simulation::storage::rows::{RecordView, word_layout};

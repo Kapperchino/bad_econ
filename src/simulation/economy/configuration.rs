@@ -1,7 +1,10 @@
 use super::households::FatigueConfig;
 use super::market::{
     producer_bids::ProducerBids,
-    search::exchange::{self, BrokerDirectory},
+    search::{
+        exchange::{self, BrokerDirectory},
+        regions,
+    },
 };
 use super::parameters::MarketClockLayout;
 use super::policy::{DISCOVERY_CANDIDATES, MATCHING_ROUNDS, MAX_GRAIN_COLLECTION_ROUNDS};
@@ -16,17 +19,14 @@ use crate::domain::{
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
     landlords::{RentalChanges, RentalRefresh, RentalRegistry},
-    wholesale,
 };
 use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
-    CopyDirection, Device,
-    bargaining::BargainingConfig,
-    gpu::{lanes::LaneMode, tensor},
-    storage::{
-        layout::{SpatialSegments, WORD_BITS},
-        tiles::Words,
-    },
+    Device,
+    economy::{bargaining::BargainingConfig, market::lanes::LaneMode, spatial::SpatialSegments},
+    gpu::tensor,
+    runtime::checkpoint::CopyDirection,
+    storage::{layout::WORD_BITS, tiles::Words},
     system::{AsBufferArg, Tiling},
 };
 use burn_wgpu::CubeTensor;
@@ -870,13 +870,13 @@ impl Configuration {
 
     fn price_buffer(device: &Device, scenario: &Scenario, firms: usize) -> CubeTensor {
         let config = scenario.config();
-        let prices = wholesale::price_table(config);
+        let prices = regions::price_table(config);
         let exchange = exchange::words(
             config.commercial_networks,
             firms,
             scenario.population_rows(),
         );
-        let start = prices.len() + wholesale::quote_words(firms);
+        let start = prices.len() + regions::quote_words(firms);
         let table = device.empty(start + exchange);
         device.write(&table, &prices);
         if exchange > 0 {
@@ -1226,8 +1226,8 @@ impl Configuration {
                 prefix.extend(harvest_calendar);
                 let base = prefix.len() + 2 * state.actors.len();
                 let firms = state.actors.len() - scenario.population_rows();
-                let table = device.empty(base + wholesale::words(firms));
-                prefix.resize(base + wholesale::REGIONAL_ASKS, 0);
+                let table = device.empty(base + regions::words(firms));
+                prefix.resize(base + regions::REGIONAL_ASKS, 0);
                 device.write(&table, &prefix);
                 table
             },
@@ -1382,7 +1382,7 @@ mod tests {
         use crate::domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use crate::simulation::{Simulation, economy::accounting::audit::RingValidation};
 
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut config = Scenario::baseline(29, 42, Experiment::Transport)?
             .config()
             .clone();
@@ -1458,7 +1458,7 @@ mod tests {
     #[test]
     fn cached_rental_configuration_matches_rebuilt_assignments_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(128, 42, Experiment::Baseline)?;
-        let device = crate::simulation::tests::device(64)?;
+        let device = crate::tests::support::device(64)?;
         let mut state = scenario.initial()?;
         let mut cached = Configuration::new(&device, &scenario, &state);
         for change in [

@@ -1,6 +1,6 @@
 use super::super::*;
 use super::batch::{Evidence, record_evidence};
-use crate::simulation::storage::flags;
+use crate::simulation::economy::flags;
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {

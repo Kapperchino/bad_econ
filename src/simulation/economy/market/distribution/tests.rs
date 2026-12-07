@@ -132,7 +132,7 @@ fn wholesale_flour_clearance_survives_open_and_clears_above_delivery_cost_on_gpu
     initial.set(Field::JobDaysRemaining, worker, 14);
     warehouse.set(&mut initial, RetailAccount::Cost, BOOKED);
     warehouse.set(&mut initial, RetailAccount::Quote, BOOKED + HANDLING);
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let mut simulation =
         Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
     simulation.advance()?;

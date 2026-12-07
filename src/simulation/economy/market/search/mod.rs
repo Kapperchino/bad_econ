@@ -9,7 +9,10 @@ use crate::domain::{
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
-use crate::simulation::storage::flags::{self, InputMarket, LATCH_WORD, SEARCHES_WORD};
+use crate::simulation::economy::{
+    flags,
+    flags::{InputMarket, LATCH_WORD, SEARCHES_WORD},
+};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 mod append;
 mod bread;
@@ -31,7 +34,7 @@ pub(in crate::simulation::economy) use candidates::{
 };
 pub(super) use geometry::SearchAxis;
 use geometry::{Bounds, BuyerLocation};
-mod empty;
+pub(in crate::simulation) mod empty;
 pub(in crate::simulation) mod exchange;
 mod layout;
 mod success;
@@ -58,10 +61,11 @@ pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation) use index::SupplySource;
 pub(in crate::simulation) mod quotes;
+pub(in crate::simulation) mod regions;
 pub(in crate::simulation) mod road;
 use quotes::QuoteSource;
 
-use crate::simulation::storage::flags::{
+use crate::simulation::economy::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
 };
 pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;

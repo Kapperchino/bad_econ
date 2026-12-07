@@ -4,7 +4,10 @@ use super::settlement::{SettlementBatch, SettlementNeed};
 use super::staging::{StagedRows, Staging, Transfer, transfer};
 use super::*;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
-use crate::simulation::{encode, enterprise, storage::layout::TICK_WORDS};
+use crate::simulation::{
+    enterprise,
+    storage::layout::{TICK_WORDS, encode},
+};
 use cubecl::tile::TileTensor;
 use std::collections::BTreeSet;
 

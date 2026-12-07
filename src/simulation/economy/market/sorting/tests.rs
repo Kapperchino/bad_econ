@@ -1,10 +1,9 @@
 use super::*;
-use crate::simulation::storage::{flags, scratch};
+use crate::simulation::economy::{flags, scratch};
 use crate::{
     domain::Phase,
     simulation::{
-        gpu::control::ControlWords,
-        storage::flags::{FAULT_WORD, MarketFlag},
+        economy::flags::MarketFlag, gpu::control::ControlWords, storage::flags::FAULT_WORD,
     },
 };
 use anyhow::Result;
@@ -99,7 +98,7 @@ impl StableOrder {
 
 #[test]
 fn radix_sorts_preserve_stability_faults_and_restored_dispatches_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     for capacity in [65_535, 1_010_003] {
         let buffers = SortBuffers::new(&device, capacity);
         for keys in [
@@ -163,7 +162,7 @@ fn radix_sorts_preserve_stability_faults_and_restored_dispatches_on_gpu() -> Res
 
 #[test]
 fn actor_and_firm_sorts_alternate_keyspaces_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let households = 4099;
     let capacity = households + 257;
     let buffers = SortBuffers::new(&device, capacity);
@@ -246,7 +245,7 @@ impl SortCase {
 #[test]
 fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
     for workgroup in [32, 256] {
-        let device = crate::simulation::tests::device(workgroup)?;
+        let device = crate::tests::support::device(workgroup)?;
         let capacity = 65554;
         let buffers = SortBuffers::new(&device, capacity);
         for scan in [parallel::ScanMode::Shared, parallel::ScanMode::new(&device)] {
@@ -277,7 +276,7 @@ fn sort_preserves_dynamic_counts_and_faults_on_gpu() -> Result<()> {
 
 #[test]
 fn input_tile_preserves_seller_ranges_and_rotated_buyer_priority_on_gpu() -> Result<()> {
-    let device = crate::simulation::tests::device(64)?;
+    let device = crate::tests::support::device(64)?;
     let capacity = 2 * INPUT_TILE + 1;
     let buffers = SortBuffers::new(&device, capacity);
     let mut proposals = vec![0; capacity * ProposalLayout::WORDS];

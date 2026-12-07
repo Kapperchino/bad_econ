@@ -519,7 +519,7 @@ mod tests {
     fn benchmark_f32_addition_on_gpu() -> Result<()> {
         let repeats = 64;
         for workgroup in [32, 64, 256] {
-            let device = crate::simulation::tests::device(workgroup)?;
+            let device = crate::tests::support::device(workgroup)?;
             for length in [524_288, 524_289] {
                 let values = (0..length * BOUNDS)
                     .map(|i| (i % 251) as f32)
