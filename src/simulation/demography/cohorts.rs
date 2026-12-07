@@ -82,6 +82,7 @@ pub(super) fn advance(
     actors: &ActorTable,
     policy: &PolicyTables,
     samples: &Samples,
+    control: &mut [u32],
     row: u32,
 ) {
     let config = ledger.config;
@@ -89,7 +90,7 @@ pub(super) fn advance(
     if living > 0 {
         let seed = u32::cast_from(samples.value(row) * DRAW_SCALE);
         let food = ledger.number(Field::NutritionNeed, row);
-        let eaten = ledger.number(Field::FoodNeed, row) - ledger.number(Field::Shortage, row);
+        let eaten = consumed_food(&*ledger, row, control);
         let deficit = deficit_per_mille(food, eaten);
         let heat = freezing_need(config, living);
         let supplied = ledger.number(Field::HeatingServed, row);

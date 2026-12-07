@@ -38,6 +38,7 @@ pub(super) struct DemographyInput {
     pub policy: DemographyPolicy,
     pub births: TileTensor<'static>,
     pub samples: TileTensor<'static>,
+    pub control: Box<[u32]>,
     pub day: u32,
     #[cube(comptime)]
     pub stage: Stage,
@@ -63,6 +64,7 @@ impl Kernel for HouseholdDemography {
             births: Births::of(&input.births.tile_mut(space)),
             samples: Samples::of(&input.samples.tile(space)),
         };
+        let control: &mut [u32] = &mut input.control;
         for group in space {
             for unit in &group {
                 let household = unit.origin(HOUSEHOLD) as u32;
@@ -73,6 +75,7 @@ impl Kernel for HouseholdDemography {
                         input.day,
                         household,
                         MemberSpan::of(&Row::of(&ranges.at(&unit), RANGE_WORD)),
+                        control,
                         comptime!(input.stage),
                         comptime!(input.model),
                     );

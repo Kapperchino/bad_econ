@@ -595,6 +595,7 @@ impl DemographyRuntime {
             actors,
             config,
         }: DeviceEconomy<'_>,
+        control: &CubeTensor,
         day: u64,
         stage: Stage,
     ) -> Result<()> {
@@ -630,6 +631,7 @@ impl DemographyRuntime {
                 policy: self.policy.launch(binder),
                 births: binder.bind(&self.births, &[HOUSEHOLD], &[count]),
                 samples: binder.bind(&samples, &[DRAW], &[draws]),
+                control: control.buffer_arg(),
                 day,
                 stage,
                 model,
@@ -637,17 +639,31 @@ impl DemographyRuntime {
         );
         Ok(())
     }
-    pub fn before(&self, economy: DeviceEconomy<'_>, phase: Phase, day: u64) -> Result<()> {
+    pub fn before(
+        &self,
+        economy: DeviceEconomy<'_>,
+        control: &CubeTensor,
+        phase: Phase,
+        day: u64,
+    ) -> Result<()> {
         match phase {
-            Phase::Observation => self.launch(economy, day, Stage::Observation),
-            Phase::PhysicalClose => self.launch(economy, day, Stage::Requirements),
+            Phase::Observation => self.launch(economy, control, day, Stage::Observation),
+            Phase::PhysicalClose => self.launch(economy, control, day, Stage::Requirements),
             _ => Ok(()),
         }
     }
-    pub fn after(&self, economy: DeviceEconomy<'_>, phase: Phase, day: u64) -> Result<()> {
+    pub fn after(
+        &self,
+        economy: DeviceEconomy<'_>,
+        control: &CubeTensor,
+        phase: Phase,
+        day: u64,
+    ) -> Result<()> {
         match (phase, economy.config.food.rationing) {
-            (Phase::WorkPayment, FoodRationing::Tiered) => self.launch(economy, day, Stage::Diet),
-            (Phase::PhysicalClose, _) => self.launch(economy, day, Stage::Mortality),
+            (Phase::WorkPayment, FoodRationing::Tiered) => {
+                self.launch(economy, control, day, Stage::Diet)
+            }
+            (Phase::PhysicalClose, _) => self.launch(economy, control, day, Stage::Mortality),
             _ => Ok(()),
         }
     }
@@ -955,6 +971,72 @@ mod tests {
     use crate::domain::Experiment;
     use crate::simulation::Simulation;
 
+    #[derive(Clone, Copy, Debug)]
+    enum RecordedShortage {
+        Wide,
+        AboveNeed,
+    }
+
+    #[test]
+    fn mortality_reads_whole_shortages_and_faults_shortages_above_food_need_on_gpu() -> Result<()> {
+        use crate::domain::{CohortSizes, Economy};
+        use crate::simulation::storage::flags::FaultFlags;
+        let device = crate::tests::support::device(64)?;
+        for scenario in [
+            Scenario::baseline(4, 42, Experiment::Baseline)?,
+            Scenario::for_people(
+                40,
+                CohortSizes::default(),
+                Economy::Industrial,
+                11,
+                Experiment::Baseline,
+            )?,
+        ] {
+            for case in [RecordedShortage::Wide, RecordedShortage::AboveNeed] {
+                let (need, shortage, faults, famine) = match case {
+                    RecordedShortage::Wide => ((1u64 << 32) + 5, 3, FaultFlags::empty(), false),
+                    RecordedShortage::AboveNeed => (5, 10, FaultFlags::ARITHMETIC_OVERFLOW, true),
+                };
+                let mut state = scenario.initial()?;
+                state.set(Field::FoodNeed, 0, need);
+                state.set(Field::Shortage, 0, shortage);
+                state.set(Field::NutritionNeed, 0, 1000);
+                let mut simulation =
+                    Simulation::from_state(scenario.clone(), state, device.clone())?;
+                simulation.runtimes.demography.after(
+                    simulation.gpu(),
+                    &simulation.economy.control,
+                    Phase::PhysicalClose,
+                    0,
+                )?;
+                let model = simulation.runtimes.demography.model;
+                let context = format!("{model:?}, {case:?}");
+                assert_eq!(
+                    FaultFlags::read(&device.read(&simulation.economy.control)?)?,
+                    faults,
+                    "{context}"
+                );
+                let exposure = match model {
+                    PopulationModel::Cohorts => {
+                        simulation.download()?.get(Field::CohortFamineExposure, 0)
+                    }
+                    PopulationModel::Individuals => {
+                        let words = device.read(&simulation.runtimes.demography.people)?;
+                        bytemuck::cast_slice::<u32, PersonLayout>(&words)
+                            .iter()
+                            .take(simulation.runtimes.demography.count)
+                            .filter(|person| person.household == 0)
+                            .map(|person| u64::from(person.exposure))
+                            .max()
+                            .context("household 0 has members")?
+                    }
+                };
+                assert_eq!(exposure > 0, famine, "{context}, exposure {exposure}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn fused_person_growth_snapshots_preserve_shared_mutations_formations_and_restore_on_gpu()
     -> Result<()> {
@@ -1002,7 +1084,12 @@ mod tests {
             assert_eq!(grown, simulation.device.read(&fused.audited)?);
             let shared = fused.clone();
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
-            fused.before(simulation.gpu(), Phase::Observation, 0)?;
+            fused.before(
+                simulation.gpu(),
+                &simulation.economy.control,
+                Phase::Observation,
+                0,
+            )?;
             assert_eq!(
                 *shared.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Dirty,

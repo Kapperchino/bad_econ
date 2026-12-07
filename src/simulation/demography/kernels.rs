@@ -24,6 +24,8 @@ use crate::{
         economy::state::*,
         storage::{
             codes::{Code, code_word, field_word, good_word},
+            flags::{FaultFlags, KernelFaults},
+            layout::{HIGH_WORD, LOW_WORD},
             words::*,
         },
     },
@@ -96,6 +98,23 @@ fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
 #[cube]
 pub(super) fn deficit_per_mille(need: u32, received: u32) -> u32 {
     (need - min(need, received)) * POLICY_SCALE / max(need, 1)
+}
+
+#[cube]
+pub(super) fn consumed_food(ledger: &Ledger<'_>, household: u32, control: &mut [u32]) -> u32 {
+    let need = ledger.value(Field::FoodNeed, household);
+    let shortage = ledger.value(Field::Shortage, household);
+    KernelFaults::when(
+        lt(need, shortage),
+        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+    )
+    .record(control);
+    let consumed = positive(need, shortage);
+    select(
+        consumed.extract(HIGH_WORD) == 0,
+        consumed.extract(LOW_WORD),
+        u32::MAX,
+    )
 }
 
 #[cube]
@@ -578,10 +597,9 @@ impl<'a> HouseholdDay<'a> {
         clippy::manual_range_contains,
         reason = "CubeCL lowers explicit runtime guards"
     )]
-    fn individual_mortality(&mut self, mut living: u32) {
+    fn individual_mortality(&mut self, control: &mut [u32], mut living: u32) {
         let config = self.ledger.config;
-        let target = self.number(Field::FoodNeed);
-        let consumed = target - self.number(Field::Shortage);
+        let consumed = consumed_food(&self.ledger, self.household, control);
         let need = self.number(Field::NutritionNeed);
         let deficit = deficit_per_mille(need, consumed);
         let freezing_need = freezing_need(config, self.number(Field::LivingMembers));
@@ -766,6 +784,7 @@ pub(super) fn advance(
     today: u32,
     household: u32,
     members: MemberSpan,
+    control: &mut [u32],
     #[comptime] stage: Stage,
     #[comptime] model: PopulationModel,
 ) {
@@ -781,9 +800,10 @@ pub(super) fn advance(
                 &day.actors,
                 &day.policy,
                 &day.samples,
+                control,
                 household,
             ),
-            PopulationModel::Individuals => day.individual_mortality(profile.living),
+            PopulationModel::Individuals => day.individual_mortality(control, profile.living),
         },
     }
 }
