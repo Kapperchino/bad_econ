@@ -1,7 +1,6 @@
 use crate::simulation::gpu::device::WordRange;
 use crate::simulation::system::AsBufferArg;
 mod access;
-pub mod capabilities;
 mod capacity;
 mod kernels;
 mod layout;

@@ -1,10 +1,15 @@
 use super::control::{AnalyticControl, intervals, items};
-use super::kernels::{BOUNDS, Bounds, ITEM, IntervalCell, IntervalCellMut, RangeCheck, sum};
-use super::*;
+use super::device::{DeviceOperator, DeviceVector};
+use super::kernels::{BOUNDS, ITEM, IntervalCell, IntervalCellMut, RangeCheck};
+use super::model::Scale;
 use crate::simulation::{
+    Device,
+    gpu::tensor,
     pass::GpuPass,
-    system::{Partitioning, Pipeline, gpu_passes},
+    system::{Partitioning, Pipeline, System, gpu_passes},
 };
+use anyhow::Result;
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use cubecl::tile::TileTensor;
 
@@ -36,7 +41,7 @@ impl IterationBuffers {
         rhs: &DeviceVector,
         control: &AnalyticControl,
     ) -> Result<()> {
-        tensor::matmul(device, &operator.matrix.data, &self.current, &self.next)?;
+        tensor::matmul(device, &operator.data, &self.current, &self.next)?;
         let count = self.next.meta.num_elements() / BOUNDS;
         if count > 0 {
             IterationUpdate::launch_tiled(device, items(device, count), |binder| {
@@ -44,7 +49,7 @@ impl IterationBuffers {
                     values: intervals(binder, &self.next, ITEM, count),
                     rhs: intervals(binder, &rhs.data, ITEM, count),
                     overflow: control.overflow(binder, count),
-                    scale: operator.matrix.scale.units(),
+                    scale: Scale::ONE.units(),
                     count: count as u32,
                 }
             });
@@ -82,10 +87,7 @@ impl GpuPass<IterationTiles> for RescaleIterate {
                 if (unit.origin(ITEM) as u32) < input.count {
                     let range = RangeCheck::of(overflow.at(&unit));
                     let value = IntervalCell::of(&values.at(&unit)).read();
-                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
-                        lower: range.checked(value.lower / input.scale),
-                        upper: range.checked(value.upper / input.scale),
-                    });
+                    IntervalCellMut::of(values.at(&unit)).store(value.divided(input.scale, &range));
                 }
             }
         }
@@ -107,10 +109,7 @@ impl GpuPass<IterationTiles> for AddForcing {
                     let range = RangeCheck::of(overflow.at(&unit));
                     let value = IntervalCell::of(&values.at(&unit)).read();
                     let forcing = IntervalCell::of(&rhs.at(&unit)).read();
-                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
-                        lower: sum(value.lower, forcing.lower, &range),
-                        upper: sum(value.upper, forcing.upper, &range),
-                    });
+                    IntervalCellMut::of(values.at(&unit)).store(value.plus(&forcing, &range));
                 }
             }
         }

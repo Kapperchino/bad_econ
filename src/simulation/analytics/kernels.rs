@@ -1,3 +1,4 @@
+use super::model::Diagnostic;
 use crate::domain::codes::word_codes;
 use crate::ledger::TickLayout;
 use crate::simulation::storage::{
@@ -6,13 +7,13 @@ use crate::simulation::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     rows::word_layout,
     tiles::{CellMut, RowMut, Words, coordinate, coordinates},
+    words::Rounding,
 };
 use anyhow::Result;
 use cubecl::prelude::*;
 use cubecl::tile::procedural::MemoryValues;
 use cubecl::tile::{Dimension, Tile};
 
-pub const ENTRY_WORDS: usize = 3;
 pub(super) const BOUNDS: usize = 2;
 
 pub(super) const ITEM: Dimension = Dimension(2);
@@ -24,21 +25,26 @@ pub(super) const CELL: Dimension = Dimension(6);
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AnalyticStatus {
-    Unflagged = 0,
-    Available = 1,
-    Inadmissible = 2,
-    Unresolved = 3,
-    Inapplicable = 4,
+    Available = 0,
+    Inadmissible = 1,
+    Unresolved = 2,
+    Inapplicable = 3,
 }
 }
 
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReciprocalStatus {
-    Defined = 0,
-    Inapplicable = 1,
-    Unresolved = 2,
-}
+impl AnalyticStatus {
+    pub(super) fn reported(word: u32) -> Self {
+        Self::try_from(word).unwrap_or(Self::Unresolved)
+    }
+
+    pub(super) fn diagnostic<T>(self, value: T) -> Diagnostic<T> {
+        match self {
+            Self::Available => Diagnostic::Available(value),
+            Self::Inadmissible => Diagnostic::Inadmissible,
+            Self::Unresolved => Diagnostic::UnresolvedAccuracy,
+            Self::Inapplicable => Diagnostic::Inapplicable,
+        }
+    }
 }
 
 word_codes! {
@@ -134,6 +140,23 @@ impl RangeCheck {
 pub(super) struct Bounds {
     pub(super) lower: f32,
     pub(super) upper: f32,
+}
+
+#[cube]
+impl Bounds {
+    pub fn divided(&self, scale: f32, range: &RangeCheck) -> Bounds {
+        Bounds {
+            lower: range.checked(self.lower / scale),
+            upper: range.checked(self.upper / scale),
+        }
+    }
+
+    pub fn plus(&self, other: &Bounds, range: &RangeCheck) -> Bounds {
+        Bounds {
+            lower: sum(self.lower, other.lower, range),
+            upper: sum(self.upper, other.upper, range),
+        }
+    }
 }
 
 #[derive(CubeType, Clone)]
@@ -268,8 +291,8 @@ pub(super) fn signed_difference(
     range: &RangeCheck,
 ) {
     let difference = match rounding {
-        Rounding::Lower => f32::floor(left - right),
-        Rounding::Upper => f32::ceil(left - right),
+        Rounding::Floor => f32::floor(left - right),
+        Rounding::Ceiling => f32::ceil(left - right),
     };
     let magnitude = u64::cast_from(range.checked(f32::abs(difference)));
     output.set_number(
@@ -284,10 +307,4 @@ pub(super) fn signed_difference(
         comptime!(offset + SignedWords::MAGNITUDE + HIGH_WORD),
         (magnitude >> 32) as u32,
     );
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum Rounding {
-    Lower,
-    Upper,
 }

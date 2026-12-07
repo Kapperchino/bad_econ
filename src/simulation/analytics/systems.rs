@@ -1,12 +1,15 @@
 use super::control::{AnalyticControl, intervals, items};
 use super::kernels::{
-    AnalyticStatus, BOUNDS, Bounds, CertificateWords, ComparisonWords, ITEM, IntervalCell,
-    IntervalCellMut, IntervalCells, RangeCheck, Rounding, SignedIntervalWords, StatusWord,
-    ValueMut, WORD, divide_product, signed_difference, status_code, sum, value_word,
+    AnalyticStatus, BOUNDS, Bounds, CELL, CertificateWords, ComparisonWords, ITEM, IntervalCell,
+    IntervalCellMut, IntervalCells, RangeCheck, SignedIntervalWords, StatusWord, ValueMut, WORD,
+    divide_product, signed_difference, status_code, sum, value_word,
 };
 use crate::simulation::{
     Device,
-    storage::tiles::{RowMut, Words},
+    storage::{
+        tiles::{RowMut, Words},
+        words::Rounding,
+    },
     system::{Kernel, Partitioning, System},
 };
 use burn_wgpu::CubeTensor;
@@ -54,10 +57,7 @@ impl Kernel for VectorRescaling {
                 if (unit.origin(ITEM) as u32) < input.count {
                     let range = RangeCheck::of(overflow.at(&unit));
                     let value = IntervalCell::of(&values.at(&unit)).read();
-                    IntervalCellMut::of(values.at(&unit)).store(Bounds {
-                        lower: range.checked(value.lower / input.scale),
-                        upper: range.checked(value.upper / input.scale),
-                    });
+                    IntervalCellMut::of(values.at(&unit)).store(value.divided(input.scale, &range));
                 }
             }
         }
@@ -75,25 +75,22 @@ pub(super) struct AdditionTiles {
 
 pub(super) struct VectorAddition;
 
-pub(super) struct Addition<'a> {
-    pub left: &'a CubeTensor,
-    pub right: &'a CubeTensor,
-    pub output: &'a CubeTensor,
-    pub control: &'a AnalyticControl,
-}
-
-impl Addition<'_> {
-    pub(super) fn launch(&self, device: &Device) {
-        let count = self.output.meta.num_elements() / BOUNDS;
+impl VectorAddition {
+    pub(super) fn add(
+        device: &Device,
+        left: &CubeTensor,
+        right: &CubeTensor,
+        output: &CubeTensor,
+        control: &AnalyticControl,
+    ) {
+        let count = output.meta.num_elements() / BOUNDS;
         if count > 0 {
-            VectorAddition::launch_tiled(device, items(device, count), |binder| {
-                AdditionTilesLaunch {
-                    left: intervals(binder, self.left, ITEM, count),
-                    right: intervals(binder, self.right, ITEM, count),
-                    output: intervals(binder, self.output, ITEM, count),
-                    overflow: self.control.overflow(binder, count),
-                    count: count as u32,
-                }
+            Self::launch_tiled(device, items(device, count), |binder| AdditionTilesLaunch {
+                left: intervals(binder, left, ITEM, count),
+                right: intervals(binder, right, ITEM, count),
+                output: intervals(binder, output, ITEM, count),
+                overflow: control.overflow(binder, count),
+                count: count as u32,
             });
         }
     }
@@ -114,10 +111,7 @@ impl Kernel for VectorAddition {
                     let range = RangeCheck::of(overflow.at(&unit));
                     let augend = IntervalCell::of(&left.at(&unit)).read();
                     let addend = IntervalCell::of(&right.at(&unit)).read();
-                    IntervalCellMut::of(output.at(&unit)).store(Bounds {
-                        lower: sum(augend.lower, addend.lower, &range),
-                        upper: sum(augend.upper, addend.upper, &range),
-                    });
+                    IntervalCellMut::of(output.at(&unit)).store(augend.plus(&addend, &range));
                 }
             }
         }
@@ -157,7 +151,7 @@ impl Kernel for VectorNormalization {
                         word.set(select(
                             divisor.lower == 0.0,
                             status_code(AnalyticStatus::Unresolved),
-                            status_code(AnalyticStatus::Unflagged),
+                            status_code(AnalyticStatus::Available),
                         ));
                     }
                     if divisor.lower > 0.0 {
@@ -420,7 +414,7 @@ impl Kernel for ValueComparison {
                         comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::LOWER),
                         living,
                         value.upper,
-                        Rounding::Lower,
+                        Rounding::Floor,
                         &range,
                     );
                     signed_difference(
@@ -428,7 +422,7 @@ impl Kernel for ValueComparison {
                         comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::UPPER),
                         living,
                         value.lower,
-                        Rounding::Upper,
+                        Rounding::Ceiling,
                         &range,
                     );
                     let mut word = StatusWord::of(&status);
@@ -439,7 +433,7 @@ impl Kernel for ValueComparison {
                             status_code(AnalyticStatus::Inapplicable),
                             status_code(AnalyticStatus::Unresolved),
                         ),
-                        status_code(AnalyticStatus::Unflagged),
+                        status_code(AnalyticStatus::Available),
                     ));
                     if value.lower > 0.0 {
                         signed_difference(
@@ -447,7 +441,7 @@ impl Kernel for ValueComparison {
                             comptime!(ComparisonWords::RATE + SignedIntervalWords::LOWER),
                             living * input.scale as f32 / value.upper,
                             input.scale as f32,
-                            Rounding::Lower,
+                            Rounding::Floor,
                             &range,
                         );
                         signed_difference(
@@ -455,9 +449,58 @@ impl Kernel for ValueComparison {
                             comptime!(ComparisonWords::RATE + SignedIntervalWords::UPPER),
                             living * input.scale as f32 / value.lower,
                             input.scale as f32,
-                            Rounding::Upper,
+                            Rounding::Ceiling,
                             &range,
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct ReciprocalTiles {
+    pub(super) values: TileTensor<'static>,
+    pub(super) output: TileTensor<'static>,
+    pub(super) status: TileTensor<'static>,
+    pub(super) overflow: TileTensor<'static>,
+    pub(super) reference: u32,
+    pub(super) scale: u32,
+}
+
+pub(super) struct ReciprocalReference;
+
+#[cube]
+impl Kernel for ReciprocalReference {
+    type Input = ReciprocalTiles;
+
+    fn execute(mut input: ReciprocalTiles, space: &Partitioning) {
+        let values = input.values.tile(space);
+        let output = input.output.tile_mut(space);
+        let status = input.status.tile_mut(space);
+        let overflow = input.overflow.tile_mut(space);
+        for group in space {
+            for unit in &group {
+                if unit.origin(ITEM) == 0 {
+                    let divisor = IntervalCells::of(&values, CELL).read(input.reference);
+                    let mut word = StatusWord::of(&status);
+                    word.set(select(
+                        divisor.upper == 0.0,
+                        status_code(AnalyticStatus::Inapplicable),
+                        select(
+                            divisor.lower == 0.0,
+                            status_code(AnalyticStatus::Unresolved),
+                            status_code(AnalyticStatus::Available),
+                        ),
+                    ));
+                    if !(divisor.lower == 0.0) {
+                        let range = RangeCheck::of(overflow.at(&unit));
+                        let units = input.scale as f32;
+                        IntervalCellMut::of(output.at(&unit)).store(Bounds {
+                            lower: divide_product(units, units, divisor.upper, &range).lower,
+                            upper: divide_product(units, units, divisor.lower, &range).upper,
+                        });
                     }
                 }
             }
@@ -485,18 +528,13 @@ mod tests {
                 let right = tensor::floats(&device, [BOUNDS, length], &vec![1.0; length * BOUNDS]);
                 let output = tensor::empty(&device, [BOUNDS, length]);
                 let control = AnalyticControl::new(&device, length);
-                let addition = Addition {
-                    left: &left,
-                    right: &right,
-                    output: &output,
-                    control: &control,
-                };
+                let addition = || VectorAddition::add(&device, &left, &right, &output, &control);
                 device.write(&output, &vec![f32::NAN.to_bits(); length * BOUNDS]);
-                addition.launch(&device);
+                addition();
                 device.sync()?;
                 let timer = DeviceTimer::device(&device)?;
                 for _ in 0..repeats {
-                    addition.launch(&device);
+                    addition();
                 }
                 let span = timer.stop(&device)?.expect("running GPU timer");
                 let method = span.method();

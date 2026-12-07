@@ -1,11 +1,15 @@
-use super::kernels::{BOUND, BOUNDS, ITEM, Overflow, WORD};
-use super::*;
+use super::kernels::{AnalyticStatus, BOUND, BOUNDS, ITEM, Overflow, WORD};
+use crate::simulation::{Device, reduction, storage::layout::MIN_BUFFER_WORDS};
 use crate::simulation::{
     gpu::device::WordRange,
     system::{Binder, Tiling},
 };
+use anyhow::Result;
 use burn::tensor::{DType, Shape};
+use burn_wgpu::CubeTensor;
 use cubecl::tile::{Dimension, TileTensorLaunch};
+use cubecl::{prelude::Scalar, std::tensor::TensorHandle};
+use cubek::reduce::ReduceOperation;
 
 pub(super) struct AnalyticControl {
     status: CubeTensor,
@@ -41,14 +45,14 @@ impl AnalyticControl {
         Overflow::try_from(folded[0])?.into_result()
     }
 
-    pub(super) fn reported(&self, device: &Device) -> Result<u32> {
+    pub(super) fn reported(&self, device: &Device) -> Result<AnalyticStatus> {
         let folded_cells = self.folded(device)?;
         let [folded, status] = device.read_ranges([
             WordRange::prefix(&folded_cells, 1),
             WordRange::prefix(&self.status, 1),
         ])?;
         Overflow::try_from(folded[0])?.into_result()?;
-        Ok(status[0])
+        Ok(AnalyticStatus::reported(status[0]))
     }
 
     fn folded(&self, device: &Device) -> Result<CubeTensor> {

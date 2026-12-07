@@ -48,7 +48,7 @@ fn lean_coupled_solve_normalizes_both_blocks() -> Result<()> {
         contains(*interval, numerator, 23);
     }
     let reference = DeviceVector::from_ticks(&device, &[40_000, 108_000, 40_000, 28_000])?;
-    let normalized = available(reference.normalize(&device, 2, 1000)?)?;
+    let normalized = available(reference.normalize(&device, 2, Scale::try_from(1000)?)?)?;
     estimates::assert_ticks(&normalized.read(&device)?, &[1000, 2700, 1000, 700]);
     Ok(())
 }
@@ -110,7 +110,7 @@ fn serialized_analysis_request_runs_complete_device_account() -> Result<()> {
     let device = support::device(64)?;
     let request = AnalysisRequest {
         context: ContextVersion::default(),
-        scale: 1000,
+        scale: Scale::try_from(1000)?,
         goods: grain_goods()?,
         labor: grain_labor()?,
         weights: vec![1000],
@@ -192,7 +192,7 @@ fn vector_arithmetic_preserves_partial_workgroups_empty_shapes_and_lane_faults()
             assert_eq!(a.add(&device, &b)?.read(&device)?, expected);
             let dot = left.iter().zip(&right).map(|(a, b)| a * b).sum();
             assert_eq!(
-                a.dot(&device, &b, 1)?.read(&device)?,
+                a.dot(&device, &b, Scale::try_from(1)?)?.read(&device)?,
                 [Interval {
                     lower: dot,
                     upper: dot

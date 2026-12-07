@@ -177,8 +177,8 @@ enum DivisionMethod {
     Limbs,
 }
 
-#[derive(Clone, Copy)]
-enum Rounding {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::simulation) enum Rounding {
     Floor,
     Ceiling,
 }
