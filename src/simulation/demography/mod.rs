@@ -616,7 +616,7 @@ impl DemographyRuntime {
         let draws = samples.meta.num_elements();
         HouseholdDemography::launch_tiled(
             device,
-            Tiling::over(HOUSEHOLD, count, device.workgroup)
+            Tiling::over(HOUSEHOLD, count, device.workgroup())
                 .axis(RANGE_WORD, HouseholdRange::WORDS)
                 .axis(PEOPLE, people)
                 .axis(DRAW, draws)
@@ -720,8 +720,8 @@ impl DemographyRuntime {
                 PERSON,
                 self.count
                     .max(1)
-                    .next_multiple_of(device.workgroup as usize),
-                device.workgroup,
+                    .next_multiple_of(device.workgroup() as usize),
+                device.workgroup(),
             )
             .axis(PERSON_WORD, PersonLayout::WORDS)
             .axis(WORD, state_words.max(words)),
@@ -760,7 +760,7 @@ impl DemographyRuntime {
         );
         PopulationTotals::launch_tiled(
             device,
-            Tiling::over(METRIC, PersonTotals::WORDS, device.workgroup),
+            Tiling::over(METRIC, PersonTotals::WORDS, device.workgroup()),
             |binder| PopulationTotalsInputLaunch {
                 sums: sums.buffer_arg(),
                 output: binder.bind(&output, &[METRIC], &[PersonTotals::WORDS]),
@@ -817,7 +817,7 @@ impl DemographyRuntime {
             let previous_people = previous.people.meta.num_elements();
             WorkerRemappingSystem::launch_tiled(
                 device,
-                Tiling::over(HOUSEHOLD, households, device.workgroup)
+                Tiling::over(HOUSEHOLD, households, device.workgroup())
                     .axis(RANGE_WORD, HouseholdRange::WORDS)
                     .axis(PEOPLE, people.max(previous_people))
                     .axis(WORD, state_words),
@@ -858,15 +858,15 @@ impl DemographyRuntime {
             self.births.clone(),
             PersonSnapshot::Current,
         );
-        let groups = actors.div_ceil(device.workgroup as usize);
+        let groups = actors.div_ceil(device.workgroup() as usize);
         let words = self.count * PersonLayout::WORDS;
         let grown_words = grown.people.meta.num_elements();
         BirthCounting::launch_tiled(
             device,
             Tiling::over(
                 HOUSEHOLD,
-                groups.max(1) * device.workgroup as usize,
-                device.workgroup,
+                groups.max(1) * device.workgroup() as usize,
+                device.workgroup(),
             ),
             |binder| BirthCountInputLaunch {
                 births: binder.bind(&self.births, &[HOUSEHOLD], &[actors]),
@@ -877,7 +877,7 @@ impl DemographyRuntime {
         super::parallel::scan(device, scratch, actors, groups);
         BirthRanges::launch_tiled(
             device,
-            Tiling::over(HOUSEHOLD, actors, device.workgroup)
+            Tiling::over(HOUSEHOLD, actors, device.workgroup())
                 .axis(RANGE_WORD, HouseholdRange::WORDS),
             |binder| BirthRangeInputLaunch {
                 old: self.bind_ranges(binder),
@@ -889,7 +889,7 @@ impl DemographyRuntime {
         );
         PopulationGrowth::launch_tiled(
             device,
-            Tiling::over(PEOPLE, words, device.workgroup)
+            Tiling::over(PEOPLE, words, device.workgroup())
                 .axis(HOUSEHOLD, actors)
                 .axis(RANGE_WORD, HouseholdRange::WORDS),
             |binder| PopulationGrowthInputLaunch {
@@ -903,7 +903,7 @@ impl DemographyRuntime {
         );
         NewbornInitialization::launch_tiled(
             device,
-            Tiling::over(HOUSEHOLD, actors, device.workgroup)
+            Tiling::over(HOUSEHOLD, actors, device.workgroup())
                 .axis(RANGE_WORD, HouseholdRange::WORDS)
                 .axis(PEOPLE, grown_words),
             |binder| NewbornInputLaunch {
@@ -925,7 +925,7 @@ impl DemographyRuntime {
         let births = device.empty(count);
         FirmRegistryExtension::launch_tiled(
             device,
-            Tiling::over(HOUSEHOLD, count, device.workgroup)
+            Tiling::over(HOUSEHOLD, count, device.workgroup())
                 .axis(RANGE_WORD, HouseholdRange::WORDS),
             |binder| FirmExtensionInputLaunch {
                 previous: self.bind_ranges(binder),

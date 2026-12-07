@@ -16,6 +16,7 @@ const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
 
+#[derive(Clone, Copy)]
 struct WorkgroupSize(u32);
 
 impl WorkgroupSize {
@@ -61,7 +62,7 @@ pub struct Device {
     pub client: Client,
     pub cube: cubecl::Device,
     pub name: String,
-    pub workgroup: u32,
+    workgroup: WorkgroupSize,
     pub memory_budget: MemoryBudget,
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
@@ -87,6 +88,16 @@ impl Device {
     pub fn metered(mut self) -> Self {
         self.readbacks = ReadbackMeter::default();
         self
+    }
+
+    pub fn workgroup(&self) -> u32 {
+        self.workgroup.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_workgroup(&mut self, size: u32) -> Result<()> {
+        self.workgroup = WorkgroupSize::new(size)?;
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     pub fn headless(workgroup: u32) -> Result<Self> {
@@ -218,7 +229,7 @@ impl Device {
             client,
             cube,
             name,
-            workgroup: workgroup.0,
+            workgroup,
             memory_budget,
             readbacks: ReadbackMeter::default(),
         }

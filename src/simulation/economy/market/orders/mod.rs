@@ -223,11 +223,11 @@ pub(crate) struct DispatchShape {
 impl DispatchShape {
     pub(crate) fn new(device: &Device, capacity: usize) -> Self {
         Self {
-            workgroup: device.workgroup,
-            histogram_span: device.workgroup
+            workgroup: device.workgroup(),
+            histogram_span: device.workgroup()
                 * parallel::ActiveScanTile::new(
                     device,
-                    16 * capacity.div_ceil(device.workgroup as usize),
+                    16 * capacity.div_ceil(device.workgroup() as usize),
                 )
                 .items(),
         }

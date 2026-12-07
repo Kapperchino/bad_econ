@@ -86,7 +86,7 @@ pub(crate) fn refresh(
     }: DeviceEconomy<'_>,
 ) {
     let firms = (config.actors - config.first_firm).max(1) as usize;
-    let cells = device.empty(firms.div_ceil(device.workgroup as usize));
+    let cells = device.empty(firms.div_ceil(device.workgroup() as usize));
     for stage in [QuoteStage::Post, QuoteStage::Fold] {
         LowestConstructionQuote::launch_tiled(
             device,
@@ -94,9 +94,9 @@ pub(crate) fn refresh(
                 ITEMS,
                 match stage {
                     QuoteStage::Post => firms,
-                    QuoteStage::Fold => device.workgroup as usize,
+                    QuoteStage::Fold => device.workgroup() as usize,
                 },
-                device.workgroup,
+                device.workgroup(),
             ),
             |_| QuoteInputLaunch {
                 state: state.buffer_arg(),

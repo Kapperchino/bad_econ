@@ -31,7 +31,7 @@ impl LivingRows {
         let state_words = state.meta.num_elements();
         LivingRowPacking::launch_tiled(
             device,
-            Tiling::over(ITEM, words, device.workgroup).axis(WORD, state_words),
+            Tiling::over(ITEM, words, device.workgroup()).axis(WORD, state_words),
             |binder| LivingRowsInputLaunch {
                 state: binder.bind(state, &[WORD], &[state_words]),
                 packed: binder.bind(&packed, &[ITEM], &[words]),
@@ -148,15 +148,15 @@ impl StagedRows {
         let packed = device.empty(pairs + wide_capacity * WideEntry::WORDS);
         let written = device.empty(1);
         device.clear(&packed);
-        let blocks = pairs.div_ceil(device.workgroup as usize);
+        let blocks = pairs.div_ceil(device.workgroup() as usize);
         let slots =
-            device.empty(parallel::ScanHierarchy::new(pairs, blocks, device.workgroup, 1).end);
+            device.empty(parallel::ScanHierarchy::new(pairs, blocks, device.workgroup(), 1).end);
         let state_words = state.meta.num_elements();
         let rows = self.indices.meta.num_elements();
         let packed_words = packed.meta.num_elements();
         let slot_words = slots.meta.num_elements();
         let tiling = || {
-            Tiling::over(ITEM, pairs, device.workgroup).axis(
+            Tiling::over(ITEM, pairs, device.workgroup()).axis(
                 WORD,
                 state_words.max(rows).max(packed_words).max(slot_words),
             )
@@ -433,7 +433,7 @@ pub(super) fn transfer(
     let rows = indices.meta.num_elements();
     RegistryTransfers::launch_tiled(
         device,
-        Tiling::over(ITEM, count, device.workgroup)
+        Tiling::over(ITEM, count, device.workgroup())
             .axis(WORD, source_words.max(target_words).max(rows)),
         |binder| TransferInputLaunch {
             source: binder.bind(source, &[WORD], &[source_words]),

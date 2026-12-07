@@ -74,7 +74,7 @@ fn invalidate(simulation: &Simulation, routes: RouteCache) {
     if count > 0 {
         InvalidateTopology::launch_tiled(
             &simulation.device,
-            Tiling::whole(ITEMS, count, simulation.device.workgroup),
+            Tiling::whole(ITEMS, count, simulation.device.workgroup()),
             |_| TopologyInputLaunch {
                 config: config.launch(),
                 tables: match routes {

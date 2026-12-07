@@ -253,7 +253,7 @@ impl MetricSet {
         };
         let reduction = match (
             population,
-            device.capabilities.plane_profile(device.workgroup),
+            device.capabilities.plane_profile(device.workgroup()),
             ids.iter()
                 .all(|&id| metrics[id as usize].operation == Reduction::Sum.word()),
         ) {
@@ -341,7 +341,7 @@ impl AuditBuffers {
         for set in &self.sets {
             MetricSummary::launch_tiled(
                 device,
-                dispatch(device.workgroup, set.groups, set.ids.meta.num_elements()),
+                dispatch(device.workgroup(), set.groups, set.ids.meta.num_elements()),
                 |_| SummaryInputLaunch {
                     state: state.buffer_arg(),
                     actors: actors.buffer_arg(),

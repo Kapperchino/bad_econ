@@ -430,9 +430,11 @@ pub(crate) fn locate_customers(simulation: &Simulation, parameters: &EconomyPara
         Tiling::whole(ITEMS, groups * LOCATE_LANES as usize, LOCATE_LANES),
         |_| input(),
     );
-    FoldCustomers::launch_tiled(device, Tiling::whole(ITEMS, keys, device.workgroup), |_| {
-        input()
-    });
+    FoldCustomers::launch_tiled(
+        device,
+        Tiling::whole(ITEMS, keys, device.workgroup()),
+        |_| input(),
+    );
 }
 
 #[cfg(test)]
@@ -496,14 +498,16 @@ mod tests {
         day: u32,
     ) -> anyhow::Result<Vec<u32>> {
         let output = device.empty(4096 * 4);
-        SamplePairs::launch_tiled(device, Tiling::whole(ITEMS, 4096, device.workgroup), |_| {
-            SamplePairsInputLaunch {
+        SamplePairs::launch_tiled(
+            device,
+            Tiling::whole(ITEMS, 4096, device.workgroup()),
+            |_| SamplePairsInputLaunch {
                 results: output.buffer_arg(),
                 seed,
                 good,
                 day,
-            }
-        });
+            },
+        );
         device.read(&output)
     }
 
@@ -537,16 +541,14 @@ mod tests {
         let adapter = cubecl::Device::metal_msl(WgpuDeviceKind::DefaultDevice)?;
         let client = adapter.client();
         assert_eq!(client.name(), "wgpu<wgsl-metal>");
-        let wgsl = crate::simulation::Device {
-            name: client.name().into(),
-            capabilities: crate::simulation::capabilities::Capabilities::new(
-                crate::simulation::capabilities::Backend::Wgpu,
-                &client,
-            ),
-            cube: adapter,
-            client,
-            ..native.clone()
-        };
+        let mut wgsl = native.clone();
+        wgsl.name = client.name().into();
+        wgsl.capabilities = crate::simulation::capabilities::Capabilities::new(
+            crate::simulation::capabilities::Backend::Wgpu,
+            &client,
+        );
+        wgsl.cube = adapter;
+        wgsl.client = client;
         for (seed, good, day) in [(0, 1, 0), (42, 3, 29), (42, 3, 30), (u32::MAX, 12, 1000)] {
             let expected = samples(&native, seed, good, day)?;
             assert!(

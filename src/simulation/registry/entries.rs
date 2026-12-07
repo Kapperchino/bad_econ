@@ -313,7 +313,7 @@ impl StateGrowth<'_> {
         let new_width = self.stride * TICK_WORDS;
         GrowFields::launch_tiled(
             device,
-            Tiling::over(ITEM, new_width, device.workgroup).axis(WORD, previous.max(words)),
+            Tiling::over(ITEM, new_width, device.workgroup()).axis(WORD, previous.max(words)),
             |binder| GrowFieldsInputLaunch {
                 source: binder.bind(self.previous, &[WORD], &[previous]),
                 target: binder.bind(&grown, &[WORD], &[words]),

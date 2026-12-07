@@ -26,7 +26,7 @@ pub(crate) fn reset_ring_mask(device: &Device, mask: &CubeTensor, state: RingMas
     let blocks = mask.meta.num_elements();
     RingMaskReset::launch_tiled(
         device,
-        Tiling::over(BLOCK, blocks, device.workgroup),
+        Tiling::over(BLOCK, blocks, device.workgroup()),
         |binder| RingMaskTilesLaunch {
             mask: binder.bind(mask, &[BLOCK], &[blocks]),
             count: blocks as u32,

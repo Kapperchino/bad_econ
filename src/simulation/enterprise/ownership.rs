@@ -159,7 +159,7 @@ impl OwnershipRuntime {
         let shares = word_count(&self.shares) / DistributionShare::WORDS;
         OwnershipPayments::launch_tiled(
             device,
-            Tiling::over(ITEM, shares, device.workgroup).axis(
+            Tiling::over(ITEM, shares, device.workgroup()).axis(
                 RECORD_WORD,
                 DistributionShare::WORDS.max(PaymentRecord::WORDS),
             ),
@@ -184,7 +184,7 @@ impl OwnershipRuntime {
         );
         OwnershipDistribution::launch_tiled(
             device,
-            Tiling::over(ITEM, config.actors as usize, device.workgroup),
+            Tiling::over(ITEM, config.actors as usize, device.workgroup()),
             |_| DistributionInputLaunch {
                 state: state.buffer_arg(),
                 config: config.launch(),

@@ -92,7 +92,7 @@ impl Buffers {
         let sellers = actors;
         let carriers = actors;
         let claim_groups = (sellers + carriers + regions)
-            .div_ceil(device.workgroup as usize)
+            .div_ceil(device.workgroup() as usize)
             .max(1);
         device.tensor(&vec![0; CLAIM_TALLIES + claim_groups * TICK_WORDS])
     }
@@ -101,7 +101,7 @@ impl Buffers {
         AdmissionTermsLaunch {
             capacity: self.claim_capacity as u32,
             tile: self.sorting.tile() as u32,
-            workgroup: device.workgroup,
+            workgroup: device.workgroup(),
         }
     }
 

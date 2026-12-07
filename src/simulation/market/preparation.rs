@@ -247,7 +247,7 @@ impl MarketRound {
             &simulation.device,
             &simulation.market.work.scratch,
             scratch::ScratchRegion::Totals.start(self.count),
-            self.count.div_ceil(simulation.device.workgroup as usize),
+            self.count.div_ceil(simulation.device.workgroup() as usize),
         );
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
     }
@@ -324,14 +324,15 @@ impl OrderSearch {
                 &simulation.device,
                 &simulation.market.work.scratch,
                 self.round.count,
-                self.members.div_ceil(simulation.device.workgroup as usize),
+                self.members
+                    .div_ceil(simulation.device.workgroup() as usize),
             );
             indexing::MarketIndex::launch_tiled(
                 &simulation.device,
                 Tiling::whole(
                     ITEMS,
                     self.members.max(cells + 1),
-                    simulation.device.workgroup,
+                    simulation.device.workgroup(),
                 ),
                 |_| indexing::IndexInputLaunch {
                     config: simulation.economy.config.launch(),
@@ -643,7 +644,7 @@ impl OrderSearch {
         let count = self.round.count;
         search::FilteredBoundary::launch_tiled(
             device,
-            Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup),
+            Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
             |_| search::FilteredBoundaryInputLaunch {
                 config: simulation.economy.config.launch(),
                 spatial: simulation.economy.spatial.buffer_arg(),
@@ -738,7 +739,7 @@ impl OrderSearch {
             lanes: BrokerLanes::Serial,
         });
         let workgroup = match launch.workgroup {
-            Workgroup::Device => device.workgroup,
+            Workgroup::Device => device.workgroup(),
             Workgroup::Fixed(size) => size,
         };
         let count = self.round.count;
@@ -778,7 +779,7 @@ impl OrderSearch {
             lanes,
         });
         let workgroup = match launch.workgroup {
-            Workgroup::Device => simulation.device.workgroup,
+            Workgroup::Device => simulation.device.workgroup(),
             Workgroup::Fixed(size) => size,
         };
         let status_reset = match (self.round.market, self.round.trace) {
@@ -840,7 +841,7 @@ impl OrderSearch {
             Population::Members => self.members,
             Population::IndexLanes => {
                 self.members.div_ceil(DISCOVERY_BLOCK as usize)
-                    * simulation.device.workgroup as usize
+                    * simulation.device.workgroup() as usize
             }
             Population::EmptyBoundsLanes => {
                 search::empty_bounds_invocations(self.members, self.round.parameters.scan)
@@ -872,7 +873,7 @@ impl OrderSearch {
             Grid::Elements(population) => Tiling::whole(
                 ITEMS,
                 self.population(simulation, population),
-                device.workgroup,
+                device.workgroup(),
             ),
             Grid::Elementwise => Tiling::whole(ITEMS, count, workgroup),
             Grid::Units(population) => {

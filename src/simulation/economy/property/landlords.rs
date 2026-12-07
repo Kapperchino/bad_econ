@@ -109,13 +109,13 @@ pub(crate) fn launch(
         let count = match stage {
             RentalStage::Reset => config.actors as usize,
             RentalStage::Allocate | RentalStage::Accounts => {
-                config.rental_businesses as usize * device.workgroup as usize
+                config.rental_businesses as usize * device.workgroup() as usize
             }
             _ => config.rental_businesses as usize,
         };
         RentalBusinesses::launch_tiled(
             device,
-            Tiling::whole(ITEMS, count, device.workgroup),
+            Tiling::whole(ITEMS, count, device.workgroup()),
             |_| RentalInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),

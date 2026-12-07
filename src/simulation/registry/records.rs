@@ -83,12 +83,12 @@ impl RecordBuffers<'_> {
             device,
             scratch,
             actors,
-            actors.div_ceil(device.workgroup as usize),
+            actors.div_ceil(device.workgroup() as usize),
         );
         let birth_words = births.meta.num_elements();
         RecordCompaction::launch_tiled(
             device,
-            Tiling::over(ITEM, actors, device.workgroup),
+            Tiling::over(ITEM, actors, device.workgroup()),
             |binder| RecordCompactionInputLaunch {
                 requests: binder.bind(requests, &[ITEM], &[actors]),
                 births: binder.bind(births, &[ITEM], &[birth_words]),
@@ -131,7 +131,7 @@ pub(crate) fn upload_requests(
     device.clear(&requests);
     RequestExpansion::launch_tiled(
         device,
-        Tiling::over(ITEM, records.len(), device.workgroup).axis(ITEM_WORD, PendingRecord::WORDS),
+        Tiling::over(ITEM, records.len(), device.workgroup()).axis(ITEM_WORD, PendingRecord::WORDS),
         |binder| RequestInputLaunch {
             records: binder.bind(
                 &input,

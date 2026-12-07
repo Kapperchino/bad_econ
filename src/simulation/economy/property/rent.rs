@@ -242,7 +242,7 @@ mod tests {
         let control = ControlBuffer::new(&device);
         RentCollection::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, initial.actors.len(), device.workgroup),
+            Tiling::whole(ITEMS, initial.actors.len(), device.workgroup()),
             |_| RentInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),

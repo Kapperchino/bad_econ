@@ -44,7 +44,7 @@ pub(crate) fn extend(
         Tiling::over(
             ITEM,
             count.max(layout.cells().max(layout.query.cells() as usize) + 1),
-            device.workgroup,
+            device.workgroup(),
         )
         .axis(
             WORD,
@@ -326,7 +326,7 @@ pub(crate) fn migrate(
             Tiling::over(
                 ITEM,
                 members.max(inserted_count).max(grid.cells() as usize + 1),
-                device.workgroup,
+                device.workgroup(),
             )
             .axis(
                 WORD,

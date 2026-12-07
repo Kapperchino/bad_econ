@@ -448,7 +448,7 @@ impl FitFixture {
         let buffers = &simulation.economy.config.railway.freight;
         FitCheck::launch_tiled(
             device,
-            Tiling::whole(ITEMS, self.workers as usize, device.workgroup),
+            Tiling::whole(ITEMS, self.workers as usize, device.workgroup()),
             |_| FitCheckInputLaunch {
                 freight: FreightSettlementInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
@@ -617,7 +617,7 @@ fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> 
             };
             RouteGeometry::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, count as usize, device.workgroup),
+                Tiling::whole(ITEMS, count as usize, device.workgroup()),
                 |_| GeometryInputLaunch {
                     config: simulation.economy.config.launch(),
                     failures: failures.buffer_arg(),
@@ -1493,7 +1493,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         };
         for (offset, width) in [
             (DispatchSlot::BlockSort.word(), buffers.sorting.tile()),
-            (DispatchSlot::MergeSort.word(), device.workgroup as usize),
+            (DispatchSlot::MergeSort.word(), device.workgroup() as usize),
         ] {
             dispatches[offset..offset + 3].copy_from_slice(&[count.div_ceil(width) as u32, 1, 1]);
         }

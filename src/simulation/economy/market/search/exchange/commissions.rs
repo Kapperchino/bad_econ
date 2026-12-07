@@ -160,7 +160,7 @@ fn schedule_seller_retries(simulation: &Simulation, count: usize) {
     let device = &simulation.device;
     PrepareSellerRetries::launch_tiled(
         device,
-        Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
+        Tiling::whole(ITEMS, config.actors as usize, device.workgroup()),
         |_| PrepareSellerRetriesInputLaunch {
             config: config.launch(),
             tables: config.tables(),
@@ -235,11 +235,15 @@ pub(crate) fn finish(
         SearchLanes::Single => 1,
     };
     let groups = (parameters.count as usize * lanes_per_order)
-        .div_ceil(device.workgroup as usize)
+        .div_ceil(device.workgroup() as usize)
         .max(1);
     CompleteOrders::launch_tiled(
         device,
-        Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup),
+        Tiling::whole(
+            ITEMS,
+            groups * device.workgroup() as usize,
+            device.workgroup(),
+        ),
         |_| CompleteOrdersInputLaunch {
             state: simulation.economy.state.buffer_arg(),
             actors: simulation.economy.actors.buffer_arg(),
@@ -255,7 +259,8 @@ pub(crate) fn finish(
     );
     ObserveSellers::launch_tiled(
         device,
-        Tiling::whole(ITEMS, parameters.count.max(1) as usize, device.workgroup).persistent(device),
+        Tiling::whole(ITEMS, parameters.count.max(1) as usize, device.workgroup())
+            .persistent(device),
         |_| ObserveSellersInputLaunch {
             config: simulation.economy.config.launch(),
             tables: simulation.economy.config.commercial_tables(),
@@ -1123,7 +1128,7 @@ pub(crate) fn begin_day(simulation: &Simulation) {
             Tiling::whole(
                 ITEMS,
                 simulation.economy.config.broker_directory.len(),
-                device.workgroup,
+                device.workgroup(),
             ),
             |_| ClearAccountsInputLaunch {
                 state: simulation.economy.state.buffer_arg(),

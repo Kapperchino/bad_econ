@@ -282,7 +282,7 @@ pub fn launch_buffered(
             DispatchInputLaunch {
                 control: control.buffer_arg(),
                 progress: buffers.progress.buffer_arg(),
-                workgroup: device.workgroup,
+                workgroup: device.workgroup(),
                 config: config.launch(),
                 parameters: parameters.into(),
                 spatial: spatial.buffer_arg(),
@@ -297,7 +297,7 @@ pub fn launch_buffered(
             FreightQueue::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| QueueInputLaunch {
                 progress: buffers.progress.buffer_arg(),
                 control: control.buffer_arg(),
-                workgroup: device.workgroup,
+                workgroup: device.workgroup(),
                 chunks: buffers.share_chunks as u32,
                 execution,
             })
@@ -355,7 +355,7 @@ fn settlement_dispatch(
     fusion: DispatchFusion,
 ) -> Tiling {
     let buffers = &config.railway.freight;
-    let active_groups = parameters.count.div_ceil(device.workgroup) as usize;
+    let active_groups = parameters.count.div_ceil(device.workgroup()) as usize;
     let seller_bound = match parameters.good {
         good if good == Good::Bread as u32 || good == Good::Grain as u32 => {
             parameters.count as usize
@@ -365,16 +365,16 @@ fn settlement_dispatch(
     let resource_groups = (config.railway.firms as usize
         + config.railway.topology.region_count as usize
         + seller_bound)
-        .div_ceil(device.workgroup as usize);
+        .div_ceil(device.workgroup() as usize);
     let initialize_groups = resource_groups.max(active_groups);
     let share_keys = (config.railway.topology.region_count + config.railway.topology.company_count)
         .max(1) as usize;
-    let key_groups = share_keys.div_ceil(device.workgroup as usize);
+    let key_groups = share_keys.div_ceil(device.workgroup() as usize);
     match (execution, stage, fusion) {
         (_, KernelStage::ClaimTotal, DispatchFusion::Fused) => Tiling::whole(
             ITEMS,
-            active_groups * device.workgroup as usize,
-            device.workgroup,
+            active_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::ClaimTotal.word()),
         (
@@ -383,68 +383,68 @@ fn settlement_dispatch(
             DispatchFusion::Fused,
         ) => Tiling::whole(
             ITEMS,
-            buffers.share_chunks * device.workgroup as usize,
-            device.workgroup,
+            buffers.share_chunks * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::ShareChunks.word()),
         (_, KernelStage::Propose | KernelStage::Commit, _) => Tiling::whole(
             ITEMS,
-            buffers.share_chunks * device.workgroup as usize,
-            device.workgroup,
+            buffers.share_chunks * device.workgroup() as usize,
+            device.workgroup(),
         ),
         (_, KernelStage::Fold(_), _) => Tiling::whole(
             ITEMS,
-            (key_groups + buffers.share_chunks) * device.workgroup as usize,
-            device.workgroup,
+            (key_groups + buffers.share_chunks) * device.workgroup() as usize,
+            device.workgroup(),
         ),
         (_, KernelStage::Queue, DispatchFusion::Fused) => Tiling::whole(
             ITEMS,
-            initialize_groups * device.workgroup as usize,
-            device.workgroup,
+            initialize_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::QueueScatter.word()),
         (_, KernelStage::Queue, DispatchFusion::Deferred) => Tiling::whole(
             ITEMS,
-            initialize_groups * device.workgroup as usize,
-            device.workgroup,
+            initialize_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::Initialize.word()),
         (Execution::Buffered(_), KernelStage::EmitClaims, _) => Tiling::whole(
             ITEMS,
-            active_groups * device.workgroup as usize,
-            device.workgroup,
+            active_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::ClaimActive.word()),
         (Execution::Buffered(_), KernelStage::Resolve, _) => Tiling::whole(
             ITEMS,
-            resource_groups * device.workgroup as usize,
-            device.workgroup,
+            resource_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::ClaimResource.word()),
         (_, KernelStage::EmitClaims | KernelStage::ClaimTotal, _) => Tiling::whole(
             ITEMS,
-            active_groups * device.workgroup as usize,
-            device.workgroup,
+            active_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::Booking.word()),
         (Execution::Buffered(Wave::Retry), KernelStage::CountClaims | KernelStage::Release, _) => {
             Tiling::whole(
                 ITEMS,
-                resource_groups * device.workgroup as usize,
-                device.workgroup,
+                resource_groups * device.workgroup() as usize,
+                device.workgroup(),
             )
             .indirect(&buffers.dispatches, DispatchSlot::RetryResource.word())
         }
         (_, KernelStage::Initialize, _) => Tiling::whole(
             ITEMS,
-            initialize_groups * device.workgroup as usize,
-            device.workgroup,
+            initialize_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::Initialize.word()),
         _ => Tiling::whole(
             ITEMS,
-            resource_groups * device.workgroup as usize,
-            device.workgroup,
+            resource_groups * device.workgroup() as usize,
+            device.workgroup(),
         )
         .indirect(&buffers.dispatches, DispatchSlot::Resource.word()),
     }

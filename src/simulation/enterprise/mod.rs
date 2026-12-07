@@ -457,7 +457,7 @@ pub(super) fn propose(
         day,
         entrepreneurship: config.entrepreneurship,
     };
-    let tiling = || Tiling::whole(ITEMS, elements, device.workgroup);
+    let tiling = || Tiling::whole(ITEMS, elements, device.workgroup());
     EntryQuotes::launch_tiled(device, tiling(), input);
     EnterpriseProposals::launch_tiled(device, tiling(), input);
 }

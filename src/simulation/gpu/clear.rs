@@ -22,13 +22,15 @@ impl Device {
 
     fn clear_scope(&self, tensor: &CubeTensor, scope: ClearScope) {
         let words = tensor.meta.num_elements();
-        ClearWords::launch_tiled(self, Tiling::over(WORD, words, self.workgroup), |binder| {
-            ClearTilesLaunch {
+        ClearWords::launch_tiled(
+            self,
+            Tiling::over(WORD, words, self.workgroup()),
+            |binder| ClearTilesLaunch {
                 words: binder.bind(tensor, &[WORD], &[words]),
                 count: words as u32,
                 scope,
-            }
-        });
+            },
+        );
     }
 }
 

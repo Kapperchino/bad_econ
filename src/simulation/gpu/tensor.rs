@@ -64,7 +64,7 @@ pub(crate) fn copy_contiguous(device: &Device, source: &CubeTensor, target: &Cub
     let words = source.meta.num_elements();
     ContiguousCopy::launch_tiled(
         device,
-        Tiling::over(WORD, words, device.workgroup),
+        Tiling::over(WORD, words, device.workgroup()),
         |binder| CopyTilesLaunch {
             source: binder.bind(source, &[WORD], &[words]),
             target: binder.bind(target, &[WORD], &[words]),

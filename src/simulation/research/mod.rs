@@ -644,7 +644,7 @@ impl ResearchRuntime {
             .unwrap_or(1);
         ResearchSystem::launch_tiled(
             device,
-            Tiling::over(WORK, count, device.workgroup).axis(WORD, span),
+            Tiling::over(WORK, count, device.workgroup()).axis(WORD, span),
             |binder| ResearchInputLaunch {
                 main: binder.bind(launch.main, &[WORD], &[word_count(launch.main)]),
                 state: binder.bind(launch.state, &[WORD], &[word_count(launch.state)]),

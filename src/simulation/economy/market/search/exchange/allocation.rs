@@ -54,8 +54,9 @@ pub(crate) fn allocate_grouped(
         device,
         Tiling::whole(
             ITEMS,
-            (gpu.config.actors - gpu.config.first_firm).max(1) as usize * device.workgroup as usize,
-            device.workgroup,
+            (gpu.config.actors - gpu.config.first_firm).max(1) as usize
+                * device.workgroup() as usize,
+            device.workgroup(),
         )
         .persistent(device),
         |_| AllocateGroupsInputLaunch {

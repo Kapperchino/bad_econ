@@ -83,7 +83,7 @@ impl DemographyRuntime {
         let people = self.people.meta.num_elements();
         HouseholdFormationSystem::launch_tiled(
             device,
-            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup)
+            Tiling::over(HOUSEHOLD, actors.max(households), device.workgroup())
                 .axis(RANGE_WORD, HouseholdRange::WORDS)
                 .axis(PEOPLE, people),
             |binder| FormationInputLaunch {

@@ -630,8 +630,8 @@ fn wholesale_freight_map_matches_all_reachable_warehouses_on_gpu() -> Result<()>
         assert!(expected.iter().any(|quote| quote[0] != NO_ACTOR));
         let tiling = Tiling::whole(
             ITEMS,
-            expected.len() * device.workgroup as usize,
-            device.workgroup,
+            expected.len() * device.workgroup() as usize,
+            device.workgroup(),
         );
         WholesaleSources::launch_tiled(device, tiling, |_| WholesaleSourcesInputLaunch {
             state: simulation.economy.state.buffer_arg(),

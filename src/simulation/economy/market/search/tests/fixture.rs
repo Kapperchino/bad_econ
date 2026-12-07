@@ -304,8 +304,8 @@ impl SearchProbe {
                 device,
                 Tiling::whole(
                     ITEMS,
-                    count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup as usize,
-                    device.workgroup,
+                    count.div_ceil(DISCOVERY_BLOCK as usize) * device.workgroup() as usize,
+                    device.workgroup(),
                 ),
                 |_| {
                     simulation.search_input(
@@ -334,7 +334,7 @@ impl SearchProbe {
                     };
                     MarketSearch::launch_tiled(
                         device,
-                        Tiling::whole(ITEMS, invocations, device.workgroup),
+                        Tiling::whole(ITEMS, invocations, device.workgroup()),
                         |_| {
                             simulation.search_input(
                                 config.tables(),
@@ -350,7 +350,7 @@ impl SearchProbe {
         if let SearchExecution::Grain = execution {
             MarketSearch::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, count, device.workgroup),
+                Tiling::whole(ITEMS, count, device.workgroup()),
                 |_| {
                     simulation.search_input(
                         config.tables(),
@@ -458,14 +458,14 @@ impl SearchProbe {
         let dispatch = match stage {
             SearchStage::Prepare(PreparationRound::Selected) => Tiling::whole(
                 ITEMS,
-                count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                device.workgroup,
+                count.div_ceil(device.workgroup() as usize) * device.workgroup() as usize,
+                device.workgroup(),
             )
             .indirect(
                 &simulation.market.searches.dispatches,
                 orders::PREPARATION_DISPATCH,
             ),
-            _ => Tiling::whole(ITEMS, count, device.workgroup),
+            _ => Tiling::whole(ITEMS, count, device.workgroup()),
         };
         MarketSearch::launch_tiled(device, dispatch, |_| {
             simulation.search_input(
@@ -521,9 +521,9 @@ impl Simulation {
             .for_each(|stage| {
                 let tiling = match stage {
                     SearchStage::Supply(SupplyStep::FoldQuotes) => {
-                        Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup)
+                        Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup())
                     }
-                    _ => Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
+                    _ => Tiling::whole(ITEMS, config.actors as usize, device.workgroup()),
                 };
                 MarketSearch::launch_tiled(device, tiling, |_| {
                     self.search_input(

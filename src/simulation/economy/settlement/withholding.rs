@@ -181,7 +181,7 @@ mod tests {
         let control = device.tensor(&[0; CONTROL_WORDS]);
         TeachingCases::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup),
+            Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup()),
             |_| TeachingInputLaunch {
                 gross: gross.buffer_arg(),
                 output: output.buffer_arg(),

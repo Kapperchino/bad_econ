@@ -224,7 +224,7 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
             let proposals = device.tensor(&requests);
             EmptySellerProbe::launch_tiled(
                 &device,
-                Tiling::whole(ITEMS, 64, device.workgroup),
+                Tiling::whole(ITEMS, 64, device.workgroup()),
                 |_| EmptySellerProbeInputLaunch {
                     state: state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
@@ -321,7 +321,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             device.write(&simulation.market.searches.successes, &successes);
             search::MarketSearch::launch_tiled(
                 &device,
-                Tiling::whole(ITEMS, 1, device.workgroup),
+                Tiling::whole(ITEMS, 1, device.workgroup()),
                 |_| search::SearchInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
@@ -340,7 +340,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             );
             let expected_control = device.tensor(&[0; CONTROL_WORDS]);
             let expected_status = device.empty(1);
-            BuyerProbe::launch_tiled(&device, Tiling::whole(ITEMS, 1, device.workgroup), |_| {
+            BuyerProbe::launch_tiled(&device, Tiling::whole(ITEMS, 1, device.workgroup()), |_| {
                 BuyerProbeInputLaunch {
                     state: expected_state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),

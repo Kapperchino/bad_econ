@@ -154,7 +154,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 SearchStage::Prepare(PreparationRound::Capture),
                 SearchStage::Prepare(PreparationRound::Selected),
             ] {
-                let workgroup = device.workgroup;
+                let workgroup = device.workgroup();
                 let dispatch = match stage {
                     SearchStage::Prepare(PreparationRound::Selected) => {
                         orders::prepare_dispatch(
@@ -283,7 +283,7 @@ fn sparse_input_preparation_preserves_stable_eligibility_and_all_round_requests_
             PreparationEligibility::Distributor => Good::Linen,
         };
         for probe in [&mut dense, &mut sparse] {
-            probe.simulation.device.workgroup = workgroup;
+            probe.simulation.device.set_workgroup(workgroup)?;
             probe.parameters.good = good as u32;
             probe.state.set(Field::Cash, 0, 0);
             match case {
@@ -369,7 +369,7 @@ fn grain_capture_skips_stable_household_nonbuyers_and_keeps_firm_retries_on_gpu(
             let mut sparse =
                 SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Grain), 65)?;
             for probe in [&mut dense, &mut sparse] {
-                probe.simulation.device.workgroup = workgroup;
+                probe.simulation.device.set_workgroup(workgroup)?;
                 probe.simulation.economy.config.firm_rent = 0;
                 probe.state.set(Field::LandPlots, 0, 1);
                 probe.state.set(
@@ -444,7 +444,7 @@ fn sparse_input_preparation_preserves_first_round_inventory_faults_on_gpu() -> R
     let workgroup = 64;
     let mut probe =
         SearchProbe::with_suppliers(SupplyCase::Capped, 0, Market::Input(Good::Linen), 65)?;
-    probe.simulation.device.workgroup = workgroup;
+    probe.simulation.device.set_workgroup(workgroup)?;
     probe.state.set(Field::LivingMembers, 0, 0);
     probe.state.set(Field::Linen, 0, u64::MAX);
     let count = probe.state.actors.len();

@@ -162,7 +162,7 @@ pub fn launch(
         for &stage in passes {
             let count = match stage {
                 RailPass::Infrastructure | RailPass::DirtyCarriers => {
-                    topology.company_count * device.workgroup
+                    topology.company_count * device.workgroup()
                 }
                 RailPass::Close => topology.company_count,
                 RailPass::DormantDemand => topology.region_count,
@@ -175,7 +175,7 @@ pub fn launch(
             };
             RailSystem::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, count as usize, device.workgroup),
+                Tiling::whole(ITEMS, count as usize, device.workgroup()),
                 |_| RailInputLaunch {
                     state: state.buffer_arg(),
                     actors: actors.buffer_arg(),

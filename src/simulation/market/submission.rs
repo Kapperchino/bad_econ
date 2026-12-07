@@ -288,7 +288,7 @@ impl MarketRound {
                 self.launch_stage(
                     simulation,
                     EconomyStage::SettleInputTile,
-                    simulation.device.workgroup as usize,
+                    simulation.device.workgroup() as usize,
                 );
                 Ok(0)
             }

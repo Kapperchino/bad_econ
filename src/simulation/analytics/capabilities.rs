@@ -63,7 +63,7 @@ impl CapabilityGraph {
         let mut next = device.empty(self.nodes.max(1));
         ClosureInitialization::launch_tiled(
             device,
-            Tiling::over(NODE, self.nodes, device.workgroup),
+            Tiling::over(NODE, self.nodes, device.workgroup()),
             |binder| ClosureInitializationInputLaunch {
                 seed: binder.bind(&seed, &[NODE], &[self.nodes]),
                 output: binder.bind(&current, &[NODE], &[self.nodes]),
@@ -73,7 +73,7 @@ impl CapabilityGraph {
         propagate_until_stable(device, self.nodes, |changes| {
             ClosurePropagation::launch_tiled(
                 device,
-                Tiling::over(NODE, self.nodes, device.workgroup)
+                Tiling::over(NODE, self.nodes, device.workgroup())
                     .axis(WORD, words.max(changes.groups)),
                 |binder| ClosurePropagationInputLaunch {
                     seed: binder.bind(&seed, &[NODE], &[self.nodes]),
@@ -125,7 +125,7 @@ struct ChangeFlags {
 
 impl ChangeFlags {
     fn new(device: &Device, nodes: usize) -> Self {
-        let groups = nodes.div_ceil(device.workgroup as usize).max(1);
+        let groups = nodes.div_ceil(device.workgroup() as usize).max(1);
         Self {
             tensor: device.tensor(&vec![0; groups]),
             groups,

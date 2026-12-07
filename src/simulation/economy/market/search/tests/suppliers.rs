@@ -128,7 +128,7 @@ impl EmptyPreparationBuffers {
         };
         EmptyPreparationCheck::launch_tiled(
             device,
-            Tiling::whole(ITEMS, invocations, device.workgroup),
+            Tiling::whole(ITEMS, invocations, device.workgroup()),
             |_| EmptyPreparationInputLaunch {
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),

@@ -120,7 +120,7 @@ impl IndependentMoves {
             let request_words = requests.meta.num_elements();
             MovePosting::launch_tiled(
                 gpu.device,
-                Tiling::over(ITEM, count, gpu.device.workgroup)
+                Tiling::over(ITEM, count, gpu.device.workgroup())
                     .axis(ITEM_WORD, MoveAccount::WORDS)
                     .axis(WORD, state_words.max(actor_words).max(request_words)),
                 |binder| MoveInputLaunch {

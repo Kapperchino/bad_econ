@@ -91,7 +91,7 @@ mod tests {
         let probes = device.tensor(&targets);
         PartitionProbe::launch_tiled(
             &device,
-            Tiling::over(TARGET, targets.len(), device.workgroup)
+            Tiling::over(TARGET, targets.len(), device.workgroup())
                 .axis(TARGET_WORD, 1)
                 .axis(VALUE, values.len())
                 .axis(RESULT_WORD, 2),

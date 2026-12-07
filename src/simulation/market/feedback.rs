@@ -79,7 +79,7 @@ impl Simulation {
         let device = &self.device;
         let config = &self.economy.config;
         let order = FeedbackOrder::of(parameters);
-        let tile = FeedbackTile::of(order, device.workgroup);
+        let tile = FeedbackTile::of(order, device.workgroup());
         let tiles = tile.tiles(count);
         let words = tile.words(count);
         let journal = match self.market.work.journal.meta.num_elements() >= words {
@@ -137,7 +137,7 @@ impl Simulation {
         let observations = KeyGroups::reusing(device, &self.market.work.journal, records);
         PublishStapleObservations::launch_tiled(
             device,
-            Tiling::whole(ITEMS, records, device.workgroup),
+            Tiling::whole(ITEMS, records, device.workgroup()),
             |_| ObservationInputLaunch {
                 feedback: self.market.work.feedback.buffer_arg(),
                 keys: observations.keys.buffer_arg(),

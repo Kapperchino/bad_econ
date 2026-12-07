@@ -39,7 +39,7 @@ impl GatheredTiles {
         let written = device.empty(1);
         let packed = device.empty(tiles * RECORD * 2);
         let halves = tiles * 2;
-        let flags = device.empty(ScanHierarchy::new(0, halves, device.workgroup, 1).end);
+        let flags = device.empty(ScanHierarchy::new(0, halves, device.workgroup(), 1).end);
         let [state_words, rows, packed_words, flag_words] =
             [state, indices, &packed, &flags].map(|tensor| tensor.meta.num_elements());
         let tiling = || {

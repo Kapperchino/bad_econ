@@ -152,7 +152,7 @@ impl EconomyBuffers<'_> {
                 Tiling::whole(
                     ITEMS,
                     (config.actors - config.first_firm).div_ceil(WORD_BITS) as usize,
-                    self.economy.device.workgroup,
+                    self.economy.device.workgroup(),
                 ),
                 |_| self.launch_input(EconomyStage::IndexStores, parameters),
             );
@@ -169,7 +169,7 @@ impl EconomyBuffers<'_> {
             }
             _ => economy::EconomySystem::launch_tiled(
                 self.economy.device,
-                Tiling::whole(ITEMS, count, self.economy.device.workgroup),
+                Tiling::whole(ITEMS, count, self.economy.device.workgroup()),
                 |_| self.launch_input(stage, parameters),
             ),
         }

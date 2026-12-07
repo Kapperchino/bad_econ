@@ -56,7 +56,7 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
     let device = crate::tests::support::device(64)?;
     let dispatches = SearchBuffers::dispatch_buffer(&device);
     let control = device.empty(SEARCH_CONTROL_WORDS);
-    let groups = 129usize.div_ceil(device.workgroup as usize);
+    let groups = 129usize.div_ceil(device.workgroup() as usize);
     let executed = device.tensor(&vec![0; groups]);
     for active in [0u32, 1, 64, 65, 129, 0] {
         device.write(&executed, &vec![0; groups]);
@@ -67,14 +67,14 @@ fn empty_indirect_queues_skip_work_after_active_dispatches_on_gpu() -> Result<()
         prepare_dispatch(&device, &control, &dispatches, 129);
         DispatchProbe::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, 129, device.workgroup).indirect(&dispatches, SORT_DISPATCH),
+            Tiling::whole(ITEMS, 129, device.workgroup()).indirect(&dispatches, SORT_DISPATCH),
             |_| DispatchProbeInputLaunch {
                 executed: executed.buffer_arg(),
             },
         );
         assert_eq!(
             device.read(&executed)?.iter().sum::<u32>(),
-            active.div_ceil(device.workgroup)
+            active.div_ceil(device.workgroup())
         );
     }
     Ok(())
@@ -129,7 +129,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     }
     search::MarketSearch::launch_tiled(
         &simulation.device,
-        Tiling::whole(ITEMS, count, simulation.device.workgroup),
+        Tiling::whole(ITEMS, count, simulation.device.workgroup()),
         |_| {
             simulation.search_input(
                 simulation.economy.config.tables(),
@@ -386,11 +386,11 @@ impl ProposalCase {
             let dispatch = match stage {
                 ProposalStage::RecordSearch | ProposalStage::CompactSearch => Tiling::whole(
                     ITEMS,
-                    count.div_ceil(device.workgroup as usize) * device.workgroup as usize,
-                    device.workgroup,
+                    count.div_ceil(device.workgroup() as usize) * device.workgroup() as usize,
+                    device.workgroup(),
                 )
                 .indirect(&dispatches, SEARCH_COMPACT_DISPATCH),
-                _ => Tiling::whole(ITEMS, count, device.workgroup),
+                _ => Tiling::whole(ITEMS, count, device.workgroup()),
             };
             ProposalSystem::launch_tiled(device, dispatch, |_| ProposalInputLaunch {
                 proposals: proposals.buffer_arg(),
@@ -423,7 +423,7 @@ impl ProposalCase {
             device,
             &scratch,
             ScratchRegion::Totals.start(count),
-            count.div_ceil(device.workgroup as usize),
+            count.div_ceil(device.workgroup() as usize),
         );
         launch(ProposalStage::FillDirect);
         self.check_output(device, &scratch, &control, &expected)?;
@@ -449,9 +449,14 @@ impl ProposalCase {
             })
             .collect::<Vec<_>>();
         assert_eq!(
-            actual, expected,
+            actual,
+            expected,
             "count {}, rotation {}, {:?}, {:?}, workgroup {}",
-            self.count, self.rotation, self.scan, self.density, device.workgroup
+            self.count,
+            self.rotation,
+            self.scan,
+            self.density,
+            device.workgroup()
         );
         Ok(())
     }
@@ -525,7 +530,7 @@ fn success_offsets_match_the_host_layout_on_gpu() -> Result<()> {
     let offsets = device.empty(4 * actors.len());
     SuccessOffsets::launch_tiled(
         &device,
-        Tiling::whole(ITEMS, actors.len(), device.workgroup),
+        Tiling::whole(ITEMS, actors.len(), device.workgroup()),
         |_| SuccessOffsetsInputLaunch {
             actors: counts.buffer_arg(),
             offsets: offsets.buffer_arg(),

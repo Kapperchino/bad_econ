@@ -338,7 +338,7 @@ fn station_access_floor_never_exceeds_selected_route_days_on_gpu() -> Result<()>
         let count = simulation.metadata.actors.len();
         DeliveryFloorCheck::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, count * count, device.workgroup),
+            Tiling::whole(ITEMS, count * count, device.workgroup()),
             |_| DeliveryFloorInputLaunch {
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),

@@ -129,7 +129,7 @@ pub(crate) fn launch(
         };
         let workgroup = match stage {
             PropertyStage::Consolidate => CONSOLIDATION_WORKGROUP as u32,
-            _ => device.workgroup,
+            _ => device.workgroup(),
         };
         PropertySystem::launch_tiled(device, Tiling::whole(ITEMS, count, workgroup), |_| {
             PropertyInputLaunch {

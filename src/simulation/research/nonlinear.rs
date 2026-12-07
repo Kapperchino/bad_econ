@@ -99,7 +99,7 @@ mod tests {
         let output = device.empty(OUTPUT_WORDS);
         NonlinearProbe::launch_tiled(
             &device,
-            Tiling::over(EXPOSURE, EXPOSURES, device.workgroup).axis(WORD, OUTPUT_WORDS),
+            Tiling::over(EXPOSURE, EXPOSURES, device.workgroup()).axis(WORD, OUTPUT_WORDS),
             |binder| NonlinearTilesLaunch {
                 table: binder.bind(&table, &[WORD], &[HAZARD_TABLE.len()]),
                 output: binder.bind(&output, &[WORD], &[OUTPUT_WORDS]),

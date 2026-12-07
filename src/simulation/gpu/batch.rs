@@ -27,7 +27,7 @@ pub(crate) fn records<K: Kernel<Input = RecordTiles>, R: Pod, I: Pod>(
     let output = device.empty(count.max(1) * result_words);
     K::launch_tiled(
         device,
-        Tiling::over(RECORD, count, device.workgroup)
+        Tiling::over(RECORD, count, device.workgroup())
             .axis(RECORD_WORD, record_words)
             .axis(RESULT_WORD, result_words),
         |binder| RecordTilesLaunch {

@@ -285,7 +285,7 @@ impl FinanceRuntime {
             outcomes: device.empty(
                 banks
                     .len()
-                    .max((recipients + 1).div_ceil(device.workgroup as usize))
+                    .max((recipients + 1).div_ceil(device.workgroup() as usize))
                     * PhaseOutcome::WORDS,
             ),
             decisions: device.empty(loans.len().max(1)),
@@ -314,7 +314,7 @@ impl FinanceRuntime {
         let totals = self.scanned.meta.shape()[0];
         BankAccounting::launch_tiled(
             device,
-            Tiling::over(ITEM, self.bank_count, device.workgroup)
+            Tiling::over(ITEM, self.bank_count, device.workgroup())
                 .axis(ITEM_WORD, BankMeta::WORDS)
                 .axis(LOAN, self.loan_count)
                 .axis(LOAN_WORD, LoanMeta::WORDS)
@@ -375,7 +375,7 @@ impl FinanceRuntime {
         };
         SupportNeeds::launch_tiled(
             device,
-            Tiling::over(ITEM, count, device.workgroup)
+            Tiling::over(ITEM, count, device.workgroup())
                 .axis(ITEM_WORD, SupportMeta::WORDS)
                 .axis(WORD, words)
                 .axis(TICK_WORD, TICK_WORDS),
@@ -387,14 +387,18 @@ impl FinanceRuntime {
             },
         );
         self.scan(device, &program.scan)?;
-        let groups = (count + 1).div_ceil(device.workgroup as usize);
+        let groups = (count + 1).div_ceil(device.workgroup() as usize);
         SupportPlanning::launch_tiled(
             device,
-            Tiling::over(ITEM, groups * device.workgroup as usize, device.workgroup)
-                .axis(ITEM_WORD, SupportMeta::WORDS)
-                .axis(WORD, words.max(scanned))
-                .axis(TICK_WORD, TICK_WORDS)
-                .axis(OUTCOME_WORD, groups * PhaseOutcome::WORDS),
+            Tiling::over(
+                ITEM,
+                groups * device.workgroup() as usize,
+                device.workgroup(),
+            )
+            .axis(ITEM_WORD, SupportMeta::WORDS)
+            .axis(WORD, words.max(scanned))
+            .axis(TICK_WORD, TICK_WORDS)
+            .axis(OUTCOME_WORD, groups * PhaseOutcome::WORDS),
             |binder| SupportPlanTilesLaunch {
                 state: binder.bind(state, &[WORD], &[words]),
                 recipients: recipients(binder),
@@ -413,7 +417,7 @@ impl FinanceRuntime {
         tally.faults()?;
         SupportPosting::launch_tiled(
             device,
-            Tiling::over(ITEM, count + 1, device.workgroup)
+            Tiling::over(ITEM, count + 1, device.workgroup())
                 .axis(ITEM_WORD, SupportMeta::WORDS)
                 .axis(WORD, words)
                 .axis(TICK_WORD, TICK_WORDS),

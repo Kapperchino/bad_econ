@@ -127,8 +127,8 @@ pub(crate) fn key_bits(limit: u32) -> u32 {
 impl KeyGroups {
     pub fn words(device: &Device, items: usize) -> usize {
         let items = items.max(1);
-        let groups = items.div_ceil(device.workgroup as usize);
-        ScanHierarchy::new(4 * items + 1, MAX_BINS * groups, device.workgroup, 1).end
+        let groups = items.div_ceil(device.workgroup() as usize);
+        ScanHierarchy::new(4 * items + 1, MAX_BINS * groups, device.workgroup(), 1).end
     }
 
     pub fn new(device: &Device, items: usize) -> Self {
@@ -145,7 +145,7 @@ impl KeyGroups {
 
     pub fn over(device: &Device, buffer: CubeTensor, items: usize) -> Self {
         let items = items.max(1);
-        let groups = items.div_ceil(device.workgroup as usize);
+        let groups = items.div_ceil(device.workgroup() as usize);
         let keys = word_slice(&buffer, 0, items);
         Self {
             keys,
@@ -166,8 +166,8 @@ impl KeyGroups {
         let tiling = || {
             Tiling::whole(
                 ITEMS,
-                self.groups * device.workgroup as usize,
-                device.workgroup,
+                self.groups * device.workgroup() as usize,
+                device.workgroup(),
             )
         };
         (0..passes).for_each(|pass| {

@@ -284,9 +284,9 @@ fn merge_passes(device: &Device, buffers: &Buffers, control: &CubeTensor, execut
             device,
             Tiling::whole(
                 ITEMS,
-                buffers.claim_capacity.div_ceil(device.workgroup as usize)
-                    * device.workgroup as usize,
-                device.workgroup,
+                buffers.claim_capacity.div_ceil(device.workgroup() as usize)
+                    * device.workgroup() as usize,
+                device.workgroup(),
             )
             .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
             |_| SortInputLaunch {

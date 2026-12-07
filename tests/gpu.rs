@@ -68,7 +68,7 @@ fn gpu_buffer_larger_than_two_gib_preserves_distant_writes() -> Result<()> {
     for seed in [0x923a5ce1, 0x6dc5a31e] {
         BufferProbes::launch_tiled(
             &device,
-            Tiling::over(PROBE, positions.len(), device.workgroup).axis(WORD, words),
+            Tiling::over(PROBE, positions.len(), device.workgroup()).axis(WORD, words),
             |binder| ProbeInputLaunch {
                 buffer: binder.bind(&buffer, &[WORD], &[words]),
                 positions: binder.bind(&probes, &[PROBE], &[positions.len()]),

@@ -161,8 +161,8 @@ impl ProducerBids {
         });
         let count = firms.len();
         let prefix = BID_COLUMNS * count + BID_BORDER_WORDS;
-        let blocks = count.div_ceil(device.workgroup as usize);
-        let layout = parallel::ScanHierarchy::new(prefix + count, blocks, device.workgroup, 1);
+        let blocks = count.div_ceil(device.workgroup() as usize);
+        let layout = parallel::ScanHierarchy::new(prefix + count, blocks, device.workgroup(), 1);
         let mut bids = vec![0; layout.end];
         let borders = &mut bids[BID_COLUMNS * count..][..BID_BORDERS];
         for &firm in &firms {
@@ -198,7 +198,7 @@ impl ProducerBids {
             let device = gpu.device;
             PublishBids::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, self.count, device.workgroup),
+                Tiling::whole(ITEMS, self.count, device.workgroup()),
                 |_| PublishInputLaunch {
                     state: gpu.state.buffer_arg(),
                     actors: gpu.actors.buffer_arg(),
@@ -213,19 +213,19 @@ impl ProducerBids {
                     round,
                 },
             );
-            let totals = BidTotals::new(self.count, device.workgroup);
+            let totals = BidTotals::new(self.count, device.workgroup());
             match totals {
                 BidTotals::Scanned => parallel::scan(
                     device,
                     &self.bids,
                     (BID_COLUMNS + 1) * self.count + BID_BORDER_WORDS,
-                    self.count.div_ceil(device.workgroup as usize),
+                    self.count.div_ceil(device.workgroup() as usize),
                 ),
                 BidTotals::Folded => (),
             }
             IndexBids::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, self.count.max(BID_BORDERS), device.workgroup),
+                Tiling::whole(ITEMS, self.count.max(BID_BORDERS), device.workgroup()),
                 |_| BidIndexInputLaunch {
                     actors: gpu.actors.buffer_arg(),
                     firms: self.firms.buffer_arg(),
@@ -248,7 +248,7 @@ impl ProducerBids {
             let surplus = |limit| {
                 SubmitSurplus::launch_tiled(
                     device,
-                    Tiling::whole(ITEMS, candidates, device.workgroup),
+                    Tiling::whole(ITEMS, candidates, device.workgroup()),
                     |_| SurplusInputLaunch {
                         state: gpu.state.buffer_arg(),
                         actors: gpu.actors.buffer_arg(),
@@ -268,7 +268,11 @@ impl ProducerBids {
             let planes = || {
                 SubmitSurplusPlanes::launch_tiled(
                     device,
-                    Tiling::whole(ITEMS, candidates * SEARCH_PLANE as usize, device.workgroup),
+                    Tiling::whole(
+                        ITEMS,
+                        candidates * SEARCH_PLANE as usize,
+                        device.workgroup(),
+                    ),
                     |_| PlaneInputLaunch {
                         state: gpu.state.buffer_arg(),
                         actors: gpu.actors.buffer_arg(),
@@ -297,7 +301,7 @@ impl ProducerBids {
                 SurplusSearch::Planes => {
                     CollectSellers::launch_tiled(
                         device,
-                        Tiling::whole(ITEMS, candidates, device.workgroup),
+                        Tiling::whole(ITEMS, candidates, device.workgroup()),
                         |_| SellerInputLaunch {
                             state: gpu.state.buffer_arg(),
                             actors: gpu.actors.buffer_arg(),
@@ -1388,8 +1392,10 @@ mod tests {
         }
         let stocks = device.tensor(&[1, 4, 5, 9]);
         let buyers = device.empty(4);
-        ChooseDistributor::launch_tiled(&device, Tiling::whole(ITEMS, 4, device.workgroup), |_| {
-            DistributorInputLaunch {
+        ChooseDistributor::launch_tiled(
+            &device,
+            Tiling::whole(ITEMS, 4, device.workgroup()),
+            |_| DistributorInputLaunch {
                 state: simulation.economy.state.buffer_arg(),
                 actors: simulation.economy.actors.buffer_arg(),
                 config: simulation.economy.config.launch(),
@@ -1398,8 +1404,8 @@ mod tests {
                 firms: firms as u32,
                 stocks: stocks.buffer_arg(),
                 buyers: buyers.buffer_arg(),
-            }
-        });
+            },
+        );
         assert_eq!(device.read(&buyers)?, [7, 2, 1, 1]);
         Ok(())
     }
@@ -1411,7 +1417,7 @@ mod tests {
             .clone();
         config.commercial_networks = CommercialNetworks::Enabled;
         let device = crate::tests::support::device(64)?;
-        config.firms = device.workgroup + 1;
+        config.firms = device.workgroup() + 1;
         let site = Position { x: 500, y: 500 };
         let technique = Technique::new(60, 1, 10)?;
         let quote = 137;

@@ -80,9 +80,9 @@ impl ScanShape {
 impl Scan {
     pub(super) fn new(device: &Device, count: usize, channels: usize) -> Self {
         let shape = ScanShape {
-            hierarchy: ScanHierarchy::new(0, count, device.workgroup, channels),
+            hierarchy: ScanHierarchy::new(0, count, device.workgroup(), channels),
             channels,
-            width: device.workgroup,
+            width: device.workgroup(),
         };
         Self {
             faults: device.empty(shape.fault_words().max(1)),
@@ -308,9 +308,10 @@ mod tests {
                 let word = (channel * count + index) * TICK_WORDS;
                 let prefix = u64::from(actual[word]) | (u64::from(actual[word + 1]) << 32);
                 assert_eq!(
-                    prefix, sum as u64,
+                    prefix,
+                    sum as u64,
                     "workgroup {}, count {count}, channel {channel}, index {index}",
-                    device.workgroup,
+                    device.workgroup(),
                 );
             }
             if sum > u128::from(u64::MAX) {

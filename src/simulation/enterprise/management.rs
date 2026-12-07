@@ -127,7 +127,7 @@ impl EnterpriseManagement {
         if self.groups > 0 {
             Self::launch_tiled(
                 device,
-                Tiling::over(ITEM, self.groups as usize, device.workgroup),
+                Tiling::over(ITEM, self.groups as usize, device.workgroup()),
                 |_| AssignmentInputLaunch {
                     state: state.buffer_arg(),
                     config: config.launch(),

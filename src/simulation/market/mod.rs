@@ -738,7 +738,7 @@ impl MarketRound {
                 followup,
                 match followup.extent() {
                     StageExtent::Invocations => invocations,
-                    StageExtent::Workgroup => simulation.device.workgroup as usize,
+                    StageExtent::Workgroup => simulation.device.workgroup() as usize,
                 },
             )
         });
@@ -775,18 +775,20 @@ impl MarketRound {
     fn dispatch_stage(&self, simulation: &Simulation, stage: EconomyStage, invocations: usize) {
         use EconomyStage::*;
         let device = &simulation.device;
-        let groups = invocations.div_ceil(device.workgroup as usize);
+        let groups = invocations.div_ceil(device.workgroup() as usize);
         let offset = match stage {
             GroupExecute => orders::RANGE_DISPATCH,
             _ => orders::SORT_DISPATCH,
         };
         let dispatch = match stage {
             GroupExecute | GroupPrepare | GroupFinalize | FinalizeFixedWages | GroupRemainder
-            | GroupRanges | GroupRangesFill | GroupRangesJoin => {
-                Tiling::whole(ITEMS, groups * device.workgroup as usize, device.workgroup)
-                    .indirect(&simulation.market.searches.dispatches, offset)
-            }
-            _ => Tiling::whole(ITEMS, invocations, device.workgroup),
+            | GroupRanges | GroupRangesFill | GroupRangesJoin => Tiling::whole(
+                ITEMS,
+                groups * device.workgroup() as usize,
+                device.workgroup(),
+            )
+            .indirect(&simulation.market.searches.dispatches, offset),
+            _ => Tiling::whole(ITEMS, invocations, device.workgroup()),
         };
         EconomySystem::launch_tiled(device, dispatch, |_| {
             simulation

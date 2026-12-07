@@ -72,7 +72,7 @@ impl ScanRoute {
 const FLAT_SCAN_LIMIT: usize = 1 << 16;
 
 pub(super) fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
-    match ScanRoute::new(count, device.workgroup) {
+    match ScanRoute::new(count, device.workgroup()) {
         ScanRoute::Flat => flat_scan(device, buffer, offset, count),
         ScanRoute::Levels => level_scan(device, buffer, offset, count),
     }
@@ -88,7 +88,7 @@ fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) 
             buffer: buffer.buffer_arg(),
             offset: offset as u32,
             count: count as u32,
-            span: device.workgroup,
+            span: device.workgroup(),
             mode: ScanMode::new(device),
         },
     );
@@ -96,12 +96,12 @@ fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) 
 
 fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
-    let hierarchy = ScanHierarchy::new(offset, count, device.workgroup, 1);
+    let hierarchy = ScanHierarchy::new(offset, count, device.workgroup(), 1);
     let words = buffer.meta.num_elements();
     for level in &hierarchy.levels {
         BlockScan::launch_tiled(
             device,
-            Tiling::over(SLOT, level.count, device.workgroup).axis(WORD, words),
+            Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
             |binder| BlockScanInputLaunch {
                 buffer: binder.bind(buffer, &[WORD], &[words]),
                 offset: level.offset as u32,
@@ -113,7 +113,7 @@ fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize)
     for level in hierarchy.offset_levels().iter().rev() {
         BlockOffsets::launch_tiled(
             device,
-            Tiling::over(SLOT, level.count, device.workgroup).axis(WORD, words),
+            Tiling::over(SLOT, level.count, device.workgroup()).axis(WORD, words),
             |binder| BlockOffsetInputLaunch {
                 buffer: binder.bind(buffer, &[WORD], &[words]),
                 offset: level.offset as u32,
@@ -376,7 +376,7 @@ pub(super) enum ActiveScanTile {
 
 impl ActiveScanTile {
     pub fn new(device: &Device, bound: usize) -> Self {
-        match bound > (device.workgroup * device.workgroup) as usize {
+        match bound > (device.workgroup() * device.workgroup()) as usize {
             true => Self::Tiled,
             false => Self::Scalar,
         }
@@ -413,7 +413,7 @@ pub(super) fn scan_active(
         dispatches,
         HistogramLayout {
             bins: 16,
-            source_workgroup: device.workgroup,
+            source_workgroup: device.workgroup(),
         },
     );
 }
@@ -429,7 +429,7 @@ pub(super) fn scan_histogram(
 ) {
     let items = ActiveScanTile::new(device, count).items();
     let mode = ScanMode::new(device);
-    let span = device.workgroup * items;
+    let span = device.workgroup() * items;
     let hierarchy = ScanHierarchy::new(offset, count, span, 1);
     let words = buffer.meta.num_elements();
     let control_words = control.meta.num_elements();
@@ -438,8 +438,8 @@ pub(super) fn scan_histogram(
             device,
             Tiling::over(
                 SLOT,
-                level.blocks * device.workgroup as usize,
-                device.workgroup,
+                level.blocks * device.workgroup() as usize,
+                device.workgroup(),
             )
             .axis(WORD, words)
             .axis(CONTROL, control_words)

@@ -546,7 +546,7 @@ fn empty_claim_sort_skips_dispatches_and_small_blocks_keep_their_dispatch_on_gpu
         );
         assert_eq!(
             dispatches[DispatchSlot::MergeSort.word()] as usize,
-            capacity.div_ceil(device.workgroup as usize)
+            capacity.div_ceil(device.workgroup() as usize)
         );
         let expected = ClaimSortProbe::new(&device, capacity, capacity, SortMethod::Merge);
         expected.reset(&device);

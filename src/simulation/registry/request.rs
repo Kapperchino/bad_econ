@@ -387,7 +387,7 @@ mod tests {
         let output = device.empty(rows.len() * 8);
         RequestProbe::launch_tiled(
             &device,
-            Tiling::over(ITEM, rows.len(), device.workgroup).axis(ITEM_WORD, 8),
+            Tiling::over(ITEM, rows.len(), device.workgroup()).axis(ITEM_WORD, 8),
             |binder| ProbeTilesLaunch {
                 input: binder.bind(&input, &[ITEM, ITEM_WORD], &[rows.len(), 1]),
                 output: binder.bind(&output, &[ITEM, ITEM_WORD], &[rows.len(), 8]),

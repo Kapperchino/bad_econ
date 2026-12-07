@@ -55,13 +55,13 @@ impl MarketStart {
             buffers.economy;
         let count = match self {
             Self::ResetCandidatesAndOrders | Self::ResetOrders => {
-                Tiling::whole(ITEMS, parameters.count as usize, device.workgroup)
+                Tiling::whole(ITEMS, parameters.count as usize, device.workgroup())
             }
             Self::Standard
             | Self::PrepareCandidates
             | Self::ContinueInput
             | Self::ContinueCheckout => {
-                Tiling::whole(ITEMS, device.workgroup as usize, device.workgroup)
+                Tiling::whole(ITEMS, device.workgroup() as usize, device.workgroup())
             }
         };
         StartMarket::launch_tiled(device, count, |_| MarketStartInputLaunch {

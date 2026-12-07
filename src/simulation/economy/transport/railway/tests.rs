@@ -629,7 +629,7 @@ fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
             let count = simulation.metadata.actors.len();
             QuoteCheck::launch_tiled(
                 &device,
-                Tiling::whole(ITEMS, count * count, device.workgroup),
+                Tiling::whole(ITEMS, count * count, device.workgroup()),
                 |_| QuoteCheckInputLaunch {
                     actors: simulation.economy.actors.buffer_arg(),
                     config: simulation.economy.config.launch(),

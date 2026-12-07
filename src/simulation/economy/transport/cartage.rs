@@ -616,7 +616,7 @@ pub(crate) fn dispatch(
         (RingOccupancy::Untracked, MANIFEST_ACTORS.., true) => {
             IndexPickups::launch_tiled(
                 device,
-                Tiling::whole(ITEMS, config.actors as usize, device.workgroup),
+                Tiling::whole(ITEMS, config.actors as usize, device.workgroup()),
                 |_| PickupInputLaunch {
                     state: state.buffer_arg(),
                     config: config.launch(),
@@ -631,7 +631,7 @@ pub(crate) fn dispatch(
         let count = partners as usize;
         AvailableCarters::launch_tiled(
             device,
-            Tiling::whole(ITEMS, count, device.workgroup),
+            Tiling::whole(ITEMS, count, device.workgroup()),
             |_| AvailabilityInputLaunch {
                 state: state.buffer_arg(),
                 config: config.launch(),
@@ -643,7 +643,7 @@ pub(crate) fn dispatch(
         parallel::scan(device, roster, 0, count);
         AssignCarters::launch_tiled(
             device,
-            Tiling::whole(ITEMS, count, device.workgroup),
+            Tiling::whole(ITEMS, count, device.workgroup()),
             |_| AssignmentInputLaunch {
                 drivers: config.cartage_accounts.buffer_arg(),
                 roster: roster.buffer_arg(),
@@ -694,7 +694,7 @@ pub(crate) fn dispatch(
     {
         Cartage::launch_tiled(
             device,
-            Tiling::whole(ITEMS, count as usize, device.workgroup),
+            Tiling::whole(ITEMS, count as usize, device.workgroup()),
             |_| CartageInputLaunch {
                 state: state.buffer_arg(),
                 actors: actors.buffer_arg(),

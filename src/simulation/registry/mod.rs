@@ -349,7 +349,7 @@ pub(super) fn apply(gpu: DeviceEconomy<'_>, requests: &CubeTensor, scratch: &Cub
     } = gpu;
     let elements = requests.meta.num_elements();
     let scratch_words = scratch.meta.num_elements();
-    let tiling = || Tiling::over(ITEM, elements, device.workgroup);
+    let tiling = || Tiling::over(ITEM, elements, device.workgroup());
     IncomingClearing::launch_tiled(device, tiling().axis(WORD, scratch_words), |binder| {
         IncomingClearInputLaunch {
             incoming: binder.bind(scratch, &[WORD], &[scratch_words]),
@@ -397,7 +397,7 @@ pub(super) fn patch_capacity(
     let output = device.empty(words);
     CapacityPatching::launch_tiled(
         device,
-        Tiling::over(ITEM, words, device.workgroup).axis(WORD, count),
+        Tiling::over(ITEM, words, device.workgroup()).axis(WORD, count),
         |binder| CapacityInputLaunch {
             actors: binder.bind(actors, &[ITEM], &[words]),
             requests: binder.bind(requests, &[WORD], &[count]),
@@ -421,7 +421,7 @@ pub(super) fn extend_actors(
     let output = device.empty(words);
     ActorGrowth::launch_tiled(
         device,
-        Tiling::over(ITEM, words, device.workgroup).axis(WORD, before.max(added)),
+        Tiling::over(ITEM, words, device.workgroup()).axis(WORD, before.max(added)),
         |binder| ActorGrowthInputLaunch {
             actors: binder.bind(actors, &[WORD], &[before]),
             additions: binder.bind(&additions, &[WORD], &[added]),

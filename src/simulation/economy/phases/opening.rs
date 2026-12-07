@@ -38,7 +38,7 @@ pub(crate) fn launch(
         };
         OpeningSystem::launch_tiled(
             device,
-            Tiling::whole(ITEMS, count, device.workgroup),
+            Tiling::whole(ITEMS, count, device.workgroup()),
             |_| OpeningInputLaunch {
                 state: state.buffer_arg(),
                 config: config.launch(),

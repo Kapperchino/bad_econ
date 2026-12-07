@@ -73,7 +73,7 @@ fn broker_funding_preserves_rounded_commissions_and_wide_budgets_on_gpu() -> any
     let output = device.empty(expected.len());
     QuoteQuantities::launch_tiled(
         &device,
-        Tiling::whole(ITEMS, expected.len(), device.workgroup),
+        Tiling::whole(ITEMS, expected.len(), device.workgroup()),
         |_| QuoteQuantitiesInputLaunch {
             inputs: (device.tensor(&inputs)).buffer_arg(),
             amounts: output.buffer_arg(),
@@ -1109,7 +1109,7 @@ fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyh
     let program = stage.program(config);
     MarketSearch::launch_tiled(
         &simulation.device,
-        Tiling::whole(ITEMS, config.actors as usize, simulation.device.workgroup),
+        Tiling::whole(ITEMS, config.actors as usize, simulation.device.workgroup()),
         |_| SearchInputLaunch {
             state: simulation.economy.state.buffer_arg(),
             actors: simulation.economy.actors.buffer_arg(),

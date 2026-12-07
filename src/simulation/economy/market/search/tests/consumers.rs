@@ -93,7 +93,7 @@ fn fuel_sample_rotation_preserves_non_power_supplier_counts_and_wrapping_on_gpu(
         let members = device.tensor(&vec![u32::MAX; count * 2 * FUEL_ROTATION_WIDTH]);
         FuelRotationCheck::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, count, device.workgroup),
+            Tiling::whole(ITEMS, count, device.workgroup()),
             |_| FuelRotationInputLaunch {
                 cases: cases_buffer.buffer_arg(),
                 members: members.buffer_arg(),
@@ -216,7 +216,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
             );
             CompareFirmQuotes::launch_tiled(
                 &device,
-                Tiling::whole(ITEMS, firms.len(), device.workgroup),
+                Tiling::whole(ITEMS, firms.len(), device.workgroup()),
                 |_| CompareFirmQuotesInputLaunch {
                     state: simulation.economy.state.buffer_arg(),
                     actors: simulation.economy.actors.buffer_arg(),
@@ -354,7 +354,7 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
             let spatial = device.tensor(&words);
             BuildTestMasks::launch_tiled(
                 &device,
-                Tiling::whole(ITEMS, firms.max(1), device.workgroup),
+                Tiling::whole(ITEMS, firms.max(1), device.workgroup()),
                 |_| BuildTestMasksInputLaunch {
                     spatial: spatial.buffer_arg(),
                     firms: firms as u32,
@@ -368,7 +368,7 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                 ] {
                     SampledOffers::launch_tiled(
                         &device,
-                        Tiling::whole(ITEMS, width, device.workgroup),
+                        Tiling::whole(ITEMS, width, device.workgroup()),
                         |_| SampledOffersInputLaunch {
                             spatial: spatial.buffer_arg(),
                             results: output.buffer_arg(),
@@ -439,7 +439,7 @@ fn spatial_fuel_search_preserves_dispatch_buffers_across_workgroups_on_gpu() -> 
                 .device
                 .read(&probe.simulation.market.searches.successes)?;
             for workgroup in [32, 64, 128, 256] {
-                probe.simulation.device.workgroup = workgroup;
+                probe.simulation.device.set_workgroup(workgroup)?;
                 assert_eq!(
                     probe.actor_outcome(
                         SearchExecution::SpatialFuel,

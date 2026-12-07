@@ -101,7 +101,7 @@ mod tests {
         let input = device.tensor(&values);
         BitsProbe::launch_tiled(
             &device,
-            Tiling::over(VALUE, values.len(), device.workgroup)
+            Tiling::over(VALUE, values.len(), device.workgroup())
                 .axis(VALUE_WORD, 1)
                 .axis(RESULT_WORD, RESULT_WORDS),
             |binder| BitsTilesLaunch {

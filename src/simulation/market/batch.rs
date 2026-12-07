@@ -655,7 +655,7 @@ fn broadcast(device: &Device, source: &CubeTensor, backing: &LaneBacking, lanes:
     if words > 0 {
         BroadcastWords::launch_tiled(
             device,
-            Tiling::whole(ITEMS, words, device.workgroup),
+            Tiling::whole(ITEMS, words, device.workgroup()),
             |_| BroadcastInputLaunch {
                 source: source.buffer_arg(),
                 backing: backing.backing.buffer_arg(),

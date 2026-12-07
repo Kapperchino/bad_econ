@@ -353,8 +353,8 @@ pub(super) fn totals(
         device,
         Tiling::over(
             HOUSEHOLD,
-            rows.max(1).next_multiple_of(device.workgroup as usize),
-            device.workgroup,
+            rows.max(1).next_multiple_of(device.workgroup() as usize),
+            device.workgroup(),
         )
         .axis(WORD, state_words.max(words)),
         |binder| CohortObservationInputLaunch {

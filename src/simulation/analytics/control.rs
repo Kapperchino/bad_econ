@@ -87,7 +87,7 @@ pub(super) fn reduced(device: &Device, reduction: TensorHandle, dtype: DType) ->
 }
 
 pub(super) fn items(device: &Device, count: usize) -> Tiling {
-    Tiling::over(ITEM, count, device.workgroup).axis(BOUND, BOUNDS)
+    Tiling::over(ITEM, count, device.workgroup()).axis(BOUND, BOUNDS)
 }
 
 pub(super) fn single() -> Tiling {

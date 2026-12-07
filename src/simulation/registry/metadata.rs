@@ -37,7 +37,7 @@ pub(crate) fn patch_actors(
     let records = device.tensor(bytemuck::cast_slice(&patches));
     MetadataPatching::launch_tiled(
         device,
-        Tiling::over(ITEM, patches.len(), device.workgroup)
+        Tiling::over(ITEM, patches.len(), device.workgroup())
             .axis(ITEM_WORD, ActorPatch::WORDS)
             .axis(WORD, words),
         |binder| PatchInputLaunch {

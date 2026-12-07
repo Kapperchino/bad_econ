@@ -168,7 +168,7 @@ pub(crate) fn sum_ticks(
     if elements > 0 {
         WideSum::launch_tiled(
             device,
-            Tiling::over(ELEMENT, elements, device.workgroup)
+            Tiling::over(ELEMENT, elements, device.workgroup())
                 .axis(SUM_WORD, 4)
                 .axis(OUT_WORD, 2),
             |binder| SumInputLaunch {
@@ -195,8 +195,8 @@ pub(crate) fn summary(
         device,
         Tiling::over(
             LANE,
-            S::METRICS * device.workgroup as usize,
-            device.workgroup,
+            S::METRICS * device.workgroup() as usize,
+            device.workgroup(),
         )
         .axis(ROW, rows)
         .axis(METRIC, S::METRICS)

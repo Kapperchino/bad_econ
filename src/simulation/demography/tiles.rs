@@ -291,9 +291,7 @@ pub(super) enum PartialLanes {
 impl PartialLanes {
     pub fn new(device: &Device) -> Self {
         match (ScanMode::new(device), device.capabilities.plane_width()) {
-            (ScanMode::Plane, PlaneWidth::Fixed(32)) if device.workgroup.is_multiple_of(32) => {
-                Self::Plane
-            }
+            (ScanMode::Plane, PlaneWidth::Fixed(32)) => Self::Plane,
             _ => Self::Workgroup,
         }
     }
@@ -301,7 +299,7 @@ impl PartialLanes {
     pub fn partials(self, device: &Device, rows: usize) -> usize {
         rows.div_ceil(match self {
             Self::Plane => 32,
-            Self::Workgroup => device.workgroup as usize,
+            Self::Workgroup => device.workgroup() as usize,
         })
     }
 }

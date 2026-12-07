@@ -205,7 +205,7 @@ impl MarketRound {
         let device = &simulation.device;
         orders::RangeBoundary::launch_tiled(
             device,
-            Tiling::whole(ITEMS, firms, device.workgroup),
+            Tiling::whole(ITEMS, firms, device.workgroup()),
             |_| orders::RangeBoundaryInputLaunch {
                 config: simulation.economy.config.launch(),
                 spatial: simulation.economy.spatial.buffer_arg(),
@@ -264,8 +264,8 @@ impl MarketRound {
         let device = &simulation.device;
         let tiling = Tiling::whole(
             ITEMS,
-            self.count * device.workgroup as usize,
-            device.workgroup,
+            self.count * device.workgroup() as usize,
+            device.workgroup(),
         );
         let shape = match device.capabilities.backend {
             Backend::Metal => tiling.persistent(device),

@@ -108,8 +108,8 @@ impl AuditInput<'_> {
             device,
             Tiling::whole(
                 ITEMS,
-                HISTOGRAM_BINS as usize * device.workgroup as usize,
-                device.workgroup,
+                HISTOGRAM_BINS as usize * device.workgroup() as usize,
+                device.workgroup(),
             ),
             |_| HistogramInputLaunch {
                 rows: histograms.buffer_arg(),
@@ -121,11 +121,11 @@ impl AuditInput<'_> {
             SelectedValidation::launch_tiled(
                 device,
                 dispatch(
-                    device.workgroup,
+                    device.workgroup(),
                     indices
                         .meta
                         .num_elements()
-                        .div_ceil(device.workgroup as usize),
+                        .div_ceil(device.workgroup() as usize),
                     Good::COUNT,
                 ),
                 |_| SelectedValidationInputLaunch {

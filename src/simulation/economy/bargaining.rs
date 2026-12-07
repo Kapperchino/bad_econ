@@ -565,7 +565,7 @@ mod tests {
         let control = ControlBuffer::new(&device);
         IncomeProbe::launch_tiled(
             &device,
-            Tiling::whole(ITEMS, cases.len(), device.workgroup),
+            Tiling::whole(ITEMS, cases.len(), device.workgroup()),
             |_| IncomeProbeInputLaunch {
                 input: input.buffer_arg(),
                 output: output.buffer_arg(),

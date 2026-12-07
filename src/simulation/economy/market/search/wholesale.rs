@@ -128,7 +128,7 @@ pub(crate) fn publish(gpu: DeviceEconomy<'_>) {
         let device = gpu.device;
         ResetPrices::launch_tiled(
             device,
-            Tiling::whole(ITEMS, REGIONAL_ASKS.max(firms as usize), device.workgroup),
+            Tiling::whole(ITEMS, REGIONAL_ASKS.max(firms as usize), device.workgroup()),
             |_| ResetPricesInputLaunch {
                 table: gpu.config.market_table.buffer_arg(),
                 actors: gpu.config.actors,
@@ -141,7 +141,7 @@ pub(crate) fn publish(gpu: DeviceEconomy<'_>) {
         let listings = KeyGroups::new(device, items);
         ListWholesalers::launch_tiled(
             device,
-            Tiling::whole(ITEMS, firms as usize, device.workgroup),
+            Tiling::whole(ITEMS, firms as usize, device.workgroup()),
             |_| ListWholesalersInputLaunch {
                 state: gpu.state.buffer_arg(),
                 actors: gpu.actors.buffer_arg(),
@@ -156,7 +156,7 @@ pub(crate) fn publish(gpu: DeviceEconomy<'_>) {
         );
         LinkWholesalers::launch_tiled(
             device,
-            Tiling::whole(ITEMS, items, device.workgroup),
+            Tiling::whole(ITEMS, items, device.workgroup()),
             |_| LinkWholesalersInputLaunch {
                 table: gpu.config.market_table.buffer_arg(),
                 groups: listings.buffer.buffer_arg(),
@@ -179,8 +179,8 @@ pub(crate) fn publish(gpu: DeviceEconomy<'_>) {
             device,
             Tiling::whole(
                 ITEMS,
-                firms.min(REGIONS as u32) as usize * device.workgroup as usize,
-                device.workgroup,
+                firms.min(REGIONS as u32) as usize * device.workgroup() as usize,
+                device.workgroup(),
             )
             .lanes(Good::COUNT as u32),
             |_| RankRegionsInputLaunch {

@@ -54,7 +54,7 @@ impl Radix {
         parallel::HistogramLayout {
             bins: 1u32 << self.bits(),
             source_workgroup: match self {
-                Self::Nibble => device.workgroup,
+                Self::Nibble => device.workgroup(),
                 _ => 256,
             },
         }
@@ -429,7 +429,7 @@ pub(crate) fn sort_keys(
         let histogram_count =
             layout.bins as usize * capacity.div_ceil(layout.source_workgroup as usize);
         let histogram_items = parallel::ActiveScanTile::new(device, histogram_count).items();
-        let histogram_span = device.workgroup * histogram_items;
+        let histogram_span = device.workgroup() * histogram_items;
         if radix != Radix::Nibble && (shift == 0 || bins != (1u32 << radix.bits())) {
             prepare_sort_dispatch(device, control, dispatches, layout, histogram_span);
         }
@@ -484,7 +484,7 @@ pub(crate) fn sort_keys(
     if radix != Radix::Nibble {
         let native = Radix::Nibble.layout(device);
         let bound = native.bins as usize * count.div_ceil(native.source_workgroup as usize);
-        let span = device.workgroup * parallel::ActiveScanTile::new(device, bound).items();
+        let span = device.workgroup() * parallel::ActiveScanTile::new(device, bound).items();
         prepare_sort_dispatch(device, control, dispatches, native, span);
     }
     output
