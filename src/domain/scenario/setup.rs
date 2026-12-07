@@ -1,18 +1,21 @@
-use super::{Scenario, ScenarioConfig, ScenarioFeature, generated_firm_identity, generated_good};
+use super::{
+    Scenario, ScenarioConfig, ScenarioFeature, SourceIndex, generated_firm_identity, generated_good,
+};
 use crate::{
-    arithmetic::add,
+    arithmetic::{DrawKey, DrawPurpose, add},
     domain::{
-        Good, InitialTotals, PerGood, cohorts, employment, enterprise, finance, prices, railway,
-        research, resources, supply,
+        Actor, ActorKind, ActorRows, Economy, Experiment, Good, InitialTotals, PerGood, Position,
+        StateLayout, cohorts, employment, enterprise, finance, prices, railway, research,
+        resources, supply,
     },
 };
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct GrainMarkets {
-    pub sites: BTreeMap<usize, usize>,
-    pub villages: Vec<usize>,
+pub(in crate::domain) struct GrainMarkets {
+    pub sites: BTreeMap<SourceIndex, SourceIndex>,
+    pub villages: Vec<SourceIndex>,
 }
 
 impl GrainMarkets {
@@ -22,15 +25,15 @@ impl GrainMarkets {
             config.economy,
             &config.population,
         ) {
-            (true, crate::domain::Economy::Industrial, None) => {
+            (true, Economy::Industrial, None) => {
                 let rows = |good| {
                     (0..config.firms as usize)
                         .filter(move |&firm| generated_good(config, firm) == good)
-                        .map(move |firm| config.population_size() as usize + firm)
+                        .map(move |firm| SourceIndex(config.population_size() as usize + firm))
                 };
-                let dealer = |row: &usize| merchants.get(&(*row as u64 + 1));
+                let dealer = |source: &SourceIndex| merchants.get(&(source.0 as u64 + 1));
                 let villages = rows(Good::Grain)
-                    .filter(|row| dealer(row).is_some_and(|store| store.good == Good::Grain))
+                    .filter(|source| dealer(source).is_some_and(|store| store.good == Good::Grain))
                     .collect();
                 let sites = rows(Good::Flour)
                     .zip(rows(Good::Grain))
@@ -44,9 +47,19 @@ impl GrainMarkets {
     }
 }
 
-impl Scenario {
-    pub fn new(config: ScenarioConfig) -> Result<Self> {
-        let config = config.normalized()?;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::domain) struct ScenarioBasis {
+    pub config: ScenarioConfig,
+    pub resources: resources::ResourceGeography,
+    pub production: supply::StartingProduction,
+    pub starting_prices: prices::StartingPrices,
+    pub merchants: BTreeMap<u64, enterprise::MerchantSite>,
+    pub grain_markets: GrainMarkets,
+    pub initial_employment: employment::InitialEmployment,
+}
+
+impl ScenarioBasis {
+    fn new(config: ScenarioConfig) -> Result<Self> {
         let merchants = config
             .merchants()
             .cloned()
@@ -58,115 +71,293 @@ impl Scenario {
         let production = supply::StartingProduction::new(&config, &merchants);
         let initial_employment =
             employment::InitialEmployment::new(&config, &production, &merchants);
-        let totals = match &config.population {
-            Some(population) => population.totals()?,
-            None => generated_totals(&config, &production, &initial_employment, &merchants)?,
-        };
-        let resources = resources::ResourceGeography::new(&config)?;
-        let grain_markets = GrainMarkets::new(&config, &merchants);
-        let mut scenario = Self {
+        Ok(Self {
+            resources: resources::ResourceGeography::new(&config)?,
             starting_prices: prices::StartingPrices::configured(&config),
+            grain_markets: GrainMarkets::new(&config, &merchants),
             config,
-            totals,
-            resources,
-            rail_geography: railway::RailGeography::default(),
             production,
             merchants,
-            grain_markets,
-            initial_actors: std::sync::Arc::default(),
             initial_employment,
-            cohorts: None,
-        };
-        scenario.cohorts = scenario
-            .config
-            .people
-            .map(|_| cohorts::CohortLayout::new(&scenario).map(std::sync::Arc::new))
-            .transpose()?;
-        if let (Some(layout), None) = (&scenario.cohorts, &scenario.config.population) {
-            scenario.totals.cash = layout
-                .rows
-                .iter()
-                .try_fold(scenario.totals.cash, |total, row| add(total, row.cash))?;
-        }
-        scenario.initial_actors = std::sync::Arc::new(
-            (0..scenario.actors())
-                .map(|index| scenario.generate_actor(index))
-                .collect(),
-        );
-        let actors = &scenario.initial_actors;
-        scenario.config.research = scenario
-            .config
-            .research
-            .take()
-            .map(|config| research::ResearchConfig::new(config, actors))
-            .transpose()?;
-        if let Some(config) = scenario.config.finance.take() {
-            let identities = actors.identities();
-            let finance = finance::FinanceConfig::new(
-                config,
-                identities,
-                &identities[..scenario.population_rows()],
-            )?;
-            scenario.totals.cash = add(scenario.totals.cash, finance.initial_cash()?)?;
-            scenario.config.finance = Some(finance);
-        }
-        let railway = std::mem::take(&mut scenario.config.railway);
-        scenario.set_railway(railway)?;
-        let ring = scenario.ring();
-        let side = scenario
-            .config
-            .map_size
-            .div_ceil(scenario.config.search_radius);
-        (side <= 256 && ring <= 65)
-            .then_some(scenario)
-            .context("scenario exceeds transit or spatial capacity")
+        })
     }
 
-    pub(super) fn set_railway(&mut self, config: railway::RailwayConfig) -> Result<()> {
-        self.config.railway =
-            railway::RailwayConfig::new(config, &self.initial_actors, self.config.map_size)?;
-        self.rail_geography =
-            railway::RailGeography::new(&self.config.railway, self.config.property.as_ref())?;
-        Ok(())
+    fn opening_totals(&self, cohorts: Option<&cohorts::CohortLayout>) -> Result<InitialTotals> {
+        let totals = match &self.config.population {
+            Some(population) => population.totals()?,
+            None => self.generated_totals()?,
+        };
+        match (cohorts, &self.config.population) {
+            (Some(layout), None) => Ok(InitialTotals {
+                cash: layout
+                    .rows
+                    .iter()
+                    .try_fold(totals.cash, |total, row| add(total, row.cash))?,
+                ..totals
+            }),
+            _ => Ok(totals),
+        }
+    }
+
+    fn generated_totals(&self) -> Result<InitialTotals> {
+        let config = &self.config;
+        let cash_sources = match config.people {
+            Some(_) => 0,
+            None => config.population_size(),
+        };
+        let household_cash =
+            (0..cash_sources as usize).try_fold(0u128, |total, household| -> Result<u128> {
+                Ok(total
+                    + u128::from(
+                        self.initial_employment
+                            .cash(config, SourceIndex(household))?,
+                    ))
+            })?;
+        let mut cash = household_cash;
+        let food_reserve = supply::StartingReserves::new(config);
+        let mut goods = PerGood::default();
+        for stock in food_reserve.household(u64::from(config.population_size())) {
+            stock.add_to(&mut goods)?;
+        }
+        let farmers = employment::InitialSettlement::new(config).farmers(config.population_size());
+        if let Some(farm) = supply::StartingFarm::new(config, farmers) {
+            for stock in farm.inventory {
+                stock.add_to(&mut goods)?;
+            }
+        }
+        for firm in 0..config.firms as usize {
+            let good = generated_good(config, firm);
+            let merchant = self.merchants.get(&generated_firm_identity(config, firm));
+            cash += u128::from(self.production.working_cash(config, merchant)?);
+            for stock in self
+                .production
+                .inventory(config, &food_reserve, good, merchant)
+            {
+                stock.add_to(&mut goods)?;
+            }
+        }
+        Ok(InitialTotals {
+            cash: u64::try_from(cash).context("initial cash exceeds tick capacity")?,
+            goods,
+        })
+    }
+
+    pub fn generated_actor(&self, cohorts: Option<&cohorts::CohortLayout>, row: usize) -> Actor {
+        let actor = self.source_actor(source_of(cohorts, row));
+        Actor {
+            owner: row_of(cohorts, SourceIndex(actor.owner as usize)).expect("registered source")
+                as u32,
+            capacity: cohorts
+                .and_then(|layout| layout.rows.get(row))
+                .map_or(actor.capacity, |cohort| cohort.count),
+            ..actor
+        }
+    }
+
+    pub fn source_actor(&self, source: SourceIndex) -> Actor {
+        match &self.config.population {
+            Some(population) => population.actor(source),
+            None => self.generated_source_actor(source),
+        }
+    }
+
+    fn generated_source_actor(&self, source: SourceIndex) -> Actor {
+        let config = &self.config;
+        let index = source.0;
+        let identity = index as u64 + 1;
+        let kind = match index.checked_sub(config.population_size() as usize) {
+            None => ActorKind::Household,
+            Some(firm) => ActorKind::Firm(generated_good(config, firm)),
+        };
+        let position = match config.experiment {
+            Experiment::Concentrated => Position {
+                x: config.map_size / 2,
+                y: config.map_size / 2,
+            },
+            _ => {
+                let draw =
+                    DrawKey::opening(config.seed, identity, DrawPurpose::ActorPosition).draw();
+                Position {
+                    x: draw as u32 % config.map_size,
+                    y: (draw >> 32) as u32 % config.map_size,
+                }
+            }
+        };
+        let merchant = self.merchants.get(&identity);
+        let position = match (kind, merchant, self.grain_markets.sites.get(&source)) {
+            (ActorKind::Household, _, _) => match (
+                config.household_production,
+                employment::InitialSettlement::new(config).worker(source),
+            ) {
+                (enterprise::HouseholdProduction::Available { .. }, None)
+                    if !self.grain_markets.villages.is_empty() =>
+                {
+                    let village = (u64::from(position.x) * u64::from(config.map_size)
+                        + u64::from(position.y))
+                        % self.grain_markets.villages.len() as u64;
+                    self.source_actor(self.grain_markets.villages[village as usize])
+                        .position
+                }
+                (enterprise::HouseholdProduction::Available { .. }, None) => {
+                    self.resources
+                        .place(Good::Grain, identity, config, position)
+                }
+                _ => match self.initial_employment.employer(source) {
+                    Some(employer) => {
+                        let workplace = self.source_actor(employer).position;
+                        Position {
+                            x: (workplace.x + position.x % 16).min(config.map_size - 1),
+                            y: (workplace.y + position.y % 16).min(config.map_size - 1),
+                        }
+                    }
+                    None => position,
+                },
+            },
+            (_, _, Some(&site)) => self.source_actor(site).position,
+            (_, Some(store), _)
+                if config.version.supports(ScenarioFeature::GrainDealers)
+                    && config.economy == Economy::Industrial
+                    && store.good == Good::Grain =>
+            {
+                self.resources
+                    .place(Good::Grain, identity, config, position)
+            }
+            (_, Some(_), _) => position,
+            (ActorKind::Firm(good), None, None) => {
+                self.resources.place(good, identity, config, position)
+            }
+        };
+        Actor {
+            identity,
+            position,
+            kind,
+            owner: index as u32 % config.population_size(),
+            capacity: match (kind, merchant) {
+                (ActorKind::Household, _) => 1,
+                (ActorKind::Firm(_), Some(store)) => {
+                    self.production.merchant_capacity(config, store)
+                }
+                (ActorKind::Firm(good), None) => self.production.capacities[good],
+            },
+        }
     }
 }
 
-fn generated_totals(
-    config: &ScenarioConfig,
-    production: &supply::StartingProduction,
-    initial_employment: &employment::InitialEmployment,
-    merchants: &BTreeMap<u64, enterprise::MerchantSite>,
-) -> Result<InitialTotals> {
-    let cash_sources = match config.people {
-        Some(_) => 0,
-        None => config.population_size(),
-    };
-    let household_cash =
-        (1..=u64::from(cash_sources)).try_fold(0u128, |total, household| -> Result<u128> {
-            Ok(total + u128::from(initial_employment.cash(config, household as usize - 1)?))
-        })?;
-    let mut cash = household_cash;
-    let food_reserve = supply::StartingReserves::new(config);
-    let mut goods = PerGood::default();
-    for stock in food_reserve.household(u64::from(config.population_size())) {
-        stock.add_to(&mut goods)?;
+pub(super) fn source_of(cohorts: Option<&cohorts::CohortLayout>, row: usize) -> SourceIndex {
+    cohorts.map_or(SourceIndex(row), |layout| layout.source(row))
+}
+
+pub(super) fn row_of(
+    cohorts: Option<&cohorts::CohortLayout>,
+    source: SourceIndex,
+) -> Option<usize> {
+    cohorts.map_or(Some(source.0), |layout| layout.row(source))
+}
+
+struct RailNetwork {
+    config: railway::RailwayConfig,
+    geography: railway::RailGeography,
+}
+
+impl RailNetwork {
+    fn new(
+        railway: railway::RailwayConfig,
+        config: &ScenarioConfig,
+        actors: &ActorRows,
+    ) -> Result<Self> {
+        let railway = railway::RailwayConfig::new(railway, actors, config.map_size)?;
+        Ok(Self {
+            geography: railway::RailGeography::new(&railway, config.property.as_ref())?,
+            config: railway,
+        })
     }
-    let farmers = employment::InitialSettlement::new(config).farmers(config.population_size());
-    if let Some(farm) = supply::StartingFarm::new(config, farmers) {
-        for stock in farm.inventory {
-            stock.add_to(&mut goods)?;
-        }
+
+    fn layout(&self, config: &ScenarioConfig, actors: usize) -> StateLayout {
+        StateLayout::new(
+            config.ring(),
+            config.commercial_networks.fields()
+                + self.geography.blocks(actors) * railway::RailCapacityField::COUNT,
+        )
     }
-    for firm in 0..config.firms as usize {
-        let good = generated_good(config, firm);
-        let merchant = merchants.get(&generated_firm_identity(config, firm));
-        cash += u128::from(production.working_cash(config, merchant)?);
-        for stock in production.inventory(config, &food_reserve, good, merchant) {
-            stock.add_to(&mut goods)?;
-        }
+}
+
+impl Scenario {
+    pub fn new(config: ScenarioConfig) -> Result<Self> {
+        let basis = ScenarioBasis::new(config.normalized()?)?;
+        let cohorts = basis
+            .config
+            .people
+            .map(|_| cohorts::CohortLayout::new(&basis).map(Arc::new))
+            .transpose()?;
+        let totals = basis.opening_totals(cohorts.as_deref())?;
+        let population_rows = cohorts
+            .as_ref()
+            .map_or(basis.config.population_size() as usize, |layout| {
+                layout.rows.len()
+            });
+        let initial_actors = (0..population_rows + basis.config.firms as usize)
+            .map(|row| basis.generated_actor(cohorts.as_deref(), row))
+            .collect::<ActorRows>();
+        let research = basis
+            .config
+            .research
+            .clone()
+            .map(|config| research::ResearchConfig::new(config, &initial_actors))
+            .transpose()?;
+        let finance = basis
+            .config
+            .finance
+            .clone()
+            .map(|config| {
+                let identities = initial_actors.identities();
+                finance::FinanceConfig::new(config, identities, &identities[..population_rows])
+            })
+            .transpose()?;
+        let totals = match &finance {
+            Some(finance) => InitialTotals {
+                cash: add(totals.cash, finance.initial_cash()?)?,
+                ..totals
+            },
+            None => totals,
+        };
+        let network =
+            RailNetwork::new(basis.config.railway.clone(), &basis.config, &initial_actors)?;
+        let layout = network.layout(&basis.config, initial_actors.len());
+        let side = basis.config.map_size.div_ceil(basis.config.search_radius);
+        (side <= 256 && layout.ring() <= 65)
+            .then_some(())
+            .context("scenario exceeds transit or spatial capacity")?;
+        Ok(Self {
+            basis: ScenarioBasis {
+                config: ScenarioConfig {
+                    research,
+                    finance,
+                    railway: network.config,
+                    ..basis.config
+                },
+                ..basis
+            },
+            totals,
+            rail_geography: network.geography,
+            layout,
+            initial_actors: Arc::new(initial_actors),
+            cohorts,
+        })
     }
-    Ok(InitialTotals {
-        cash: u64::try_from(cash).context("initial cash exceeds tick capacity")?,
-        goods,
-    })
+
+    pub(super) fn with_railway(self, railway: railway::RailwayConfig) -> Result<Self> {
+        let network = RailNetwork::new(railway, &self.basis.config, &self.initial_actors)?;
+        Ok(Self {
+            layout: network.layout(&self.basis.config, self.initial_actors.len()),
+            rail_geography: network.geography,
+            basis: ScenarioBasis {
+                config: ScenarioConfig {
+                    railway: network.config,
+                    ..self.basis.config
+                },
+                ..self.basis
+            },
+            ..self
+        })
+    }
 }

@@ -2,8 +2,9 @@ use anyhow::{Context, Result};
 
 use crate::{
     domain::{
-        Checkpoint, Economy, Experiment, Field, FirmSeed, Good, HouseholdSeed, PerGood, Phase,
-        Population, Position, RetailAccount, Scenario, State, StateColumn, Technique,
+        Checkpoint, ColumnIndex, Economy, Experiment, Field, FirmSeed, Good, HouseholdSeed,
+        LayoutColumn, PerGood, Phase, Population, Position, RetailAccount, Scenario, State,
+        StateColumn, StateLayout, Technique,
         enterprise::{HouseholdProduction, MerchantSite},
     },
     simulation::{Simulation, Trace},
@@ -18,26 +19,25 @@ const HANDLING: u64 = 1;
 const ROAD: u64 = 3;
 
 struct FlourShelf {
-    fields: usize,
+    layout: StateLayout,
     actor: usize,
 }
 
 impl FlourShelf {
     fn new(scenario: &Scenario, identity: u64) -> Result<Self> {
         Ok(Self {
-            fields: scenario.fields(),
+            layout: scenario.layout(),
             actor: scenario
                 .index_of(identity)
                 .context("missing flour account")?,
         })
     }
 
-    fn column(&self, account: RetailAccount) -> StateColumn {
-        StateColumn::Retail {
+    fn column(&self, account: RetailAccount) -> ColumnIndex {
+        self.layout.column(LayoutColumn::Retail {
             account,
             good: Good::Flour,
-            fields: self.fields,
-        }
+        })
     }
 
     fn set(&self, state: &mut State, account: RetailAccount, value: u64) {

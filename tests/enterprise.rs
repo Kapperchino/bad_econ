@@ -315,7 +315,7 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     state.set(Field::Bread, 3, 0);
     let slot = 28 % scenario.ring();
     let delivery = state
-        .shipment_coordinate(Good::Bread, slot, scenario.ring(), 3)
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 3)
         .0 as usize;
     state.values[delivery] = 7;
     state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len() + 3] = 7;

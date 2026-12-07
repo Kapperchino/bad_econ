@@ -165,6 +165,10 @@ impl ScenarioConfig {
         }
     }
 
+    pub fn ring(&self) -> usize {
+        self.search_radius.div_ceil(self.shipment_speed).max(1) as usize + 1
+    }
+
     pub fn population_size(&self) -> u32 {
         self.people.unwrap_or(self.households)
     }

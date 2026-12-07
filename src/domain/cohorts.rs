@@ -1,6 +1,9 @@
 use super::{
-    Field, Scenario, State, demography::DAYS_PER_YEAR, employment::InitialSettlement,
+    Field, Scenario, State, StateLayout,
+    demography::DAYS_PER_YEAR,
+    employment::InitialSettlement,
     enterprise::HouseholdProduction,
+    scenario::{ScenarioBasis, SourceIndex},
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -73,7 +76,7 @@ struct CohortKey {
     role: Role,
     region: usize,
     cell: Cell,
-    employer: Option<usize>,
+    employer: Option<SourceIndex>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +92,7 @@ struct Group {
 }
 
 struct CohortPlan<'s> {
-    scenario: &'s Scenario,
+    basis: &'s ScenarioBasis,
     sizes: CohortSizes,
     settlement: InitialSettlement,
     individuals: BTreeSet<u64>,
@@ -111,15 +114,18 @@ struct CohortRows {
 
 impl CohortRows {
     fn insert(mut self, plan: &CohortPlan, source: u32, weight: u32) -> Result<Self> {
-        let scenario = plan.scenario;
-        let config = scenario.config();
-        let actor = scenario.source_actor(source as usize);
+        let basis = plan.basis;
+        let config = &basis.config;
+        let actor = basis.source_actor(SourceIndex(source as usize));
         let farmer = match &plan.grants {
             Some(grants) => grants.contains(&actor.identity),
             None => {
                 config.population.is_none()
                     && config.household_production != HouseholdProduction::Unavailable
-                    && plan.settlement.worker(source as usize).is_none()
+                    && plan
+                        .settlement
+                        .worker(SourceIndex(source as usize))
+                        .is_none()
             }
         };
         let role = if farmer { Role::Farmer } else { Role::Worker };
@@ -146,7 +152,9 @@ impl CohortRows {
                 x: actor.position.x / config.search_radius,
                 y: actor.position.y / config.search_radius,
             },
-            employer: scenario.initial_employment().employer(source as usize),
+            employer: basis
+                .initial_employment
+                .employer(SourceIndex(source as usize)),
         };
         let row = if rental_site || plan.individuals.contains(&actor.identity) || weight > 1 {
             self.rows.len()
@@ -170,11 +178,16 @@ impl CohortRows {
             .cohort_band((20 + source % 25) * DAYS_PER_YEAR);
         cohort.ages[band] += weight;
         cohort.female[band] += weight / 2 + (weight % 2) * u32::from(source % 2 == 0);
-        cohort.farmers += weight * u32::from(plan.settlement.worker(source as usize).is_none());
+        cohort.farmers += weight
+            * u32::from(
+                plan.settlement
+                    .worker(SourceIndex(source as usize))
+                    .is_none(),
+            );
         if config.population.is_none() {
-            let cash = scenario
-                .initial_employment()
-                .cash(config, source as usize)?;
+            let cash = basis
+                .initial_employment
+                .cash(config, SourceIndex(source as usize))?;
             cohort.cash = crate::arithmetic::add(
                 cohort.cash,
                 cash.checked_mul(u64::from(weight))
@@ -197,7 +210,7 @@ impl CohortRows {
     }
 
     fn insert_span(self, plan: &CohortPlan, span: Span) -> Result<Self> {
-        let grouped = generated_groups(plan.scenario, span.start, span.stop)
+        let grouped = generated_groups(plan.basis, span.start, span.stop)
             .into_iter()
             .try_fold(self, |rows, group| {
                 rows.insert(plan, group.first, group.count)
@@ -218,15 +231,15 @@ struct Span {
 }
 
 impl CohortLayout {
-    pub fn new(scenario: &Scenario) -> Result<Self> {
-        let config = scenario.config();
+    pub fn new(basis: &ScenarioBasis) -> Result<Self> {
+        let config = &basis.config;
         let sizes = config.cohort_sizes;
         (sizes.workers.get().max(sizes.farmers.get()) <= 16_384)
             .then_some(())
             .context("cohort sizes must be in 1..=16384")?;
         let count = config.population_size();
         let sites = (count..count + config.firms)
-            .map(|firm| scenario.source_actor(firm as usize))
+            .map(|firm| basis.source_actor(SourceIndex(firm as usize)))
             .collect::<Vec<_>>();
         let housing = sites
             .iter()
@@ -242,7 +255,11 @@ impl CohortLayout {
             .collect::<Result<BTreeSet<_>>>()?;
         let individuals = sites
             .iter()
-            .map(|site| scenario.source_actor(site.owner as usize).identity)
+            .map(|site| {
+                basis
+                    .source_actor(SourceIndex(site.owner as usize))
+                    .identity
+            })
             .chain(
                 config
                     .ownership
@@ -298,7 +315,7 @@ impl CohortLayout {
             .chain(&grant_ids)
             .copied()
             .collect::<BTreeSet<_>>();
-        let stride = super::StateColumn::ring_end(scenario.ring()) * 2;
+        let stride = StateLayout::ring_end_for(config.ring()) * 2;
         let farmers = match (config.household_production, &grants) {
             (_, Some(grants)) => grants.len() as u32,
             (HouseholdProduction::Unavailable, _) => 0,
@@ -314,7 +331,7 @@ impl CohortLayout {
                 "population exceeds GPU address space at these cohort sizes; increase worker and farmer cohort sizes",
             )?;
         let plan = CohortPlan {
-            scenario,
+            basis,
             sizes,
             settlement,
             individuals,
@@ -355,24 +372,24 @@ impl CohortLayout {
         })
     }
 
-    pub fn source(&self, row: usize) -> usize {
-        match self.rows.get(row) {
+    pub fn source(&self, row: usize) -> SourceIndex {
+        SourceIndex(match self.rows.get(row) {
             Some(cohort) => cohort.first as usize,
             None => self.population as usize + (row - self.rows.len()),
-        }
+        })
     }
 
-    pub fn row(&self, source: usize) -> Option<usize> {
-        match source.checked_sub(self.population as usize) {
+    pub fn row(&self, source: SourceIndex) -> Option<usize> {
+        match source.0.checked_sub(self.population as usize) {
             Some(firm) => Some(self.rows.len() + firm),
             None => self
                 .assignments
-                .get(source)
+                .get(source.0)
                 .map(|&row| row as usize)
-                .or_else(|| self.grants.get(&(source as u32)).copied())
+                .or_else(|| self.grants.get(&(source.0 as u32)).copied())
                 .or_else(|| {
                     self.rows
-                        .binary_search_by_key(&(source as u32), |row| row.first)
+                        .binary_search_by_key(&(source.0 as u32), |row| row.first)
                         .ok()
                 }),
         }
@@ -448,8 +465,8 @@ impl CohortLayout {
     }
 }
 
-fn generated_groups(scenario: &Scenario, start: u32, end: u32) -> Vec<Group> {
-    let config = scenario.config();
+fn generated_groups(basis: &ScenarioBasis, start: u32, end: u32) -> Vec<Group> {
+    let config = &basis.config;
     let sizes = config.cohort_sizes;
     let spacing = InitialSettlement::new(config).spacing() as u32;
     match config.household_production {
@@ -476,16 +493,16 @@ fn generated_groups(scenario: &Scenario, start: u32, end: u32) -> Vec<Group> {
             let workers_end = end / spacing;
             let source = move |ordinal: u32, offset: u32| (ordinal + offset + 1) * spacing - 1;
             let worker_run = |ordinal: u32| {
-                let employer = scenario
-                    .initial_employment()
-                    .employer(source(ordinal, 0) as usize);
+                let employer = basis
+                    .initial_employment
+                    .employer(SourceIndex(source(ordinal, 0) as usize));
                 let count = last_matching(
                     1,
                     (workers_end - ordinal).min(sizes.workers.get()),
                     &|length| {
-                        scenario
-                            .initial_employment()
-                            .employer(source(ordinal, length - 1) as usize)
+                        basis
+                            .initial_employment
+                            .employer(SourceIndex(source(ordinal, length - 1) as usize))
                             == employer
                     },
                 );

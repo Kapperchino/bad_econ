@@ -69,7 +69,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     state.set(Field::Bread, 0, bread - 1);
     let slot = ((state.day + 1) % scenario.ring() as u64) as usize;
     let delivery = state
-        .shipment_coordinate(Good::Bread, slot, scenario.ring(), 0)
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
         .0 as usize;
     state.values[delivery] += 1;
     state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len()] += 1;
@@ -95,7 +95,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     assert_eq!(inherited.actors.at(3).owner, child as u32);
     assert_eq!(simulation.snapshot.cash, prior_cash);
     let inherited_delivery = inherited
-        .shipment_coordinate(Good::Bread, slot, scenario.ring(), child)
+        .shipment_coordinate(Good::Bread, slot, scenario.layout(), child)
         .0 as usize;
     assert!(inherited.values[inherited_delivery] > 0);
     assert_eq!(inherited.values[delivery], 0);

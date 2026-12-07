@@ -452,10 +452,10 @@ impl SnapshotCopy {
         source: &CubeTensor,
         target: &AuditedBuffer,
         stride: usize,
-        ring: usize,
+        layout: crate::domain::StateLayout,
     ) {
         let start = crate::domain::BASE_FIELDS * stride * 2;
-        let end = (crate::domain::BASE_FIELDS + 2 * ring * crate::domain::Good::COUNT) * stride * 2;
+        let end = layout.ring_end() * stride * 2;
         for part in target.parts(source) {
             self.save_range(
                 device,

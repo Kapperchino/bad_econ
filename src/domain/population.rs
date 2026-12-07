@@ -1,6 +1,7 @@
 use super::policy::policy_document;
 use super::{
     Actor, ActorKind, Field, Good, PerGood, PerMille, Position, Scenario, ScenarioConfig, State,
+    scenario::SourceIndex,
 };
 use crate::arithmetic::add;
 use anyhow::{Context, Result, anyhow};
@@ -223,7 +224,7 @@ impl Population {
             .then_some(population)
             .context("invalid population identities, ownership, positions, or resources")
     }
-    pub fn index_of(&self, identity: u64) -> Option<usize> {
+    pub(super) fn index_of(&self, identity: u64) -> Option<SourceIndex> {
         self.households
             .binary_search_by_key(&identity, |actor| actor.identity)
             .ok()
@@ -233,6 +234,7 @@ impl Population {
                     .ok()
                     .map(|index| self.households.len() + index)
             })
+            .map(SourceIndex)
     }
     fn seed(&self, index: usize) -> Option<Seed<'_>> {
         match index.checked_sub(self.households.len()) {
@@ -251,13 +253,13 @@ impl Population {
             .max(self.firms.last().map(|actor| actor.identity).unwrap_or(0))
             + 1
     }
-    pub fn actor(&self, index: usize) -> Actor {
-        match self.seed(index).expect("population row") {
+    pub(super) fn actor(&self, source: SourceIndex) -> Actor {
+        match self.seed(source.0).expect("population row") {
             Seed::Household(seed) => Actor {
                 identity: seed.identity,
                 position: seed.position,
                 kind: ActorKind::Household,
-                owner: index as u32,
+                owner: source.0 as u32,
                 capacity: 1,
             },
             Seed::Firm(seed) => Actor {
@@ -278,7 +280,7 @@ impl Population {
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
         let mut state = scenario.empty_opening_state(self.next_identity());
         for (source, seed) in self.households.iter().enumerate() {
-            let row = scenario.row(source);
+            let row = scenario.row(SourceIndex(source));
             for (field, value) in [
                 (Field::Cash, seed.cash),
                 (Field::Fatigue, u64::from(seed.fatigue)),

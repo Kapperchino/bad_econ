@@ -1,5 +1,5 @@
 use super::{
-    ActorKind, ActorRows, Field, Good, Position, Scenario, State, StateColumn, actors::Axis,
+    ActorKind, ActorRows, Field, Good, LayoutColumn, Position, Scenario, State, actors::Axis,
     property::PropertyConfig,
 };
 use anyhow::{Context, Result, anyhow};
@@ -481,10 +481,9 @@ impl RailGeography {
     ) -> usize {
         let stride = scenario.actors();
         state.position(
-            StateColumn::RailCapacity {
-                offset: field as usize * self.blocks(stride) + region / stride,
-                ring: scenario.ring(),
-            },
+            scenario.layout().column(LayoutColumn::RailCapacity(
+                field as usize * self.blocks(stride) + region / stride,
+            )),
             region % stride,
         )
     }

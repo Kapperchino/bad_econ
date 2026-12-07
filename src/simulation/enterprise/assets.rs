@@ -1,36 +1,38 @@
-use crate::domain::{ActorKind, Field, Good, State, StateColumn};
+use crate::domain::{
+    ActorKind, ColumnIndex, Field, Good, LayoutColumn, State, StateColumn, StateLayout,
+};
 
 pub(super) struct TransferableAssets;
 
 impl TransferableAssets {
-    fn holdings() -> impl Iterator<Item = StateColumn> {
-        std::iter::once(StateColumn::from(Field::Cash))
-            .chain(Good::ALL.map(|good| StateColumn::from(Field::inventory(good))))
+    fn holdings() -> impl Iterator<Item = ColumnIndex> {
+        std::iter::once(ColumnIndex::from(Field::Cash))
+            .chain(Good::ALL.map(|good| ColumnIndex::from(Field::inventory(good))))
     }
 
-    fn deliveries(ring: usize) -> impl Iterator<Item = StateColumn> {
+    fn deliveries(layout: StateLayout) -> impl Iterator<Item = ColumnIndex> {
         let shipments = Good::ALL.into_iter().flat_map(move |good| {
-            (0..ring).map(move |slot| StateColumn::Shipment { good, slot, ring })
+            (0..layout.ring()).map(move |slot| layout.column(LayoutColumn::Shipment { good, slot }))
         });
         let cartage = Good::ALL.into_iter().flat_map(move |good| {
-            (0..ring).map(move |days| StateColumn::Cartage { good, days, ring })
+            (0..layout.ring()).map(move |days| layout.column(LayoutColumn::Cartage { good, days }))
         });
         shipments.chain(cartage)
     }
 
-    pub fn household() -> impl Iterator<Item = StateColumn> {
-        Self::holdings().chain([Field::LandPlots, Field::CropWork].map(StateColumn::from))
+    pub fn household() -> impl Iterator<Item = ColumnIndex> {
+        Self::holdings().chain([Field::LandPlots, Field::CropWork].map(ColumnIndex::from))
     }
 
-    pub fn liquidation(ring: usize) -> impl Iterator<Item = StateColumn> {
+    pub fn liquidation(layout: StateLayout) -> impl Iterator<Item = ColumnIndex> {
         Self::holdings()
             .chain(
-                [Field::LandPlots, Field::CropWork, Field::InstalledCapital].map(StateColumn::from),
+                [Field::LandPlots, Field::CropWork, Field::InstalledCapital].map(ColumnIndex::from),
             )
-            .chain(Self::deliveries(ring))
+            .chain(Self::deliveries(layout))
     }
 
-    pub fn estate(ring: usize) -> impl Iterator<Item = StateColumn> {
+    pub fn estate(layout: StateLayout) -> impl Iterator<Item = ColumnIndex> {
         Self::holdings()
             .chain(
                 [
@@ -42,17 +44,16 @@ impl TransferableAssets {
                     Field::CropWork,
                     Field::InstalledCapital,
                 ]
-                .map(StateColumn::from),
+                .map(ColumnIndex::from),
             )
-            .chain(Good::ALL.map(StateColumn::Transit))
-            .chain(Self::deliveries(ring))
+            .chain(Good::ALL.map(|good| ColumnIndex::from(StateColumn::Transit(good))))
+            .chain(Self::deliveries(layout))
     }
 
-    pub fn is_land(column: StateColumn) -> bool {
-        matches!(
-            column,
-            StateColumn::Field(Field::LandPlots | Field::CropWork)
-        )
+    pub fn is_land(column: ColumnIndex) -> bool {
+        [Field::LandPlots, Field::CropWork]
+            .map(ColumnIndex::from)
+            .contains(&column)
     }
 }
 

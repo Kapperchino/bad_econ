@@ -1,5 +1,5 @@
 use crate::domain::{
-    Actor, Field, StateColumn,
+    Actor, ColumnIndex, Field,
     company::{BusinessLine, CompanySize},
     enterprise::EnterpriseState,
 };
@@ -26,12 +26,12 @@ pub(crate) struct Business {
 impl Simulation {
     fn column_words(
         &self,
-        column: impl Into<StateColumn>,
+        column: impl Into<ColumnIndex>,
         rows: Range<usize>,
     ) -> (&CubeTensor, usize, usize) {
         (
             &self.economy.state,
-            (column.into().index() * self.economy.config.state_stride as usize + rows.start)
+            (column.into().get() * self.economy.config.state_stride as usize + rows.start)
                 * TICK_WORDS,
             rows.len() * TICK_WORDS,
         )

@@ -66,11 +66,10 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                         trading.get(Field::Price, index)
                     } else {
                         trading.get(
-                            StateColumn::Retail {
+                            scenario.layout().column(LayoutColumn::Retail {
                                 account: RetailAccount::Quote,
                                 good,
-                                fields: scenario.fields(),
-                            },
+                            }),
                             index,
                         )
                     };

@@ -166,7 +166,8 @@ pub(crate) use word_codes;
 mod tests {
     use super::WordCode;
     use crate::domain::{
-        ActorKind, AssignedRow, Good, HousingState, PerGood, ProductionMethod, StateColumn,
+        ActorKind, AssignedRow, Good, HousingState, LayoutColumn, PerGood, ProductionMethod,
+        StateColumn, StateLayout,
         calendar::Month,
         demography::{DeathCause, Occupation, Sex},
         enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
@@ -271,12 +272,12 @@ mod tests {
             crate::domain::TRANSIT_FIELDS + 2
         );
         assert_eq!(
-            StateColumn::Cartage {
-                good: Good::Flour,
-                days: 1,
-                ring: 4
-            }
-            .index(),
+            StateLayout::new(4, 0)
+                .column(LayoutColumn::Cartage {
+                    good: Good::Flour,
+                    days: 1
+                })
+                .get(),
             crate::domain::BASE_FIELDS + (Good::COUNT + 1) * 4 + 1
         );
     }

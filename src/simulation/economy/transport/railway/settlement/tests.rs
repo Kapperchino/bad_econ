@@ -941,7 +941,7 @@ impl FreightFixture {
                 .collect(),
         };
         for buyer in 0..shipments {
-            let delivery = state.cartage_coordinate(good, 9, scenario.ring(), buyer);
+            let delivery = state.cartage_coordinate(good, 9, scenario.layout(), buyer);
             let amount = u64::from(load.accepts(buyer));
             state.values[delivery.0 as usize] = amount;
             state.set(Field::RoadFreight, buyer, amount);
@@ -1242,14 +1242,14 @@ fn freight_execution(
         let delivery = actual.shipment_coordinate(
             good,
             (parameters.day as usize + 1) % scenario.ring(),
-            scenario.ring(),
+            scenario.layout(),
             buyer,
         );
         assert_eq!(
             actual.values[delivery.0 as usize],
             u64::from(delivered_buyers.contains(&buyer))
         );
-        let animal = actual.cartage_coordinate(good, 9, scenario.ring(), buyer);
+        let animal = actual.cartage_coordinate(good, 9, scenario.layout(), buyer);
         let waiting = u64::from(load.accepts(buyer) && !delivered_buyers.contains(&buyer));
         assert_eq!(actual.get(Field::RoadFreight, buyer), waiting);
         assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * 27);

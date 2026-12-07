@@ -1,7 +1,8 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, Field, Good, HousingState, PerGood, Scenario, State, StateAudit, StateColumn,
-    calendar, demography, diagnostics, enterprise, finance, railway, research,
+    Actor, ActorKind, Field, Good, HousingState, LayoutColumn, PerGood, Scenario, State,
+    StateAudit, StateColumn, calendar, demography, diagnostics, enterprise, finance, railway,
+    research,
 };
 use crate::arithmetic::add;
 use anyhow::{Context, Result};
@@ -236,11 +237,10 @@ impl ObservationSnapshot {
                 .then(|| state.get(Field::Price, i)),
                 _ if dealer && stock > 0 => {
                     let quote = state.get(
-                        StateColumn::Retail {
+                        scenario.layout().column(LayoutColumn::Retail {
                             account: super::RetailAccount::Quote,
                             good,
-                            fields: scenario.fields(),
-                        },
+                        }),
                         i,
                     );
                     (quote > 0).then_some(quote)
@@ -328,17 +328,11 @@ impl FreightTally {
         actor: &Actor,
         good: Good,
     ) -> Result<u64> {
-        let ring = scenario.ring();
-        let deliveries = (0..ring).try_fold(0, |total, slot| {
-            let in_transit = state.get(StateColumn::Shipment { good, slot, ring }, i);
-            let awaiting_carriage = state.get(
-                StateColumn::Cartage {
-                    good,
-                    days: slot,
-                    ring,
-                },
-                i,
-            );
+        let layout = scenario.layout();
+        let deliveries = (0..layout.ring()).try_fold(0, |total, slot| {
+            let in_transit = state.get(layout.column(LayoutColumn::Shipment { good, slot }), i);
+            let awaiting_carriage =
+                state.get(layout.column(LayoutColumn::Cartage { good, days: slot }), i);
             let rate = slot as u64
                 * u64::from(railway::CART_BILLABLE_MINUTES_PER_UNIT_DAY * scenario.config().wage);
             self.shipped = add(self.shipped, in_transit)?;

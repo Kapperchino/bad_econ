@@ -24,9 +24,9 @@ pub use scenario::{
     ScenarioVersion, StoreNetwork,
 };
 pub use state::{
-    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, CommercialAccount, Field, GoodAccount,
-    PRODUCTION_FIELDS, RetailAccount, RetailHistory, STATE_HASH_VERSION, State, StateColumn,
-    TRANSIT_FIELDS, TradingRelationship, USED_FIELDS,
+    BASE_FIELDS, BrokerageAccount, CONSUMPTION_FIELDS, ColumnIndex, CommercialAccount, Field,
+    GoodAccount, LayoutColumn, PRODUCTION_FIELDS, RetailAccount, RetailHistory, STATE_HASH_VERSION,
+    State, StateColumn, StateLayout, TRANSIT_FIELDS, TradingRelationship, USED_FIELDS,
 };
 
 pub mod bargaining;

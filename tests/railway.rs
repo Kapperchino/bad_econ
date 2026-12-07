@@ -151,7 +151,7 @@ fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
         .shipment_coordinate(
             Good::Bread,
             day % scenario.ring(),
-            scenario.ring(),
+            scenario.layout(),
             scenario.index_of(20).unwrap(),
         )
         .0 as usize]
@@ -344,7 +344,7 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
         let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| {
                 state.values[state
-                    .shipment_coordinate(Good::Bread, 1, scenario.ring(), buyer)
+                    .shipment_coordinate(Good::Bread, 1, scenario.layout(), buyer)
                     .0 as usize]
             })
             .sum::<u64>();
@@ -400,7 +400,7 @@ fn a_household_can_ship_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> R
     assert_eq!(delivered.get(Field::Grain, 0), 92);
     assert_eq!(
         delivered.values[delivered
-            .shipment_coordinate(Good::Grain, 1, scenario.ring(), dealer)
+            .shipment_coordinate(Good::Grain, 1, scenario.layout(), dealer)
             .0 as usize],
         1
     );
