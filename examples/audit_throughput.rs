@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use bad_econ::{
-    cli::{BenchmarkFile, Trials, canonical},
+    cli::{BenchmarkFile, Trials},
     domain::{Experiment, ObservationSnapshot, Scenario},
     simulation::{Device, Simulation},
 };
@@ -75,7 +75,7 @@ fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
         .then_some(())
         .context("audit observations changed simulation state")?;
     eprintln!("{households} households: {milliseconds:?} ms/observation");
-    canonical(&ObservationReport {
+    Ok(serde_json::to_value(ObservationReport {
         households,
         firms: expected.firms,
         device: &simulation.device.name,
@@ -86,5 +86,5 @@ fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {
         scenario_hash: simulation.scenario.fingerprint()?,
         state_hash: after,
         snapshot: expected,
-    })
+    })?)
 }

@@ -40,9 +40,6 @@ The viewer starts paused on the **Overview** dashboard and follows your system a
 Expansion preferences are fixed for each owner by the scenario seed. Commercial farms, mills, mines, railways and other industrial producers use the industrial expansion rate (80% by default) at any size. Distributors, bakeries, tailors and furniture workshops use the small-business rate (40% by default) below 20 worker slots. Landlords use the same cutoff measured in homes. At 20 or above, these businesses use the industrial rate.
 
 Scenario files configure populations, production, research, credit, property and railways. [Example scenarios](scenarios/)
-
-The 15-year GPU comparison reports employment, bread output, food shortages, mortality and estate settlement for each change and for the combined model. [Industrial economy verification](docs/industrial-contraction.md)
-
 ## Test and benchmark
 
 ```sh
@@ -52,7 +49,7 @@ cargo gpu-10m --output target/gpu-10m.json
 cargo run --release -- benchmark --sizes 100000,1000000 --days 10
 ```
 
-`gpu-fast` runs the smoke tests. `gpu-full` runs the regression suite, including viewer tests. [Startup and throughput benchmarks](examples/)
+`gpu-fast` runs the smoke tests. `gpu-full` runs the regression suite, including viewer tests. `benchmark` splits startup into scenario, device and simulation setup and reports the median and slowest measured day. Add `--determinism verified` to rerun each benchmark from the same start and require the same final state hash. [Audit and analytics benchmarks](examples/)
 
 Set `BAD_ECON_PROFILE_PHASE_HASHES=1` and list the days to check in `BAD_ECON_PROFILE_DAY`. The simulation downloads the state after each phase and emits `PHASE_HASH` records after the day commits. Compare those records from independent GPU processes with the same scenario and seed to locate the first differing phase.
 
@@ -86,7 +83,7 @@ For each input round the replay compares indexed and scanned counterparty search
 
 The regional directory indexes distributor sites and updates when sites enter or move between regions. Each commercial buyer indexes its suppliers and brokers by good using portfolio slot bitmasks. The live and audited portfolios occupy a separate GPU allocation. A change in membership invalidates those slots. Brokers retain supplier identities and referral routes separately for each good. They check dependencies each round and rerank affected routes through up to three links. Customer geography is sampled at the first round of each input market. Buyers resolve current price and sellable stock at the supplier. Recent authorized demand and shipments lose half their weight each day. Expected fill uses both the supplier’s shipment history and the stock available against that demand. A broker can skip wider discovery only when expected fill and past volume on the route cover the buyer’s order. Buyers that need discovery enter a compact GPU queue. One 32-lane workgroup compares broker listings for a queued buyer. Metal uses bounded discovery dispatches and other GPU backends dispatch from the queue length. Initial and retry allocation group active requests by broker. Initial groups of up to 32 that fit one workgroup compare seeded priorities in shared memory. Larger groups and retries find the priority cutoff that fits remaining labor. The reference bitmap and radix allocator is available in the frozen comparison.
 
-`gpu-10m` measures 60 days after four warm-up days with 10 million people, seed 40, and both cohort sizes set to 10. It checks the final state against a separate run. The report counts calls to CubeCL read APIs made through the simulation device helpers on the benchmark thread during the measured days. For other cohort sizes, pass `--worker-cohort-size` and `--farmer-cohort-size` to the benchmark example directly.
+`gpu-10m` measures 60 days after four warm-up days with 10 million people, seed 40, and both cohort sizes set to 10. It checks the final state against a separate run. The report counts calls to CubeCL read APIs made through the simulation device helpers on the benchmark thread during the measured days. For other cohort sizes, pass `--worker-cohort-size` and `--farmer-cohort-size` to `benchmark` directly.
 
 To time day advancement in the viewer worker with one million people, run the release benchmark below. It measures 60 days after two warm-up days and includes publishing each daily snapshot. Rendering and playback delays are outside the timer.
 

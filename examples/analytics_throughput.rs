@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use bad_econ::{
-    cli::{BenchmarkFile, Trials, canonical},
+    cli::{BenchmarkFile, Trials},
     simulation::{
         Device,
         analytics::{
@@ -109,7 +109,7 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
     })
     .collect::<Result<Vec<_>>>()?;
     eprintln!("{rows} rows: {milliseconds:?} ms/solve");
-    canonical(&SolveReport {
+    Ok(serde_json::to_value(SolveReport {
         rows,
         device: &device.name,
         workgroup: args.workgroup,
@@ -118,5 +118,5 @@ fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json:
         warmup_solves: WARMUP_SOLVES,
         milliseconds_per_solve: milliseconds,
         result: reference,
-    })
+    })?)
 }

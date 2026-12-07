@@ -1,27 +1,74 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bad_econ::{
-    cli::{self, CohortArgs},
-    domain::*,
+    arithmetic,
+    domain::{property::PropertySnapshot, *},
+    runtime::PhaseTiming,
+    simulation::{Device, MemoryBudget, Simulation, analytics::AnalysisRequest},
 };
-use clap::{Parser, ValueEnum, builder::TypedValueParser};
+use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
+use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
+    fs::File,
+    io::{BufWriter, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(about = "An exact spatial industrial economy", version)]
+#[command(
+    about = "An exact spatial industrial economy",
+    version,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
-    #[arg(value_enum, default_value_t = Mode::Run)]
-    mode: Mode,
-    #[arg(long, default_value_t = 10_000, conflicts_with = "households")]
-    people: u32,
-    #[arg(long, help = "Generate a legacy household-based population", conflicts_with_all = ["worker_cohort_size", "farmer_cohort_size"])]
-    households: Option<u32>,
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    #[command(about = "Advance the economy and report the last day")]
+    Run(RunArgs),
+    #[command(about = "Print the scenario configuration")]
+    Scenario(ExportArgs),
+    #[command(about = "Measure startup and daily throughput")]
+    Benchmark(BenchmarkArgs),
+    #[cfg(feature = "viewer")]
+    #[command(about = "Open the interactive viewer")]
+    View(ViewArgs),
+    #[cfg(feature = "viewer")]
+    #[command(about = "Drive the viewer through its scripted self-check")]
+    ViewCheck(ViewArgs),
+    #[command(about = "Run an analysis request")]
+    Analyze(AnalyzeArgs),
+}
+
+#[derive(Args, Clone, Copy)]
+struct CohortArgs {
+    #[arg(
+        long,
+        value_parser = CohortSizes::parse_setting,
+        help = "Maximum workers per starting cohort (10 through 100, default 10)"
+    )]
+    worker_cohort_size: Option<NonZeroU32>,
+    #[arg(
+        long,
+        value_parser = CohortSizes::parse_setting,
+        help = "Maximum farmers per starting cohort (10 through 100, default 10)"
+    )]
+    farmer_cohort_size: Option<NonZeroU32>,
+}
+
+#[derive(Args)]
+struct GenerationArgs {
     #[command(flatten)]
     cohorts: CohortArgs,
     #[arg(long, default_value_t = 42)]
@@ -30,206 +77,338 @@ struct Cli {
     experiment: Experiment,
     #[arg(long, value_enum, default_value_t = Economy::Industrial)]
     economy: Economy,
+}
+
+#[derive(Clone, Copy)]
+enum PopulationSpec {
+    People(u32),
+    Households(u32),
+}
+
+#[derive(Args)]
+struct ScenarioArgs {
     #[arg(long)]
     scenario: Option<PathBuf>,
-    #[arg(long)]
-    analysis: Option<PathBuf>,
+    #[arg(long, default_value_t = 10_000, conflicts_with = "households")]
+    people: u32,
+    #[arg(
+        long,
+        help = "Generate a legacy household-based population",
+        conflicts_with_all = ["worker_cohort_size", "farmer_cohort_size"]
+    )]
+    households: Option<u32>,
+    #[command(flatten)]
+    generation: GenerationArgs,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    #[arg(long, conflicts_with = "scenario")]
+    restore: Option<PathBuf>,
+    #[command(flatten)]
+    scenario: ScenarioArgs,
     #[arg(long, default_value_t = 10)]
     days: u32,
+    #[arg(long, default_value_t = 64)]
+    workgroup: u32,
+    #[arg(long)]
+    checkpoint: Option<PathBuf>,
+    #[arg(long, default_value = "0", value_parser = clap::value_parser!(u32).map(CheckpointInterval::from))]
+    checkpoint_every: CheckpointInterval,
+    #[arg(long)]
+    trajectory: Option<PathBuf>,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ExportArgs {
+    #[command(flatten)]
+    scenario: ScenarioArgs,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct BenchmarkArgs {
+    #[arg(long, conflicts_with_all = ["scenario", "sizes"])]
+    restore: Option<PathBuf>,
+    #[arg(long, conflicts_with = "sizes")]
+    scenario: Option<PathBuf>,
+    #[arg(long, value_delimiter = ',', default_value = "10000,100000,1000000")]
+    sizes: Vec<u32>,
+    #[command(flatten)]
+    generation: GenerationArgs,
+    #[arg(long, default_value = "10")]
+    days: NonZeroU32,
     #[arg(long, default_value_t = 2)]
     warmup: u32,
     #[arg(long, default_value_t = 64)]
     workgroup: u32,
-    #[arg(long)]
-    restore: Option<PathBuf>,
-    #[arg(long)]
-    checkpoint: Option<PathBuf>,
+    #[arg(long, value_enum, default_value_t = Determinism::Assumed)]
+    determinism: Determinism,
     #[arg(long)]
     output: Option<PathBuf>,
+}
+
+#[cfg(feature = "viewer")]
+#[derive(Args)]
+struct ViewArgs {
+    #[command(flatten)]
+    scenario: ScenarioArgs,
+    #[arg(long, default_value_t = 64)]
+    workgroup: u32,
+}
+
+#[derive(Args)]
+struct AnalyzeArgs {
     #[arg(long)]
-    trajectory: Option<PathBuf>,
-    #[arg(long, default_value = "0", value_parser = clap::value_parser!(u32).map(CheckpointInterval::from))]
-    checkpoint_every: CheckpointInterval,
-    #[arg(long, value_delimiter = ',', default_value = "10000,100000,1000000")]
-    sizes: Vec<u32>,
+    analysis: PathBuf,
+    #[arg(long, default_value_t = 64)]
+    workgroup: u32,
+    #[arg(long)]
+    output: Option<PathBuf>,
 }
-#[derive(Clone, Copy, ValueEnum)]
-enum Mode {
-    Run,
-    Scenario,
-    Benchmark,
-    View,
-    ViewCheck,
-    Analyze,
-}
+
 #[derive(Clone, Copy)]
 struct CheckpointInterval(Option<NonZeroU32>);
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Determinism {
+    Assumed,
+    Verified,
+}
+
+enum Start {
+    Scenario(Scenario),
+    Checkpoint(Checkpoint),
+}
+
+#[derive(Clone, Copy)]
+enum Workload<'a> {
+    Restore(&'a Path),
+    File(&'a Path),
+    People(u32),
+}
+
+#[derive(Serialize)]
+struct Provenance {
+    state_hash_version: &'static str,
+    profile: &'static str,
+    policy_table_hash: String,
+}
+
+#[derive(Serialize)]
+struct RunReport<'a> {
+    property: Option<PropertySnapshot>,
+    backend: &'a str,
+    startup_seconds: f64,
+    seconds: f64,
+    snapshot: &'a ObservationSnapshot,
+    opening: &'a InitialTotals,
+    last_day_phases: &'a [PhaseTiming],
+    readback_bytes: u64,
+    memory: MemoryUsage,
+    memory_budget_bytes: u64,
+    memory_budget: &'a MemoryBudget,
+}
+
+#[derive(Serialize)]
+struct Startup {
+    scenario_seconds: f64,
+    device_seconds: f64,
+    simulation_seconds: f64,
+}
+
+#[derive(Serialize)]
+struct DayRecord {
+    day: u64,
+    seconds: f64,
+    phases: Vec<PhaseTiming>,
+    memory: MemoryUsage,
+}
+
+#[derive(Serialize)]
+struct DayStatistics {
+    median_day_milliseconds: f64,
+    max_day_milliseconds: f64,
+}
+
+#[derive(Serialize)]
+struct BenchmarkReport<'a> {
+    population_rows: usize,
+    people: u64,
+    firms: u32,
+    scenario: &'a ScenarioConfig,
+    scenario_hash: String,
+    device: &'a str,
+    workgroup: u32,
+    days: NonZeroU32,
+    starting_day: u64,
+    warmup_days: u32,
+    startup: Startup,
+    first_day_seconds: Option<f64>,
+    seconds: f64,
+    days_per_second: f64,
+    #[serde(flatten)]
+    statistics: DayStatistics,
+    readback_bytes: u64,
+    device_read_calls: u64,
+    final_state_hash: String,
+    #[serde(flatten)]
+    provenance: Provenance,
+    estimated_bytes: u64,
+    memory_budget_bytes: u64,
+    memory_budget: &'a MemoryBudget,
+    daily: Vec<DayRecord>,
+    snapshot: &'a ObservationSnapshot,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Command::Run(cli.run)) {
+        Command::Run(args) => args.run(),
+        Command::Scenario(args) => {
+            write_output(args.output.as_deref(), args.scenario.scenario()?.config())
+        }
+        Command::Benchmark(args) => args.benchmark(),
+        #[cfg(feature = "viewer")]
+        Command::View(args) => args.open(bad_econ::viewer::ViewMode::Interactive),
+        #[cfg(feature = "viewer")]
+        Command::ViewCheck(args) => args.open(bad_econ::viewer::ViewMode::Verify),
+        Command::Analyze(args) => args.analyze(),
+    }
+}
+
+impl CohortArgs {
+    fn over(self, base: CohortSizes) -> CohortSizes {
+        CohortSizes {
+            workers: self.worker_cohort_size.unwrap_or(base.workers),
+            farmers: self.farmer_cohort_size.unwrap_or(base.farmers),
+        }
+    }
+
+    fn configured(self, config: ScenarioConfig) -> ScenarioConfig {
+        ScenarioConfig {
+            people: config.people.or(self
+                .worker_cohort_size
+                .or(self.farmer_cohort_size)
+                .map(|_| config.households)),
+            cohort_sizes: self.over(config.cohort_sizes),
+            ..config
+        }
+    }
+}
+
+impl GenerationArgs {
+    fn generate(&self, population: PopulationSpec) -> Result<Scenario> {
+        match (population, self.economy) {
+            (PopulationSpec::People(people), economy) => Scenario::for_people(
+                people,
+                self.cohorts.over(CohortSizes::default()),
+                economy,
+                self.seed,
+                self.experiment,
+            ),
+            (PopulationSpec::Households(households), Economy::Industrial) => {
+                Scenario::industrial(households, self.seed, self.experiment)
+            }
+            (PopulationSpec::Households(households), Economy::Agrarian) => {
+                Scenario::baseline(households, self.seed, self.experiment)
+            }
+        }
+    }
+
+    fn load(&self, path: &Path) -> Result<Scenario> {
+        Scenario::new(self.cohorts.configured(read_json(path)?))
+    }
+}
+
+impl ScenarioArgs {
+    fn population(&self) -> PopulationSpec {
+        self.households.map_or(
+            PopulationSpec::People(self.people),
+            PopulationSpec::Households,
+        )
+    }
+
+    fn scenario(&self) -> Result<Scenario> {
+        match &self.scenario {
+            Some(path) => self.generation.load(path),
+            None => self.generation.generate(self.population()),
+        }
+    }
+}
+
 impl From<u32> for CheckpointInterval {
     fn from(days: u32) -> Self {
         Self(NonZeroU32::new(days))
     }
 }
-impl Cli {
-    fn generated_scenario(&self, size: u32) -> Result<Scenario> {
-        match (self.households, self.economy) {
-            (None, economy) => Scenario::for_people(
-                size,
-                self.cohorts.sizes(),
-                economy,
-                self.seed,
-                self.experiment,
-            ),
-            (Some(_), Economy::Industrial) => {
-                Scenario::industrial(size, self.seed, self.experiment)
-            }
-            (Some(_), Economy::Agrarian) => Scenario::baseline(size, self.seed, self.experiment),
-        }
+
+impl CheckpointInterval {
+    fn due(self, day: u64) -> bool {
+        self.0
+            .is_some_and(|days| day.is_multiple_of(u64::from(days.get())))
+    }
+}
+
+impl Start {
+    fn restore(path: &Path) -> Result<Self> {
+        Ok(Self::Checkpoint(read_json(path)?))
     }
 
-    fn configured(&self, config: ScenarioConfig) -> ScenarioConfig {
-        ScenarioConfig {
-            people: config
-                .people
-                .or_else(|| self.cohorts.specified().then_some(config.households)),
-            cohort_sizes: self.cohorts.over(config.cohort_sizes),
-            ..config
-        }
-    }
-
-    fn launch_scenario(&self) -> Result<Scenario> {
-        match &self.scenario {
-            Some(path) => {
-                Scenario::new(self.configured(serde_json::from_slice(&std::fs::read(path)?)?))
-            }
-            None => self.generated_scenario(self.households.unwrap_or(self.people)),
+    fn simulation(self, device: Device) -> Result<Simulation> {
+        match self {
+            Self::Scenario(scenario) => Simulation::new(scenario, device),
+            Self::Checkpoint(checkpoint) => Simulation::from_checkpoint(checkpoint, device),
         }
     }
 }
-fn main() -> Result<()> {
-    let args = Cli::parse();
-    match args.mode {
-        Mode::Scenario => output(args.output.as_deref(), args.launch_scenario()?.config()),
-        Mode::View | Mode::ViewCheck => view(args.launch_scenario()?, args.workgroup, args.mode),
-        Mode::Run => workloads::run(args.launch_scenario()?, &args),
-        Mode::Benchmark => workloads::benchmark(args.launch_scenario()?, &args),
-        Mode::Analyze => workloads::analyze(&args),
+
+impl Workload<'_> {
+    fn start(self, generation: &GenerationArgs) -> Result<Start> {
+        match self {
+            Self::Restore(path) => Start::restore(path),
+            Self::File(path) => generation.load(path).map(Start::Scenario),
+            Self::People(people) => generation
+                .generate(PopulationSpec::People(people))
+                .map(Start::Scenario),
+        }
     }
 }
-mod workloads {
-    use super::{CheckpointInterval, Cli, output};
-    use anyhow::{Context, Result, anyhow};
-    use bad_econ::{
-        arithmetic,
-        cli::{DayRecord, DayTiming, canonical},
-        domain::{property::PropertySnapshot, *},
-        runtime::PhaseTiming,
-        simulation::{Device, MemoryBudget, Simulation, analytics::AnalysisRequest},
-    };
-    use cubecl::MemoryUsage;
-    use serde::Serialize;
-    use std::{io::Write, num::NonZeroU32, time::Instant};
 
-    impl Cli {
-        fn simulation(&self, scenario: Scenario) -> Result<Simulation> {
-            let device = Device::headless(self.workgroup)?;
-            match &self.restore {
-                Some(path) => Simulation::from_checkpoint(
-                    serde_json::from_slice(&std::fs::read(path)?)?,
-                    device,
-                ),
-                None => Simulation::new(scenario, device),
-            }
+impl Provenance {
+    fn current() -> Self {
+        Self {
+            state_hash_version: STATE_HASH_VERSION,
+            profile: arithmetic::PROFILE,
+            policy_table_hash: arithmetic::table_hash(),
+        }
+    }
+}
+
+impl RunArgs {
+    fn start(&self) -> Result<Start> {
+        match &self.restore {
+            Some(path) => Start::restore(path),
+            None => self.scenario.scenario().map(Start::Scenario),
         }
     }
 
-    impl CheckpointInterval {
-        fn due(self, day: u64) -> bool {
-            self.0
-                .is_some_and(|days| day.is_multiple_of(u64::from(days.get())))
-        }
-    }
-
-    #[derive(Serialize)]
-    struct Provenance {
-        state_hash_version: &'static str,
-        profile: &'static str,
-        policy_table_hash: String,
-    }
-
-    impl Provenance {
-        fn current() -> Self {
-            Self {
-                state_hash_version: STATE_HASH_VERSION,
-                profile: arithmetic::PROFILE,
-                policy_table_hash: arithmetic::table_hash(),
-            }
-        }
-    }
-
-    #[derive(Serialize)]
-    struct RunReport<'a> {
-        property: Option<PropertySnapshot>,
-        backend: &'a str,
-        startup_seconds: f64,
-        seconds: f64,
-        snapshot: &'a ObservationSnapshot,
-        opening: &'a InitialTotals,
-        last_day_phases: &'a [PhaseTiming],
-        readback_bytes: u64,
-        memory: MemoryUsage,
-        memory_budget_bytes: u64,
-        memory_budget: &'a MemoryBudget,
-    }
-
-    #[derive(Serialize)]
-    struct BenchmarkReport<'a> {
-        population_rows: usize,
-        people: u64,
-        firms: u32,
-        scenario: &'a ScenarioConfig,
-        scenario_hash: String,
-        device: &'a str,
-        workgroup: u32,
-        days: NonZeroU32,
-        starting_day: u64,
-        warmup_days: u32,
-        startup_seconds: f64,
-        first_day_seconds: Option<f64>,
-        seconds: f64,
-        days_per_second: f64,
-        readback_bytes: u64,
-        final_state_hash: String,
-        #[serde(flatten)]
-        provenance: Provenance,
-        estimated_bytes: u64,
-        memory_budget_bytes: u64,
-        memory_budget: &'a MemoryBudget,
-        daily: Vec<DayRecord>,
-        snapshot: &'a ObservationSnapshot,
-    }
-
-    pub(super) fn analyze(args: &Cli) -> Result<()> {
-        let path = args
-            .analysis
-            .as_ref()
-            .context("analyze requires --analysis PATH")?;
-        let request: AnalysisRequest = serde_json::from_slice(&std::fs::read(path)?)?;
-        let device = Device::headless(args.workgroup)?;
-        output(args.output.as_deref(), &request.run(&device)?)
-    }
-
-    pub(super) fn run(scenario: Scenario, args: &Cli) -> Result<()> {
+    fn run(self) -> Result<()> {
+        let launch = self.start()?;
         let startup = Instant::now();
-        let mut simulation = args.simulation(scenario)?;
+        let mut simulation = launch.simulation(Device::headless(self.workgroup)?)?;
         let startup_seconds = startup.elapsed().as_secs_f64();
-        let mut trajectory = args
+        let mut trajectory = self
             .trajectory
             .as_ref()
-            .map(std::fs::File::create)
+            .map(File::create)
             .transpose()?
-            .map(std::io::BufWriter::new);
+            .map(BufWriter::new);
         let start = Instant::now();
-        (0..args.days).try_for_each(|_| -> Result<()> {
+        (0..self.days).try_for_each(|_| -> Result<()> {
             simulation.advance()?;
             eprintln!(
                 "day {}: living={} births={} deaths={:?} employed={} shortage={} elapsed={:.3}s",
@@ -246,18 +425,18 @@ mod workloads {
                 trajectory.write_all(b"\n")?;
                 trajectory.flush()?;
             }
-            if let Some(path) = args
+            if let Some(path) = self
                 .checkpoint
                 .as_ref()
-                .filter(|_| args.checkpoint_every.due(simulation.snapshot.day))
+                .filter(|_| self.checkpoint_every.due(simulation.snapshot.day))
             {
                 std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
             }
             Ok(())
         })?;
         let property = simulation.property_snapshot()?;
-        output(
-            args.output.as_deref(),
+        write_output(
+            self.output.as_deref(),
             &RunReport {
                 property,
                 backend: &simulation.device.name,
@@ -272,130 +451,195 @@ mod workloads {
                 memory_budget: &simulation.device.memory_budget,
             },
         )?;
-        if let Some(path) = &args.checkpoint {
+        if let Some(path) = &self.checkpoint {
             std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
         }
         Ok(())
     }
+}
 
-    pub(super) fn benchmark(scenario: Scenario, args: &Cli) -> Result<()> {
-        let days =
-            NonZeroU32::new(args.days).ok_or_else(|| anyhow!("benchmark days must be positive"))?;
-        let scenarios = match (&args.scenario, &args.restore) {
-            (None, None) => args
-                .sizes
-                .iter()
-                .map(|&size| args.generated_scenario(size))
-                .collect::<Result<Vec<_>>>()?,
-            _ => vec![scenario],
-        };
-        let mut reports = Vec::new();
-        for scenario in scenarios {
-            reports.push(measure(scenario, days, args)?);
-            output(args.output.as_deref(), &reports)?;
+impl BenchmarkArgs {
+    fn workloads(&self) -> Vec<Workload<'_>> {
+        match (&self.restore, &self.scenario) {
+            (Some(path), _) => vec![Workload::Restore(path)],
+            (None, Some(path)) => vec![Workload::File(path)],
+            (None, None) => self.sizes.iter().copied().map(Workload::People).collect(),
         }
-        Ok(())
     }
 
-    fn measure(scenario: Scenario, days: NonZeroU32, args: &Cli) -> Result<serde_json::Value> {
-        let startup = Instant::now();
-        let mut simulation = args.simulation(scenario)?;
+    fn benchmark(&self) -> Result<()> {
+        self.workloads()
+            .into_iter()
+            .try_fold(Vec::new(), |mut reports, workload| {
+                reports.push(self.measure(workload)?);
+                write_output(self.output.as_deref(), &reports)?;
+                Ok(reports)
+            })
+            .map(drop)
+    }
+
+    fn measure(&self, workload: Workload) -> Result<serde_json::Value> {
+        let clock = Instant::now();
+        let launch = workload.start(&self.generation)?;
+        let scenario_seconds = clock.elapsed().as_secs_f64();
+        let clock = Instant::now();
+        let device = Device::headless(self.workgroup)?;
+        let device_seconds = clock.elapsed().as_secs_f64();
+        let clock = Instant::now();
+        let mut simulation = launch.simulation(device)?;
         simulation.device.sync()?;
-        let startup_seconds = startup.elapsed().as_secs_f64();
+        let simulation_seconds = clock.elapsed().as_secs_f64();
         let population_rows = simulation.scenario.population_rows();
         let people = simulation.snapshot.population.living;
-        let estimate = simulation.scenario.memory_estimate();
-        let fingerprint = simulation.scenario.fingerprint()?;
-        let warmup_seconds = warm_up(&mut simulation, args.warmup)?;
+        let scenario_hash = simulation.scenario.fingerprint()?;
+        let estimated_bytes = simulation.scenario.memory_estimate();
+        let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
         let starting_day = simulation.snapshot.day;
-        let start = Instant::now();
         let readback_before = simulation.readback_bytes();
-        let daily = (0..days.get())
+        let reads_before = Device::thread_readback_calls();
+        let start = Instant::now();
+        let daily = (0..self.days.get())
             .map(|_| {
-                let record = DayTiming::measure(&mut simulation, Simulation::benchmark_day)?
-                    .with_memory(&simulation);
+                let record = DayRecord::measure(&mut simulation)?;
                 eprintln!(
                     "{people} people in {population_rows} population accounts day {}: {:.3}s, reserved={} bytes",
-                    record.timing.day,
-                    record.timing.seconds.as_secs_f64(),
-                    record.memory.reserved_bytes
+                    record.day, record.seconds, record.memory.reserved_bytes
                 );
                 Ok(record)
             })
             .collect::<Result<Vec<_>>>()?;
         let seconds = start.elapsed().as_secs_f64();
-        let first_day_seconds = warmup_seconds.or_else(|| {
-            daily
-                .first()
-                .map(|record| record.timing.seconds.as_secs_f64())
-        });
+        let device_read_calls = Device::thread_readback_calls() - reads_before;
         let readback_bytes = simulation.readback_bytes() - readback_before;
         let final_state_hash = simulation.download()?.digest();
-        canonical(&BenchmarkReport {
+        let report = serde_json::to_value(BenchmarkReport {
             population_rows,
             people,
             firms: simulation.scenario.config().firms,
             scenario: simulation.scenario.config(),
-            scenario_hash: fingerprint,
+            scenario_hash,
             device: &simulation.device.name,
-            workgroup: args.workgroup,
-            days,
+            workgroup: self.workgroup,
+            days: self.days,
             starting_day,
-            warmup_days: args.warmup,
-            startup_seconds,
-            first_day_seconds,
+            warmup_days: self.warmup,
+            startup: Startup {
+                scenario_seconds,
+                device_seconds,
+                simulation_seconds,
+            },
+            first_day_seconds: warmup_seconds.or(daily.first().map(|record| record.seconds)),
             seconds,
-            days_per_second: f64::from(days.get()) / seconds,
+            days_per_second: f64::from(self.days.get()) / seconds,
+            statistics: DayStatistics::of(&daily),
             readback_bytes,
-            final_state_hash,
+            device_read_calls,
+            final_state_hash: final_state_hash.clone(),
             provenance: Provenance::current(),
-            estimated_bytes: estimate,
+            estimated_bytes,
             memory_budget_bytes: simulation.device.memory_budget.bytes(),
             memory_budget: &simulation.device.memory_budget,
             daily,
             snapshot: &simulation.snapshot,
-        })
+        })?;
+        drop(simulation);
+        self.verify(workload, &final_state_hash)?;
+        Ok(report)
     }
 
-    fn warm_up(simulation: &mut Simulation, days: u32) -> Result<Option<f64>> {
-        let synchronized = [0, days.saturating_sub(1)];
-        (0..days).try_fold(None, |first, day| {
-            let start = Instant::now();
-            simulation.advance()?;
-            if synchronized.contains(&day) {
-                simulation.device.sync()?;
+    fn verify(&self, workload: Workload, measured: &str) -> Result<()> {
+        match self.determinism {
+            Determinism::Assumed => Ok(()),
+            Determinism::Verified => {
+                let mut rerun = workload
+                    .start(&self.generation)?
+                    .simulation(Device::headless(self.workgroup)?)?;
+                (0..self.warmup + self.days.get()).try_for_each(|_| rerun.advance())?;
+                let rerun = rerun.download()?.digest();
+                (rerun == measured).then_some(()).with_context(|| {
+                    format!("rerun state hash {rerun} differs from measured hash {measured}")
+                })
             }
-            Ok(first.or_else(|| Some(start.elapsed().as_secs_f64())))
+        }
+    }
+}
+
+impl DayRecord {
+    fn measure(simulation: &mut Simulation) -> Result<Self> {
+        let start = Instant::now();
+        simulation.benchmark_day()?;
+        simulation.device.sync()?;
+        let seconds = start.elapsed().as_secs_f64();
+        Ok(Self {
+            day: simulation.snapshot.day,
+            seconds,
+            phases: simulation.timings.clone(),
+            memory: simulation.memory_usage(),
         })
     }
 }
+
+impl DayStatistics {
+    fn of(daily: &[DayRecord]) -> Self {
+        let mut milliseconds = daily
+            .iter()
+            .map(|record| record.seconds * 1000.0)
+            .collect::<Vec<_>>();
+        milliseconds.sort_by(f64::total_cmp);
+        let count = milliseconds.len();
+        Self {
+            median_day_milliseconds: (milliseconds[(count - 1) / 2] + milliseconds[count / 2])
+                / 2.0,
+            max_day_milliseconds: milliseconds[count - 1],
+        }
+    }
+}
+
 #[cfg(feature = "viewer")]
-fn view(scenario: Scenario, workgroup: u32, mode: Mode) -> Result<()> {
-    use bad_econ::viewer::ViewMode;
-    bad_econ::viewer::run(
-        scenario,
-        workgroup,
-        match mode {
-            Mode::ViewCheck => ViewMode::Verify,
-            _ => ViewMode::Interactive,
-        },
-    )
+impl ViewArgs {
+    fn open(&self, mode: bad_econ::viewer::ViewMode) -> Result<()> {
+        bad_econ::viewer::run(self.scenario.scenario()?, self.workgroup, mode)
+    }
 }
-#[cfg(not(feature = "viewer"))]
-fn view(_: Scenario, _: u32, _: Mode) -> Result<()> {
-    Err(anyhow::anyhow!("build with --features viewer"))
+
+impl AnalyzeArgs {
+    fn analyze(&self) -> Result<()> {
+        let request: AnalysisRequest = read_json(&self.analysis)?;
+        write_output(
+            self.output.as_deref(),
+            &request.run(&Device::headless(self.workgroup)?)?,
+        )
+    }
 }
-fn output(path: Option<&Path>, value: &impl serde::Serialize) -> Result<()> {
+
+fn warm_up(simulation: &mut Simulation, days: u32) -> Result<Option<f64>> {
+    let synchronized = [0, days.saturating_sub(1)];
+    (0..days).try_fold(None, |first, day| {
+        let start = Instant::now();
+        simulation.advance()?;
+        if synchronized.contains(&day) {
+            simulation.device.sync()?;
+        }
+        Ok(first.or_else(|| Some(start.elapsed().as_secs_f64())))
+    })
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+fn write_output(path: Option<&Path>, value: &impl Serialize) -> Result<()> {
+    let text = serde_json::to_string_pretty(&serde_json::to_value(value)?)?;
     match path {
         Some(path) => {
             path.parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(std::fs::create_dir_all)
                 .transpose()?;
-            cli::write_pretty(path, value)
+            Ok(std::fs::write(path, text)?)
         }
         None => {
-            println!("{}", cli::pretty(value)?);
+            println!("{text}");
             Ok(())
         }
     }

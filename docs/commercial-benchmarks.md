@@ -18,8 +18,8 @@ The largest saving came from producer orders. Once a bid covers the seller's sto
 The median time outside provision purchases was 20.0 ms, calculated by subtracting provisioning from each measured day before taking the median. At that cost, reaching the whole-day target would leave about 10 ms for all provisioning.
 
 ```sh
-cargo run --locked --release --example gpu_throughput -- \
-  --sizes 1000000 --seed 42 --workgroup 64 --warmup 4 --days 100 \
+cargo run --locked --release -- benchmark \
+  --sizes 1000000 --seed 42 --workgroup 64 --warmup 4 --days 100 --determinism verified \
   --output target/million-person-latency.json
 ```
 
