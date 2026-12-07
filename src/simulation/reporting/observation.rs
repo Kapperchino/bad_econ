@@ -1,5 +1,7 @@
 use crate::simulation::{
-    Simulation, economy, research,
+    Simulation, economy,
+    gpu::device::WordRange,
+    research,
     storage::{flags::FaultFlags, layout::*},
 };
 use crate::{arithmetic::add, domain::*, ledger::TickLayout};
@@ -11,22 +13,26 @@ pub(in crate::simulation) struct ObservationBuffers {
     pub(in crate::simulation) audit: economy::accounting::audit::AuditBuffers,
 }
 
-fn quote_distribution(
+struct QuoteTotals {
     count: TickLayout,
     minimum: TickLayout,
     maximum: TickLayout,
     total: TickLayout,
     squares: TickLayout,
-) -> QuoteDistribution {
-    match u64::from(count) {
-        0 => QuoteDistribution::default(),
-        count => QuoteDistribution {
-            count,
-            minimum: minimum.into(),
-            maximum: maximum.into(),
-            total: total.into(),
-            squares: squares.into(),
-        },
+}
+
+impl From<QuoteTotals> for QuoteDistribution {
+    fn from(totals: QuoteTotals) -> Self {
+        match u64::from(totals.count) {
+            0 => Self::default(),
+            count => Self {
+                count,
+                minimum: totals.minimum.into(),
+                maximum: totals.maximum.into(),
+                total: totals.total.into(),
+                squares: totals.squares.into(),
+            },
+        }
     }
 }
 
@@ -61,17 +67,18 @@ impl Simulation {
             &self.economy.state,
             &self.economy.config,
         )?;
-        let population = (&population_buffer, population_buffer.meta.num_elements());
-        let totals = (&self.observation.summary, SummaryLayout::WORDS);
-        let control = (&self.economy.control, SummaryLayout::CONTROL_WORDS);
+        let population =
+            WordRange::prefix(&population_buffer, population_buffer.meta.num_elements());
+        let totals = WordRange::prefix(&self.observation.summary, SummaryLayout::WORDS);
+        let control = WordRange::prefix(&self.economy.control, SummaryLayout::CONTROL_WORDS);
         let (totals, control, population, research_summary) = match &self.runtimes.research {
             Some(research) => {
                 let buffer = research.observation_buffer(&self.device, &self.economy.control)?;
-                let [totals, control, population, summary] = self.device.read_prefixes([
+                let [totals, control, population, summary] = self.device.read_ranges([
                     totals,
                     control,
                     population,
-                    (buffer, buffer.meta.num_elements()),
+                    WordRange::prefix(buffer, buffer.meta.num_elements()),
                 ])?;
                 (
                     totals,
@@ -82,7 +89,7 @@ impl Simulation {
             }
             None => {
                 let [totals, control, population] =
-                    self.device.read_prefixes([totals, control, population])?;
+                    self.device.read_ranges([totals, control, population])?;
                 (totals, control, population, Default::default())
             }
         };
@@ -162,20 +169,22 @@ impl Simulation {
             minimum_price: totals.minimum_price.into(),
             maximum_price: totals.maximum_price.into(),
             markets: std::array::from_fn(|good| MarketObservation {
-                wages: quote_distribution(
-                    totals.firms_by_good[good],
-                    totals.wage_minima[good],
-                    totals.wage_maxima[good],
-                    totals.wage_totals[good],
-                    totals.wage_squares[good],
-                ),
-                prices: quote_distribution(
-                    totals.price_counts[good],
-                    totals.price_minima[good],
-                    totals.price_maxima[good],
-                    totals.price_totals[good],
-                    totals.price_squares[good],
-                ),
+                wages: QuoteTotals {
+                    count: totals.firms_by_good[good],
+                    minimum: totals.wage_minima[good],
+                    maximum: totals.wage_maxima[good],
+                    total: totals.wage_totals[good],
+                    squares: totals.wage_squares[good],
+                }
+                .into(),
+                prices: QuoteTotals {
+                    count: totals.price_counts[good],
+                    minimum: totals.price_minima[good],
+                    maximum: totals.price_maxima[good],
+                    total: totals.price_totals[good],
+                    squares: totals.price_squares[good],
+                }
+                .into(),
             }),
             wealth_bins: control.wealth_bins.iter().map(|&n| u64::from(n)).collect(),
             regions: control.regions.iter().map(|&n| u64::from(n)).collect(),

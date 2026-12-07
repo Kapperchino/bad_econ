@@ -66,6 +66,10 @@ impl<E: WordCode> Code<E> {
         self.bits != comptime!(code.word())
     }
 
+    pub fn set(&mut self, #[comptime] code: E) {
+        self.bits = comptime!(code.word());
+    }
+
     pub fn select(condition: bool, then: Code<E>, otherwise: Code<E>) -> Code<E> {
         Code::<E>::load(select(condition, then.bits, otherwise.bits))
     }

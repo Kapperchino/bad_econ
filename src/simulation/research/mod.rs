@@ -1,3 +1,4 @@
+use crate::simulation::gpu::device::WordRange;
 use crate::simulation::system::AsBufferArg;
 mod access;
 pub mod capabilities;
@@ -773,9 +774,9 @@ impl ResearchRuntime {
     fn summarize_state(&self, device: &Device, state: &CubeTensor) -> Result<ResearchSummary> {
         self.control.clear(device);
         self.summary_buffer(device, state, self.control.tensor())?;
-        let [control, words] = device.read_prefixes([
-            (self.control.tensor(), CONTROL_WORDS),
-            (&self.summary, SummaryLayout::WORDS),
+        let [control, words] = device.read_ranges([
+            WordRange::prefix(self.control.tensor(), CONTROL_WORDS),
+            WordRange::prefix(&self.summary, SummaryLayout::WORDS),
         ])?;
         ControlWords::from(control).faults()?;
         Ok(Self::decode_summary(&words))

@@ -65,6 +65,23 @@ pub struct Device {
     pub capabilities: Capabilities,
     pub readbacks: ReadbackMeter,
 }
+#[derive(Clone, Copy)]
+pub(in crate::simulation) struct WordRange<'a> {
+    pub tensor: &'a CubeTensor,
+    pub start: usize,
+    pub words: usize,
+}
+
+impl<'a> WordRange<'a> {
+    pub fn prefix(tensor: &'a CubeTensor, words: usize) -> Self {
+        Self {
+            tensor,
+            start: 0,
+            words,
+        }
+    }
+}
+
 impl Device {
     pub fn metered(mut self) -> Self {
         self.readbacks = ReadbackMeter::default();
@@ -304,36 +321,35 @@ impl Device {
     pub fn read(&self, tensor: &CubeTensor) -> Result<Vec<u32>> {
         self.read_range(tensor, 0, Self::logical_words(tensor))
     }
-    pub(in crate::simulation) fn read_prefixes<const N: usize>(
-        &self,
-        buffers: [(&CubeTensor, usize); N],
-    ) -> Result<[Vec<u32>; N]> {
-        self.read_ranges(buffers.map(|(tensor, words)| (tensor, 0, words)))
-    }
-
     pub(in crate::simulation) fn read_ranges<const N: usize>(
         &self,
-        buffers: [(&CubeTensor, usize, usize); N],
+        ranges: [WordRange<'_>; N],
     ) -> Result<[Vec<u32>; N]> {
-        let handles = buffers
+        let handles = ranges
             .into_iter()
-            .map(|(tensor, start, words)| {
-                let handle = tensor.handle.clone();
-                let bytes = handle.size_in_used();
-                let available = Self::logical_words(tensor).min(bytes as usize / WORD_BYTES);
-                let end = start
-                    .checked_add(words)
-                    .context("readback range overflow")?;
-                (end <= available)
-                    .then(|| {
-                        handle
-                            .offset_start((start * WORD_BYTES) as u64)
-                            .offset_end(bytes - (end * WORD_BYTES) as u64)
-                    })
-                    .with_context(|| {
-                        format!("readback range {start}..{end} exceeds {available} words")
-                    })
-            })
+            .map(
+                |WordRange {
+                     tensor,
+                     start,
+                     words,
+                 }| {
+                    let handle = tensor.handle.clone();
+                    let bytes = handle.size_in_used();
+                    let available = Self::logical_words(tensor).min(bytes as usize / WORD_BYTES);
+                    let end = start
+                        .checked_add(words)
+                        .context("readback range overflow")?;
+                    (end <= available)
+                        .then(|| {
+                            handle
+                                .offset_start((start * WORD_BYTES) as u64)
+                                .offset_end(bytes - (end * WORD_BYTES) as u64)
+                        })
+                        .with_context(|| {
+                            format!("readback range {start}..{end} exceeds {available} words")
+                        })
+                },
+            )
             .collect::<Result<Vec<_>>>()?;
         let data = self.client.read(handles)?;
         self.readbacks

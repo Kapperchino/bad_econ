@@ -1,6 +1,9 @@
 use super::kernels::{BOUND, BOUNDS, ITEM, Overflow, WORD};
 use super::*;
-use crate::simulation::system::{Binder, Tiling};
+use crate::simulation::{
+    gpu::device::WordRange,
+    system::{Binder, Tiling},
+};
 use burn::tensor::{DType, Shape};
 use cubecl::tile::{Dimension, TileTensorLaunch};
 
@@ -34,13 +37,16 @@ impl AnalyticControl {
     }
 
     pub(super) fn check(&self, device: &Device) -> Result<()> {
-        let [folded] = device.read_prefixes([(&self.folded(device)?, 1)])?;
+        let [folded] = device.read_ranges([WordRange::prefix(&self.folded(device)?, 1)])?;
         Overflow::try_from(folded[0])?.into_result()
     }
 
     pub(super) fn reported(&self, device: &Device) -> Result<u32> {
-        let [folded, status] =
-            device.read_prefixes([(&self.folded(device)?, 1), (&self.status, 1)])?;
+        let folded_cells = self.folded(device)?;
+        let [folded, status] = device.read_ranges([
+            WordRange::prefix(&folded_cells, 1),
+            WordRange::prefix(&self.status, 1),
+        ])?;
         Overflow::try_from(folded[0])?.into_result()?;
         Ok(status[0])
     }

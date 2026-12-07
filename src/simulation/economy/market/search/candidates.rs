@@ -763,8 +763,7 @@ impl OfferRequest {
                         config,
                         control,
                     );
-                    eligible = eligible
-                        && negotiation.status == comptime!(NegotiationStatus::Agreed as u32);
+                    eligible = eligible && negotiation.status.is(NegotiationStatus::Agreed);
                     wage = negotiation.wage.extract(LOW_WORD);
                     amount = negotiation.wage;
                 }

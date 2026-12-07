@@ -1,6 +1,7 @@
 use super::views::{ITEM, SelectedWords, WORD};
 use super::*;
 use crate::simulation::capabilities::Backend;
+use crate::simulation::gpu::device::WordRange;
 use crate::simulation::system::{Kernel, Members, Partitioning};
 use crate::simulation::{
     decode, parallel,
@@ -178,8 +179,10 @@ impl StagedRows {
             written: binder.bind(&written, &[WORD], &[1]),
             pairs: pair_rows(),
         });
-        let [count, words] =
-            device.read_prefixes([(&written, 1), (&packed, packed.meta.num_elements())])?;
+        let [count, words] = device.read_ranges([
+            WordRange::prefix(&written, 1),
+            WordRange::prefix(&packed, packed.meta.num_elements()),
+        ])?;
         match count[0] as usize {
             count if count <= wide_capacity => {
                 let mut values = words[..pairs]
