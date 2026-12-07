@@ -48,15 +48,9 @@ enumerated! {
         Freight,
         Device,
         Submission,
-        Supply,
-        Recovery,
-        Graphs,
         Registry,
         PhaseHashes,
         DaySpan,
-        StapleProcurement,
-        StapleSupply,
-        StapleHouseholds,
     }
 }
 
@@ -67,15 +61,9 @@ impl ProfileChannel {
             Self::Freight => "BAD_ECON_PROFILE_FREIGHT",
             Self::Device => "BAD_ECON_PROFILE_DEVICE",
             Self::Submission => "BAD_ECON_PROFILE_SUBMISSION",
-            Self::Supply => "BAD_ECON_PROFILE_SUPPLY",
-            Self::Recovery => "BAD_ECON_PROFILE_RECOVERY",
-            Self::Graphs => "BAD_ECON_PROFILE_GRAPHS",
             Self::Registry => "BAD_ECON_PROFILE_REGISTRY",
             Self::PhaseHashes => "BAD_ECON_PROFILE_PHASE_HASHES",
             Self::DaySpan => "BAD_ECON_PROFILE_DAY_SPAN",
-            Self::StapleProcurement => "BAD_ECON_PROFILE_STAPLE_PROCUREMENT",
-            Self::StapleSupply => "BAD_ECON_PROFILE_STAPLE_SUPPLY",
-            Self::StapleHouseholds => "BAD_ECON_PROFILE_STAPLE_HOUSEHOLDS",
         }
     }
 

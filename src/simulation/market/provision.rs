@@ -5,15 +5,11 @@ use super::{
     MatchingState, ProvisionMarket, Provisioning,
 };
 use crate::domain::{Good, Market, Phase, PhaseEvidence};
-use crate::runtime::ProfileChannel;
 use crate::simulation::{
     Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::{
-            search::exchange::{self, SellerRecovery},
-            staple_households::HouseholdMarketOpen,
-        },
+        market::search::exchange::{self, SellerRecovery},
         policy::MATCHING_ROUNDS,
         transport::railway::{self, RailStage},
     },
@@ -79,12 +75,6 @@ impl ProvisionMarket {
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
         let market = self.market;
-        if let (Market::Input(Good::Flour), true) = (
-            market,
-            simulation.profiling(ProfileChannel::StapleProcurement),
-        ) {
-            simulation.report_bakery_flour_demand()?;
-        }
         let rounds = self.provisioning.rounds(simulation.matching_rounds(market));
         (0..rounds).try_fold(MatchingState::Searching, |state, round| {
             match (state, self.provisioning, market, round + 1 == rounds) {
@@ -113,10 +103,7 @@ impl ProvisionMarket {
                 market,
                 rounds,
             );
-            let measure = recovery == SellerRecovery::Collect
-                && simulation.profiling(ProfileChannel::Recovery);
             let buyers = recovery.prepare(simulation)?;
-            let start = measure.then(std::time::Instant::now);
             if buyers > 0 {
                 simulation.clock.matching_round = rounds;
                 simulation.clear_device_market(
@@ -126,16 +113,6 @@ impl ProvisionMarket {
                     evidence,
                     MarketBuyers::SellerRetries(buyers),
                 )?;
-            }
-            if let Some(start) = start {
-                eprintln!(
-                    "RECOVERY day={} market={market:?} buyers={buyers} follow_host_ns={}",
-                    simulation.clock.day + 1,
-                    match buyers {
-                        0 => 0,
-                        _ => start.elapsed().as_nanos(),
-                    },
-                );
             }
         }
         Ok(())
@@ -192,10 +169,6 @@ impl Simulation {
 
     fn clear_bread_orders(&mut self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         self.clock.matching_round = 0;
-        let profile = self
-            .profiling(ProfileChannel::StapleHouseholds)
-            .then(|| HouseholdMarketOpen::capture(self))
-            .transpose()?;
         let mut matching = MatchingState::Searching;
         while !matches!(matching, MatchingState::Exhausted) {
             matching = match matching {
@@ -213,9 +186,6 @@ impl Simulation {
                     state
                 }
             };
-        }
-        if let Some(profile) = profile {
-            profile.report(self)?;
         }
         Ok(())
     }
@@ -284,13 +254,6 @@ impl Simulation {
             FreightActivity::Unconditional => FreightActivity::Unconditional,
             _ => self.measure_freight_activity()?,
         };
-        if ProfileChannel::Graphs.enabled() {
-            eprintln!(
-                "FREIGHT_ACTIVITY {} {:?}",
-                self.clock.day + 1,
-                self.modes.freight_activity
-            );
-        }
         if let (FreightActivity::Active, FreightExecution::Buffered, Trace::Discard) = (
             self.modes.freight_activity,
             self.modes.freight_execution,

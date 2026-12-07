@@ -272,9 +272,6 @@ impl Simulation {
             Phase::Audit => self.audit_day(),
             _ => self.local(phase),
         }?;
-        if phase == Phase::PhysicalClose {
-            self.profile_staple_household_nutrition()?;
-        }
         self.runtimes
             .demography
             .after(self.gpu(), phase, self.clock.day)?;
@@ -354,7 +351,6 @@ impl Simulation {
             "AUDIT {} InitialObservation",
             self.clock.day + 1
         ));
-        self.report_staple_supply()?;
         self.clock.day = add(self.clock.day, 1)?;
         self.snapshot.day = self.clock.day;
         self.snapshot.weather = self.scenario.weather(self.clock.day);

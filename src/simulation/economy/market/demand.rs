@@ -250,8 +250,7 @@ impl PurchaseRequest {
             && economy.ledger.number(Field::EnterpriseModel, id) == 0
             && comptime!(config.home_mode == Feature::Enabled)
         {
-            wanted = ProducerReplenishment::new(control, &*economy, id, k.output())
-                .units(control, comptime!(ReplenishmentMargin::Apply));
+            wanted = ProducerReplenishment::new(control, &*economy, id, k.output()).units(control);
         }
         if k.is_household()
             && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
@@ -322,12 +321,6 @@ impl PurchaseRequest {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ReplenishmentMargin {
-    Apply,
-    Ignore,
-}
-
 #[derive(CubeType)]
 pub(super) struct ProducerReplenishment {
     forecast: Ticks,
@@ -370,16 +363,8 @@ impl ProducerReplenishment {
         }
     }
 
-    pub(super) fn units(
-        &self,
-        control: &mut [u32],
-        #[comptime] margin: ReplenishmentMargin,
-    ) -> Ticks {
-        let forecast = select(
-            comptime!(matches!(margin, ReplenishmentMargin::Ignore)) || self.profitable,
-            self.forecast,
-            zero(),
-        );
+    pub(super) fn units(&self, control: &mut [u32]) -> Ticks {
+        let forecast = select(self.profitable, self.forecast, zero());
         times(
             minimum(maximum(forecast, self.trial), self.capacity),
             self.input,

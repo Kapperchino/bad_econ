@@ -1,5 +1,4 @@
 use super::MarketRound;
-use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::{Backend, PlaneWidth};
 use crate::simulation::gpu::lanes::LaneMode;
 use crate::simulation::system::ITEMS;
@@ -14,8 +13,8 @@ use crate::{
                 indexing, orders,
                 search::{
                     self, ExchangeSlots, Grid, LaunchContext, MarketSearch, OrderCollection,
-                    Population, ProgramOptions, SearchBuyers, SearchColumn, SearchInputLaunch,
-                    SearchRound, SearchStage, StatusReset, Workgroup,
+                    Population, ProgramOptions, SearchBuyers, SearchInputLaunch, SearchRound,
+                    SearchStage, StatusReset, Workgroup,
                 },
                 sorting::CHECKOUT_TILE,
             },
@@ -23,10 +22,7 @@ use crate::{
             policy::RETAINED_LABOR_ROUND,
         },
         parallel::{self, ScanMode},
-        storage::{
-            flags,
-            layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
-        },
+        storage::layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
         system::{AsBufferArg, System, Tiling},
     },
 };
@@ -144,20 +140,20 @@ impl MarketRound<'_> {
         simulation: &mut Simulation,
         collection: OrderCollection,
     ) -> Result<()> {
-        let grain = self.prepare_supply(simulation, collection)?;
+        let grain = self.prepare_supply(simulation, collection);
         self.collect_orders(simulation, collection, Reservation::Immediate, grain)
     }
 
     pub(super) fn prepare_supply(
         self,
-        simulation: &mut Simulation,
+        simulation: &Simulation,
         collection: OrderCollection,
-    ) -> Result<GrainSearch> {
+    ) -> GrainSearch {
         let search = OrderSearch::new(self, simulation, collection);
         search.refresh_index(simulation, Preparation::new(self.market, self.index));
         let grain = search.grain_search(simulation);
-        search.prepare_suppliers(simulation, grain)?;
-        Ok(grain)
+        search.prepare_suppliers(simulation, grain);
+        grain
     }
 
     pub(super) fn collect_orders(
@@ -452,7 +448,7 @@ impl<'a> OrderSearch<'a> {
         }
     }
 
-    fn prepare_suppliers(&self, simulation: &mut Simulation, grain: GrainSearch) -> Result<()> {
+    fn prepare_suppliers(&self, simulation: &Simulation, grain: GrainSearch) {
         if matches!(
             self.round.market,
             Market::Input(Good::Bread) | Market::Consumer(_) | Market::Household
@@ -490,9 +486,7 @@ impl<'a> OrderSearch<'a> {
         if let Market::Consumer(_) = self.round.market {
             self.launch(simulation, SearchStage::EmptySort);
             self.launch(simulation, SearchStage::EmptyBounds);
-            self.report_supply(simulation)?;
         }
-        Ok(())
     }
 
     fn collect(&self, simulation: &mut Simulation, grain: GrainSearch) -> Result<Boundary> {
@@ -546,7 +540,6 @@ impl<'a> OrderSearch<'a> {
         if brokers.listings() {
             self.launch(simulation, DiscoverBrokers);
         }
-        self.report_input_quotes(simulation)?;
         if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
             self.collection,
             self.round.count,
@@ -626,7 +619,6 @@ impl<'a> OrderSearch<'a> {
             }
             (EmptyOrderMode::Settle, _) => Boundary::Pending,
         };
-        self.report_orders(simulation)?;
         Ok(boundary)
     }
 
@@ -970,91 +962,6 @@ impl<'a> OrderSearch<'a> {
             LaneMode::Batched => tiling,
             LaneMode::Single => tiling.persistent(&simulation.device),
         }
-    }
-
-    fn report_supply(&self, simulation: &mut Simulation) -> Result<()> {
-        if simulation.profiling(ProfileChannel::Supply) {
-            let suppliers = simulation.device.read_range(
-                &simulation.economy.spatial,
-                SpatialGrid::market(simulation.scenario.config()).cells() as usize,
-                1,
-            )?[0];
-            let words = simulation.device.read_range(
-                &simulation.market.work.scratch,
-                0,
-                suppliers as usize * search::SupplyRecord::WORDS,
-            )?;
-            let records: &[search::SupplyRecord] = bytemuck::cast_slice(&words);
-            let stocked = records.iter().filter(|record| record.offered()).count();
-            let empty = records
-                .iter()
-                .filter(|record| record.unstocked_producer())
-                .count();
-            eprintln!(
-                "SUPPLY {:?} {} suppliers={suppliers} stocked={stocked} empty={empty}",
-                self.round.market, self.round.index,
-            );
-        }
-        Ok(())
-    }
-
-    fn report_input_quotes(&self, simulation: &mut Simulation) -> Result<()> {
-        if let (Market::Input(Good::Bread), true) = (
-            self.round.market,
-            simulation.profiling(ProfileChannel::Supply),
-        ) {
-            let count = self.round.count;
-            let words = simulation.device.read_range(
-                &simulation.economy.control,
-                0,
-                search::MINIMUM_QUOTE_WORD + 1,
-            )?;
-            let column = |column: SearchColumn| column as usize * count;
-            let requests = simulation.device.read_range(
-                &simulation.market.searches.requests,
-                0,
-                column(SearchColumn::Prepared),
-            )?;
-            let minimum_quote = u64::from(words[search::MINIMUM_QUOTE_WORD]);
-            let searches = words[orders::SEARCHES_WORD];
-            let jobs = column(SearchColumn::Jobs);
-            let unaffordable = requests[jobs..jobs + searches as usize]
-                .iter()
-                .filter(|&&buyer| {
-                    let buyer = buyer as usize;
-                    let cash = u64::from(requests[column(SearchColumn::PowerLow) + buyer])
-                        | (u64::from(requests[column(SearchColumn::PowerHigh) + buyer]) << 32);
-                    cash < minimum_quote
-                })
-                .count();
-            eprintln!(
-                "INPUT_QUOTE {:?} {} minimum={minimum_quote} searches={searches} unaffordable={unaffordable}",
-                self.round.market, self.round.index,
-            );
-        }
-        Ok(())
-    }
-
-    fn report_orders(&self, simulation: &mut Simulation) -> Result<()> {
-        if simulation.profiling(ProfileChannel::Supply) {
-            let words = simulation.device.read_range(
-                &simulation.economy.control,
-                0,
-                orders::EMPTY_ORDERS_WORD + 1,
-            )?;
-            eprintln!(
-                "ORDER_STATS {:?} {} mode={:?} fallback={} searches={} constructed={} completed={} frontier={}",
-                self.round.market,
-                self.round.index,
-                self.round.parameters.empty_orders,
-                words[orders::WIDE_ORDERS_WORD] | words[orders::EMPTY_ORDERS_WORD],
-                words[orders::SEARCHES_WORD],
-                words[flags::CONSTRUCTED_EVENTS_WORD],
-                words[flags::COMPLETED_WORD],
-                words[flags::PROGRESS_WORD],
-            );
-        }
-        Ok(())
     }
 }
 

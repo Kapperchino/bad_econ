@@ -7,7 +7,6 @@ use crate::domain::{
     commerce::{PORTFOLIO_SLOTS, listings::*},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
-use crate::runtime::ProfileChannel;
 use crate::simulation::Simulation;
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::economy::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
@@ -4004,21 +4003,12 @@ impl SellerRecovery {
 }
 
 fn pending_seller_retries(simulation: &mut Simulation) -> anyhow::Result<usize> {
-    let timer = simulation.stage_timer(ProfileChannel::Recovery);
     let config = &simulation.economy.config;
-    let pending = simulation.device.read_range(
+    Ok(simulation.device.read_range(
         &config.price_table,
         PriceTable::of(config).counter(Counter::SellerRetries),
         1,
-    )?[0] as usize;
-    if let Some(elapsed) = timer.elapsed() {
-        eprintln!(
-            "RECOVERY_READ day={} ns={}",
-            simulation.clock.day + 1,
-            elapsed.as_nanos()
-        );
-    }
-    Ok(pending)
+    )?[0] as usize)
 }
 
 fn schedule_seller_retries(simulation: &Simulation, count: usize) {

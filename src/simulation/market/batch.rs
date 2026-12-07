@@ -524,17 +524,12 @@ struct LaneSearch<'p> {
 }
 
 impl<'p> LaneSearch<'p> {
-    fn prepared(
-        simulation: &mut Simulation,
-        round: MarketRound<'p>,
-        settlement: Settlement,
-    ) -> Result<Self> {
-        let grain = round.prepare_supply(simulation, settlement.collection())?;
-        Ok(Self {
+    fn prepared(simulation: &Simulation, round: MarketRound<'p>, settlement: Settlement) -> Self {
+        Self {
             round,
             settlement,
-            grain,
-        })
+            grain: round.prepare_supply(simulation, settlement.collection()),
+        }
     }
 }
 
@@ -1116,7 +1111,7 @@ fn open_round<'p>(
         ),
     };
     simulation.collect_producer_bids(market, bids, BidTiming::Untimed)?;
-    LaneSearch::prepared(simulation, round, settlement)
+    Ok(LaneSearch::prepared(simulation, round, settlement))
 }
 
 fn open_consumer<'p>(
@@ -1133,7 +1128,11 @@ fn open_consumer<'p>(
         profile,
     )?;
     let collection = round.order_collection(simulation);
-    LaneSearch::prepared(simulation, round, Settlement::Full { collection })
+    Ok(LaneSearch::prepared(
+        simulation,
+        round,
+        Settlement::Full { collection },
+    ))
 }
 
 fn settle(simulation: &mut Simulation, search: LaneSearch<'_>) -> Result<MatchingState> {

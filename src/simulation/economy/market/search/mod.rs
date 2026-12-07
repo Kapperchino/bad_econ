@@ -62,7 +62,7 @@ mod knowledge;
 pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation::economy) mod relationships;
-pub(in crate::simulation) use index::{SupplyRecord, SupplySource};
+pub(in crate::simulation) use index::SupplySource;
 mod road;
 pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
 pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;

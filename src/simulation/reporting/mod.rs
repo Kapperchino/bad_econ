@@ -2,7 +2,6 @@
 pub(crate) mod company_report;
 mod inspection;
 pub(super) mod observation;
-mod staples;
 
 use crate::domain::StateColumn;
 use crate::simulation::{Simulation, storage::layout::TICK_WORDS};

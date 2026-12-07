@@ -2,7 +2,6 @@ use super::settlement::SettlementOrders;
 use super::{
     BidRequest, BidTiming, CheckoutQueue, FreightExecution, InputOrders, MarketRound, StageTiming,
 };
-use crate::runtime::ProfileChannel;
 use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
@@ -85,7 +84,7 @@ impl MarketRound<'_> {
                 MarketProfile::Disabled,
                 StageTiming::Disabled,
                 Backend::Wgpu | Backend::Metal,
-            ) if !self.has_unallocated_freight(simulation) && !ProfileChannel::Supply.enabled() => {
+            ) if !self.has_unallocated_freight(simulation) => {
                 simulation.modes.market_replay.clock(self.market)
             }
             _ => MarketClock::Scalars,
