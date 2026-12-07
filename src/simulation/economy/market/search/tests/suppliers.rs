@@ -1,5 +1,5 @@
 use super::*;
-use crate::simulation::storage::scratch;
+use crate::simulation::economy::scratch;
 use crate::simulation::system::Partitioning;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

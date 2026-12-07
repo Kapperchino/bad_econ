@@ -1,5 +1,5 @@
-use super::rows::ColumnIndex;
 use crate::simulation::economy::parameters::EconomyParameters;
+use crate::simulation::storage::rows::ColumnIndex;
 use cubecl::prelude::*;
 
 #[repr(u32)]

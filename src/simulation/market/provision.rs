@@ -11,13 +11,14 @@ use crate::simulation::{
     economy::{
         self, EconomyStage,
         configuration::CHECKOUT_BATCH_ROUNDS,
+        flags,
         market::search::exchange::{self, SellerRecovery},
         transport::railway::{self, RailStage},
     },
     freight,
     gpu::{control::ControlWords, tensor::word_slice},
     runtime::lifecycle::StapleCapacityDemand,
-    storage::flags::{self, CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
+    storage::flags::{CONTROL_WORDS, FAULT_KINDS, FAULT_WORD, FaultFlags},
 };
 use anyhow::Result;
 
@@ -672,9 +673,8 @@ mod seller_feedback_canary {
             enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
         },
         simulation::{
-            Device,
-            capabilities::Backend,
-            storage::layout::{ProposalLayout, TICK_WORDS},
+            Device, capabilities::Backend, economy::layout::ProposalLayout,
+            storage::layout::TICK_WORDS,
         },
     };
 
@@ -997,11 +997,11 @@ mod continuation {
     use crate::domain::{Experiment, Field, Good, Phase, Scenario};
     use crate::simulation::{
         FreightActivity, FreightExecution, Simulation, Trace,
-        economy::transport::railway::RouteAvailability,
-        storage::flags::{
-            CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS, FEEDBACK_EVENTS_WORD, INPUT_RAIL_WORD,
-            PREPARATION_ACTORS_WORD,
+        economy::{
+            flags::{FEEDBACK_EVENTS_WORD, INPUT_RAIL_WORD, PREPARATION_ACTORS_WORD},
+            transport::railway::RouteAvailability,
         },
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, CONTROL_WORDS},
     };
     use anyhow::Result;
 

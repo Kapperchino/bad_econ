@@ -265,7 +265,7 @@ impl SearchTiles {
                 lowest = min(
                     lowest,
                     self.scratch
-                        .get(crate::simulation::storage::scratch::block_slot(
+                        .get(crate::simulation::economy::scratch::block_slot(
                             0u32,
                             self.config.actors,
                             group,
@@ -397,7 +397,7 @@ impl SearchTiles {
                 parallel::reduce::<u32>(minimum_eligible, comptime!(Reduction::Minimum), members);
             if members.unit == 0 {
                 self.scratch.set(
-                    crate::simulation::storage::scratch::block_slot(
+                    crate::simulation::economy::scratch::block_slot(
                         0u32,
                         self.config.actors,
                         members.group,

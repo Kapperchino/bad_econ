@@ -1,7 +1,7 @@
 use super::ranking::PackedCounts;
 use super::*;
+use crate::simulation::economy::flags;
 use crate::simulation::parallel::bits::{next_power_of_two, pack_pair, pair_high};
-use crate::simulation::storage::flags;
 
 const SHOP_LIMIT: usize = 2048;
 

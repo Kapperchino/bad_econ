@@ -1,9 +1,9 @@
-use super::{
+use crate::simulation::economy::policy::{PRICE_INDEX_BITS, PRICE_INDEX_LIMIT};
+use crate::simulation::storage::{
     flags::{FaultFlags, KernelFaults},
     layout::*,
     tiles::Words,
 };
-use crate::simulation::economy::policy::{PRICE_INDEX_BITS, PRICE_INDEX_LIMIT};
 use cubecl::prelude::*;
 
 pub type Ticks = Vector<u32, Const<TICK_WORDS>>;

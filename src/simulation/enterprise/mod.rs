@@ -1,6 +1,6 @@
 use crate::simulation::DeviceEconomy;
-use crate::simulation::storage::{state::*, tiles::Words};
 use crate::simulation::system::Partitioning;
+use crate::simulation::{economy::state::*, storage::tiles::Words};
 pub(super) mod acquisitions;
 mod assets;
 mod formation;

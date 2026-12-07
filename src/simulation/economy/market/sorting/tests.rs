@@ -1,10 +1,9 @@
 use super::*;
-use crate::simulation::storage::{flags, scratch};
+use crate::simulation::economy::{flags, scratch};
 use crate::{
     domain::Phase,
     simulation::{
-        gpu::control::ControlWords,
-        storage::flags::{FAULT_WORD, MarketFlag},
+        economy::flags::MarketFlag, gpu::control::ControlWords, storage::flags::FAULT_WORD,
     },
 };
 use anyhow::Result;

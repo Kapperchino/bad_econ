@@ -19,6 +19,7 @@ mod tests;
 use crate::domain::Market;
 use crate::domain::{ActorRows, ObservationSnapshot, Scenario, State};
 use crate::runtime::{PhaseTiming, RuntimeState};
+use crate::simulation::economy::buffers::{DeviceEconomy, EconomyTensors};
 use burn_wgpu::CubeTensor;
 use economy::{market::orders, transport::railway::freight};
 use enterprise::{management, ownership};
@@ -32,7 +33,6 @@ use runtime::checkpoint::{CopyDirection, Recovery};
 use runtime::clock::Clock;
 #[cfg(test)]
 use runtime::lifecycle::ClaimCapacityDemand;
-use storage::buffers::{DeviceEconomy, EconomyTensors};
 use storage::layout::{decode, encode};
 
 #[derive(Clone, Copy, Debug)]

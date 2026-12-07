@@ -1,7 +1,7 @@
 use super::market::pricing;
 use crate::domain::Field;
+use crate::simulation::economy::state::{ActorTable, Ledger, ReadLedger, ReadLedgerExpand};
 use crate::simulation::storage::codes::field_word;
-use crate::simulation::storage::state::{ActorTable, Ledger, ReadLedger, ReadLedgerExpand};
 use crate::simulation::storage::words::Ticks;
 use cubecl::prelude::*;
 

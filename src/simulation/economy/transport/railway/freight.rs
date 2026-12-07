@@ -10,8 +10,8 @@ use crate::domain::railway::{
     FREIGHT_SHARE_WORDS, FREIGHT_TALLY_WORDS,
 };
 use crate::ledger::TickLayout;
+use crate::simulation::economy::scratch::TailSlot;
 use crate::simulation::storage::rows::word_layout;
-use crate::simulation::storage::scratch::TailSlot;
 
 word_layout!(pub(super) struct ResourceWords {
     balance: TickLayout => BALANCE,

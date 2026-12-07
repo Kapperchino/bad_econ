@@ -4,10 +4,14 @@ use crate::simulation::economy::{parameters::EmptyOrderMode, search::SearchColum
 use crate::simulation::parallel::group::{Grouped, clear_key, store_key};
 use crate::simulation::parallel::sort::sort_pairs;
 use crate::simulation::parallel::workgroup::{TreeStorage, TreeStorageExpand, WorkgroupTree};
-use crate::simulation::storage::{
-    codes::code_word, flags::FeedbackHeader, rows::Columns, rows::word_layout,
-};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
+use crate::simulation::{
+    economy::flags::FeedbackHeader,
+    storage::{
+        codes::code_word,
+        rows::{Columns, word_layout},
+    },
+};
 
 const ABSENT_KEY: u32 = u32::MAX;
 const SCATTERED_LANES: u32 = 256;

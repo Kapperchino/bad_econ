@@ -4,10 +4,11 @@ use crate::{
     domain::ActorRows,
     simulation::{
         Device, DeviceEconomy, EconomyTensors, Runtimes, Simulation, economy,
+        economy::layout::ActorMetadataRows,
         enterprise::{management, ownership},
         reporting::observation::ObservationBuffers,
         runtime::{checkpoint::Recovery, snapshot::SnapshotCopy},
-        storage::layout::{ActorMetadataRows, TICK_WORDS, WORD_BYTES},
+        storage::layout::{TICK_WORDS, WORD_BYTES},
     },
 };
 use anyhow::Result;

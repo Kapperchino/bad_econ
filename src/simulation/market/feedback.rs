@@ -4,6 +4,7 @@ use crate::simulation::{
     Simulation,
     economy::{
         EconomyStage,
+        buffers::EconomyBuffers,
         configuration::Feature,
         market::{
             feedback::{
@@ -15,10 +16,10 @@ use crate::simulation::{
             orders::{FeedbackOrigin, FeedbackSource},
         },
         parameters::{EconomyParameters, EmptyOrderMode},
+        scratch::ScratchRegion,
     },
     gpu::{device::MAX_WORKGROUP_SIZE, tensor::word_slice},
     parallel::group::KeyGroups,
-    storage::{buffers::EconomyBuffers, scratch::ScratchRegion},
     system::{AsBufferArg, ITEMS, System, Tiling, word_count},
 };
 use anyhow::Result;

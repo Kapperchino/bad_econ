@@ -1,4 +1,3 @@
-use super::{flags::CONTROL_WORDS, layout::*, scratch};
 use crate::simulation::{
     Device,
     economy::{
@@ -8,6 +7,10 @@ use crate::simulation::{
         parameters::EconomyParameters,
     },
     system::{AsBufferArg, ITEMS, System, Tiling},
+};
+use crate::simulation::{
+    economy::{layout::*, scratch},
+    storage::{flags::CONTROL_WORDS, layout::*},
 };
 use burn_wgpu::CubeTensor;
 

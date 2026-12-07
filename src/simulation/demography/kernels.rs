@@ -20,10 +20,12 @@ use crate::{
         codes::word_codes,
         demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
     },
-    simulation::storage::{
-        codes::{Code, code_word, field_word, good_word},
-        state::*,
-        words::*,
+    simulation::{
+        economy::state::*,
+        storage::{
+            codes::{Code, code_word, field_word, good_word},
+            words::*,
+        },
     },
 };
 use cubecl::prelude::*;

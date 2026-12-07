@@ -1,6 +1,6 @@
 use super::*;
+use crate::simulation::economy::state::good_column;
 use crate::simulation::storage::codes::field_word;
-use crate::simulation::storage::state::good_column;
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
 
 #[derive(CubeType)]

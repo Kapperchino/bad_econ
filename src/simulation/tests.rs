@@ -1,5 +1,6 @@
 use super::*;
-use super::{
+use crate::simulation::{
+    economy::{layout::*, spatial::*},
     enterprise,
     registry::{
         records::PendingRecord,

@@ -6,11 +6,11 @@ use crate::simulation::economy::configuration::{EconomyConfig, EconomySettings};
 use crate::simulation::economy::policy::POLICY_SCALE;
 use crate::simulation::{
     Device,
+    economy::state::*,
     storage::{
         codes::code_word,
         rows::word_layout,
         segments::{Member, Segmented},
-        state::*,
         tiles::{Row, RowMut, Words},
         words::*,
     },

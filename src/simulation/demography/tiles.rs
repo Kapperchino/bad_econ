@@ -7,10 +7,10 @@ use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::{Reduction, ScanMode, reduce};
 use crate::simulation::{
     Device,
+    economy::state::{ReadLedger, ReadLedgerExpand, good_column, read_ledger},
     storage::{
         codes::Code,
         layout::{LOW_WORD, TICK_WORDS},
-        state::{ReadLedger, ReadLedgerExpand, good_column, read_ledger},
         tiles::{Row, Words, coordinates},
         words::*,
     },

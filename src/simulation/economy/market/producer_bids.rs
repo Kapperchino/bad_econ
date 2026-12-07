@@ -4,13 +4,13 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
+use crate::simulation::economy::flags;
 use crate::simulation::economy::market::search::quotes::{QuoteSource, SEARCH_PLANE};
 use crate::simulation::economy::*;
 use crate::simulation::parallel::{
     Reduction,
     scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
 };
-use crate::simulation::storage::flags;
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, DeviceEconomy};

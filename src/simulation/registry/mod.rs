@@ -12,12 +12,13 @@ mod staging;
 mod systems;
 mod transitions;
 mod views;
-use super::{
+use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
+use crate::simulation::{
     Device,
-    storage::{layout::ActorLayout as A, tiles::Words, words::*},
+    economy::layout::ActorLayout as A,
+    storage::{tiles::Words, words::*},
     system::{System, Tiling},
 };
-use crate::domain::{ActorRows, Economy, Field, Position, Scenario, State};
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -408,7 +409,7 @@ pub(super) fn patch_capacity(
 pub(super) fn extend_actors(
     device: &Device,
     actors: &CubeTensor,
-    additions: &super::storage::layout::ActorMetadataRows,
+    additions: &super::economy::layout::ActorMetadataRows,
 ) -> CubeTensor {
     let additions = device.tensor(&additions.words());
     let before = actors.meta.num_elements();

@@ -2,11 +2,13 @@ use super::request::RequestKind;
 use super::views::{ActorColumns, WordSpan};
 use super::*;
 use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use crate::simulation::storage::{
-    layout::{SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments},
-    rows::word_layout,
-};
 use crate::simulation::system::{Kernel, Partitioning};
+use crate::simulation::{
+    economy::spatial::{
+        SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
+    },
+    storage::rows::word_layout,
+};
 use cubecl::tile::{Tile, TileTensor};
 
 #[derive(CubeType, CubeLaunch)]
@@ -553,7 +555,7 @@ fn migrate_rows(
 mod tests {
     use super::*;
     use crate::domain::Experiment;
-    use crate::simulation::storage::layout::ActorMetadataRows;
+    use crate::simulation::economy::layout::ActorMetadataRows;
 
     #[test]
     fn migrating_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {

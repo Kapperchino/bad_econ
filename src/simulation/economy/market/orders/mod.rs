@@ -5,7 +5,14 @@ use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
 use crate::simulation::{
     economy::{
         configuration::{EconomyConfig, Feature},
+        flags::*,
+        layout::{ProposalLayout, proposal_word},
         parameters::*,
+        scratch::{
+            ScratchRegion, SortedOrders, TailSlot, alternate_source, block_slot, scratch_slot,
+            tail_slot,
+        },
+        spatial::SpatialView,
     },
     parallel::{
         self,
@@ -14,13 +21,7 @@ use crate::simulation::{
     storage::{
         codes::{code_word, max_word},
         flags::*,
-        layout::{ProposalLayout, proposal_word},
         rows::word_layout,
-        scratch::{
-            ScratchRegion, SortedOrders, TailSlot, alternate_source, block_slot, scratch_slot,
-            tail_slot,
-        },
-        spatial::SpatialView,
         tiles::Words,
         words::ceildiv,
     },

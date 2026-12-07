@@ -12,6 +12,7 @@ use crate::{
         economy::{
             EconomyStage,
             configuration::CHECKOUT_BATCH_ROUNDS,
+            flags,
             market::{
                 MarketStart, orders::FeedbackSource, search::OrderCollection, sorting::INPUT_TILE,
             },
@@ -19,7 +20,7 @@ use crate::{
             transport::railway::{RouteAvailability, freight::ClaimStorage},
         },
         gpu::control::ControlWords,
-        storage::flags,
+        storage::flags::CONSTRUCTED_EVENTS_WORD,
     },
 };
 use anyhow::Result;
@@ -305,12 +306,12 @@ impl Simulation {
         let words = ControlWords::read(
             &self.device,
             &self.economy.control,
-            flags::CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
+            CONSTRUCTED_EVENTS_WORD..=flags::INPUT_RAIL_WORD,
         )?;
         Ok(InputActivity {
             candidates: words.word(flags::PREPARATION_ACTORS_WORD)? as usize,
             orders: InputOrders {
-                count: words.word(flags::CONSTRUCTED_EVENTS_WORD)? as usize,
+                count: words.word(CONSTRUCTED_EVENTS_WORD)? as usize,
                 routing: match words.word(flags::INPUT_RAIL_WORD)? {
                     0 => RouteAvailability::Dormant,
                     _ => RouteAvailability::Available,

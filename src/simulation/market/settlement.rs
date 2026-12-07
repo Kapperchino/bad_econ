@@ -1,6 +1,6 @@
 use super::{CheckoutPool, InputOrders, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
-use crate::simulation::storage::scratch;
+use crate::simulation::economy::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Good, Market},

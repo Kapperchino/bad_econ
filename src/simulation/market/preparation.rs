@@ -1,7 +1,7 @@
 use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
+use crate::simulation::economy::scratch;
 use crate::simulation::gpu::lanes::LaneMode;
-use crate::simulation::storage::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
@@ -25,9 +25,9 @@ use crate::{
             },
             parameters::EmptyOrderMode,
             policy::RETAINED_LABOR_ROUND,
+            spatial::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
         },
         parallel::{self, ScanMode},
-        storage::layout::{DISCOVERY_BLOCK, QUERY_GRID, SpatialGrid},
         system::{AsBufferArg, System, Tiling},
     },
 };

@@ -1,6 +1,6 @@
 use super::*;
+use crate::simulation::economy::scratch::scratch_words;
 use crate::simulation::gpu::control::ControlWords;
-use crate::simulation::storage::scratch::scratch_words;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::ITEMS;
 use crate::simulation::system::Members;
@@ -9,12 +9,9 @@ use crate::{
     domain::Phase,
     simulation::{
         Device,
-        economy::EconomyStage,
+        economy::{EconomyStage, layout::ProposalLayout},
         parallel::ScanMode,
-        storage::{
-            codes::no_actor,
-            layout::{NO_ACTOR, ProposalLayout},
-        },
+        storage::{codes::no_actor, layout::NO_ACTOR},
     },
 };
 use anyhow::Result;

@@ -22,11 +22,9 @@ use crate::simulation::capabilities::{Backend, PlaneProfile};
 use crate::simulation::{
     CopyDirection, Device,
     bargaining::BargainingConfig,
+    economy::spatial::SpatialSegments,
     gpu::{lanes::LaneMode, tensor},
-    storage::{
-        layout::{SpatialSegments, WORD_BITS},
-        tiles::Words,
-    },
+    storage::{layout::WORD_BITS, tiles::Words},
     system::{AsBufferArg, Tiling},
 };
 use burn_wgpu::CubeTensor;

@@ -1,8 +1,8 @@
-use super::{
-    state::{Ledger, LedgerExpand, ReadLedger, ReadLedgerExpand, good_column},
-    words::*,
-};
 use crate::domain::{Field, GoodAccount};
+use crate::simulation::{
+    economy::state::{Ledger, LedgerExpand, ReadLedger, ReadLedgerExpand, good_column},
+    storage::words::*,
+};
 use cubecl::prelude::*;
 
 #[cube]

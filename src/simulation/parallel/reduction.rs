@@ -196,7 +196,7 @@ pub(in crate::simulation) fn summary(
     control: &CubeTensor,
     groups: &CubeTensor,
 ) -> Result<()> {
-    use crate::simulation::storage::layout::SummaryLayout as S;
+    use crate::simulation::economy::layout::SummaryLayout as S;
     let rows = input.meta.num_elements() / (S::METRICS * 2);
     SummaryReduction::launch_tiled(
         device,
@@ -233,7 +233,7 @@ impl Kernel for SummaryReduction {
     type Input = SummaryInput;
 
     fn execute(mut input: SummaryInput, space: &Partitioning) {
-        use crate::simulation::storage::layout::SummaryLayout as S;
+        use crate::simulation::economy::layout::SummaryLayout as S;
         let values = input.values.tile(space);
         let counts = input.groups.tile(space);
         let mut output = input.output.tile_mut(space);
@@ -303,7 +303,7 @@ struct MetricSummary {
 #[cube]
 impl MetricSummary {
     fn of(metric: u32) -> MetricSummary {
-        use crate::simulation::storage::layout::SummaryLayout as S;
+        use crate::simulation::economy::layout::SummaryLayout as S;
         let minimum = metric == S::MINIMUM_WAGE
             || metric == S::MINIMUM_PRICE
             || (metric >= S::WAGE_MINIMA
@@ -412,7 +412,7 @@ pub(in crate::simulation) fn reduce_metric(
 #[cfg(test)]
 fn summary_operation(metric: u32) -> ReduceOperation {
     use crate::domain::Good;
-    use crate::simulation::storage::layout::SummaryLayout as S;
+    use crate::simulation::economy::layout::SummaryLayout as S;
     match metric {
         S::MINIMUM_WAGE | S::MINIMUM_PRICE => ReduceOperation::Min,
         S::MAXIMUM_WAGE | S::MAXIMUM_PRICE => ReduceOperation::Max,
@@ -630,8 +630,8 @@ mod tests {
 
     #[test]
     fn summary_reductions_preserve_wide_totals_extrema_and_overflow_on_gpu() -> Result<()> {
+        use crate::simulation::economy::layout::SummaryLayout as S;
         use crate::simulation::gpu::control::ControlBuffer;
-        use crate::simulation::storage::layout::SummaryLayout as S;
         let device = crate::simulation::tests::device(64)?;
         let groups = 257;
         let values = (0..groups * S::METRICS)

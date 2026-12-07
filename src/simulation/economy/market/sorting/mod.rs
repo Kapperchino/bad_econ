@@ -5,16 +5,16 @@ use crate::simulation::parallel::search::{SortedProbe, SortedProbeExpand, partit
 use crate::simulation::parallel::sort::sort_pairs;
 use crate::simulation::{
     Device,
-    economy::{configuration::Feature, market::search::InputColumn, parameters::EconomyParameters},
-    parallel,
-    storage::{
-        flags::{self, CONSTRUCTED_EVENTS_WORD, EventStatus, KernelEventStatus},
+    economy::{
+        configuration::Feature,
+        flags::{self, EventStatus, KernelEventStatus},
         layout::{ProposalLayout, proposal_word},
-        rows::Columns,
+        market::search::InputColumn,
+        parameters::EconomyParameters,
         scratch::{self, ScratchRegion, scratch_slot},
-        tiles::Words,
-        words::ceildiv,
     },
+    parallel,
+    storage::{flags::CONSTRUCTED_EVENTS_WORD, rows::Columns, tiles::Words, words::ceildiv},
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
 use burn_wgpu::CubeTensor;

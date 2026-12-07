@@ -1,9 +1,9 @@
 use super::super::routing::RouteWalk;
 use super::*;
 use crate::domain::{Market, Scenario};
+use crate::simulation::economy::{flags, scratch};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD};
-use crate::simulation::storage::{flags, scratch};
 
 const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
 use crate::simulation::Simulation;
@@ -889,7 +889,7 @@ impl FreightFixture {
         }
         let count = state.actors.len();
         let mut actors = device.read(&simulation.economy.actors)?;
-        let kind = crate::simulation::storage::layout::ActorLayout::KIND * count;
+        let kind = crate::simulation::economy::layout::ActorLayout::KIND * count;
         actors[kind..kind + shipments].fill(Good::Flour as u32);
         device.write(&simulation.economy.actors, &actors);
         for firm in [buyers + 1, buyers + 2] {
@@ -1283,8 +1283,8 @@ fn carrier_revenue_overflow_disables_the_retry_wave_on_gpu() -> Result<()> {
     let control = device.read(&fixture.simulation.economy.control)?;
     assert_eq!(FaultFlags::read(&control)?, FaultFlags::ARITHMETIC_OVERFLOW);
     assert_eq!(
-        control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD
-            ..=crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD],
+        control[crate::simulation::economy::flags::CLAIM_CAPACITY_LOW_WORD
+            ..=crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD],
         [0, 0]
     );
     assert_eq!(device.read(&progress)?, [389, 382, 389, 0, 389]);
@@ -1463,7 +1463,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
             dispatch: AdmissionDispatch::Empty,
         },
     ] {
-        let mut control = vec![0; crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
+        let mut control = vec![0; crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
         control[FAULT_WORDS].copy_from_slice(&case.faults.words());
         let progress = [7, 11, case.count as u32, (case.count >> 32) as u32, 13];
         let mut dispatches = vec![37; DISPATCH_WORDS];
@@ -1488,8 +1488,8 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
         let mut expected_progress = progress;
         if case.faults.is_empty() && case.count > capacity {
             control[FAULT_WORDS].copy_from_slice(&FaultFlags::CLAIM_CAPACITY.words());
-            control[crate::simulation::storage::flags::CLAIM_CAPACITY_LOW_WORD] = case.count as u32;
-            control[crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD] =
+            control[crate::simulation::economy::flags::CLAIM_CAPACITY_LOW_WORD] = case.count as u32;
+            control[crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD] =
                 (case.count >> 32) as u32;
             expected_progress[CLAIM_COUNT] = 0;
             expected_progress[CLAIM_COUNT + 1] = 0;
@@ -1570,7 +1570,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
         (0, FaultFlags::empty()),
         (1, FaultFlags::ARITHMETIC_OVERFLOW),
     ] {
-        let mut control = vec![0; crate::simulation::storage::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
+        let mut control = vec![0; crate::simulation::economy::flags::CLAIM_CAPACITY_HIGH_WORD + 1];
         control[FAULT_WORDS].copy_from_slice(&faults.words());
         let progress = [7, retry_bookings, 17, 0, 13];
         let mut stale_dispatches = initial_dispatches.clone();
@@ -1666,7 +1666,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     );
     assert_eq!(device.read(&buffers.counters)?, [7, 11, 0, 0, 0]);
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-    let routed = crate::simulation::storage::flags::INPUT_RAIL_WORD;
+    let routed = crate::simulation::economy::flags::INPUT_RAIL_WORD;
     for rail in [1, 0] {
         control[routed] = rail;
         device.write(&simulation.economy.control, &control);

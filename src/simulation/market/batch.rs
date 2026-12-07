@@ -7,7 +7,7 @@ use super::{
     submission::{self, MarketSubmission},
 };
 use crate::simulation::capabilities::Backend;
-use crate::simulation::storage::flags::{ConsumerMarket, MarketFlag};
+use crate::simulation::economy::flags::{ConsumerMarket, MarketFlag};
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::ITEMS;
 use crate::simulation::system::Members;
@@ -17,9 +17,10 @@ use crate::{
     domain::{Good, Market, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{
         Device, Simulation, Trace,
-        economy::configuration::LaneTable,
         economy::{
             EconomyStage,
+            configuration::LaneTable,
+            flags,
             market::{
                 demand::ConsumerReserves,
                 orders::SearchBuffers,
@@ -35,7 +36,7 @@ use crate::{
             tensor,
         },
         market::FreightExecution,
-        storage::flags,
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults},
         system::{AsBufferArg, Kernel, System},
     },
 };
@@ -66,9 +67,9 @@ impl Kernel for InstallControl {
         for group in space {
             for unit in &group {
                 if Members::of(space, &unit).item == 0 {
-                    flags::KernelFaults::merge(&mut input.target, &input.source);
+                    KernelFaults::merge(&mut input.target, &input.source);
                     for word in comptime!([
-                        flags::CONSTRUCTED_EVENTS_WORD,
+                        CONSTRUCTED_EVENTS_WORD,
                         flags::LATCH_WORD,
                         flags::RANGE_SLOTS_WORD,
                         flags::SEARCHES_WORD,

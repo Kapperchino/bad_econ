@@ -11,12 +11,14 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::{
-    economy::configuration::{EconomyConfig, EconomySettings, Feature},
+    economy::{
+        configuration::{EconomyConfig, EconomySettings, Feature},
+        state::{ActorTable, ReadLedger, ReadLedgerExpand},
+    },
     parallel::prefix_sum,
     storage::{
         codes::{assigned_row, code_word},
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
-        state::{ActorTable, ReadLedger, ReadLedgerExpand},
         tiles::{CellMut, Row, RowMut, Words},
         words::*,
     },

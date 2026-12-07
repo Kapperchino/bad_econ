@@ -1,6 +1,6 @@
 use super::*;
+use crate::simulation::economy::flags;
 use crate::simulation::economy::market::search::quotes::{SEARCH_PLANE, SearchLanes};
-use crate::simulation::storage::flags;
 
 const PRESSURE_SCALE: u32 = 1000;
 

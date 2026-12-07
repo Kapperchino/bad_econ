@@ -1,14 +1,17 @@
 use crate::simulation::{
     Clock, CopyDirection, Device, ExecutionModes, MarketWork, ObservationBuffers, Recovery,
     Runtimes, Simulation, demography,
-    economy::{self, configuration},
+    economy::{
+        self,
+        buffers::{EconomyTensors, PhaseBuffers},
+        configuration,
+        layout::*,
+        spatial::*,
+    },
     finance,
     gpu::tensor,
     management, orders, ownership, registry, research,
-    storage::{
-        buffers::{EconomyTensors, PhaseBuffers},
-        layout::*,
-    },
+    storage::layout::*,
 };
 use crate::{domain::*, runtime::RuntimeState};
 use anyhow::Result;

@@ -8,12 +8,14 @@ use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
 use crate::simulation::{
     Device,
-    economy::configuration::{Configuration, EconomySettings},
+    economy::{
+        configuration::{Configuration, EconomySettings},
+        state::*,
+    },
     storage::{
         codes::{assigned_row, code_word, field_word},
         layout::TICK_WORDS,
         rows::tick_layout,
-        state::*,
         tiles::Words,
         words::*,
     },

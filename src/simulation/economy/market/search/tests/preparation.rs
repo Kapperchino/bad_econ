@@ -1,9 +1,9 @@
 use super::market::MarketStart;
 use super::*;
 use crate::domain::StateColumn;
+use crate::simulation::economy::{flags, scratch};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
-use crate::simulation::storage::{flags, scratch};
 use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
 

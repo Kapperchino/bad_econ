@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
-use crate::simulation::storage::flags;
+use crate::simulation::economy::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Simulation, encode};

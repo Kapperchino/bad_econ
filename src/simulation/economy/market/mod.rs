@@ -1,4 +1,4 @@
-use crate::simulation::storage::flags;
+use crate::simulation::economy::flags;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 pub(in crate::simulation) mod construction;
 pub(in crate::simulation) mod demand;
@@ -47,7 +47,7 @@ pub(in crate::simulation) enum MarketStart {
 impl MarketStart {
     pub(in crate::simulation) fn launch(
         self,
-        buffers: crate::simulation::storage::buffers::EconomyBuffers<'_>,
+        buffers: crate::simulation::economy::buffers::EconomyBuffers<'_>,
         parameters: &EconomyParameters,
     ) {
         let crate::simulation::DeviceEconomy { device, config, .. } = buffers.economy;

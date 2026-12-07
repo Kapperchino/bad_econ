@@ -1,7 +1,8 @@
 use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
 use crate::simulation::{
+    economy::flags::LATCH_WORD,
     storage::{
-        flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults, LATCH_WORD},
+        flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults},
         tiles::Words,
     },
     system::{Kernel, Members, Partitioning},

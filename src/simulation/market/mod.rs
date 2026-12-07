@@ -1,4 +1,4 @@
-use crate::simulation::storage::scratch;
+use crate::simulation::economy::scratch;
 mod batch;
 pub(in crate::simulation) use batch::LaneStore;
 mod feedback;
@@ -17,7 +17,9 @@ use crate::{
         Device, Simulation, Trace,
         economy::{
             EconomyStage, EconomySystem, StageExtent,
+            buffers::{EconomyBuffers, PhaseBuffers},
             configuration::Feature,
+            flags::{self, EventStatus},
             market::{MarketStart, demand::ConsumerReserves, orders, search},
             parameters::{EconomyParameters, EmptyOrderMode, MarketClock},
             policy::MATCHING_ROUNDS,
@@ -25,10 +27,7 @@ use crate::{
         },
         gpu::control::ControlWords,
         parallel,
-        storage::{
-            buffers::{EconomyBuffers, PhaseBuffers},
-            flags::{self, ControlLayout, EventStatus},
-        },
+        storage::flags::{CONSTRUCTED_EVENTS_WORD, ControlLayout, FaultFlags},
         system::{System, Tiling},
     },
 };
@@ -506,7 +505,7 @@ impl Simulation {
         counters: ControlLayout,
         evidence: &mut PhaseEvidence,
     ) -> Result<()> {
-        self.fault_result(flags::FaultFlags::gather(&counters.faults)?)?;
+        self.fault_result(FaultFlags::gather(&counters.faults)?)?;
         evidence.frontier_depth = evidence.frontier_depth.max(counters.progress as usize);
         evidence.events += counters.completed as usize;
         Ok(())
@@ -865,7 +864,7 @@ impl MarketRound {
             None => ControlWords::single(
                 &simulation.device,
                 &simulation.economy.control,
-                flags::CONSTRUCTED_EVENTS_WORD,
+                CONSTRUCTED_EVENTS_WORD,
             )? as usize,
         };
         Ok(match (count, activity) {
