@@ -1,5 +1,4 @@
 {
-  "batch_size": 65536,
   "buffer_days": 0,
   "capacity": 100,
   "commute_speed": 50,

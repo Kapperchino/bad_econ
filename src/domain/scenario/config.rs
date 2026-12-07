@@ -93,7 +93,6 @@ scenario_config! {
     pub minimum_price: NonZeroU32,
     pub maximum_price: u32,
     pub delivery_penalty: u32,
-    pub batch_size: u32,
     pub experiment: Experiment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub population: Option<Population>,
@@ -238,7 +237,6 @@ impl ScenarioConfig {
             config.buffer_days <= 30,
             config.producer_buffer_days.is_none_or(|days| days <= 30),
             config.delivery_penalty <= 10_000,
-            (1..=1_048_576).contains(&config.batch_size),
         ];
         bounds
             .into_iter()
@@ -296,7 +294,6 @@ impl ScenarioConfig {
             minimum_price: NonZeroU32::MIN,
             maximum_price: 10_000,
             delivery_penalty: 5,
-            batch_size: 65_536,
             experiment,
             population: None,
             behavior: BehaviorPolicy::default(),
