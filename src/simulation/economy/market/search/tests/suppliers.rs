@@ -254,6 +254,38 @@ impl SearchProbe {
         device.write(&self.simulation.economy.actors, &table);
         Ok(())
     }
+
+    fn sorted_shops(&self, directory: ShopDirectory) -> Result<Vec<u32>> {
+        let simulation = &self.simulation;
+        let device = &simulation.device;
+        let config = &simulation.economy.config;
+        let count = self.state.actors.len();
+        let stage = SearchStage::Supply(SupplyStep::EmptySort);
+        MarketSearch::launch_tiled(
+            device,
+            Tiling::whole(ITEMS, count, device.workgroup()),
+            |_| {
+                simulation.search_input(
+                    config.tables(),
+                    self.parameters,
+                    StatusReset::Full,
+                    stage.configured(
+                        config,
+                        ProgramOptions {
+                            directory,
+                            ..ProgramOptions::default()
+                        },
+                        BrokerLanes::Serial,
+                    ),
+                )
+            },
+        );
+        device.read_range(
+            &simulation.market.work.scratch,
+            scratch::ScratchRegion::SORTED_MEMBERS.start(count),
+            SUPPLIERS as usize,
+        )
+    }
 }
 
 #[test]
@@ -289,9 +321,9 @@ fn single_cell_search_geometry_preserves_inconsistent_radius_fallback_on_gpu() -
 #[test]
 fn supplier_cache_capacity_preserves_rotated_ties_at_the_inline_boundary_on_gpu() -> Result<()> {
     for (good, suppliers, fields, cached) in [
-        (Good::Linen, 256, 18, 1),
-        (Good::Linen, 257, 19, 1),
-        (Good::Grain, 257, 18, 0),
+        (Good::Linen, 256, 19, 1),
+        (Good::Linen, 257, 20, 1),
+        (Good::Grain, 257, 19, 0),
     ] {
         let mut probe =
             SearchProbe::with_suppliers(SupplyCase::Empty, 0, Market::Consumer(good), suppliers)?;
@@ -504,5 +536,16 @@ fn empty_supplier_cache_tracks_stock_decreases_before_reachable_restocking_on_gp
             assert_eq!(actual.proposal[ProposalLayout::QUANTITY_LOW], 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn reused_shop_directory_survives_cached_empty_supplier_queries_on_gpu() -> Result<()> {
+    let mut probe = SearchProbe::new(SupplyCase::DistantEmpty, 0, Market::Consumer(Good::Linen))?;
+    probe.outcome(SearchExecution::SpatialFuel)?;
+    let saved = probe.sorted_shops(ShopDirectory::Save)?;
+    probe.state.set(Field::Cash, 0, 4000);
+    probe.actor_outcome(SearchExecution::SpatialFuel, 32, CacheRefresh::Retain, 0)?;
+    assert_eq!(probe.sorted_shops(ShopDirectory::Reuse)?, saved);
     Ok(())
 }

@@ -70,7 +70,7 @@ pub(crate) const PREPARATION_DISPATCH: usize = DispatchLayout::PREPARATION;
 pub(crate) const DISCOVERY_DISPATCH: usize = DispatchLayout::DISCOVERY;
 pub(crate) const COMPACTION_BLOCK: u32 = 256;
 
-pub(crate) const SEARCH_REQUEST_FIELDS: usize = 18;
+pub(crate) const SEARCH_REQUEST_FIELDS: usize = 19;
 
 word_codes! {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
