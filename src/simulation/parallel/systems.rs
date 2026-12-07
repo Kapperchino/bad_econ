@@ -1,4 +1,5 @@
 use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
+use crate::simulation::system::{CONTROL, SLOT, WORD};
 use crate::simulation::{
     storage::{
         flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults, LATCH_WORD},
@@ -7,11 +8,7 @@ use crate::simulation::{
     system::{Kernel, Members, Partitioning},
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-pub(super) const SLOT: Dimension = Dimension(2);
-pub(super) const WORD: Dimension = Dimension(3);
-pub(super) const CONTROL: Dimension = Dimension(4);
+use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BlockScanInput {

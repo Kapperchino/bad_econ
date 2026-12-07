@@ -1,3 +1,4 @@
+use crate::simulation::system::{BLOCK, LANE, WORD};
 use crate::simulation::{
     Device,
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
@@ -8,11 +9,7 @@ use crate::simulation::{
 use anyhow::Result;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-const WORD: Dimension = Dimension(2);
-const BLOCK: Dimension = Dimension(3);
-const LANE: Dimension = Dimension(4);
+use cubecl::tile::TileTensor;
 const SNAPSHOT_LANES: u32 = 32;
 const LINE_WORDS: u32 = 4;
 pub(in crate::simulation) const SNAPSHOT_PARTS: usize = 4;

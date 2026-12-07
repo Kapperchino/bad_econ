@@ -5,6 +5,7 @@ use super::{
 use crate::domain::{Field, Good, GoodAccount, codes::StateCode};
 use crate::simulation::capabilities::PlaneWidth;
 use crate::simulation::parallel::{Reduction, ScanMode, reduce};
+use crate::simulation::system::{DRAW, HOUSEHOLD, PEOPLE, RANGE_WORD, TABLE, WORD};
 use crate::simulation::{
     Device,
     storage::{
@@ -17,17 +18,7 @@ use crate::simulation::{
     system::{Members, Partitioning},
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, Tile};
-
-pub(super) const HOUSEHOLD: Dimension = Dimension(2);
-pub(super) const RANGE_WORD: Dimension = Dimension(3);
-pub(super) const PERSON: Dimension = Dimension(4);
-pub(super) const PERSON_WORD: Dimension = Dimension(5);
-pub(super) const PEOPLE: Dimension = Dimension(6);
-pub(super) const WORD: Dimension = crate::simulation::system::WORD;
-pub(super) const TABLE: Dimension = Dimension(8);
-pub(super) const DRAW: Dimension = Dimension(9);
-pub(super) const METRIC: Dimension = Dimension(10);
+use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]

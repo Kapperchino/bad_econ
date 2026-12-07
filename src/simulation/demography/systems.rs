@@ -10,6 +10,7 @@ use crate::domain::{
     enterprise::EnterpriseState,
 };
 use crate::ledger::TickLayout;
+use crate::simulation::system::{HOUSEHOLD, METRIC, PEOPLE, PERSON, PERSON_WORD, RANGE_WORD};
 use crate::simulation::{
     economy::configuration::{EconomyConfig, Feature},
     parallel::prefix_sum,

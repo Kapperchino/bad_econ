@@ -1,5 +1,5 @@
 use crate::simulation::gpu::device::WordRange;
-use crate::simulation::system::AsBufferArg;
+use crate::simulation::system::{AsBufferArg, WORD, WORK};
 mod access;
 mod capacity;
 mod kernels;
@@ -9,7 +9,7 @@ mod nonlinear;
 mod projects;
 
 use self::{
-    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, StageOutput, WORD, WORK},
+    kernels::{ResearchInputLaunch, ResearchStage, ResearchSystem, StageOutput},
     layout::*,
 };
 use super::{

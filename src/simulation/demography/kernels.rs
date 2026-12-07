@@ -794,9 +794,9 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::gpu::batch::{self, RECORD, RECORD_WORD, RecordTiles};
+    use crate::simulation::gpu::batch::{self, RecordTiles};
     use crate::simulation::storage::tiles::{Row, RowMut};
-    use crate::simulation::system::{Kernel, Partitioning};
+    use crate::simulation::system::{Kernel, Partitioning, RECORD, RECORD_WORD};
     use anyhow::Result;
 
     struct RiskProbe;

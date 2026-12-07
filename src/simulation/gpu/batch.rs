@@ -1,4 +1,5 @@
 use super::device::Device;
+use crate::simulation::system::{RECORD, RECORD_WORD, RESULT_WORD};
 use crate::simulation::{
     storage::layout::WORD_BYTES,
     system::{Kernel, System, Tiling},
@@ -6,11 +7,7 @@ use crate::simulation::{
 use anyhow::Result;
 use bytemuck::Pod;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-pub(in crate::simulation) const RECORD: Dimension = Dimension(2);
-pub(in crate::simulation) const RECORD_WORD: Dimension = Dimension(3);
-const RESULT_WORD: Dimension = Dimension(6);
+use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct RecordTiles {

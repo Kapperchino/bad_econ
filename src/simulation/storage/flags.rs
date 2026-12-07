@@ -348,15 +348,12 @@ impl KernelEventStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::system::Partitioning;
+    use crate::simulation::system::{FLAG, Partitioning};
     use crate::simulation::{
         Device,
         gpu::{control::ControlBuffer, device::TEST_WORKGROUP},
         system::{AsBufferArg, Kernel, System, Tiling},
     };
-    use cubecl::tile::Dimension;
-
-    const FLAG: Dimension = Dimension(2);
 
     #[derive(CubeType, CubeLaunch)]
     struct FlagInput {

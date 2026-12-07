@@ -473,10 +473,10 @@ pub(in crate::simulation) fn decode(words: &[u32]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::gpu::batch::{self, RECORD, RECORD_WORD, RecordTiles};
+    use crate::simulation::gpu::batch::{self, RecordTiles};
     use crate::simulation::parallel::scatter::{ScatterGroups, scatter_words};
     use crate::simulation::storage::tiles::{Row, RowMut};
-    use crate::simulation::system::{Kernel, Partitioning};
+    use crate::simulation::system::{Kernel, Partitioning, RECORD, RECORD_WORD};
 
     struct FormulaProbe;
 

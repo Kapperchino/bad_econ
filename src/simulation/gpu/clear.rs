@@ -1,3 +1,4 @@
+use crate::simulation::system::WORD;
 use crate::simulation::{
     Device,
     storage::{
@@ -8,9 +9,7 @@ use crate::simulation::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-const WORD: Dimension = Dimension(2);
+use cubecl::tile::TileTensor;
 
 impl Device {
     pub(in crate::simulation) fn clear_except_fault(&self, tensor: &CubeTensor) {

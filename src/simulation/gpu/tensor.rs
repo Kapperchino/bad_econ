@@ -1,3 +1,4 @@
+use crate::simulation::system::WORD;
 use crate::simulation::{
     Device,
     storage::tiles::{CellMut, Words},
@@ -6,9 +7,7 @@ use crate::simulation::{
 use burn::tensor::{DType, Shape};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-const WORD: Dimension = Dimension(2);
+use cubecl::tile::TileTensor;
 
 pub(in crate::simulation) fn state_values(
     values: &[u64],

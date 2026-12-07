@@ -1,7 +1,5 @@
-use super::{
-    kernels::{ResearchInput, WORD},
-    layout::*,
-};
+use super::{kernels::ResearchInput, layout::*};
+use crate::simulation::system::WORD;
 use crate::{
     domain::{Field, Good, GoodAccount},
     simulation::{

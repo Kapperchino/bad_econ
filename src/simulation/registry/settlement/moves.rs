@@ -1,9 +1,10 @@
 use super::super::{
     PendingRecord, Relocation, move_actor,
     request::{KernelRequest, Request, RequestKind},
-    views::{ActorColumns, ITEM, ITEM_WORD, StateWords, WORD},
+    views::{ActorColumns, StateWords},
 };
 use crate::domain::{Field, MOVING_FARE};
+use crate::simulation::system::{ITEM, ITEM_WORD, WORD};
 use crate::simulation::{
     Device, DeviceEconomy,
     storage::{

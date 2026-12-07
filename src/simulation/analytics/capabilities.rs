@@ -1,3 +1,4 @@
+use crate::simulation::system::{NODE, WORD};
 use crate::simulation::{
     Device,
     parallel::{Reduction, reduce},
@@ -10,11 +11,8 @@ use crate::simulation::{
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
+use cubecl::tile::TileTensor;
 use serde::{Deserialize, Serialize};
-
-const NODE: Dimension = Dimension(2);
-const WORD: Dimension = Dimension(3);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CapabilityEdge {

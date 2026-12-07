@@ -9,10 +9,7 @@ use super::{
 use crate::simulation::capabilities::Backend;
 use crate::simulation::storage::flags::{ConsumerMarket, MarketFlag};
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::ITEMS;
-use crate::simulation::system::Members;
-use crate::simulation::system::Partitioning;
-use crate::simulation::system::Tiling;
+use crate::simulation::system::{ITEMS, Members, Partitioning, Tiling};
 use crate::{
     domain::{Good, Market, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{

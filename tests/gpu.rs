@@ -1,5 +1,6 @@
 use super::support;
 use anyhow::{Context, Result};
+use bad_econ::simulation::system::{PROBE, WORD};
 use bad_econ::{
     domain::*,
     simulation::{
@@ -8,10 +9,7 @@ use bad_econ::{
     },
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-const PROBE: Dimension = Dimension(0);
-const WORD: Dimension = Dimension(1);
+use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]
 struct ProbeInput {

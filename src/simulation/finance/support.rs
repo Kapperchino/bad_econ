@@ -3,7 +3,9 @@ use crate::simulation::storage::{
     codes::Code,
     tiles::{Row, RowMut, Words},
 };
-use crate::simulation::system::{Kernel, Members, Partitioning};
+use crate::simulation::system::{
+    ITEM, ITEM_WORD, Kernel, Members, OUTCOME_WORD, Partitioning, TICK_WORD, WORD,
+};
 use cubecl::tile::TileTensor;
 
 #[derive(CubeType, CubeLaunch)]

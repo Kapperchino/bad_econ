@@ -4,12 +4,9 @@ use crate::simulation::storage::{
     tiles::Words,
     words::{Ticks, ticks},
 };
+use crate::simulation::system::WORD;
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, Tile};
-
-pub(super) const ITEM: Dimension = Dimension(2);
-pub(super) const ITEM_WORD: Dimension = Dimension(3);
-pub(super) const WORD: Dimension = Dimension(4);
+use cubecl::tile::Tile;
 
 #[derive(CubeType, Clone)]
 pub(super) struct WordSpan {

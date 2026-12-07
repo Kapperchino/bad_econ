@@ -1,9 +1,8 @@
 use super::request::RequestWord;
-use super::views::{ITEM, ITEM_WORD};
 use super::*;
 use crate::domain::demography::Sex;
 use crate::simulation::capabilities::Backend;
-use crate::simulation::system::{AsBufferArg, Kernel, Members, Partitioning};
+use crate::simulation::system::{AsBufferArg, ITEM, ITEM_WORD, Kernel, Members, Partitioning};
 use crate::simulation::{
     parallel,
     storage::{rows::word_layout, tiles::Row},

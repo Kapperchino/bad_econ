@@ -6,6 +6,7 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::gpu::random::mix;
+use crate::simulation::system::{HOUSEHOLD, WORD};
 use crate::simulation::{
     Device,
     economy::configuration::{Configuration, EconomyConfig},

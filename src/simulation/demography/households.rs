@@ -3,7 +3,7 @@ use super::*;
 use crate::simulation::enterprise::HouseholdFormation;
 use crate::simulation::storage::tiles::{CellMut, Row, Words};
 use crate::simulation::storage::words::*;
-use crate::simulation::system::{AsBufferArg, Kernel, Partitioning};
+use crate::simulation::system::{AsBufferArg, HOUSEHOLD, Kernel, PEOPLE, Partitioning, RANGE_WORD};
 use cubecl::tile::TileTensor;
 
 word_layout!(

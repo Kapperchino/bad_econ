@@ -2,9 +2,7 @@ use super::*;
 use crate::simulation::gpu::control::ControlWords;
 use crate::simulation::storage::scratch::scratch_words;
 use crate::simulation::storage::tiles::Words;
-use crate::simulation::system::ITEMS;
-use crate::simulation::system::Members;
-use crate::simulation::system::{Partitioning, Tiling};
+use crate::simulation::system::{ITEMS, Members, Partitioning, Tiling};
 use crate::{
     domain::Phase,
     simulation::{

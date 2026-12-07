@@ -38,11 +38,9 @@ use crate::simulation::gpu::random::mix;
 use crate::simulation::storage::codes::{KernelActorKind, code_word};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use cubecl::tile::Dimension;
 
 const ENTRY_CAPITAL: u32 = 10_000;
-const ITEM: Dimension = Dimension(2);
-const RECORD_WORD: Dimension = Dimension(3);
+use crate::simulation::system::{ITEM, RECORD_WORD};
 
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 

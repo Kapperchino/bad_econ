@@ -1,9 +1,10 @@
 use super::control::{AnalyticControl, intervals, items};
 use super::kernels::{
-    AnalyticStatus, BOUNDS, Bounds, CELL, CertificateWords, ComparisonWords, ITEM, IntervalCell,
-    IntervalCellMut, IntervalCells, RangeCheck, SignedIntervalWords, StatusWord, ValueMut, WORD,
+    AnalyticStatus, BOUNDS, Bounds, CertificateWords, ComparisonWords, IntervalCell,
+    IntervalCellMut, IntervalCells, RangeCheck, SignedIntervalWords, StatusWord, ValueMut,
     divide_product, signed_difference, status_code, sum, value_word,
 };
+use crate::simulation::system::{CELL, ITEM, WORD};
 use crate::simulation::{
     Device,
     storage::{

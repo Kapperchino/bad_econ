@@ -1,14 +1,12 @@
 use super::{access::ResearchView, layout::KernelResearchConfig};
 use crate::domain::{codes::word_codes, research::RESEARCH_SCALE};
+use crate::simulation::system::WORK;
 use crate::simulation::{
     gpu::random::Stream,
     system::{Kernel, Partitioning},
 };
 use cubecl::prelude::*;
-use cubecl::tile::{Dimension, TileTensor};
-
-pub(super) const WORK: Dimension = Dimension(2);
-pub(super) const WORD: Dimension = Dimension(3);
+use cubecl::tile::TileTensor;
 
 #[derive(Clone, Copy)]
 pub(super) enum StageOutput {

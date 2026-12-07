@@ -26,13 +26,10 @@ pub(in crate::simulation) fn partition_point<P: SortedProbe>(
 mod tests {
     use super::*;
     use crate::simulation::storage::tiles::{Row, RowMut, Words};
-    use crate::simulation::system::{Kernel, Partitioning, System, Tiling};
-    use cubecl::tile::{Dimension, Tile, TileTensor};
-
-    const TARGET: Dimension = Dimension(2);
-    const TARGET_WORD: Dimension = Dimension(3);
-    const VALUE: Dimension = Dimension(4);
-    const RESULT_WORD: Dimension = Dimension(5);
+    use crate::simulation::system::{
+        Kernel, Partitioning, RESULT_WORD, System, TARGET, TARGET_WORD, Tiling, VALUE,
+    };
+    use cubecl::tile::{Tile, TileTensor};
 
     #[derive(CubeType)]
     struct BelowTarget {

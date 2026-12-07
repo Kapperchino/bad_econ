@@ -1,4 +1,4 @@
-use crate::simulation::system::Members;
+use crate::simulation::system::{CONTROL, Members, SLOT, WORD};
 pub(super) mod bits;
 pub(super) mod group;
 pub(super) mod reduction;

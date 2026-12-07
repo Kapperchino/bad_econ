@@ -1,7 +1,8 @@
 use super::control::{AnalyticControl, intervals, items};
 use super::device::{DeviceOperator, DeviceVector};
-use super::kernels::{BOUNDS, ITEM, IntervalCell, IntervalCellMut, RangeCheck};
+use super::kernels::{BOUNDS, IntervalCell, IntervalCellMut, RangeCheck};
 use super::model::Scale;
+use crate::simulation::system::ITEM;
 use crate::simulation::{
     Device,
     gpu::{floats, tensor},
