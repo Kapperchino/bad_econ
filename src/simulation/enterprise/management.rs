@@ -86,9 +86,9 @@ pub(in crate::simulation) struct EnterpriseManagement {
 
 #[derive(CubeType, CubeLaunch)]
 pub(in crate::simulation) struct AssignmentInput {
-    state: Box<[u32]>,
+    state: Words,
     config: EconomyConfig,
-    firms: Box<[u32]>,
+    firms: Words,
     groups: u32,
     day: u32,
 }
@@ -99,10 +99,8 @@ impl Kernel for EnterpriseManagement {
 
     fn execute(input: AssignmentInput, space: &Partitioning) {
         let config = input.config;
-        let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
-        let firms = OwnerTable {
-            words: Words::buffer(&input.firms),
-        };
+        let mut ledger = Ledger::new(&input.state, &config);
+        let firms = OwnerTable { words: input.firms };
         for group in space {
             for unit in &group {
                 assign(

@@ -187,7 +187,7 @@ const HISTOGRAM_BINS: u32 = (SummaryLayout::WEALTH_BINS + SummaryLayout::REGIONS
 
 #[derive(CubeType, CubeLaunch)]
 struct HistogramInput {
-    rows: Box<[u32]>,
+    rows: Words,
     control: Box<[u32]>,
     groups: u32,
 }
@@ -199,7 +199,7 @@ impl Kernel for HistogramTotals {
     type Input = HistogramInput;
 
     fn execute(mut input: HistogramInput, space: &Partitioning) {
-        let rows = Words::buffer(&input.rows);
+        let rows = input.rows;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

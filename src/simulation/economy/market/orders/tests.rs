@@ -36,7 +36,7 @@ pub(in crate::simulation::economy) fn search_control<const N: usize>(
 
 #[derive(CubeType, CubeLaunch)]
 struct DispatchProbeInput {
-    executed: Box<[u32]>,
+    executed: Words,
 }
 
 struct DispatchProbe;
@@ -46,7 +46,7 @@ impl Kernel for DispatchProbe {
     type Input = DispatchProbeInput;
 
     fn execute(input: DispatchProbeInput, space: &Partitioning) {
-        let mut executed = Words::buffer(&input.executed);
+        let mut executed = input.executed;
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);
@@ -492,8 +492,8 @@ fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu(
 
 #[derive(CubeType, CubeLaunch)]
 struct SuccessOffsetsInput {
-    actors: Box<[u32]>,
-    offsets: Box<[u32]>,
+    actors: Words,
+    offsets: Words,
 }
 
 struct SuccessOffsets;
@@ -503,8 +503,8 @@ impl Kernel for SuccessOffsets {
     type Input = SuccessOffsetsInput;
 
     fn execute(input: SuccessOffsetsInput, space: &Partitioning) {
-        let counts = Words::buffer(&input.actors);
-        let mut offsets = Words::buffer(&input.offsets);
+        let counts = input.actors;
+        let mut offsets = input.offsets;
         for group in space {
             for unit in &group {
                 let item = Members::of(space, &unit).item;

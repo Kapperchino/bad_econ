@@ -249,7 +249,7 @@ pub(super) fn advance(
 struct CohortObservationInput {
     state: TileTensor<'static>,
     config: EconomyConfig,
-    partials: Box<[u32]>,
+    partials: Words,
     #[cube(comptime)]
     lanes: PartialLanes,
 }
@@ -262,7 +262,7 @@ impl Kernel for CohortObservation {
 
     fn execute(input: CohortObservationInput, space: &Partitioning) {
         let state = StateTiles::of(&input.state.tile(space), input.config.state_stride);
-        let mut partials = Words::buffer(&input.partials);
+        let mut partials = input.partials;
         for group in space {
             for unit in &group {
                 let row = unit.origin(HOUSEHOLD) as u32;

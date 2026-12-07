@@ -28,7 +28,7 @@ use cubecl::tile::TileTensor;
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct DemographyInput {
     pub state: Box<[u32]>,
-    pub actors: Box<[u32]>,
+    pub actors: ActorTable,
     pub config: EconomyConfig,
     pub people: TileTensor<'static>,
     pub ranges: TileTensor<'static>,
@@ -54,7 +54,7 @@ impl Kernel for HouseholdDemography {
         let ranges = input.ranges.tile(space);
         let tiles = HouseholdTiles {
             state: Words::buffer(&input.state),
-            actors: ActorTable::buffer(&input.actors),
+            actors: input.actors,
             people: People::of(&input.people.tile_mut(space)),
             policy: PolicyTables::of(&input.policy, space),
             births: Births::of(&input.births.tile_mut(space)),
@@ -91,7 +91,7 @@ const COLD_HIGH: usize = T::COLD_EXPOSURE + TickLayout::HIGH;
 pub(super) struct PopulationInput {
     pub state: TileTensor<'static>,
     pub people: TileTensor<'static>,
-    pub partials: Box<[u32]>,
+    pub partials: Words,
     pub config: EconomyConfig,
     pub parameters: DemographyParameters,
     pub count: u32,
@@ -197,7 +197,7 @@ impl Kernel for PopulationCounting {
     fn execute(input: PopulationInput, space: &Partitioning) {
         let people = input.people.tile(space);
         let state = StateTiles::of(&input.state.tile(space), input.config.state_stride);
-        let mut partials = Words::buffer(&input.partials);
+        let mut partials = input.partials;
         for group in space {
             for unit in &group {
                 let index = unit.origin(PERSON) as u32;
@@ -233,7 +233,7 @@ impl Kernel for PopulationCounting {
 
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct PopulationTotalsInput {
-    pub sums: Box<[u32]>,
+    pub sums: Words,
     pub output: TileTensor<'static>,
 }
 
@@ -244,7 +244,7 @@ impl Kernel for PopulationTotals {
     type Input = PopulationTotalsInput;
 
     fn execute(mut input: PopulationTotalsInput, space: &Partitioning) {
-        let sums = Words::buffer(&input.sums);
+        let sums = input.sums;
         let output = input.output.tile_mut(space);
         for group in space {
             for unit in &group {
@@ -354,7 +354,7 @@ impl Kernel for WorkerRemappingSystem {
 #[derive(CubeType, CubeLaunch)]
 pub(super) struct BirthCountInput {
     pub births: TileTensor<'static>,
-    pub scratch: Box<[u32]>,
+    pub scratch: Words,
     pub count: u32,
 }
 
@@ -366,7 +366,7 @@ impl Kernel for BirthCounting {
 
     fn execute(input: BirthCountInput, space: &Partitioning) {
         let births = Words::of(&input.births.tile(space), HOUSEHOLD);
-        let mut scratch = Words::buffer(&input.scratch);
+        let mut scratch = input.scratch;
         for group in space {
             for unit in &group {
                 let actor = unit.origin(HOUSEHOLD) as u32;
@@ -387,7 +387,7 @@ impl Kernel for BirthCounting {
 pub(super) struct BirthRangeInput {
     pub old: TileTensor<'static>,
     pub births: TileTensor<'static>,
-    pub scratch: Box<[u32]>,
+    pub scratch: Words,
     pub ranges: TileTensor<'static>,
     pub count: u32,
 }
@@ -401,7 +401,7 @@ impl Kernel for BirthRanges {
     fn execute(mut input: BirthRangeInput, space: &Partitioning) {
         let old = input.old.tile(space);
         let births = Words::of(&input.births.tile(space), HOUSEHOLD);
-        let scratch = Words::buffer(&input.scratch);
+        let scratch = input.scratch;
         let ranges = input.ranges.tile_mut(space);
         for group in space {
             for unit in &group {

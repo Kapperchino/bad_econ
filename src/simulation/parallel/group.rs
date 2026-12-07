@@ -231,7 +231,7 @@ struct RadixDigits {
 
 #[derive(CubeType, CubeLaunch)]
 struct RadixInput {
-    buffer: Box<[u32]>,
+    buffer: Words,
     items: u32,
     groups: u32,
     shift: u32,
@@ -294,7 +294,7 @@ impl Kernel for RadixRank {
     type Input = RadixInput;
 
     fn execute(input: RadixInput, space: &Partitioning) {
-        let mut words = Words::buffer(&input.buffer);
+        let mut words = input.buffer;
         let regions = GroupRegions::new(input.items);
         for group in space {
             for unit in &group {
@@ -356,7 +356,7 @@ impl Kernel for RadixScatter {
     type Input = RadixInput;
 
     fn execute(input: RadixInput, space: &Partitioning) {
-        let mut words = Words::buffer(&input.buffer);
+        let mut words = input.buffer;
         let regions = GroupRegions::new(input.items);
         for group in space {
             for unit in &group {

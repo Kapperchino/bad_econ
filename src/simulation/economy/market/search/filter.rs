@@ -257,7 +257,7 @@ pub(in crate::simulation) struct FilteredBoundaryInput {
     pub spatial: Box<[u32]>,
     pub scratch: Box<[u32]>,
     pub control: Box<[u32]>,
-    pub dispatches: Box<[u32]>,
+    pub dispatches: Words,
     pub parameters: EconomyParameters,
     pub preparation_resets: u32,
     #[cube(comptime)]
@@ -278,7 +278,7 @@ impl Kernel for FilteredBoundary {
         let scratch = Words::buffer(&input.scratch);
         let mut tiles = DispatchTiles::shaped(
             input.control,
-            Words::buffer(&input.dispatches),
+            input.dispatches,
             input.preparation_resets,
             comptime!(input.shape),
         );

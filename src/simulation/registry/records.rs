@@ -198,8 +198,8 @@ pub(in crate::simulation) struct ProposedRecord {
 struct RecordCompactionInput {
     requests: TileTensor<'static>,
     births: TileTensor<'static>,
-    scratch: Box<[u32]>,
-    output: Box<[u32]>,
+    scratch: Words,
+    output: Words,
     count: u32,
 }
 
@@ -237,8 +237,8 @@ impl Kernel for RecordCompaction {
     fn execute(input: RecordCompactionInput, space: &Partitioning) {
         let requests = Words::of(&input.requests.tile(space), ITEM);
         let births = Words::of(&input.births.tile(space), ITEM);
-        let scratch = Words::buffer(&input.scratch);
-        let mut output = Words::buffer(&input.output);
+        let scratch = input.scratch;
+        let mut output = input.output;
         let count = input.count;
         for group in space {
             for unit in &group {

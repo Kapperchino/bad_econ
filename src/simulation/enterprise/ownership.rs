@@ -200,8 +200,8 @@ impl OwnershipRuntime {
 
 #[derive(CubeType, CubeLaunch)]
 struct PaymentInput {
-    state: Box<[u32]>,
-    actors: Box<[u32]>,
+    state: Words,
+    actors: ActorTable,
     config: EconomyConfig,
     shares: TileTensor<'static>,
     beneficiaries: TileTensor<'static>,
@@ -212,11 +212,11 @@ struct PaymentInput {
 
 #[derive(CubeType, CubeLaunch)]
 struct DistributionInput {
-    state: Box<[u32]>,
+    state: Words,
     config: EconomyConfig,
     shares: Box<[u32]>,
-    offsets: Box<[u32]>,
-    entries: Box<[u32]>,
+    offsets: Words,
+    entries: Words,
     payments: Box<[u32]>,
     control: Box<[u32]>,
 }
@@ -259,8 +259,8 @@ impl Kernel for OwnershipPayments {
 
     fn execute(mut input: PaymentInput, space: &Partitioning) {
         let config = input.config;
-        let ledger = Ledger::new(&Words::buffer(&input.state), &config);
-        let actors = ActorTable::buffer(&input.actors);
+        let ledger = Ledger::new(&input.state, &config);
+        let actors = input.actors;
         let shares = input.shares.tile(space);
         let beneficiaries = Words::of(&input.beneficiaries.tile(space), ITEM);
         let payments = input.payments.tile_mut(space);
@@ -290,11 +290,11 @@ impl Kernel for OwnershipDistribution {
 
     fn execute(mut input: DistributionInput, space: &Partitioning) {
         let config = input.config;
-        let mut ledger = Ledger::new(&Words::buffer(&input.state), &config);
+        let mut ledger = Ledger::new(&input.state, &config);
         let accounts = ShareAccounts {
             shares: Words::buffer(&input.shares),
-            offsets: Words::buffer(&input.offsets),
-            entries: Words::buffer(&input.entries),
+            offsets: input.offsets,
+            entries: input.entries,
             payments: Words::buffer(&input.payments),
         };
         for group in space {
