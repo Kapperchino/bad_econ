@@ -111,7 +111,7 @@ impl BrokerDirectory {
     }
 
     fn region(rows: &ActorRows, map: u32, id: u32) -> usize {
-        let side = crate::domain::wholesale::SIDE as u32;
+        let side = regions::SIDE as u32;
         let p = rows.at(id as usize).position;
         ((p.y * side / map) * side + p.x * side / map) as usize
     }

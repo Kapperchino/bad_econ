@@ -147,7 +147,7 @@ tick_layout!(
 impl SummaryLayout {
     pub const METRICS: usize = Self::TICKS;
     pub const WEALTH_BINS: usize = u64::BITS as usize;
-    pub const REGION_SIDE: usize = crate::domain::wholesale::SIDE;
+    pub const REGION_SIDE: usize = crate::simulation::economy::market::search::regions::SIDE;
     pub const REGIONS: usize = Self::REGION_SIDE * Self::REGION_SIDE;
     pub const WEALTH_START: usize = offset_of!(ObservationControlLayout, wealth_bins) / WORD_BYTES;
     pub const REGIONS_START: usize = offset_of!(ObservationControlLayout, regions) / WORD_BYTES;

@@ -1,6 +1,5 @@
 mod config;
 mod generation;
-mod memory;
 mod opening;
 mod setup;
 mod version;
@@ -195,6 +194,9 @@ impl Scenario {
     }
     pub fn rail_geography(&self) -> &railway::RailGeography {
         &self.rail_geography
+    }
+    pub(crate) fn initial_actors(&self) -> &ActorRows {
+        &self.initial_actors
     }
     pub fn state_len(&self) -> usize {
         self.state_len_for(self.actors())

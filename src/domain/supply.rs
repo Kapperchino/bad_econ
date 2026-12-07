@@ -1,6 +1,5 @@
 use super::{
-    ActorRows, Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork,
-    calendar,
+    Economy, Field, Good, PerGood, ScenarioConfig, ScenarioFeature, State, StoreNetwork, calendar,
     enterprise::{HouseholdProduction, MerchantSite},
     food, railway,
     scenario::{generated_firm_identity, generated_good},
@@ -8,39 +7,6 @@ use super::{
 use crate::arithmetic::add;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(crate) struct SupplierCacheLayout {
-    pub extra_words: usize,
-}
-
-impl SupplierCacheLayout {
-    pub const INLINE_WORDS: usize = 8;
-    pub const SUPPLIER_LIMIT: usize = 2048;
-
-    pub fn new(actors: &ActorRows) -> Self {
-        let mut producers = PerGood::<usize>::default();
-        for good in actors
-            .firm_indices()
-            .filter_map(|firm| actors.kind(firm).good())
-        {
-            producers[good] += 1;
-        }
-        let largest = Good::ALL
-            .into_iter()
-            .filter(|good| {
-                matches!(good, Good::Coal | Good::Wood) || good.consumption_interval() > 1
-            })
-            .map(|good| producers[good])
-            .max()
-            .unwrap_or(0);
-        Self {
-            extra_words: largest
-                .min(Self::SUPPLIER_LIMIT)
-                .div_ceil(u32::BITS as usize)
-                .saturating_sub(Self::INLINE_WORDS),
-        }
-    }
-}
 
 pub(super) struct StartingReserves {
     household_stock: u64,

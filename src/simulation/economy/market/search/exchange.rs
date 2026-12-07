@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{
     CommercialAccount,
-    commerce::{PORTFOLIO_SLOTS, REPEAT_ORDERS, SETTLED_ORDERS, listings::*},
+    commerce::{PORTFOLIO_SLOTS, REPEAT_ORDERS, SETTLED_ORDERS},
     enterprise::{CommercialNetworks, EnterpriseState},
 };
 use crate::simulation::Simulation;
@@ -11,6 +11,7 @@ use crate::simulation::gpu::device::MAX_WORKGROUP_SIZE;
 use crate::simulation::parallel::bits::{SetBits, pack_pair};
 use crate::simulation::storage::codes::code_word;
 use crate::simulation::system::{Partitioning, System, Tiling};
+use listings::*;
 
 mod allocation;
 mod cells;
@@ -20,6 +21,7 @@ mod directory;
 mod geography;
 mod labor;
 mod layout;
+pub(in crate::simulation) mod listings;
 mod lists;
 mod masks;
 mod quotes;

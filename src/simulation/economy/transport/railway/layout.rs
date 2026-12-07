@@ -1,8 +1,8 @@
 use super::*;
 use crate::domain::codes::word_codes;
-use crate::domain::railway::RAIL_ROUTE_WORDS;
 use crate::simulation::storage::rows::word_layout;
 
+pub(crate) const RAIL_ROUTE_WORDS: usize = 6;
 pub(super) const ROAD: u32 = u32::MAX;
 pub(super) const MAX_TRACK_LEVEL: u32 = 1000;
 

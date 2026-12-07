@@ -4,14 +4,31 @@ use crate::simulation::economy::parameters::{MarketClock, MarketClockLayout, clo
 use crate::simulation::system::{Kernel, Partitioning};
 
 use crate::domain::codes::word_codes;
-use crate::domain::railway::{
-    FREIGHT_ACCOUNT_WORDS, FREIGHT_BOOKING_WORDS, FREIGHT_CLAIM_WORDS, FREIGHT_DISPATCH_WORDS,
-    FREIGHT_FUSED_WORDS, FREIGHT_PROGRESS_WORDS, FREIGHT_QUEUE_WORDS, FREIGHT_RESOURCE_WORDS,
-    FREIGHT_SHARE_WORDS, FREIGHT_TALLY_WORDS,
-};
 use crate::ledger::TickLayout;
 use crate::simulation::economy::scratch::TailSlot;
 use crate::simulation::storage::rows::word_layout;
+
+pub(crate) const FREIGHT_RESOURCE_WORDS: usize = 11;
+pub(crate) const FREIGHT_ACCOUNT_WORDS: usize = 11;
+pub(crate) const FREIGHT_BOOKING_WORDS: usize = 12;
+pub(crate) const FREIGHT_QUEUE_WORDS: usize = 2;
+pub(crate) const FREIGHT_CLAIM_WORDS: usize = 5;
+pub(crate) const FREIGHT_CLAIM_SORT_WORDS: usize = 2;
+pub(crate) const FREIGHT_DISPATCH_WORDS: usize = 24;
+pub(crate) const FREIGHT_PROGRESS_WORDS: usize = 5;
+pub(crate) const FREIGHT_FUSED_WORDS: usize = 9;
+pub(crate) const FREIGHT_SHARE_WORDS: usize = 7;
+const FREIGHT_SHARE_BUDGET: usize = 1 << 22;
+const FREIGHT_SHARE_CHUNKS: usize = 64;
+pub(crate) const FREIGHT_TALLY_WORDS: usize = FREIGHT_SHARE_CHUNKS;
+
+pub(crate) fn freight_share_chunks(keys: usize) -> usize {
+    (FREIGHT_SHARE_BUDGET / (keys.max(1) * FREIGHT_SHARE_WORDS)).clamp(1, FREIGHT_SHARE_CHUNKS)
+}
+
+pub(crate) fn freight_share_words(keys: usize) -> usize {
+    freight_share_chunks(keys) * keys.max(1) * FREIGHT_SHARE_WORDS
+}
 
 word_layout!(pub(super) struct ResourceWords {
     balance: TickLayout => BALANCE,

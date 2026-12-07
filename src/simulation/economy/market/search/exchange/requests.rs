@@ -678,7 +678,7 @@ fn discover_buyer(
     };
     let mut best = RequestChoice::empty();
     best.score = incumbent;
-    let side = comptime!(crate::domain::wholesale::SIDE as u32);
+    let side = comptime!(regions::SIDE as u32);
     let x = region % side;
     let y = region / side;
     let known = cells.get(tables, comptime!(Column::KnownVenue));

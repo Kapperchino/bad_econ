@@ -20,7 +20,7 @@ pub(in crate::simulation) mod freight;
 const UNREACHABLE: u32 = u32::MAX / 4;
 const ROUTE_PLANE: u32 = SIMDGROUP_WIDTH;
 
-mod layout;
+pub(in crate::simulation) mod layout;
 mod network;
 mod operations;
 mod regional;

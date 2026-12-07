@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::railway::{FREIGHT_CLAIM_SORT_WORDS, freight_share_chunks, freight_share_words};
 use crate::simulation::economy::flags;
 use crate::simulation::gpu::device::WordRange;
 use crate::simulation::gpu::tensor::word_slice;

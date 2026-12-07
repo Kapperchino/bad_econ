@@ -362,8 +362,7 @@ fn sorted_gpu_prefixes_match_wide_reference_with_repeated_visits_and_overflow() 
         let mut words = vec![
             0;
             buffers.claim_capacity
-                * (FREIGHT_CLAIM_WORDS
-                    + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS)
+                * (FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS)
                 + budgets.len()
                 + 1
         ];

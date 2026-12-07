@@ -34,7 +34,7 @@ pub(in crate::simulation::economy) use candidates::{
 };
 pub(super) use geometry::SearchAxis;
 use geometry::{Bounds, BuyerLocation};
-mod empty;
+pub(in crate::simulation) mod empty;
 pub(in crate::simulation) mod exchange;
 mod layout;
 mod success;
@@ -61,6 +61,7 @@ pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation) use index::SupplySource;
 pub(in crate::simulation) mod quotes;
+pub(in crate::simulation) mod regions;
 pub(in crate::simulation) mod road;
 use quotes::QuoteSource;
 

@@ -1,5 +1,5 @@
-use super::Good;
 use crate::arithmetic::PRICE_TABLE;
+use crate::domain::{Good, ScenarioConfig};
 use bytemuck::{Pod, Zeroable};
 use std::mem::offset_of;
 
@@ -60,7 +60,7 @@ pub(crate) fn quote_words(firms: usize) -> usize {
     QUOTE_WORDS * firms.next_multiple_of(256)
 }
 
-pub(crate) fn price_table(config: &super::ScenarioConfig) -> Vec<u32> {
+pub(crate) fn price_table(config: &ScenarioConfig) -> Vec<u32> {
     let side = SIDE as u32;
     let mut table = Vec::with_capacity(TRIP_FARES + fare_words(config.search_radius));
     table.extend(PRICE_TABLE);

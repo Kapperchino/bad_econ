@@ -67,7 +67,7 @@ impl Sample {
 #[cube]
 fn customer_zone(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
     let cell = observation::histogram_region(actors, config, actor);
-    let side = comptime!(crate::domain::wholesale::SIDE as u32);
+    let side = comptime!(regions::SIDE as u32);
     (cell % side) / (side / 2) + 2 * ((cell / side) / (side / 2))
 }
 

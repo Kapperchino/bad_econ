@@ -803,7 +803,7 @@ impl DistributorSearch {
                     && offer.price <= bid.unit_price
                 {
                     let freight = tables.price_table
-                        [comptime!(crate::domain::wholesale::TRIP_FARES) + distance as usize];
+                        [comptime!(search::regions::TRIP_FARES) + distance as usize];
                     let road_price = offer.price + freight;
                     let cost = times(offered, road_price);
                     let mut sold = offered;

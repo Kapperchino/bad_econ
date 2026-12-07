@@ -73,8 +73,7 @@ impl Kernel for DeliveryScoreFixture {
                             .access
                             .set(input.seller * 2 + 1, u32::MAX - 3);
                         let nodes = input.config.railway.nodes;
-                        let base =
-                            nodes * comptime!(crate::domain::railway::RAIL_ROUTE_WORDS as u32);
+                        let base = nodes * comptime!(railway::layout::RAIL_ROUTE_WORDS as u32);
                         input.config.railway.routes.set(base, 50);
                         input.config.railway.routes.set(base + 2, 0);
                         input.config.railway.routes.set(base + 3, 0);

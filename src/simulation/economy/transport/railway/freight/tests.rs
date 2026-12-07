@@ -21,8 +21,7 @@ fn freight_capacity_reuse_refreshes_claim_offsets_after_actor_growth_on_gpu() ->
     assert_eq!(buffers.claim_capacity, 0);
     assert_eq!(buffers.claims.meta.num_elements(), capacity + regions + 1);
     buffers.claim_capacity = capacity * 16;
-    let claim_words = buffers.claim_capacity
-        * (FREIGHT_CLAIM_WORDS + crate::domain::railway::FREIGHT_CLAIM_SORT_WORDS);
+    let claim_words = buffers.claim_capacity * (FREIGHT_CLAIM_WORDS + FREIGHT_CLAIM_SORT_WORDS);
     buffers.claims = device.empty(claim_words + actors + regions + 1);
     let updated = buffers.updated(&device, actors + 1, regions, companies);
     assert!(crate::simulation::gpu::tensor::same_buffer(

@@ -28,8 +28,8 @@ use crate::simulation::{
     system::{AsBufferArg, ITEMS, Kernel, Members, Partitioning, System, Tiling},
 };
 use crate::{
-    domain::{ActorRows, SupplierCacheLayout},
-    simulation::Device,
+    domain::ActorRows,
+    simulation::{Device, economy::market::search::empty::SupplierCacheLayout},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
