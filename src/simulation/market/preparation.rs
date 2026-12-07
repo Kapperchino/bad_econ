@@ -396,7 +396,6 @@ impl OrderSearch {
             (self.round.market, config.economy),
             capabilities.platform,
             (config.home_production, config.store_network),
-            self.round.trace,
             self.round.scale,
             config.spatial_side,
         ) {
@@ -404,7 +403,6 @@ impl OrderSearch {
                 (Market::Input(Good::Flour), _) | (Market::Input(Good::Grain), Economy::Industrial),
                 Platform::MetalSimdgroups,
                 (HomeProduction::Available, StoreNetwork::Separate),
-                Trace::Discard,
                 MarketScale::Large(_),
                 1,
             ) => StapleShops::Indexed,

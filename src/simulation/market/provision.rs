@@ -546,6 +546,44 @@ mod tests {
     }
 
     #[test]
+    fn large_grain_markets_clear_identically_under_both_traces_on_gpu() -> Result<()> {
+        let device = crate::tests::support::device(64)?;
+        let scenario = Scenario::industrial(5000, 7, Experiment::Baseline)?;
+        let mut warm = Simulation::new(scenario, device.clone())?;
+        warm.advance()?;
+        warm.advance()?;
+        let saved = serde_json::to_vec(&warm.checkpoint()?)?;
+        let cleared = |trace| -> Result<State> {
+            let mut simulation =
+                Simulation::from_checkpoint(serde_json::from_slice(&saved)?, device.clone())?;
+            Phase::ALL
+                .into_iter()
+                .take_while(|&phase| phase != Phase::ProvisionPurchase)
+                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            ProvisionMarket {
+                market: Market::Input(Good::Grain),
+                provisioning: Provisioning::Standard,
+            }
+            .clear(&mut simulation, trace, &mut PhaseEvidence::default())?;
+            simulation.download()
+        };
+        let discarded = cleared(Trace::Discard)?;
+        let recorded = cleared(Trace::Record)?;
+        let actors = discarded.actors.len();
+        assert_eq!(
+            discarded
+                .values
+                .iter()
+                .zip(&recorded.values)
+                .position(|(discard, record)| discard != record)
+                .map(|index| (index / actors, index % actors)),
+            None
+        );
+        assert!(discarded == recorded);
+        Ok(())
+    }
+
+    #[test]
     fn sparse_staple_orders_preserve_checkout_lottery_inventory_and_unfilled_demand_on_gpu()
     -> Result<()> {
         let scenario = Scenario::industrial(6145, 42, Experiment::Baseline)?;
