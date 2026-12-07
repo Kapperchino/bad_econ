@@ -94,10 +94,12 @@ impl RequestChoice {
         broker: u32,
     ) {
         let config = economy.ledger.config;
-        let desk = Broker::of(config, tables, broker);
-        if broker != buyer.id && desk.slot < config.brokers {
+        let desk = Broker::lookup(config, tables, broker);
+        if broker != buyer.id && desk.listed {
             let class = listing_class(economy, parameters, buyer.id);
-            let eligible = desk.get(tables, comptime!(BrokerField::EligibleListings));
+            let eligible = desk
+                .broker
+                .get(tables, comptime!(BrokerField::EligibleListings));
             let offered = BrokerListings {
                 broker,
                 mask: class_listings(eligible, class),
@@ -677,7 +679,7 @@ fn discover_buyer(
             if member.code == code
                 && member.peer >= config.first_firm
                 && member.peer != held
-                && Broker::of(config, tables, member.peer).slot % 32 == members.unit
+                && broker_index(config, tables, member.peer) % 32 == members.unit
             {
                 best.visit(
                     tables,
