@@ -216,6 +216,22 @@ fn industrial_households_above_the_large_market_threshold_match_golden_trajector
     check("industrial-households", INDUSTRIAL_HOUSEHOLDS, 12)
 }
 
+const INDUSTRIAL_SHORTAGE_HOUSEHOLDS: Origin = Origin::Households {
+    households: 8_000,
+    seed: 3,
+    experiment: Experiment::Shortage,
+};
+
+#[test]
+fn industrial_shortage_households_in_the_pooled_bread_checkout_match_golden_trajectory_on_gpu()
+-> Result<()> {
+    check(
+        "industrial-households-shortage",
+        INDUSTRIAL_SHORTAGE_HOUSEHOLDS,
+        12,
+    )
+}
+
 #[test]
 fn agrarian_people_match_golden_trajectory_on_gpu() -> Result<()> {
     check(
@@ -310,6 +326,10 @@ fn recorded_phases_match_advanced_days_on_gpu() -> Result<()> {
         ("industrial-people", INDUSTRIAL),
         ("file-railway", Origin::File("scenarios/railway.json")),
         ("industrial-households", INDUSTRIAL_HOUSEHOLDS),
+        (
+            "industrial-households-shortage",
+            INDUSTRIAL_SHORTAGE_HOUSEHOLDS,
+        ),
     ]
     .into_iter()
     .try_for_each(|(name, origin)| {
