@@ -220,7 +220,7 @@ impl SearchTiles {
                     if comptime!(
                         round == PreparationRound::Capture
                             && matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))
-                            && config.food_income == FoodIncome::PurchasingPower
+                            && config.food.income == FoodIncome::PurchasingPower
                     ) && !searching
                         && k.is_household()
                     {

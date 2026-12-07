@@ -147,7 +147,7 @@ impl PurchaseRequest {
             let held = economy.ledger.stock_with_transit(good, id).record(control);
             let gap = positive(order.wanted, held);
             if comptime!(
-                config.food_income == FoodIncome::PurchasingPower
+                config.food.income == FoodIncome::PurchasingPower
                     && matches!(
                         parameters.market,
                         MarketFlag::Input(_) | MarketFlag::Household

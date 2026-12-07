@@ -6,6 +6,7 @@ mod kernels;
 mod remapping_tests;
 mod systems;
 mod tiles;
+use super::economy::configuration::FoodRationing;
 use super::registry::records::PendingRecord;
 use super::{
     Device,
@@ -640,11 +641,9 @@ impl DemographyRuntime {
         }
     }
     pub fn after(&self, economy: DeviceEconomy<'_>, phase: Phase, day: u64) -> Result<()> {
-        match phase {
-            Phase::WorkPayment if economy.config.food_medium_salary > 0 => {
-                self.launch(economy, day, Stage::Diet)
-            }
-            Phase::PhysicalClose => self.launch(economy, day, Stage::Mortality),
+        match (phase, economy.config.food.rationing) {
+            (Phase::WorkPayment, FoodRationing::Tiered) => self.launch(economy, day, Stage::Diet),
+            (Phase::PhysicalClose, _) => self.launch(economy, day, Stage::Mortality),
             _ => Ok(()),
         }
     }

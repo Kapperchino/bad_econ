@@ -1,7 +1,5 @@
 pub(super) use super::accounting::observation;
-pub(super) use super::households::{
-    KernelFatigue, blend, consumption, employment, food, home_production,
-};
+pub(super) use super::households::{blend, consumption, employment, food, home_production};
 pub(super) use super::market::{
     eligibility, feedback, indexing, orders, pricing, proposals, search, sorting,
 };

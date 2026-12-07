@@ -36,7 +36,9 @@ impl CropCalendar {
             harvest_start: config.home.harvest_start,
             harvest_days: config.home.harvest_days,
             growing_days: min(211, 365 - config.home.harvest_days),
-            wheat_rotation: comptime!(config.commercial_wheat == WheatHusbandry::NorfolkFourCourse),
+            wheat_rotation: comptime!(
+                config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse
+            ),
         }
     }
 
@@ -204,7 +206,7 @@ impl FarmSite {
         let config = ledger.config;
         ratio(
             self.hectares(ledger, control),
-            config.wheat_kg_per_hectare * comptime!(WheatHusbandry::MARKETABLE_PARTS),
+            config.food.wheat_kg_per_hectare * comptime!(WheatHusbandry::MARKETABLE_PARTS),
             comptime!(WheatHusbandry::GROSS_PARTS * WheatHusbandry::ROTATION_FIELDS),
         )
         .record(control)
@@ -401,45 +403,47 @@ impl<'a> FarmProduction<'a> {
         }
         let ledger = &mut self.ledger;
         let mut unscaled = available;
-        let finished =
-            if crop && ready && config.wheat_kg_per_hectare > 0 && good == good_word(Good::Grain) {
-                let previous = self.site.harvested(&*ledger, self.day.year);
-                let maximum = if self.day.rotates_wheat(good) {
-                    self.site.rotation_yield(&*ledger, control)
-                } else {
-                    let method = ledger.number(Field::ActiveMethod, actor);
-                    let yield_per_hectare =
-                        config.wheat_kg_per_hectare * select(method > 0, 2u32, 1u32);
-                    times(self.site.hectares(&*ledger, control), yield_per_hectare).record(control)
-                };
-                let remaining = positive(maximum, previous);
-                unscaled = minimum(available, remaining);
-                let scaled =
-                    property::PropertySite::new(actor).scale_output(ledger, control, unscaled);
-                let finished = select(
-                    self.day.rotates_wheat(good),
-                    minimum(scaled, remaining),
-                    scaled,
-                );
-                if self.day.rotates_wheat(good) && equal(finished, remaining) {
-                    ledger.set_number(Field::CropWork, actor, 0);
-                }
-                ledger.set_number(Field::HarvestYear, actor, self.day.year);
-                let total = plus(
-                    previous,
-                    select(self.day.rotates_wheat(good), finished, unscaled),
-                )
-                .record(control);
-                ledger.set(Field::HarvestedThisYear, actor, total);
-                finished
-            } else if comptime!(config.historical_mills == Feature::Enabled)
-                && good == good_word(Good::Flour)
-                && !pricing::merchant(&*ledger, actor)
-            {
-                available
+        let finished = if crop
+            && ready
+            && config.food.wheat_kg_per_hectare > 0
+            && good == good_word(Good::Grain)
+        {
+            let previous = self.site.harvested(&*ledger, self.day.year);
+            let maximum = if self.day.rotates_wheat(good) {
+                self.site.rotation_yield(&*ledger, control)
             } else {
-                property::PropertySite::new(actor).scale_output(ledger, control, available)
+                let method = ledger.number(Field::ActiveMethod, actor);
+                let yield_per_hectare =
+                    config.food.wheat_kg_per_hectare * select(method > 0, 2u32, 1u32);
+                times(self.site.hectares(&*ledger, control), yield_per_hectare).record(control)
             };
+            let remaining = positive(maximum, previous);
+            unscaled = minimum(available, remaining);
+            let scaled = property::PropertySite::new(actor).scale_output(ledger, control, unscaled);
+            let finished = select(
+                self.day.rotates_wheat(good),
+                minimum(scaled, remaining),
+                scaled,
+            );
+            if self.day.rotates_wheat(good) && equal(finished, remaining) {
+                ledger.set_number(Field::CropWork, actor, 0);
+            }
+            ledger.set_number(Field::HarvestYear, actor, self.day.year);
+            let total = plus(
+                previous,
+                select(self.day.rotates_wheat(good), finished, unscaled),
+            )
+            .record(control);
+            ledger.set(Field::HarvestedThisYear, actor, total);
+            finished
+        } else if comptime!(config.historical_mills == Feature::Enabled)
+            && good == good_word(Good::Flour)
+            && !pricing::merchant(&*ledger, actor)
+        {
+            available
+        } else {
+            property::PropertySite::new(actor).scale_output(ledger, control, available)
+        };
         FarmOutput { unscaled, finished }
     }
 }

@@ -513,8 +513,7 @@ impl<'a> HouseholdDay<'a> {
         );
         self.set_number(
             Field::NutritionNeed,
-            select(
-                config.food_medium_salary > 0,
+            config.food.rationed(
                 profile.living * config.household_need,
                 ((profile.demand + 999u64) / 1000u64) as u32,
             ),
@@ -545,8 +544,7 @@ impl<'a> HouseholdDay<'a> {
         self.plan_food(income.salary, profile.living, (total / 1000u64) as u32);
         self.set_number(
             Field::NutritionNeed,
-            select(
-                config.food_medium_salary > 0,
+            config.food.rationed(
                 profile.living * config.household_need,
                 (total / 1000u64) as u32,
             ),
@@ -588,8 +586,7 @@ impl<'a> HouseholdDay<'a> {
         let cold_deficit = deficit_per_mille(freezing_need, served);
         let mut supported_births = zero();
         if self.policy.parameters.births > 0 {
-            let infant_food = select(
-                config.food_medium_salary > 0,
+            let infant_food = config.food.rationed(
                 config.household_need,
                 (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need + 999)
                     / 1000,
@@ -721,15 +718,10 @@ impl<'a> HouseholdDay<'a> {
                 }
                 person.set_number(P::DEATH_DAY, select(cause > 0, self.day + 1, 0));
                 person.set_number(P::AGE, person.number(P::AGE) + 1);
-                let fatigue = person.number(P::FATIGUE);
-                let exertion = person.number(P::WORK) * config.work_fatigue / NORMAL_WORK_MINUTES;
-                person.set_number(
-                    P::FATIGUE,
-                    min(
-                        max(fatigue + exertion, config.rest_recovery) - config.rest_recovery,
-                        HOUSEHOLD_SCALE,
-                    ),
-                );
+                let fatigue = config
+                    .fatigue
+                    .exerted(person.number(P::FATIGUE), person.number(P::WORK));
+                person.set_number(P::FATIGUE, fatigue);
                 let cooldown = person.number(P::COOLDOWN);
                 person.set_number(P::COOLDOWN, max(cooldown, 1) - 1);
                 let fertile = age >= ADULTHOOD

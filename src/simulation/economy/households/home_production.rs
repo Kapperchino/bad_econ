@@ -158,7 +158,7 @@ impl<'a> HouseholdFarm<'a> {
         let actor = self.actor;
         let seed = seed_reserve(&self.ledger, control, actor);
         let config = self.ledger.config;
-        let reserve = if comptime!(config.food_income == FoodIncome::PurchasingPower) {
+        let reserve = if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let stock = self.ledger.value(Field::Grain, actor);
             let daily_lot =
                 CheckedTicks::ceiling_ratio(positive(stock, seed), 1, self.date.days_to_harvest())

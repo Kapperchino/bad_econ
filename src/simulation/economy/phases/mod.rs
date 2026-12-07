@@ -307,11 +307,7 @@ impl ActorDay {
                     economy.ledger.number(Field::FoodNeed, id) - consumed.extract(LOW_WORD);
                 economy.ledger.set_number(Field::Shortage, id, shortage);
                 let previous_fatigue = economy.ledger.number(Field::Fatigue, id);
-                let mut fatigue = min(previous_fatigue + config.work_fatigue, POLICY_SCALE);
                 let work = paid.minutes;
-                if work == 0 {
-                    fatigue = max(previous_fatigue, config.rest_recovery) - config.rest_recovery;
-                }
                 let workers = match comptime!(config.cohorts) {
                     Feature::Enabled => max(economy.ledger.number(Field::EligibleWorkers, id), 1),
                     Feature::Disabled => 1u32,
@@ -322,25 +318,7 @@ impl ActorDay {
                     Feature::Enabled => (work + home + research) / workers,
                     Feature::Disabled => work + research,
                 };
-                match comptime!((config.household_policy, config.cohorts)) {
-                    (Feature::Enabled, _) => {
-                        fatigue = KernelFatigue {
-                            fatigue: previous_fatigue,
-                            response: config.fatigue_response,
-                            exertion_minutes: exertion,
-                            rest_minutes: config.rest_minutes,
-                        }
-                        .next_fatigue();
-                    }
-                    (Feature::Disabled, Feature::Enabled) => {
-                        let tired = previous_fatigue + exertion * config.work_fatigue / 480;
-                        fatigue = min(
-                            max(tired, config.rest_recovery) - config.rest_recovery,
-                            POLICY_SCALE,
-                        );
-                    }
-                    (Feature::Disabled, Feature::Disabled) => {}
-                }
+                let fatigue = config.fatigue.next(previous_fatigue, work, exertion);
                 economy.ledger.set_number(Field::Fatigue, id, fatigue);
             }
             self::CONSTRUCTION_KIND => {

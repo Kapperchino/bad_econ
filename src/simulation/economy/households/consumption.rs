@@ -5,7 +5,7 @@ use pricing::QuoteSource;
 
 #[cube]
 pub(in crate::simulation::economy) fn scaled_luxury(config: &EconomyConfig, good: u32) -> bool {
-    comptime!(config.food_income == FoodIncome::PurchasingPower)
+    comptime!(config.food.income == FoodIncome::PurchasingPower)
         && (good == good_word(Good::LuxuryClothes) || good == good_word(Good::LuxuryFurniture))
 }
 
@@ -107,7 +107,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
             order.search = until_due <= food::HouseholdRation::shopping_days(config) + 1
-                || (luxury && comptime!(config.food_income == FoodIncome::PurchasingPower));
+                || (luxury && comptime!(config.food.income == FoodIncome::PurchasingPower));
             match comptime!(reserves) {
                 ConsumerReserves::Ledger => {
                     let reserve = ConsumerFoodReserve::calculate(
@@ -320,7 +320,7 @@ impl ConsumerFoodReserve {
         let price = ledger.number(Field::FoodPrice, actor);
         let cash = times(reserve, price).record(control);
         let mut required = zero();
-        if comptime!(config.food_income == FoodIncome::PurchasingPower) {
+        if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let days = food::HomeKitchen::budget_days(ledger, actor, day);
             let wage = divide_fixed(
                 ledger.value(Field::IncomeForecast, actor),
@@ -413,7 +413,7 @@ impl HeatingDemand {
     ) -> Ticks {
         let config = ledger.config;
         let need = select(
-            comptime!(config.food_income == FoodIncome::PurchasingPower)
+            comptime!(config.food.income == FoodIncome::PurchasingPower)
                 && parameters.early_round(),
             self.freezing,
             self.comfort,
@@ -447,7 +447,7 @@ impl HeatingDemand {
         let household = self.household;
         let config = ledger.config;
         let mut need = self.comfort;
-        if comptime!(config.food_income == FoodIncome::PurchasingPower) {
+        if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let freezing = self.freezing;
             let reserve = times32(freezing, food::HouseholdRation::shopping_days(config) - 1);
             let limit = plus(reserve, ticks(need, 0)).record(control);

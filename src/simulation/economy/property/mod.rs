@@ -179,14 +179,15 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
         .code::<EnterpriseModel>(farm)
         .is(EnterpriseModel::Producer);
     let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
-    let labor_efficient = if comptime!(config.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
-        && config.home.harvest_days < 365
-    {
-        output * 365 * config.home.cultivation_minutes
-            > labor * farming::CropCalendar::new(config).paid_days(good_word(Good::Grain))
-    } else {
-        output * config.home.cultivation_minutes > labor
-    };
+    let labor_efficient =
+        if comptime!(config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
+            && config.home.harvest_days < 365
+        {
+            output * 365 * config.home.cultivation_minutes
+                > labor * farming::CropCalendar::new(config).paid_days(good_word(Good::Grain))
+        } else {
+            output * config.home.cultivation_minutes > labor
+        };
     Code::<ConsolidationState>::select(
         operating
             && producer
