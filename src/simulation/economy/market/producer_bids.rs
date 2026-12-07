@@ -4,11 +4,13 @@ use crate::domain::{
 };
 use crate::ledger::TickLayout;
 use crate::simulation::capabilities::PlaneWidth;
+use crate::simulation::economy::market::search::quotes::{QuoteSource, SEARCH_PLANE};
 use crate::simulation::economy::*;
 use crate::simulation::parallel::{
     Reduction,
     scatter::{Folds, ScatterGroups, ScatterSink, ScatterSlots, SinkOffsets},
 };
+use crate::simulation::storage::flags;
 use crate::simulation::storage::rows::{RecordView, word_layout};
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Device, DeviceEconomy};
@@ -108,7 +110,7 @@ impl SellerDirectory {
     }
 }
 
-pub(in crate::simulation) struct CommercialOrders {
+pub(in crate::simulation) struct ProducerBids {
     firms: CubeTensor,
     bids: CubeTensor,
     sellers: CubeTensor,
@@ -116,7 +118,7 @@ pub(in crate::simulation) struct CommercialOrders {
     count: usize,
 }
 
-impl CommercialOrders {
+impl ProducerBids {
     pub(in crate::simulation) fn tensors(&self) -> [&CubeTensor; 3] {
         [&self.firms, &self.bids, &self.sellers]
     }
@@ -263,11 +265,7 @@ impl CommercialOrders {
             let planes = || {
                 SubmitSurplusPlanes::launch_tiled(
                     device,
-                    Tiling::whole(
-                        ITEMS,
-                        candidates * pricing::SEARCH_PLANE as usize,
-                        device.workgroup,
-                    ),
+                    Tiling::whole(ITEMS, candidates * SEARCH_PLANE as usize, device.workgroup),
                     |_| PlaneInputLaunch {
                         state: gpu.state.buffer_arg(),
                         actors: gpu.actors.buffer_arg(),
@@ -542,7 +540,7 @@ impl Kernel for PublishBids {
                     let mut quantity = zero();
                     let mut unit_price = max_word();
                     let open = comptime!(input.round == BidRound::Open)
-                        || control[orders::PREPARATION_ACTORS_WORD] > 0;
+                        || control[flags::PREPARATION_ACTORS_WORD] > 0;
                     if open
                         && pricing::distributor(&economy.ledger, firm)
                         && economy
@@ -557,7 +555,7 @@ impl Kernel for PublishBids {
                             control,
                             parameters,
                             firm,
-                            comptime!(pricing::QuoteSource::FromLedger),
+                            comptime!(QuoteSource::FromLedger),
                         );
                         if order.search {
                             budget = order.purchasing_power;
@@ -660,7 +658,7 @@ impl Kernel for IndexBids {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let firms = &input.firms;
-                let count = firms.len() as u32;
+                let count = firms.len();
                 let table = BidTable::new(count);
                 let preceding =
                     BidBlocks::new(&input.bids, &table, comptime!(input.totals), &members);
@@ -1424,7 +1422,7 @@ impl Kernel for SubmitSurplusPlanes {
                 let parameters = &input.parameters;
                 let bids = &input.bids;
                 let table = BidTable::new(input.firms);
-                let item = members.item / comptime!(pricing::SEARCH_PLANE);
+                let item = members.item / comptime!(SEARCH_PLANE);
                 let candidates = config.actors - input.first_seller;
                 let count = bids.get(table.bid_count());
                 if item < candidates && input.sellers.get(min(item, candidates - 1)) != 0 {
@@ -1671,9 +1669,12 @@ mod tests {
         let seller = scenario.index_of(3).expect("seeded producer");
         let simulation = Simulation::new(scenario, device.clone())?;
         let count = simulation.scenario.actors();
-        let parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(Good::Tools), count)?;
-        let orders = &simulation.economy.config.producer_orders;
+        let parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(Good::Tools),
+            count,
+        )?;
+        let orders = &simulation.economy.config.producer_bids;
         orders.collect(
             simulation.gpu(),
             &simulation.economy.spatial,

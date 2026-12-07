@@ -1,5 +1,9 @@
+use super::feedback::{MarketFeedback, StapleRequests};
 use super::settlement::SettlementOrders;
-use super::{BidRequest, CheckoutQueue, FreightExecution, InputOrders, MarketRound};
+use super::{
+    BidRequest, CheckoutQueue, FreightActivity, FreightExecution, InputOrders, LargeTier,
+    MarketFreight, MarketRound, MarketScale,
+};
 use crate::simulation::capabilities::Backend;
 use crate::{
     domain::Market,
@@ -12,7 +16,7 @@ use crate::{
                 MarketStart, orders::FeedbackSource, search::OrderCollection, sorting::INPUT_TILE,
             },
             parameters::MarketClock,
-            transport::railway::RouteAvailability,
+            transport::railway::{RouteAvailability, freight::ClaimStorage},
         },
         gpu::control::ControlWords,
         storage::flags,
@@ -21,6 +25,9 @@ use crate::{
 use anyhow::Result;
 
 const DIRECT_INPUT_TILE: usize = 256;
+const TILED_INPUT_FLOOR: usize = DIRECT_INPUT_TILE + 1;
+const QUEUED_INPUT_FLOOR: usize = INPUT_TILE + 1;
+const QUEUED_INPUT_CEILING: usize = 32_768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubmissionScope {
@@ -42,7 +49,7 @@ pub(super) fn rounded_capacity(orders: usize, actors: usize) -> usize {
 pub(super) fn input_capacity(orders: usize, actors: usize) -> usize {
     match orders {
         1..=DIRECT_INPUT_TILE => DIRECT_INPUT_TILE,
-        1..=INPUT_TILE => INPUT_TILE,
+        TILED_INPUT_FLOOR..=INPUT_TILE => INPUT_TILE,
         _ => rounded_capacity(orders, actors),
     }
 }
@@ -70,15 +77,23 @@ impl MarketRound {
     pub(super) fn clock(&self, simulation: &Simulation) -> MarketClock {
         match (
             self.trace,
-            self.count,
-            simulation.device.capabilities.backend,
+            self.scale,
+            self.freight,
+            simulation.modes.freight_activity,
+            simulation.modes.freight_execution,
+            ClaimStorage::new(&simulation.economy.config),
         ) {
-            (Trace::Discard, 4096.., Backend::Wgpu | Backend::Metal)
-                if !self.has_unallocated_freight(simulation) =>
-            {
-                simulation.modes.market_replay.clock(self.market)
-            }
-            _ => MarketClock::Scalars,
+            (
+                Trace::Discard,
+                MarketScale::Large(_),
+                MarketFreight::Railed,
+                FreightActivity::Active,
+                FreightExecution::Buffered,
+                ClaimStorage::Unallocated,
+            )
+            | (Trace::Record, ..)
+            | (_, MarketScale::Small, ..) => MarketClock::Scalars,
+            _ => simulation.modes.market_replay.clock(self.market),
         }
     }
 
@@ -88,14 +103,14 @@ impl MarketRound {
             self.trace,
             simulation.modes.freight_execution,
             simulation.device.capabilities.backend,
-            self.count,
+            self.scale,
         ) {
             (
                 Market::Input(_),
                 Trace::Discard,
                 FreightExecution::Buffered,
                 Backend::Metal,
-                4096..,
+                MarketScale::Large(_),
             ) => match (
                 simulation.matching_rounds(self.market),
                 self.parameters.clock,
@@ -127,8 +142,8 @@ impl MarketRound {
         match scope {
             SubmissionScope::SingleInput => {
                 let round = self.routed();
-                match round.count {
-                    4096..=262_144 => {
+                match round.scale {
+                    MarketScale::Large(LargeTier::Batchable | LargeTier::Crossover) => {
                         round.prepare_orders(simulation, OrderCollection::InputQueue)?;
                         round.settle_orders(
                             simulation,
@@ -169,12 +184,14 @@ impl MarketRound {
                 CheckoutQueue::Tile => self.checkout_tile(simulation),
             };
             let source = match (
-                simulation.records_market_feedback(self.market),
-                simulation.observes_staple_requests(self.market),
+                self.market_feedback(simulation),
+                simulation.staple_requests(self.market),
             ) {
-                (true, _) => Some(FeedbackSource::UnfilledCheckout),
-                (false, true) => Some(FeedbackSource::ObserveStaples),
-                (false, false) => None,
+                (MarketFeedback::Recorded, _) => Some(FeedbackSource::UnfilledCheckout),
+                (MarketFeedback::Skipped, StapleRequests::Observed) => {
+                    Some(FeedbackSource::ObserveStaples)
+                }
+                (MarketFeedback::Skipped, StapleRequests::Unobserved) => None,
             };
             if let Some(source) = source {
                 round.record_feedback_from(simulation, source);
@@ -306,7 +323,7 @@ impl Simulation {
 pub(super) fn bounded_collection(capacity: usize) -> OrderCollection {
     match capacity {
         1..=INPUT_TILE => OrderCollection::InputTile,
-        2049..=32768 => OrderCollection::InputQueue,
+        QUEUED_INPUT_FLOOR..=QUEUED_INPUT_CEILING => OrderCollection::InputQueue,
         _ => OrderCollection::Bitmap,
     }
 }

@@ -3,8 +3,13 @@ use crate::domain::{
     enterprise::{EnterpriseModel, EnterpriseState, FoodAccess},
     food::{FlourMill, FoodIncome},
 };
+use crate::simulation::economy::market::search::quotes::QuoteSource;
 use crate::simulation::economy::*;
 use crate::simulation::storage::codes::code_word;
+
+const EXPANSION_CASH_FLOOR: u32 = 10_000;
+const EXPANSION_WOOD_UNITS: u32 = 5;
+const HOME_FIRM_TOOL_UNITS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::simulation) enum ConsumerReserves {
@@ -62,7 +67,7 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: pricing::QuoteSource,
+        #[comptime] quotes: QuoteSource,
     ) -> Self {
         Self::with_reserves(
             tables,
@@ -83,7 +88,7 @@ impl PurchaseRequest {
         control: &mut [u32],
         parameters: &EconomyParameters,
         id: u32,
-        #[comptime] quotes: pricing::QuoteSource,
+        #[comptime] quotes: QuoteSource,
         #[comptime] reserves: ConsumerReserves,
     ) -> Self {
         let config = economy.ledger.config;
@@ -285,9 +290,13 @@ impl PurchaseRequest {
             && good == good_word(Good::Wood)
             && economy.ledger.number(Field::Slots, id) == 0
             && economy.ledger.number(Field::Plan, id) > 0
-            && !lt(economy.ledger.value(Field::Cash, id), ticks(10_000, 0))
+            && !lt(
+                economy.ledger.value(Field::Cash, id),
+                ticks(EXPANSION_CASH_FLOOR, 0),
+            )
         {
-            wanted = select(search, maximum(wanted, ticks(5, 0)), ticks(5, 0));
+            let wood = ticks(EXPANSION_WOOD_UNITS, 0);
+            wanted = select(search, maximum(wanted, wood), wood);
             search = true;
         }
         if !k.is_household()
@@ -295,7 +304,8 @@ impl PurchaseRequest {
             && good == good_word(Good::Tools)
             && comptime!(config.home_mode == Feature::Enabled)
         {
-            wanted = select(search, maximum(wanted, ticks(2, 0)), ticks(2, 0));
+            let tools = ticks(HOME_FIRM_TOOL_UNITS, 0);
+            wanted = select(search, maximum(wanted, tools), tools);
             search = true;
         }
         if (good == good_word(Good::Grain) || good == good_word(Good::Coal))

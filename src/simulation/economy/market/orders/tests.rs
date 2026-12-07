@@ -1,5 +1,6 @@
 use super::*;
 use crate::simulation::gpu::control::ControlWords;
+use crate::simulation::storage::scratch::scratch_words;
 use crate::simulation::storage::tiles::Words;
 use crate::simulation::system::ITEMS;
 use crate::simulation::system::Members;
@@ -96,7 +97,7 @@ fn compaction_and_ranges_preserve_buffers_after_unlatched_faults_on_gpu() -> Res
     let simulation = Simulation::new(scenario, crate::simulation::tests::device(64)?)?;
     let count = simulation.metadata.actors.len();
     let mut parameters =
-        simulation.parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
+        simulation.first_round_parameters(Phase::Commitment, Market::Input(Good::Grain), count)?;
     parameters.settlement_rotation = 0;
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
     control[FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
@@ -167,7 +168,7 @@ fn indexed_feedback_ignores_stale_statuses_on_gpu() -> Result<()> {
     let count = initial.actors.len();
     let firm = 97;
     let mut parameters =
-        simulation.parameters(Phase::ProvisionPurchase, Market::Household, count)?;
+        simulation.first_round_parameters(Phase::ProvisionPurchase, Market::Household, count)?;
     parameters.status_start = ScratchRegion::Statuses.start(count) as u32;
     parameters.sort_source = ScratchRegion::AlternatePeers.start(count) as u32;
     let mut proposals = vec![0; simulation.market.work.proposals.meta.num_elements()];
@@ -514,5 +515,67 @@ fn proposal_compaction_preserves_rotated_order_and_sparse_partial_blocks_on_gpu(
             }
         }
     }
+    Ok(())
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SuccessOffsetsInput {
+    actors: Box<[u32]>,
+    offsets: Box<[u32]>,
+}
+
+struct SuccessOffsets;
+
+#[cube]
+impl Kernel for SuccessOffsets {
+    type Input = SuccessOffsetsInput;
+
+    fn execute(input: SuccessOffsetsInput, space: &Partitioning) {
+        let counts = Words::buffer(&input.actors);
+        let mut offsets = Words::buffer(&input.offsets);
+        for group in space {
+            for unit in &group {
+                let item = Members::of(space, &unit).item;
+                if item < counts.len() {
+                    let actors = counts.get(item);
+                    let at = item * 4;
+                    offsets.set(at, success_flag(actors, 0));
+                    offsets.set(at + 1, success_samples(actors));
+                    offsets.set(at + 2, success_filters(actors));
+                    offsets.set(at + 3, filtered_count(actors, 0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn success_offsets_match_the_host_layout_on_gpu() -> Result<()> {
+    let device = crate::simulation::tests::device(64)?;
+    let actors = [1u32, 31, 32, 255, 256, 257, 8191, 8192, 8193, 100_000];
+    let counts = device.tensor(&actors);
+    let offsets = device.empty(4 * actors.len());
+    SuccessOffsets::launch_tiled(
+        &device,
+        Tiling::whole(ITEMS, actors.len(), device.workgroup),
+        |_| SuccessOffsetsInputLaunch {
+            actors: counts.buffer_arg(),
+            offsets: offsets.buffer_arg(),
+        },
+    );
+    let expected = actors
+        .iter()
+        .flat_map(|&count| {
+            let count = count as usize;
+            [
+                success_regions_offset(count),
+                success_samples_offset(count),
+                success_filters_offset(count),
+                filtered_counts_offset(count),
+            ]
+            .map(|offset| offset as u32)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(device.read(&offsets)?, expected);
     Ok(())
 }

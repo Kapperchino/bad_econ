@@ -1,10 +1,10 @@
-use super::{flags::CONTROL_WORDS, layout::*};
+use super::{flags::CONTROL_WORDS, layout::*, scratch};
 use crate::simulation::{
     Device,
     economy::{
         self, EconomyStage,
         configuration::{Configuration, Feature},
-        market::{feedback, orders, staple_feedback},
+        market::feedback,
         parameters::EconomyParameters,
     },
     system::{AsBufferArg, ITEMS, System, Tiling},
@@ -61,9 +61,9 @@ impl BufferSizes {
             events: (actors.div_ceil(economy::accounting::audit::TILE_ACTORS)
                 * SummaryLayout::WORDS)
                 .max(actors.div_ceil(WORD_BITS as usize)),
-            scratch: orders::scratch_words(actors),
+            scratch: scratch::scratch_words(actors),
             feedback: match stores {
-                Feature::Enabled => staple_feedback::initial_words(actors),
+                Feature::Enabled => feedback::initial_words(actors),
                 Feature::Disabled => CONTROL_WORDS + actors * TICK_WORDS,
             },
             journal: feedback::journal_capacity(actors),

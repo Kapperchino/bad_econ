@@ -16,7 +16,10 @@ use crate::simulation::{
         flags::*,
         layout::{ProposalLayout, proposal_word},
         rows::word_layout,
-        scratch::{SortedOrders, TailSlot, block_slot, tail_slot},
+        scratch::{
+            ScratchRegion, SortedOrders, TailSlot, alternate_source, block_slot, scratch_slot,
+            tail_slot,
+        },
         spatial::SpatialView,
         tiles::Words,
         words::ceildiv,
@@ -33,15 +36,6 @@ use cubecl::prelude::*;
 #[cfg(test)]
 pub(in crate::simulation::economy) mod tests;
 
-pub(in crate::simulation) use crate::simulation::storage::scratch::{
-    ScratchRegion, alternate_source, scratch_slot, scratch_words,
-};
-
-pub(in crate::simulation) use crate::simulation::storage::flags::{
-    BREAD_FILLED_WORD, EMPTY_ORDERS_WORD, FEEDBACK_EVENTS_WORD, FEEDBACK_LATCHED_FAULTS_WORD,
-    FEEDBACK_SOURCE_WORD, LATCH_WORD, PREPARATION_ACTORS_WORD, RANGE_SLOTS_WORD, SEARCHES_WORD,
-    WIDE_ORDERS_WORD,
-};
 const MAX_RANGE_SPACING: u32 = 32;
 pub(in crate::simulation) const RANGE_JOIN_LIMIT: usize = 1 << 16;
 const HISTOGRAM_LEVELS: usize = 6;
@@ -138,39 +132,31 @@ impl SearchBuffers {
     }
 }
 
+const SUCCESS_WORD_BITS: u32 = 32;
+const SUCCESS_REGION_PADDING: u32 = 512;
+pub(in crate::simulation) const PREFIX_BUYERS: u32 = 8192;
+
 pub(in crate::simulation) fn search_counts_offset(actors: usize) -> usize {
-    actors.div_ceil(32)
+    actors.div_ceil(SUCCESS_WORD_BITS as usize)
 }
 
 pub(in crate::simulation) fn search_blocks(actors: usize) -> usize {
     actors.div_ceil(COMPACTION_BLOCK as usize)
 }
 
-pub(in crate::simulation) const PREFIX_BUYERS: u32 = 8192;
-
-pub(in crate::simulation) fn success_regions_offset(actors: usize) -> usize {
-    search_counts_offset(actors) + 2 * search_blocks(actors) + 512
-}
-
-pub(in crate::simulation) fn success_samples_offset(actors: usize) -> usize {
-    success_regions_offset(actors) + actors
-}
-
 pub(in crate::simulation) fn sample_items(actors: usize) -> usize {
     actors.min(PREFIX_BUYERS as usize)
 }
 
-pub(in crate::simulation) fn success_filters_offset(actors: usize) -> usize {
-    success_samples_offset(actors) + ScatterGroups::words(sample_items(actors), actors)
-}
-
-pub(in crate::simulation) fn filtered_counts_offset(actors: usize) -> usize {
-    success_filters_offset(actors) + ScatterGroups::words(actors, actors)
+pub(in crate::simulation) fn success_regions_offset(actors: usize) -> usize {
+    search_counts_offset(actors) + 2 * search_blocks(actors) + SUCCESS_REGION_PADDING as usize
 }
 
 #[cube]
 fn success_regions(actors: u32) -> u32 {
-    ceildiv(actors, 32) + 2 * ceildiv(actors, COMPACTION_BLOCK) + 512
+    ceildiv(actors, SUCCESS_WORD_BITS)
+        + 2 * ceildiv(actors, COMPACTION_BLOCK)
+        + SUCCESS_REGION_PADDING
 }
 
 #[cube]
@@ -178,14 +164,26 @@ pub(in crate::simulation) fn success_flag(actors: u32, position: u32) -> u32 {
     success_regions(actors) + position
 }
 
+pub(in crate::simulation) fn success_samples_offset(actors: usize) -> usize {
+    success_regions_offset(actors) + actors
+}
+
 #[cube]
 pub(in crate::simulation) fn success_samples(actors: u32) -> u32 {
     success_regions(actors) + actors
 }
 
+pub(in crate::simulation) fn success_filters_offset(actors: usize) -> usize {
+    success_samples_offset(actors) + ScatterGroups::words(sample_items(actors), actors)
+}
+
 #[cube]
 pub(in crate::simulation) fn success_filters(actors: u32) -> u32 {
     success_samples(actors) + scatter_words(min(actors, comptime!(PREFIX_BUYERS)), actors)
+}
+
+pub(in crate::simulation) fn filtered_counts_offset(actors: usize) -> usize {
+    success_filters_offset(actors) + ScatterGroups::words(actors, actors)
 }
 
 #[cube]
@@ -204,14 +202,12 @@ pub(in crate::simulation) fn prepare_dispatch(
     dispatches: &CubeTensor,
     capacity: usize,
 ) {
-    let shape = DispatchShape::new(device, capacity);
     DispatchPreparation::launch_tiled(device, Tiling::whole(ITEMS, 1, 1), |_| {
         DispatchInputLaunch {
             control: control.buffer_arg(),
             dispatches: dispatches.buffer_arg(),
-            workgroup: shape.workgroup,
-            histogram_span: shape.histogram_span,
             preparation_resets: preparation_resets(capacity),
+            shape: DispatchShape::new(device, capacity),
         }
     });
 }
@@ -244,11 +240,9 @@ pub(in crate::simulation) fn preparation_resets(capacity: usize) -> u32 {
 struct DispatchInput {
     control: Box<[u32]>,
     dispatches: Box<[u32]>,
-    #[cube(comptime)]
-    workgroup: u32,
-    #[cube(comptime)]
-    histogram_span: u32,
     preparation_resets: u32,
+    #[cube(comptime)]
+    shape: DispatchShape,
 }
 
 #[derive(CubeType)]
@@ -278,16 +272,6 @@ impl DispatchTiles {
             preparation_resets,
         }
     }
-
-    fn of(input: DispatchInput) -> DispatchTiles {
-        DispatchTiles {
-            control: input.control,
-            dispatches: Words::buffer(&input.dispatches),
-            workgroup: comptime!(input.workgroup),
-            histogram_span: comptime!(input.histogram_span),
-            preparation_resets: input.preparation_resets,
-        }
-    }
 }
 
 struct DispatchPreparation;
@@ -297,10 +281,15 @@ impl Kernel for DispatchPreparation {
     type Input = DispatchInput;
 
     fn execute(input: DispatchInput, space: &Partitioning) {
-        let mut input = DispatchTiles::of(input);
+        let mut tiles = DispatchTiles::shaped(
+            input.control,
+            Words::buffer(&input.dispatches),
+            input.preparation_resets,
+            comptime!(input.shape),
+        );
         for group in space {
             for _unit in &group {
-                input.store_dispatches();
+                tiles.store_dispatches();
             }
         }
     }
@@ -322,14 +311,8 @@ pub(in crate::simulation) fn prepare_folded_dispatch(
             dispatches: dispatches.buffer_arg(),
             scratch: scratch.buffer_arg(),
             count,
-            workgroup: device.workgroup,
-            histogram_span: device.workgroup
-                * parallel::ActiveScanTile::new(
-                    device,
-                    16 * capacity.div_ceil(device.workgroup as usize),
-                )
-                .items(),
-            preparation_resets: (search_counts_offset(capacity) + search_blocks(capacity)) as u32,
+            preparation_resets: preparation_resets(capacity),
+            shape: DispatchShape::new(device, capacity),
         },
     );
 }
@@ -340,11 +323,9 @@ struct FoldedDispatchInput {
     dispatches: Box<[u32]>,
     scratch: Box<[u32]>,
     count: u32,
-    #[cube(comptime)]
-    workgroup: u32,
-    #[cube(comptime)]
-    histogram_span: u32,
     preparation_resets: u32,
+    #[cube(comptime)]
+    shape: DispatchShape,
 }
 
 struct FoldedDispatch;
@@ -356,13 +337,12 @@ impl Kernel for FoldedDispatch {
     fn execute(input: FoldedDispatchInput, space: &Partitioning) {
         let mut scratch = Words::buffer(&input.scratch);
         let count = input.count;
-        let mut tiles = DispatchTiles {
-            control: input.control,
-            dispatches: Words::buffer(&input.dispatches),
-            workgroup: comptime!(input.workgroup),
-            histogram_span: comptime!(input.histogram_span),
-            preparation_resets: input.preparation_resets,
-        };
+        let mut tiles = DispatchTiles::shaped(
+            input.control,
+            Words::buffer(&input.dispatches),
+            input.preparation_resets,
+            comptime!(input.shape),
+        );
         for group in space {
             for unit in &group {
                 let members = Members::of(space, &unit);

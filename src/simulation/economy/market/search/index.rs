@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::economy::market::search::quotes::index_offer_prices;
 use crate::simulation::storage::rows::{RecordView, RecordViewMut, word_layout};
 use spatial::Bounds;
 
@@ -303,7 +304,7 @@ impl SearchTiles {
         let slots = indexing::SellerSlots::new(config);
         let count = SpatialView::new(&*spatial, config).seller_count();
         if comptime!(self.program.quote_source != QuoteSource::FromLedger) {
-            pricing::index_offer_prices(&self.tables, economy, spatial, parameters, members);
+            index_offer_prices(&self.tables, economy, spatial, parameters, members);
         }
         let start = members.group * (DISCOVERY_BLOCK / BLOCK);
         let end = min(start + DISCOVERY_BLOCK / BLOCK, ceildiv(count, BLOCK));

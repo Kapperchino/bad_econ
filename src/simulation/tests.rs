@@ -1329,9 +1329,12 @@ fn speculative_candidates_only_commit_faults_inside_the_visited_prefix() -> Resu
         );
         let mut evidence = PhaseEvidence::default();
         let result = simulation.run_market(
-            Market::Labor,
-            Phase::Commitment,
-            Trace::Record,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Labor,
+                Phase::Commitment,
+                Trace::Record,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut evidence,
         );
         match available {

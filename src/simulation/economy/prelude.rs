@@ -10,7 +10,6 @@ pub(super) use super::transport::{cartage, railway};
 
 pub(super) use super::configuration::{EconomyConfig, EconomySettings, Feature, MarketTables};
 pub(super) use super::market::demand::{PurchaseRequest, trial_packet};
-pub(super) use super::market::orders::{LATCH_WORD, RANGE_SLOTS_WORD};
 pub(super) use super::market::proposals::MarketProposal;
 pub(super) use super::parameters::EconomyParameters;
 pub(super) use super::policy::*;
@@ -33,8 +32,8 @@ pub(super) use crate::simulation::{
         },
         flags::{
             COMPLETED_WORD, CONSTRUCTED_EVENTS_WORD, ConsumerMarket, EventStatus, FaultFlags,
-            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, MarketFlag,
-            PROGRESS_WORD,
+            InputMarket, KernelAuthorization, KernelEventStatus, KernelFaults, LATCH_WORD,
+            MarketFlag, PROGRESS_WORD, RANGE_SLOTS_WORD,
         },
         layout::*,
         movements::indexed_good_column,

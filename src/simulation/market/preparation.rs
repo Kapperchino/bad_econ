@@ -1,6 +1,7 @@
-use super::MarketRound;
+use super::{CheckoutPool, LargeTier, MarketRound, MarketScale};
 use crate::simulation::capabilities::{Backend, Platform};
 use crate::simulation::gpu::lanes::LaneMode;
+use crate::simulation::storage::scratch;
 use crate::simulation::system::ITEMS;
 use crate::{
     domain::{Economy, Good, Market, commerce::PORTFOLIO_SLOTS},
@@ -15,6 +16,7 @@ use crate::{
                     self, ExchangeSlots, Grid, LaunchContext, MarketSearch, OrderCollection,
                     Population, ProgramOptions, SearchBuyers, SearchInputLaunch, SearchRound,
                     SearchStage, StatusReset, Workgroup,
+                    quotes::{QUOTE_MASK_WORDS, QuoteSource},
                 },
                 sorting::CHECKOUT_TILE,
             },
@@ -146,7 +148,10 @@ impl MarketRound {
         collection: OrderCollection,
     ) -> GrainSearch {
         let search = OrderSearch::new(self, simulation, collection);
-        search.refresh_index(simulation, Preparation::new(self.market, self.index));
+        search.refresh_index(
+            simulation,
+            Preparation::new(self.market, self.round.index()),
+        );
         let grain = search.grain_search(simulation);
         search.prepare_suppliers(simulation, grain);
         grain
@@ -165,7 +170,10 @@ impl MarketRound {
         };
         let boundary = match self.market {
             Market::Labor | Market::Payroll | Market::Distribution => {
-                self.prepare_proposals(simulation, Preparation::new(self.market, self.index));
+                self.prepare_proposals(
+                    simulation,
+                    Preparation::new(self.market, self.round.index()),
+                );
                 Boundary::Pending
             }
             _ => search.collect(simulation, grain)?,
@@ -203,7 +211,7 @@ impl MarketRound {
 
     pub(super) fn checkout_tile(mut self, simulation: &Simulation) -> u32 {
         self.parameters.sort_source =
-            orders::ScratchRegion::AlternatePeers.start(self.count) as u32;
+            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::Bitmap);
         for stage in [
             SearchStage::RefreshBreadOffers,
@@ -226,7 +234,7 @@ impl MarketRound {
         self.parameters.sort_count = limit as u32;
         let search = OrderSearch::new(self, simulation, OrderCollection::InputQueue);
         self.parameters.sort_source =
-            orders::ScratchRegion::AlternatePeers.start(self.count) as u32;
+            scratch::ScratchRegion::AlternatePeers.start(self.count) as u32;
         self.sort_tiles(simulation, &search, limit);
         self.parameters.sort_source
     }
@@ -251,7 +259,7 @@ impl MarketRound {
         parallel::scan(
             &simulation.device,
             &simulation.market.work.scratch,
-            orders::ScratchRegion::Totals.start(self.count),
+            scratch::ScratchRegion::Totals.start(self.count),
             self.count.div_ceil(simulation.device.workgroup as usize),
         );
         self.launch_stage(simulation, EconomyStage::GroupCompactFill, self.count);
@@ -294,10 +302,11 @@ impl OrderSearch {
     }
 
     fn shop_directory(&self, simulation: &Simulation) -> search::ShopDirectory {
-        use search::{ConsumerReserves, ShopDirectory};
+        use crate::simulation::economy::market::demand::ConsumerReserves;
+        use search::ShopDirectory;
         match (
             simulation.economy.config.separate_stores,
-            self.round.consumer_reserves(simulation),
+            self.round.consumer_reserves(),
         ) {
             (Feature::Enabled, ConsumerReserves::Capture) => ShopDirectory::Save,
             (Feature::Enabled, ConsumerReserves::Cached) => ShopDirectory::Reuse,
@@ -348,24 +357,31 @@ impl OrderSearch {
         }
     }
 
-    fn indexes_bread(&self, simulation: &Simulation) -> bool {
-        self.round.pools_checkout(simulation)
-            && simulation.economy.config.spatial_side == 1
-            && simulation.device.capabilities.backend == Backend::Metal
+    fn bread_offers(&self, simulation: &Simulation) -> BreadOffers {
+        match (
+            self.round.checkout,
+            simulation.economy.config.spatial_side,
+            simulation.device.capabilities.backend,
+        ) {
+            (CheckoutPool::Pooled, 1, Backend::Metal) => BreadOffers::Indexed,
+            _ => BreadOffers::Scanned,
+        }
     }
 
     fn input_offers(&self, simulation: &Simulation) -> Option<search::SupplySource> {
         match (
             self.round.market,
-            self.round.count,
+            self.round.scale,
             simulation.device.capabilities.backend,
             BrokerSearch::new(simulation, &self.round),
         ) {
             (Market::Input(Good::Bread | Good::Grain | Good::Flour), _, _, _) => None,
-            (Market::Input(_), 4096.., Backend::Metal, BrokerSearch::Disabled) => {
+            (Market::Input(_), MarketScale::Large(_), Backend::Metal, BrokerSearch::Disabled) => {
                 Some(search::SupplySource::Listed)
             }
-            (Market::Input(_), 4096.., Backend::Metal, _) => Some(search::SupplySource::Exchange),
+            (Market::Input(_), MarketScale::Large(_), Backend::Metal, _) => {
+                Some(search::SupplySource::Exchange)
+            }
             _ => None,
         }
     }
@@ -378,7 +394,7 @@ impl OrderSearch {
             capabilities.platform,
             (config.home_mode, config.separate_stores),
             self.round.trace,
-            self.round.count,
+            self.round.scale,
             config.spatial_side,
         ) {
             (
@@ -386,7 +402,7 @@ impl OrderSearch {
                 Platform::MetalSimdgroups,
                 (Feature::Enabled, Feature::Enabled),
                 Trace::Discard,
-                4096..,
+                MarketScale::Large(_),
                 1,
             ) => StapleShops::Indexed,
             _ => StapleShops::Scanned,
@@ -398,25 +414,27 @@ impl OrderSearch {
             self.round.market,
             simulation.economy.config.home_mode,
             simulation.economy.config.spatial_side,
-            self.round.count,
+            self.round.scale,
             self.round.parameters.scan,
             simulation.device.capabilities.planes.min,
         ) {
-            (Market::Input(Good::Grain), Feature::Enabled, 1, 4096.., ScanMode::Plane, 32)
-                if simulation.economy.config.economy != Economy::Industrial =>
-            {
-                GrainSearch::FirmIndex
-            }
+            (
+                Market::Input(Good::Grain),
+                Feature::Enabled,
+                1,
+                MarketScale::Large(_),
+                ScanMode::Plane,
+                32,
+            ) if simulation.economy.config.economy != Economy::Industrial => GrainSearch::FirmIndex,
             _ => GrainSearch::Standard,
         }
     }
 
-    fn quote_source(&self, simulation: &Simulation) -> search::QuoteSource {
-        use search::QuoteSource;
+    fn quote_source(&self, simulation: &Simulation) -> QuoteSource {
         let capacity = self.round.count / self.members.max(1);
         match (
             self.round.market,
-            self.round.count,
+            self.round.scale,
             simulation.economy.config.spatial_side,
             capacity,
         ) {
@@ -424,11 +442,11 @@ impl OrderSearch {
                 Market::Consumer(
                     Good::Wood | Good::Coal | Good::LuxuryClothes | Good::LuxuryFurniture,
                 ),
-                4096..,
+                MarketScale::Large(_),
                 side,
                 words,
             ) => match (side, words) {
-                (1, words) if words >= 3 + search::QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
+                (1, words) if words >= 3 + QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
                 (_, 3..) => QuoteSource::Indexed,
                 _ => QuoteSource::FromLedger,
             },
@@ -445,27 +463,27 @@ impl OrderSearch {
             if let Market::Input(Good::Bread) | Market::Household = self.round.market {
                 self.launch(simulation, SearchStage::FoldQuotes);
             }
-            if self.quote_source(simulation) == search::QuoteSource::Masked {
+            if self.quote_source(simulation) == QuoteSource::Masked {
                 self.launch(simulation, SearchStage::QuoteMasks);
             }
         }
         if self.input_offers(simulation) == Some(search::SupplySource::Listed) {
             self.launch(simulation, SearchStage::ListInputOffers);
         }
-        if self.indexes_bread(simulation) {
-            if self.round.index == 0 {
+        if let BreadOffers::Indexed = self.bread_offers(simulation) {
+            if self.round.round.index() == 0 {
                 self.launch(simulation, SearchStage::OrderShopsByPrice);
             }
             self.launch(simulation, SearchStage::ListBreadOffers);
         }
         if let StapleShops::Indexed = self.staple_shops(simulation) {
-            if self.round.index == 0 {
+            if self.round.round.index() == 0 {
                 self.launch(simulation, SearchStage::IndexLocalShops);
             }
             self.launch(simulation, SearchStage::IndexStapleShops);
         }
         if let GrainSearch::FirmIndex = grain {
-            let stage = match self.round.index {
+            let stage = match self.round.round.index() {
                 0 => SearchStage::GrainFirms,
                 _ => SearchStage::RefreshGrainSupply,
             };
@@ -481,20 +499,17 @@ impl OrderSearch {
         use SearchStage::*;
         let preparation = match (
             self.round.market,
-            self.round.index,
+            self.round.checkout,
+            self.round.round.index(),
             simulation.matching_rounds(self.round.market),
             self.round.trace,
         ) {
-            (Market::Household, 0, _, _) if self.round.pools_checkout(simulation) => {
-                PrepareCandidates
-            }
-            (Market::Household, _, _, _) if self.round.pools_checkout(simulation) => {
-                PrepareSelected
-            }
-            (Market::Household, 1.., _, _) => ContinueBreadOrders,
-            (Market::Input(_), 0, 1, Trace::Discard) => Prepare,
-            (Market::Input(_) | Market::Consumer(_), 0, _, _) => PrepareCandidates,
-            (Market::Input(_) | Market::Consumer(_), _, _, _) => PrepareSelected,
+            (Market::Household, CheckoutPool::Pooled, 0, _, _) => PrepareCandidates,
+            (Market::Household, CheckoutPool::Pooled, _, _, _) => PrepareSelected,
+            (Market::Household, _, 1.., _, _) => ContinueBreadOrders,
+            (Market::Input(_), _, 0, 1, Trace::Discard) => Prepare,
+            (Market::Input(_) | Market::Consumer(_), _, 0, _, _) => PrepareCandidates,
+            (Market::Input(_) | Market::Consumer(_), _, _, _, _) => PrepareSelected,
             _ => Prepare,
         };
         let brokers = BrokerSearch::new(simulation, &self.round);
@@ -506,7 +521,7 @@ impl OrderSearch {
         }
         self.launch_prepared(simulation, preparation)?;
         if brokers.listings() {
-            if self.round.index == 0 {
+            if self.round.round.index() == 0 {
                 simulation.each_lane(|simulation| {
                     search::exchange::locate_customers(simulation, &self.round.parameters);
                     Ok(())
@@ -523,16 +538,20 @@ impl OrderSearch {
         if brokers.listings() {
             self.launch(simulation, DiscoverBrokers);
         }
-        if let (OrderCollection::ConsumerMask, 262_144.., 1) = (
+        if let (
+            OrderCollection::ConsumerMask,
+            MarketScale::Large(LargeTier::Crossover | LargeTier::Regional),
+            1,
+        ) = (
             self.collection,
-            self.round.count,
+            self.round.scale,
             simulation.economy.config.spatial_side,
         ) {
             self.launch(simulation, RoadCandidates);
         }
         let stage = match (self.round.market, grain) {
             _ if self.input_offers(simulation).is_some() => SearchInputOffers,
-            _ if self.indexes_bread(simulation) => SearchBreadOffers,
+            _ if self.bread_offers(simulation) == BreadOffers::Indexed => SearchBreadOffers,
             (Market::Household, _) => SearchBreadPool,
             (Market::Consumer(_), _) => SearchSpatialFuel,
             (Market::Input(Good::Bread), _) => SearchIndexed,
@@ -542,8 +561,13 @@ impl OrderSearch {
             }
             (Market::Input(Good::Grain), GrainSearch::FirmIndex) => SearchGrain,
             (Market::Input(Good::Flour | Good::Grain), GrainSearch::Standard)
-                if self.round.count >= 262_144
-                    && simulation.device.capabilities.backend == Backend::Metal =>
+                if matches!(
+                    (self.round.scale, simulation.device.capabilities.backend),
+                    (
+                        MarketScale::Large(LargeTier::Crossover | LargeTier::Regional),
+                        Backend::Metal
+                    )
+                ) =>
             {
                 self.launch(simulation, CollectLocal);
                 SearchUnmatched
@@ -703,7 +727,7 @@ impl OrderSearch {
         let launch = SearchStage::Append(set.set()).launch(LaunchContext {
             backend: device.capabilities.backend,
             buyers: self.buyers,
-            round: SearchRound::new(self.round.index),
+            round: SearchRound::new(self.round.round.index()),
             market: self.round.market,
         });
         let workgroup = match launch.workgroup {
@@ -743,7 +767,7 @@ impl OrderSearch {
         let launch = stage.launch(LaunchContext {
             backend: capabilities.backend,
             buyers: self.buyers,
-            round: SearchRound::new(self.round.index),
+            round: SearchRound::new(self.round.round.index()),
             market: self.round.market,
         });
         let workgroup = match launch.workgroup {
@@ -792,7 +816,7 @@ impl OrderSearch {
             input_offers: self
                 .input_offers(simulation)
                 .unwrap_or(search::SupplySource::Listed),
-            consumer_reserves: self.round.consumer_reserves(simulation),
+            consumer_reserves: self.round.consumer_reserves(),
         }
     }
 
@@ -889,6 +913,12 @@ impl OrderSearch {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BreadOffers {
+    Indexed,
+    Scanned,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Boundary {
     Pending,
@@ -903,9 +933,9 @@ enum TileSort {
 
 impl TileSort {
     fn new(limit: usize) -> Self {
-        match limit > CHECKOUT_TILE {
-            true => Self::Merged,
-            false => Self::Single,
+        match limit {
+            ..=CHECKOUT_TILE => Self::Single,
+            _ => Self::Merged,
         }
     }
 }

@@ -16,7 +16,6 @@ pub(super) mod transport {
     pub(in crate::simulation) mod railway;
 }
 
-pub(in crate::simulation) use market::pricing::{REPLACEMENT_QUOTES, SEARCH_PLANE};
 use prelude::*;
 pub(in crate::simulation) use stage::{EconomyStage, StageExtent};
 pub(super) use systems::{EconomyInputLaunch, EconomySystem};

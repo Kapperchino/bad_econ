@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{Experiment, Market, Scenario};
+use crate::simulation::storage::flags;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::{Kernel, Partitioning, Tiling};
 use crate::simulation::{Simulation, encode};
@@ -259,8 +260,11 @@ fn empty_consumer_seller_checks_preserve_unit_bulk_and_wide_faults_on_gpu() -> R
             proposals[actor * ProposalLayout::WORDS + ProposalLayout::QUANTITY_HIGH] =
                 (quantity >> 32) as u32;
         }
-        let parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), 64)?;
+        let parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Consumer(good),
+            64,
+        )?;
         let mut outcomes = Vec::new();
         for execution in [EmptySellerExecution::Direct, EmptySellerExecution::Peer] {
             let mut requests = proposals.clone();
@@ -350,7 +354,8 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             let encoded = bytemuck::cast_slice(&encode(&state.values)).to_vec();
             device.write(&simulation.economy.state, &encoded);
             let expected_state = device.tensor(&encoded);
-            let mut parameters = simulation.parameters(Phase::ProvisionPurchase, market, count)?;
+            let mut parameters =
+                simulation.first_round_parameters(Phase::ProvisionPurchase, market, count)?;
             parameters.day = 23;
             parameters.settlement_rotation = 5;
             let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
@@ -360,7 +365,7 @@ fn compacted_goods_buyers_match_direct_checks_rejections_and_faults_on_gpu() -> 
             proposals[ProposalLayout::DISTANCE] = 0;
             device.write(&simulation.market.work.proposals, &proposals);
             let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-            control[orders::SEARCHES_WORD] = 1;
+            control[flags::SEARCHES_WORD] = 1;
             device.write(&simulation.economy.control, &control);
             let masks = count.div_ceil(32);
             let blocks = orders::search_blocks(count);

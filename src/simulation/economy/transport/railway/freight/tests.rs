@@ -3,6 +3,7 @@ use super::*;
 use crate::domain::{Market, Scenario};
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD};
+use crate::simulation::storage::{flags, scratch};
 
 const FAULT_WORDS: std::ops::Range<usize> = FAULT_WORD..FAULT_WORD + FAULT_KINDS;
 use crate::simulation::Simulation;
@@ -430,7 +431,7 @@ impl FitFixture {
         for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
             simulation.railways(stage);
         }
-        let parameters = simulation.parameters(
+        let parameters = simulation.first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Bread),
             state.actors.len(),
@@ -907,11 +908,14 @@ impl FreightFixture {
                 state.values[coordinate] = amount;
             }
         }
-        let mut parameters =
-            simulation.parameters(Phase::ProvisionPurchase, Market::Input(good), count)?;
+        let mut parameters = simulation.first_round_parameters(
+            Phase::ProvisionPurchase,
+            Market::Input(good),
+            count,
+        )?;
         parameters.sort_count = shipments as u32;
         let mut proposals = vec![NO_ACTOR; count * ProposalLayout::WORDS];
-        let mut scratch = vec![0; orders::scratch_words(count)];
+        let mut scratch = vec![0; scratch::scratch_words(count)];
         let mut control = vec![0; CONTROL_WORDS + 4];
         control[CONSTRUCTED_EVENTS_WORD] = shipments as u32;
         let accepted = (0..shipments)
@@ -1365,7 +1369,7 @@ fn market_claim_preparation_reads_gpu_searches_and_propagates_prior_faults() -> 
     let device = crate::simulation::tests::device(64)?;
     let mut simulation = Simulation::new(scenario, device.clone())?;
     let mut control = vec![0; CONTROL_WORDS + 4];
-    control[orders::SEARCHES_WORD] = 17;
+    control[flags::SEARCHES_WORD] = 17;
     device.write(&simulation.economy.control, &control);
     let preparation = prepare_market_claims(
         &device,
@@ -1378,7 +1382,7 @@ fn market_claim_preparation_reads_gpu_searches_and_propagates_prior_faults() -> 
         &simulation.economy.config.railway.freight.counters,
         &[0, 0, 1, 0, 0],
     );
-    control[orders::SEARCHES_WORD] = 0;
+    control[flags::SEARCHES_WORD] = 0;
     device.write(&simulation.economy.control, &control);
     let preparation = prepare_market_claims(
         &device,
@@ -1422,7 +1426,7 @@ fn buffered_claim_admission_preserves_zero_wide_counts_and_prior_faults_on_gpu()
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     let capacity = buffers.claim_capacity as u64;
-    let parameters = simulation.parameters(
+    let parameters = simulation.first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
@@ -1538,7 +1542,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     claim_work(&device, &mut simulation.economy.config, 17)?;
     let buffers = &simulation.economy.config.railway.freight;
     device.write(&buffers.dispatches, &[0; DISPATCH_WORDS]);
-    let parameters = simulation.parameters(
+    let parameters = simulation.first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(Good::Bread),
         simulation.economy.config.actors as usize,
@@ -1662,7 +1666,7 @@ fn inactive_freight_work_clears_dispatches_and_preserves_buffers_on_gpu() -> Res
     );
     assert_eq!(device.read(&buffers.counters)?, [7, 11, 0, 0, 0]);
     let mut control = vec![0; simulation.economy.control.meta.num_elements()];
-    let routed = crate::simulation::economy::market::search::INPUT_RAIL_WORD;
+    let routed = crate::simulation::storage::flags::INPUT_RAIL_WORD;
     for rail in [1, 0] {
         control[routed] = rail;
         device.write(&simulation.economy.control, &control);

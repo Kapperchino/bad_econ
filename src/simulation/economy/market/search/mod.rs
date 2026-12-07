@@ -1,4 +1,4 @@
-pub(in crate::simulation) use super::demand::ConsumerReserves;
+use super::demand::ConsumerReserves;
 use super::demand::FoodSearchResult;
 use crate::domain::{
     Economy,
@@ -9,11 +9,8 @@ use crate::domain::{
 use crate::simulation::economy::configuration::Configuration;
 use crate::simulation::economy::parameters::EmptyOrderMode;
 use crate::simulation::economy::*;
+use crate::simulation::storage::flags::{self, InputMarket, LATCH_WORD, SEARCHES_WORD};
 use crate::simulation::system::{Kernel, Partitioning, active_walk};
-use crate::simulation::{
-    orders::{LATCH_WORD, SEARCHES_WORD},
-    storage::flags::InputMarket,
-};
 mod append;
 mod bread;
 mod candidates;
@@ -61,11 +58,12 @@ mod knowledge;
 pub(in crate::simulation::economy) use knowledge::ShopKnowledge;
 pub(super) mod local;
 pub(in crate::simulation) use index::SupplySource;
+pub(in crate::simulation) mod quotes;
 mod road;
-pub(in crate::simulation) use pricing::{QUOTE_MASK_WORDS, QuoteSource};
+use quotes::QuoteSource;
 pub(in crate::simulation) use road::SIDE as ROAD_TILE_SIDE;
 
-pub(in crate::simulation) use crate::simulation::storage::flags::{
+use crate::simulation::storage::flags::{
     BREAD_INDEX_WORD, GRAIN_FIRMS_WORD, INPUT_RAIL_WORD, MINIMUM_QUOTE_WORD, UNMATCHED_WORD,
 };
 pub(in crate::simulation) const MAX_CHECKOUT_ORDERS: usize = 8 * sorting::CHECKOUT_TILE;
@@ -272,7 +270,7 @@ impl SearchTiles {
                     let clear = ceildiv(self.config.actors, 32)
                         + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
                     ceildiv(
-                        max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
+                        max(clear, self.control[flags::PREPARATION_ACTORS_WORD]),
                         width,
                     )
                 }
@@ -285,7 +283,7 @@ impl SearchTiles {
 
     fn fold_range_evidence(&mut self, members: &Members) {
         if members.group == 0 {
-            let jobs = orders::job_count(&self.control, orders::RANGE_SLOTS_WORD);
+            let jobs = orders::job_count(&self.control, flags::RANGE_SLOTS_WORD);
             settlement::batch::fold_evidence(
                 &mut self.scratch,
                 &mut self.control,
@@ -301,7 +299,7 @@ impl SearchTiles {
             SupplyStep::Index => self.build_supplier_index(members),
             SupplyStep::QuoteMasks => {
                 let firms = SpatialView::single_cell(&self.spatial, &self.config).firm_count();
-                pricing::index_quote_masks(
+                quotes::index_quote_masks(
                     &mut self.spatial,
                     firms,
                     comptime!(self.parameters.market),
@@ -379,7 +377,7 @@ impl SearchTiles {
                 let clear = ceildiv(self.config.actors, 32)
                     + ceildiv(self.config.actors, orders::COMPACTION_BLOCK);
                 let groups = ceildiv(
-                    max(clear, self.control[orders::PREPARATION_ACTORS_WORD]),
+                    max(clear, self.control[flags::PREPARATION_ACTORS_WORD]),
                     members.width,
                 );
                 if members.group < groups {
@@ -612,10 +610,10 @@ pub(in crate::simulation::economy) fn record_wide_order(
 ) {
     if comptime!(parameters.empty_orders == EmptyOrderMode::FeedbackOnly) {
         if quantity.extract(HIGH_WORD) > 0 {
-            control[orders::WIDE_ORDERS_WORD] = 1u32;
+            control[flags::WIDE_ORDERS_WORD] = 1u32;
         }
         if equal(quantity, zero()) {
-            control[orders::EMPTY_ORDERS_WORD] = 2u32;
+            control[flags::EMPTY_ORDERS_WORD] = 2u32;
         }
     }
 }

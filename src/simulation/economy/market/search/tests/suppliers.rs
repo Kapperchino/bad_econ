@@ -1,4 +1,5 @@
 use super::*;
+use crate::simulation::storage::scratch;
 use crate::simulation::system::Partitioning;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -114,7 +115,7 @@ impl EmptyPreparationBuffers {
         }
         Self {
             spatial: device.tensor(&spatial),
-            scratch: device.empty(orders::scratch_words(capacity)),
+            scratch: device.empty(scratch::scratch_words(capacity)),
             searches: device.empty(18 * capacity + 32),
             count,
         }

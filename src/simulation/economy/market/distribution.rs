@@ -1,4 +1,4 @@
-use super::staple_feedback::{FeedbackRecord, StapleJournal};
+use super::feedback::{FeedbackRecord, StapleJournal};
 use crate::domain::codes::word_codes;
 use crate::domain::{Economy, RetailAccount, RetailHistory, enterprise::EnterpriseState};
 use crate::simulation::economy::*;
@@ -452,7 +452,7 @@ pub(in crate::simulation::economy) fn record(
         let units = minus(sales, ledger.value_at(prior_sales, firm));
         ledger.set_at(prior_sales, firm, sales);
         let unfilled =
-            FeedbackRecord::at(market::staple_feedback::unfilled_offset(firm)).count(&*feedback);
+            FeedbackRecord::at(market::feedback::unfilled_offset(firm)).count(&*feedback);
         let prior_unfilled =
             config.fields - comptime!(RetailHistory::PriorUnfilled.offset() as u32);
         let legacy = minus(unfilled, ledger.value_at(prior_unfilled, firm));

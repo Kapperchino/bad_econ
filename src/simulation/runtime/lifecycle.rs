@@ -3,11 +3,11 @@ use crate::simulation::{
     CopyDirection, Simulation, Trace,
     economy::{
         self, EconomyStage,
-        market::staple_feedback,
+        market::{feedback, pricing::REPLACEMENT_QUOTES, search::quotes::SEARCH_PLANE},
         policy::{self, MATCHING_ROUNDS},
     },
     finance, freight,
-    market::FreightExecution,
+    market::{FreightExecution, MarketTurn, MatchingRound},
     research::PhaseSlot,
     storage::{
         flags::{self, CONTROL_WORDS, FaultFlags},
@@ -247,14 +247,24 @@ impl Simulation {
                 std::iter::once(policy::RETAINED_LABOR_ROUND)
                     .chain(0..MATCHING_ROUNDS)
                     .try_for_each(|round| {
-                        self.clock.matching_round = round;
-                        self.run_market(Market::Labor, phase, trace, &mut evidence)
-                            .map(|_| ())
+                        self.run_market(
+                            MarketTurn::standard(
+                                Market::Labor,
+                                phase,
+                                trace,
+                                MatchingRound::new(round),
+                            ),
+                            &mut evidence,
+                        )
+                        .map(|_| ())
                     })?;
                 self.market_result(&mut evidence)
             }
             Phase::WorkPayment => {
-                self.run_market(Market::Payroll, phase, trace, &mut evidence)?;
+                self.run_market(
+                    MarketTurn::standard(Market::Payroll, phase, trace, MatchingRound::LAST),
+                    &mut evidence,
+                )?;
                 self.local(phase)?;
                 self.market_result(&mut evidence)
             }
@@ -268,7 +278,15 @@ impl Simulation {
                     }
                     None => {
                         self.fault_check()?;
-                        self.run_market(Market::Distribution, phase, trace, &mut evidence)?;
+                        self.run_market(
+                            MarketTurn::standard(
+                                Market::Distribution,
+                                phase,
+                                trace,
+                                MatchingRound::LAST,
+                            ),
+                            &mut evidence,
+                        )?;
                         self.market_result(&mut evidence)
                     }
                 }
@@ -362,7 +380,7 @@ impl Simulation {
     }
 
     fn local(&mut self, phase: Phase) -> Result<()> {
-        let parameters = self.parameters(phase, Market::Labor, self.metadata.actors.len())?;
+        let parameters = self.phase_parameters(phase, Market::Labor, self.metadata.actors.len())?;
         LocalStep::plan(phase)
             .iter()
             .try_for_each(|&step| self.local_step(step, phase, &parameters))
@@ -378,11 +396,11 @@ impl Simulation {
             LocalStep::FreightQuotes => self.refresh_freight_quotes(),
             LocalStep::InputQuotes => {
                 let quotes = (self.economy.config.actors - self.economy.config.first_firm) as usize
-                    * economy::REPLACEMENT_QUOTES;
+                    * REPLACEMENT_QUOTES;
                 let (stage, threads) = match self.device.capabilities.plane_width() {
                     PlaneWidth::Fixed(32) => (
                         EconomyStage::InputQuotePlanes,
-                        quotes * economy::SEARCH_PLANE as usize,
+                        quotes * SEARCH_PLANE as usize,
                     ),
                     _ => (EconomyStage::InputQuotes, quotes),
                 };
@@ -398,7 +416,7 @@ impl Simulation {
                 EconomyStage::ClearFeedback,
                 match self.economy.config.separate_stores {
                     economy::configuration::Feature::Enabled => {
-                        staple_feedback::fixed_words(self.metadata.actors.len())
+                        feedback::fixed_words(self.metadata.actors.len())
                     }
                     economy::configuration::Feature::Disabled => {
                         CONTROL_WORDS + self.metadata.actors.len() * TICK_WORDS
@@ -489,7 +507,7 @@ impl Simulation {
 
     fn grow_staple_observations(&mut self) -> Result<()> {
         let actors = self.metadata.actors.len();
-        let fixed = staple_feedback::fixed_words(actors) + actors + 1;
+        let fixed = feedback::fixed_words(actors) + actors + 1;
         let current = self.market.work.feedback.meta.num_elements();
         let words = current
             .checked_add(current - fixed)

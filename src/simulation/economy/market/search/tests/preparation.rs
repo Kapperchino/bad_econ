@@ -3,6 +3,7 @@ use super::*;
 use crate::domain::StateColumn;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags};
+use crate::simulation::storage::{flags, scratch};
 use crate::simulation::system::Tiling;
 use std::fmt::Arguments;
 
@@ -46,7 +47,7 @@ impl SearchProbe {
             .device
             .read(&simulation.market.searches.requests)?;
         let mut candidates = requests
-            [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
+            [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
             .to_vec();
         candidates.sort_unstable();
         Ok(candidates)
@@ -122,8 +123,11 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
         let mut expected = Vec::new();
         let cached = (good.consumption_interval() > 1).then_some(ConsumerReserves::Capture);
         for reserves in [ConsumerReserves::Ledger].into_iter().chain(cached) {
-            let parameters =
-                simulation.parameters(Phase::ProvisionPurchase, Market::Consumer(good), count)?;
+            let parameters = simulation.first_round_parameters(
+                Phase::ProvisionPurchase,
+                Market::Consumer(good),
+                count,
+            )?;
             device.write(
                 &simulation.economy.state,
                 bytemuck::cast_slice(&encode(&state.values)),
@@ -132,7 +136,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
             device.write(&simulation.market.searches.requests, &vec![37; 6 * count]);
             device.write(
                 &simulation.market.work.scratch,
-                &vec![u32::MAX; orders::scratch_words(count)],
+                &vec![u32::MAX; scratch::scratch_words(count)],
             );
             let mut observations = Vec::new();
             for stage in [SearchStage::PrepareCandidates, SearchStage::PrepareSelected] {
@@ -184,7 +188,7 @@ fn consumer_preparation_clears_inactive_requests_and_preserves_captured_retries_
                 let requests = device.read(&simulation.market.searches.requests)?;
                 let mut actors = requests[..control[SEARCHES_WORD] as usize].to_vec();
                 let mut candidates = requests
-                    [5 * count..5 * count + control[orders::PREPARATION_ACTORS_WORD] as usize]
+                    [5 * count..5 * count + control[flags::PREPARATION_ACTORS_WORD] as usize]
                     .to_vec();
                 actors.sort_unstable();
                 candidates.sort_unstable();
@@ -488,7 +492,7 @@ fn selected_fuel_retries_include_buyers_with_only_freezing_reserves_on_gpu() -> 
             .simulation
             .device
             .read(&selected.simulation.economy.control)?;
-        assert_eq!(control[orders::PREPARATION_ACTORS_WORD], 1);
+        assert_eq!(control[flags::PREPARATION_ACTORS_WORD], 1);
         assert_eq!(
             selected.simulation.device.read_range(
                 &selected.simulation.market.searches.requests,
@@ -562,7 +566,7 @@ fn selected_fuel_buyers_match_dense_requests_and_reset_trace_statuses_on_gpu() -
             for firm in households..state.actors.len() {
                 state.set(Field::inventory(good), firm, 1_000);
             }
-            let parameters = simulation.parameters(
+            let parameters = simulation.first_round_parameters(
                 Phase::ProvisionPurchase,
                 Market::Consumer(good),
                 state.actors.len(),

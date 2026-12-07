@@ -1,5 +1,6 @@
 use super::super::*;
 use super::batch::{Evidence, record_evidence};
+use crate::simulation::storage::flags;
 
 #[derive(CubeType)]
 pub(in crate::simulation::economy) struct GroupedOrders<'a> {
@@ -171,7 +172,7 @@ impl<'a> GroupedOrders<'a> {
                 if comptime!(parameters.market == MarketFlag::Household)
                     && lt(peer.available_stock(), opening_stock)
                 {
-                    control[orders::BREAD_FILLED_WORD] = 1;
+                    control[flags::BREAD_FILLED_WORD] = 1;
                 }
                 completed = cursor - low;
                 peer.store(economy, parameters, key);

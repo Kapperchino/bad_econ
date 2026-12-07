@@ -1,6 +1,6 @@
 use super::households::FatigueConfig;
 use super::market::{
-    farm_offers::CommercialOrders,
+    producer_bids::ProducerBids,
     search::exchange::{self, BrokerDirectory},
 };
 use super::parameters::MarketClockLayout;
@@ -740,7 +740,7 @@ pub struct Configuration {
     pub property_mode: Feature,
     pub property_regions: CubeTensor,
     pub grain_farms: CubeTensor,
-    pub producer_orders: CommercialOrders,
+    pub producer_bids: ProducerBids,
     pub cartage_accounts: CubeTensor,
     pub cartage_firms: u32,
     pub rental_accounts: CubeTensor,
@@ -1174,7 +1174,7 @@ impl Configuration {
             cohorts: Feature::from(config.people.as_ref()),
             home,
             property_mode: Feature::from(config.property.as_ref()),
-            producer_orders: CommercialOrders::new(
+            producer_bids: ProducerBids::new(
                 device,
                 &state.actors,
                 config.map_size,

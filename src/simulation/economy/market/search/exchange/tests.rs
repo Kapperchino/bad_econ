@@ -6,6 +6,7 @@ use crate::domain::{
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, PREVIOUS_ORDERS, RELATIONSHIP_WORDS},
     enterprise::MerchantSite,
 };
+use crate::simulation::economy::market::search::quotes::SearchLanes;
 use crate::simulation::storage::flags::CONTROL_WORDS;
 use crate::simulation::system::Partitioning;
 
@@ -151,7 +152,7 @@ impl Kernel for SettlePortfolio {
                         &trade,
                         input.trades.get(row * 3 + 1),
                         input.trades.get(row * 3),
-                        comptime!(pricing::SearchLanes::Single),
+                        comptime!(SearchLanes::Single),
                     );
                 }
             }
@@ -326,9 +327,12 @@ fn forwarded_listings_keep_the_four_best_suppliers_across_portfolio_orders_on_gp
         let mut simulation =
             Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
         simulation.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            crate::simulation::Trace::Discard,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Input(Good::Tools),
+                Phase::ProvisionPurchase,
+                crate::simulation::Trace::Discard,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut PhaseEvidence::default(),
         )?;
         let config = &simulation.economy.config;
@@ -466,9 +470,12 @@ fn direct_purchase_leaves_the_broker_free_for_a_new_customer_in_the_same_round_o
     let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
     simulation.clock.day = (known % 2) as u64;
     simulation.device_market(
-        Market::Input(Good::Tools),
-        Phase::ProvisionPurchase,
-        crate::simulation::Trace::Discard,
+        crate::simulation::market::MarketTurn::standard(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            crate::simulation::Trace::Discard,
+            crate::simulation::market::MatchingRound::FIRST,
+        ),
         &mut PhaseEvidence::default(),
     )?;
     let state = simulation.download()?;
@@ -528,9 +535,12 @@ fn contested_cached_orders_retry_without_displacing_a_full_direct_fill_on_gpu() 
         let mut simulation =
             Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
         simulation.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            crate::simulation::Trace::Discard,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Input(Good::Tools),
+                Phase::ProvisionPurchase,
+                crate::simulation::Trace::Discard,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut PhaseEvidence::default(),
         )?;
         let counts = device.read_range(
@@ -608,9 +618,12 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
     }
     let mut simulation = Simulation::from_state(scenario.clone(), initial.clone(), device)?;
     simulation.device_market(
-        Market::Input(Good::Tools),
-        Phase::ProvisionPurchase,
-        crate::simulation::Trace::Discard,
+        crate::simulation::market::MarketTurn::standard(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            crate::simulation::Trace::Discard,
+            crate::simulation::market::MatchingRound::FIRST,
+        ),
         &mut PhaseEvidence::default(),
     )?;
     let state = simulation.download()?;
@@ -654,11 +667,13 @@ fn seller_partial_shipment_reprices_fees_and_releases_broker_labor_on_gpu() -> a
     assert_eq!(missing, [15, 0]);
     let retry = SellerRecovery::Collect.prepare(&mut simulation)?;
     assert_eq!(retry, 1);
-    simulation.clock.matching_round = 1;
     simulation.device_market(
-        Market::Input(Good::Tools),
-        Phase::ProvisionPurchase,
-        crate::simulation::Trace::Discard,
+        crate::simulation::market::MarketTurn::standard(
+            Market::Input(Good::Tools),
+            Phase::ProvisionPurchase,
+            crate::simulation::Trace::Discard,
+            crate::simulation::market::MatchingRound::new(1),
+        ),
         &mut PhaseEvidence::default(),
     )?;
     let recovered = simulation.download()?;
@@ -710,9 +725,12 @@ fn direct_memory_and_free_introductions_trade_without_broker_labor_or_fees_on_gp
             Simulation::from_state(scenario.clone(), initial.clone(), device.clone())?;
         simulation.clock.day = 1 + (buyer % 2) as u64;
         simulation.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            crate::simulation::Trace::Discard,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Input(Good::Tools),
+                Phase::ProvisionPurchase,
+                crate::simulation::Trace::Discard,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut PhaseEvidence::default(),
         )?;
         let state = simulation.download()?;
@@ -848,7 +866,7 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         assert_eq!(offer(Column::QuantityLow)?, 20);
         assert_eq!(offer(Column::Risk)?, 500);
         assert_eq!(offer(Column::DiscoveryPlan)?, DiscoveryPlan::Fill as u32);
-        let params = sim.parameters(
+        let params = sim.first_round_parameters(
             Phase::ProvisionPurchase,
             Market::Input(Good::Tools),
             sim.economy.config.actors as usize,
@@ -896,9 +914,12 @@ fn congested_broker_quotes_keep_the_order_size_and_discount_expected_fees_on_gpu
         }
         let mut sim = sim;
         sim.device_market(
-            Market::Input(Good::Tools),
-            Phase::ProvisionPurchase,
-            crate::simulation::Trace::Discard,
+            crate::simulation::market::MarketTurn::standard(
+                Market::Input(Good::Tools),
+                Phase::ProvisionPurchase,
+                crate::simulation::Trace::Discard,
+                crate::simulation::market::MatchingRound::FIRST,
+            ),
             &mut PhaseEvidence::default(),
         )?;
         let state = sim.download()?;
@@ -939,7 +960,7 @@ fn broker_without_merchandise_funds_shifts_from_anticipated_commission_on_gpu() 
         initial.commercial_history[row + REQUESTED_ORDERS] = 2;
         initial.commercial_history[row + EXPECTED_FEES] = fees;
         let mut simulation = Simulation::from_state(scenario.clone(), initial, device.clone())?;
-        let parameters = simulation.parameters(
+        let parameters = simulation.first_round_parameters(
             Phase::Proposal,
             Market::Labor,
             simulation.economy.config.actors as usize,
@@ -1143,7 +1164,7 @@ fn profile_stage(simulation: &Simulation, stage: SearchStage) -> anyhow::Result<
 
 fn profile_good(simulation: &Simulation, stage: SearchStage, good: Good) -> anyhow::Result<()> {
     let config = &simulation.economy.config;
-    let parameters = simulation.parameters(
+    let parameters = simulation.first_round_parameters(
         Phase::ProvisionPurchase,
         Market::Input(good),
         config.actors as usize,
@@ -1281,7 +1302,7 @@ fn customer_demand_samples_real_destinations_and_carries_wide_zone_totals_on_gpu
             }
             locate_customers(
                 &simulation,
-                &simulation.parameters(
+                &simulation.first_round_parameters(
                     Phase::ProvisionPurchase,
                     Market::Input(Good::Tools),
                     config.actors as usize,

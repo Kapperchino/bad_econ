@@ -1,5 +1,7 @@
 use super::{
-    BidRequest, FeedbackTiming, MarketRound, MatchingState, Provisioning,
+    BidRequest, LargeTier, MarketRound, MarketScale, MarketTurn, MatchingRound, MatchingState,
+    Provisioning,
+    feedback::FeedbackTiming,
     preparation::{GrainSearch, Reservation},
     settlement::SettlementOrders,
     submission::{self, MarketSubmission},
@@ -12,16 +14,17 @@ use crate::simulation::system::Members;
 use crate::simulation::system::Partitioning;
 use crate::simulation::system::Tiling;
 use crate::{
-    domain::{Good, Market, Phase, enterprise::CommercialNetworks, food::FoodIncome},
+    domain::{Good, Market, enterprise::CommercialNetworks, food::FoodIncome},
     simulation::{
         Device, Simulation, Trace,
         economy::configuration::LaneTable,
         economy::{
             EconomyStage,
             market::{
-                farm_offers::CommercialOrders,
+                demand::ConsumerReserves,
                 orders::SearchBuffers,
-                search::{ConsumerReserves, OrderCollection, exchange},
+                producer_bids::ProducerBids,
+                search::{OrderCollection, exchange},
             },
             parameters::MarketClock,
             policy::MATCHING_ROUNDS,
@@ -145,11 +148,10 @@ impl BatchPlan {
                 .collect(),
             Self::Fuel => {
                 let fuels = [Good::Coal, Good::Wood];
-                fuels
+                let covered = fuels
                     .iter()
-                    .all(|&good| markets.contains(&Market::Consumer(good)))
-                    .then(|| fuels.to_vec())
-                    .unwrap_or_default()
+                    .all(|&good| markets.contains(&Market::Consumer(good)));
+                fuels.into_iter().filter(|_| covered).collect()
             }
         }
     }
@@ -289,13 +291,17 @@ impl LaneBatch {
         match (
             trace,
             simulation.device.capabilities.backend,
-            simulation.metadata.actors.len(),
+            MarketScale::of(simulation.metadata.actors.len()),
             goods.len(),
             plan.qualifies(simulation),
         ) {
-            (Trace::Discard, Backend::Metal, 4096..=262_144, 2.., Some(())) => {
-                Some(Self { plan, goods })
-            }
+            (
+                Trace::Discard,
+                Backend::Metal,
+                MarketScale::Large(LargeTier::Batchable | LargeTier::Crossover),
+                2..,
+                Some(()),
+            ) => Some(Self { plan, goods }),
             _ => None,
         }
     }
@@ -333,10 +339,6 @@ impl LaneBatch {
             }
         }?;
         group.release(simulation, self.plan);
-        if let BatchPlan::Consumer = self.plan {
-            simulation.modes.provisioning = Provisioning::Standard;
-        }
-        simulation.clock.matching_round = MATCHING_ROUNDS - 1;
         Ok(())
     }
 
@@ -349,11 +351,10 @@ impl LaneBatch {
         let everyone = self.everyone();
         let rounds = simulation.matching_rounds(self.plan.market(self.goods[0]));
         (0..rounds)
+            .map(MatchingRound::new)
             .try_fold(
                 vec![RoundState::Opening; self.goods.len()],
                 |states, round| -> Result<Vec<RoundState>> {
-                    simulation.modes.provisioning = Provisioning::Standard;
-                    simulation.clock.matching_round = round;
                     let active = everyone
                         .iter()
                         .copied()
@@ -361,7 +362,16 @@ impl LaneBatch {
                         .collect::<Vec<_>>();
                     let matching =
                         group.wave(simulation, self.plan, &active, |simulation, lane, good| {
-                            open_round(simulation, good, trace, states[lane])
+                            open_round(
+                                simulation,
+                                MarketTurn::provision(
+                                    Market::Input(good),
+                                    trace,
+                                    round,
+                                    Provisioning::Standard,
+                                ),
+                                states[lane],
+                            )
                         })?;
                     Ok(self.advanced(states, &active, matching))
                 },
@@ -388,15 +398,21 @@ impl LaneBatch {
             .try_fold(
                 vec![RoundState::Opening; self.goods.len()],
                 |states, (stage, round)| -> Result<Vec<RoundState>> {
-                    simulation.modes.provisioning = provisioning;
-                    simulation.clock.matching_round = round;
                     let members = stage
                         .into_iter()
                         .filter(|&lane| states[lane].searching() && round < rounds[lane])
                         .collect::<Vec<_>>();
                     let matching =
                         group.wave(simulation, self.plan, &members, |simulation, _, good| {
-                            open_consumer(simulation, good, trace)
+                            open_consumer(
+                                simulation,
+                                MarketTurn::provision(
+                                    Market::Consumer(good),
+                                    trace,
+                                    MatchingRound::new(round),
+                                    provisioning,
+                                ),
+                            )
                         })?;
                     Ok(self.advanced(states, &members, matching))
                 },
@@ -648,7 +664,7 @@ impl Kernel for BroadcastWords {
             for unit in &group {
                 let members = Members::of(space, &unit);
                 let index = members.item;
-                if index < input.source.len() as u32 {
+                if index < input.source.len() {
                     let value = input.source.get(index);
                     for lane in 0..input.lanes {
                         input.backing.set(lane * input.stride + index, value);
@@ -688,7 +704,7 @@ fn sources(simulation: &Simulation) -> Vec<&CubeTensor> {
         &simulation.economy.config.market_table,
         &simulation.economy.config.broker_table,
     ];
-    tensors.extend(simulation.economy.config.producer_orders.tensors());
+    tensors.extend(simulation.economy.config.producer_bids.tensors());
     tensors
 }
 
@@ -701,7 +717,7 @@ struct LaneBuffers {
     price_table: CubeTensor,
     market_table: CubeTensor,
     broker_table: CubeTensor,
-    producer_orders: CommercialOrders,
+    producer_bids: ProducerBids,
 }
 
 impl LaneBuffers {
@@ -741,7 +757,7 @@ impl LaneBuffers {
             price_table,
             market_table,
             broker_table,
-            producer_orders: simulation.economy.config.producer_orders.with_tensors([
+            producer_bids: simulation.economy.config.producer_bids.with_tensors([
                 producer_firms,
                 producer_bids,
                 producer_sellers,
@@ -777,8 +793,8 @@ impl LaneBuffers {
             &mut simulation.economy.config.broker_table,
         );
         std::mem::swap(
-            &mut self.producer_orders,
-            &mut simulation.economy.config.producer_orders,
+            &mut self.producer_bids,
+            &mut simulation.economy.config.producer_bids,
         );
     }
 
@@ -1015,38 +1031,35 @@ impl LaneGroup {
 
 fn open_round(
     simulation: &mut Simulation,
-    good: Good,
-    trace: Trace,
+    turn: MarketTurn,
     state: RoundState,
 ) -> Result<LaneSearch> {
-    let market = Market::Input(good);
-    let routing = simulation.economy.config.railway.route_availability();
-    let (round, settlement, bids) = match state {
+    match state {
         RoundState::Continuing { capacity } => {
-            let round = MarketRound::reopen_input(simulation, market)?;
-            (
+            let routing = simulation.economy.config.railway.route_availability();
+            let round = MarketRound::reopen_input(simulation, turn)?;
+            simulation
+                .collect_producer_bids(turn.market, BidRequest::Continue(round.parameters))?;
+            Ok(LaneSearch::prepared(
+                simulation,
                 round,
                 Settlement::Continuation { capacity, routing },
-                BidRequest::Continue(round.parameters),
-            )
+            ))
         }
-        _ => (
-            MarketRound::open(simulation, market, Phase::ProvisionPurchase, trace)?,
-            Settlement::Observed,
-            BidRequest::Open(Phase::ProvisionPurchase),
-        ),
-    };
-    simulation.collect_producer_bids(market, bids)?;
-    Ok(LaneSearch::prepared(simulation, round, settlement))
+        _ => {
+            let round = MarketRound::open(simulation, turn)?;
+            simulation.collect_producer_bids(turn.market, BidRequest::Open(turn))?;
+            Ok(LaneSearch::prepared(
+                simulation,
+                round,
+                Settlement::Observed,
+            ))
+        }
+    }
 }
 
-fn open_consumer(simulation: &mut Simulation, good: Good, trace: Trace) -> Result<LaneSearch> {
-    let round = MarketRound::open(
-        simulation,
-        Market::Consumer(good),
-        Phase::ProvisionPurchase,
-        trace,
-    )?;
+fn open_consumer(simulation: &mut Simulation, turn: MarketTurn) -> Result<LaneSearch> {
+    let round = MarketRound::open(simulation, turn)?;
     let collection = round.order_collection(simulation);
     Ok(LaneSearch::prepared(
         simulation,
@@ -1076,7 +1089,7 @@ fn settle(simulation: &mut Simulation, search: LaneSearch) -> Result<MatchingSta
     };
     round.finish_commercial(simulation);
     round.record_feedback(simulation, FeedbackTiming::Terminal);
-    simulation.retail_feedback(round.market)?;
+    simulation.retail_feedback(round.market, round.round, round.provisioning)?;
     Ok(matching)
 }
 

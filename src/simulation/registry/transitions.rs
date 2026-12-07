@@ -171,7 +171,7 @@ impl Simulation {
             }
             _ => plan.actors.as_ref().unwrap_or(&self.metadata.actors),
         };
-        let producer_orders = plan
+        let producer_bids = plan
             .changes
             .iter()
             .any(|record| {
@@ -179,7 +179,7 @@ impl Simulation {
                     && rows.is_firm(record.actor as usize)
             })
             .then(|| {
-                economy::market::farm_offers::CommercialOrders::new(
+                economy::market::producer_bids::ProducerBids::new(
                     &self.device,
                     rows,
                     self.economy.config.map_size,
@@ -264,8 +264,8 @@ impl Simulation {
                     }
                     _ => (),
                 }
-                if let Some(market) = producer_orders {
-                    self.economy.config.producer_orders = market;
+                if let Some(market) = producer_bids {
+                    self.economy.config.producer_bids = market;
                     self.economy.config.relocate_brokers(
                         &self.device,
                         &self.scenario,
